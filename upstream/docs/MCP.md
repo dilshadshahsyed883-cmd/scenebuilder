@@ -111,3 +111,11 @@ Use `bulk_effects` with `mode: "particle"`, `presetId: "concat.particles-snow"`,
 ### Native Canvas Motion
 
 `bulk_animation` mode `apply` accepts all GUI animation row indices 0–58. Canvas Motion occupies rows 9–29 and 45–58 (35 presets); it uses that preset's saved native settings or factory defaults. `canvas_random` chooses among all Canvas Motion presets with factory controls; `canvas_favorites` uses the starred Canvas pool and each preset's saved settings. These operations share the native motion engine, preserve authored keyframes, and skip clips already using Canvas Presets, locked/hidden tracks and generated companions. Existing Basic/Physics modes are unchanged. All modes support atomic batch_edit.
+
+### Advanced motion settings (per edit, not preferences)
+
+The optional `settings` object on bulk_animation accepts partial native control overrides. Apply inherits the selected preset's saved/factory settings when overrides are supplied; random/favorites (Basic/Physics) and canvas_random inherit factory settings. No settings means the existing behavior is preserved. Canvas favorites use each starred preset's saved settings and do not accept shared overrides. All values are validated before selection or project changes; unknown or incompatible fields are refused. Overrides never write to saved preferences.
+
+Basic/Physics: strength (0.1–2), duration (clip fraction 0.1–1), speed (0.25–3), intensity (0.2–2), auto_fit (boolean; turn off for explicit duration).
+
+Canvas Motion: start_scale, middle_scale, end_scale, peak_time, auto_fit, duration_seconds, entry_seconds, hold_seconds, exit_seconds, focus_middle (two coordinates), focus_hold_seconds, delay_seconds, speed, strength, intensity, blur, reverse, start_anchor/end_anchor (two coordinates or null), easing (native enum Linear/Smooth/Cinematic), seed, corners (0–0.2). Native controls validate limits and preserve owned/manual key rules. Set auto_fit false for explicit seconds. Batch edits accept the same settings object.
