@@ -3577,7 +3577,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
                 &project_name, Some(&profile))?;
             std::fs::write(folder.join("planning-profile.json"),
                 serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?)
-                .map_err(|e| format!("Project created but profile snapshot failed: {e}"))?;
+                .map_err(|e| format!("Native project retained at {}; profile snapshot failed before used-media archival: {e}",folder.display()))?;
             let used: Vec<String> = shots.iter().map(|s| s.asset.path.clone())
                 .collect::<std::collections::HashSet<_>>().into_iter().collect();
             let intro_paths:std::collections::HashSet<_>=intro_assets.iter().flatten().map(|a|a.path.as_str()).collect();
