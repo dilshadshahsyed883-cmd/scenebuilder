@@ -2950,7 +2950,7 @@ impl Studio {
             }]));
         }
         let path = match &request {
-            Request::ProjectOpen { path } | Request::ProjectGet { path } |
+            Request::ProjectOpen { path } | Request::ProjectGet { path } | Request::LiveInspect { path, .. } |
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
             Request::EditUndo { path } | Request::EditRedo { path } => path,
@@ -2965,6 +2965,7 @@ impl Studio {
         match &request {
             Request::ProjectOpen { .. } | Request::ProjectGet { .. } => return Ok(Reply::View(Box::new(session.view()))),
             Request::ProjectDocument { .. } => return Ok(Reply::Document(session.document())),
+            Request::LiveInspect { action, args, .. } => return self.live_inspect(action, args),
             _ => {}
         }
         // Manual gestures and the recording transport own the edit while
