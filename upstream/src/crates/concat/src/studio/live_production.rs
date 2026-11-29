@@ -58,7 +58,90 @@ impl Studio {
         concat_mcp::production::inspect(action, &view, args).map(Reply::Document)
     }
 
+    /// A bounded transaction of the native scoped visual tools. The GUI
+    /// event loop owns the session for the entire call; no intermediate
+    /// save, preview, or history step is published.
+    fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
+        let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
+        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll")) {
+            return Err(invalid("Unknown batch field"));
+        }
+        let operations = spec["operations"].as_array().filter(|ops| (1..=8).contains(&ops.len()))
+            .ok_or_else(|| invalid("Supply 1 to 8 scoped bulk operations"))?;
+        let require_all = match spec.get("requireAll") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
+        };
+        for op in operations {
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas"))
+                || op.get("expectedRevision").is_some() {
+                return Err(invalid("Only native visual bulk operations are allowed; put expectedRevision on the batch"));
+            }
+        }
+        if self.production_transaction { return Err(refused("Nested production transaction")); }
+        let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+        if let Some(expected) = spec.get("expectedRevision") {
+            if expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))? != concat_mcp::production::revision(&before) {
+                return Err(refused("Project revision changed; inspect and plan again"));
+            }
+        }
+        let checkpoint = self.session.as_ref().ok_or_else(|| refused("Project closed"))?.transaction_checkpoint();
+        let revision = self.revision;
+        let selection = self.selection.clone();
+        let transition_selection = self.transition_selected.clone();
+        let duration = self.transition_draft_duration;
+        let last_commit = self.last_commit.clone();
+        let motion = self.bulk_motion.clone();
+        let effects = self.bulk_effects.clone();
+        let transitions = self.bulk_transitions.clone();
+        self.production_transaction = true;
+        let staged = (|| -> Result<Vec<Value>, ApiError> {
+            let mut reports = Vec::with_capacity(operations.len());
+            for (index, operation) in operations.iter().enumerate() {
+                let reply = self.live_production(operation.clone())
+                    .map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
+                let Reply::Document(view) = reply else { return Err(invalid("Missing bulk operation report")); };
+                let report = &view["productionReport"];
+                let changed = report["changed"].as_u64().unwrap_or(0);
+                let requested = report["requested"].as_u64().unwrap_or(0);
+                if changed == 0 || (require_all && changed != requested) {
+                    return Err(refused(&format!("Batch operation {} did not change the required targets", index + 1)));
+                }
+                reports.push(serde_json::json!({"action":operation["action"],"report":report}));
+            }
+            Ok(reports)
+        })();
+        self.production_transaction = false;
+        // No asynchronous callbacks run between staging and this point.
+        let committed = self.session.as_mut().expect("live bulk retains the session")
+            .finish_transaction(checkpoint, staged.is_ok());
+        self.revision = revision;
+        self.transition_draft_duration = duration;
+        if !committed {
+            self.selection = selection;
+            self.transition_selected = transition_selection;
+            self.last_commit = last_commit;
+            self.bulk_motion = motion;
+            self.bulk_effects = effects;
+            self.bulk_transitions = transitions;
+            return Err(match staged {
+                Err(e) => refused(&format!("Batch rolled back: {}", e.message)),
+                Ok(_) => refused("Batch made no net change; rolled back"),
+            });
+        }
+        self.after_change();
+        self.notify("Production batch committed as one undo step.", false);
+        let reports = staged.expect("committed only on success");
+        let view = self.session.as_ref().expect("live bulk retains the session").view();
+        let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true});
+        Ok(Reply::Document(result))
+    }
+
     pub(super) fn live_production(&mut self, spec: Value) -> Result<Reply, ApiError> {
+        if spec["action"].as_str() == Some("batch_edit") {
+            return self.live_batch(&spec);
+        }
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
         let allowed: &[&str] = match action {
