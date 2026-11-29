@@ -78,6 +78,23 @@ class NativeAdjustCudaTests(unittest.TestCase):
         cp.testing.assert_array_equal(out[...,3],frame[...,3])
         self.assertGreater(float(cp.abs(out[...,:3]-frame[...,:3]).max()),.01)
 
+    def test_picture_stretch_axes_rotate_with_picture_and_preserve_alpha(self):
+        from cloud_render.concat.hybrid.animations import Transform, apply_transform
+        cp = self.cp
+        frame = cp.zeros((13, 13, 4), dtype=cp.float32)
+        frame[5:8, 5:8] = cp.asarray([.8, .3, .1, 1], dtype=cp.float32)
+        original = frame.copy()
+        wide = apply_transform(frame, Transform(stretch_x=2, stretch_y=1))
+        rotated = apply_transform(frame, Transform(stretch_x=2, stretch_y=1,
+                                                    rotation_degrees=90))
+        cp.testing.assert_allclose(rotated, cp.rot90(wide, -1), atol=1e-5)
+        self.assertGreater(float(wide[6, 9, 3]), 0)
+        self.assertEqual(float(wide[9, 6, 3]), 0)
+        self.assertGreater(float(rotated[9, 6, 3]), 0)
+        self.assertEqual(float(rotated[6, 9, 3]), 0)
+        cp.testing.assert_array_equal(frame, original)
+        cp.testing.assert_allclose(wide[6, 6], frame[6, 6], atol=1e-6)
+
     def test_animated_title_uses_existing_cuda_transform(self):
         cp=self.cp
         frame=cp.zeros((180,320,4),dtype=cp.float32)
