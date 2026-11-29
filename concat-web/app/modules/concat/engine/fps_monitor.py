@@ -15,7 +15,7 @@ import requests
 
 from .fps_query_policy import reserve_query, record_rate_limit, log_query_bounds
 from .fps_window_evaluator import evaluate
-from .fps_job_identity import match_totals, PLANNER_SHA
+from .fps_job_identity import match_totals, VERIFIED_PLANNER_SHAS
 from .fps_recycle import gate_enabled, CANDIDATE_KEY, RECORD_KEY, load as load_recycle, thresholds
 from .salad_idle import SALAD_API
 
@@ -163,7 +163,7 @@ class FPSMonitor:
                 if bounds is None:
                     return
             expected = [r[3] for r in jobs]
-            if (activity.get("source_sha") != PLANNER_SHA or not all(expected)):
+            if (activity.get("source_sha") not in VERIFIED_PLANNER_SHAS or not all(expected)):
                 expected = None
             qbounds = log_query_bounds(bounds)
             query = 'resource.type = "container" and ' + " and ".join(
