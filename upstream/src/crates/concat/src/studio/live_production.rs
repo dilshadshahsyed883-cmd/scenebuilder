@@ -101,7 +101,7 @@ impl Studio {
             Some(v) => v.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
         };
         for op in operations {
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only native visual bulk operations are allowed; put expectedRevision on the batch"));
             }
@@ -181,6 +181,7 @@ impl Studio {
             "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],
             "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId"],
             "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber"],
+            "bulk_adjustment" => &["action", "clipIds", "target", "mode", "settings"],
             "caption_configure" => &["action", "presetId"],
             "c_builder_plan" => &["action", "profile"],
             _ => return Err(invalid("Unknown production action")),
@@ -247,11 +248,12 @@ impl Studio {
                 "bulk_effects" if matches!(mode, "random" | "remove" | "remove_particles") && preset.is_none() => {},
                 "bulk_effects" if mode == "particle" && preset.and_then(super::particle_bulk::particle_preset_index).is_some() => {},
                 "bulk_canvas" if mode == "remove" => {},
+                "bulk_adjustment" if matches!(mode, "set" | "canvas" | "fit" | "fill") => {},
                 "bulk_canvas" if mode == "apply" && number.is_some_and(|n| concat_project::canvas_preset::ACTIVE_PRESETS.contains(&n)) => {},
                 _ => return Err(invalid("Unsupported mode or preset")),
             }
             // Validate all overrides before changing GUI selection or project state.
-            let configured_animation = if let Some(overrides) = spec.get("settings") {
+            let configured_animation = if let Some(overrides) = spec.get("settings").filter(|_| action == "bulk_animation") {
                 if action != "bulk_animation" || !matches!(mode, "apply" | "random" | "favorites" | "canvas_random") {
                     return Err(invalid("settings supported for apply, random, favorites or canvas_random"));
                 }
@@ -259,6 +261,20 @@ impl Studio {
                 let defaults = if mode == "apply" { self.animation_settings(index.expect("validated animation index")) }
                     else { concat_project::animation_settings::Settings::default() };
                 Some(animation_override(defaults, overrides, canvas)?)
+            } else { None };
+            let adjustment = if action == "bulk_adjustment" {
+                match mode {
+                    "set" | "canvas" => {
+                        let settings = spec.get("settings").and_then(Value::as_object).filter(|o| !o.is_empty() && o.values().all(|v| !v.is_null()))
+                            .ok_or_else(|| invalid("Supply nonempty adjustment settings without null values"))?;
+                        let parsed: super::bulk_presets::ScopedAdjustment = serde_json::from_value(Value::Object(settings.clone()))
+                            .map_err(|e| invalid(&format!("Invalid adjustment: {e}")))?;
+                        if !parsed.valid(mode == "canvas") { return Err(invalid("Adjustment fields incompatible or out of range")); }
+                        Some(parsed)
+                    },
+                    _ if spec.get("settings").is_none() => None,
+                    _ => return Err(invalid("Fit/Fill do not accept settings")),
+                }
             } else { None };
             if action == "bulk_canvas" && mode == "apply" {
                 let config = concat_project::canvas_preset::Config::editor_default(number.unwrap_or_default()).ok_or_else(|| invalid("Unknown Canvas preset"))?;
@@ -308,6 +324,8 @@ impl Studio {
                 ("bulk_effects", "particle") => self.apply_particle_bulk(preset.and_then(super::particle_bulk::particle_preset_index).expect("validated particle preset"), true, true, true),
                 ("bulk_effects", "remove_particles") => self.clear_particles_selected(),
                 ("bulk_canvas", "remove") => self.clear_canvas_presets(true, true, true),
+                ("bulk_adjustment", "set" | "canvas") => self.apply_scoped_adjustment(adjustment.as_ref().expect("validated adjustment"), mode == "canvas"),
+                ("bulk_adjustment", "fit" | "fill") => self.apply_bulk_gpu_transform(if mode == "fit" {4} else {5}, true, true, true, 1.0, 0.0, 0.0, 0.0),
                 _ => unreachable!("validated operation"),
             }
             self.transition_draft_duration = old_duration;
