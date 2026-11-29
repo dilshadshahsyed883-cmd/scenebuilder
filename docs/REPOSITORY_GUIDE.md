@@ -22,6 +22,8 @@ Use the exact targeted commands in .github/workflows/concat-linux.yml and concat
 
 ### Permanent Windows build-only policy (owner instruction, 2026-11-29)
 
+- Native Windows EXE compilation trial: Cargo jobs = 2, Concat GUI codegen units = 64, incremental = off. Detailed regression jobs stay at 1 Cargo job. Previous 2 jobs/256 units exhausted LLVM memory; the new combination must be validated on the next requested build. If memory failures recur, revert to 1 job/64 units. No automatic build request accompanies this policy change.
+
 - A request to build the EXE means build, test, package and upload a downloadable Actions artifact only, from the reviewed main revision unless another branch is explicitly requested.
 - The workflow must not automatically create GitHub Releases, prereleases or Git tags, including on main. Do not restore the removed publish-main-release job or equivalent automatic publishing step without explicit owner approval.
 - Download Actions > selected run with successful native-editor-windows job > Artifacts > Concat-Windows-x64-dev, even if independent detailed tests are pending or failed. Check the overall run separately before claiming verification. The ZIP contains concat.exe, runtime DLLs, licensing notices, SHA256SUMS and exact source-SHA metadata. Retention is 3 days; download it before expiry.
