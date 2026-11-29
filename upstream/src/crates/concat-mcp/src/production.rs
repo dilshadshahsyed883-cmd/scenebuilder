@@ -223,6 +223,7 @@ mod tests{
         let schema=schema("batch_edit");
         let check=|value: Value|crate::schema::check(&schema,&value,&schema,"batch");
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"random"},{"action":"bulk_transition","clipIds":["a"],"mode":"remove"}]})).is_ok());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{"kind":"both"},"mode":"particle","presetId":"concat.particles-snow"},{"action":"bulk_effects","target":{"kind":"image"},"mode":"remove_particles"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"batch_edit","operations":[]}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"clipIds":["a"],"mode":"random"}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"caption_configure","presetId":"cuda-caption.classic"}]})).is_err());
