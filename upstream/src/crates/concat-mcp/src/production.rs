@@ -25,7 +25,7 @@ pub fn schema(name:&str)->Value{
                 "trackId":{"type":"string"},
                 "start":{"type":"number","minimum":0},
                 "end":{"type":"number","minimum":0},
-                "selectedOnly":{"type":"boolean"}
+                "selectedOnly":{"type":"boolean","enum":[true]}
             },"additionalProperties":false,"minProperties":1,"description":"Alternative to clipIds. Resolve eligible original clips in the live GUI at execution time."});
             let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
@@ -186,6 +186,26 @@ mod tests{
         changed["activeTimelineId"]=json!("other");
         assert_ne!(revision(&view["project"]),revision(&changed));
         assert!(select(&json!({"project":view["project"]}),&json!({"selectedOnly":true})).is_err());
+    }
+    #[test]
+    fn large_production_selection_excludes_generated_and_nonvisual_clips(){
+        let mut clips=Vec::new();
+        for i in 0..306 {
+            clips.push(json!({"id":format!("c{i}"),"kind":if i<217 {"image"} else {"video"},"trackId":"v","start":i as f64*3.0,"duration":3}));
+        }
+        for i in 0..178 {
+            clips.push(json!({"id":format!("g{i}"),"kind":"video","canvasOwner":format!("c{i}"),"trackId":"canvas","start":i as f64*3.0,"duration":3}));
+        }
+        clips.push(json!({"id":"audio","kind":"audio","trackId":"a","start":0,"duration":918}));
+        clips.push(json!({"id":"layer","kind":"layer","trackId":"fx","start":0,"duration":918}));
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":clips}]},"editableTrackIds":["v","canvas"]});
+        let args=target_args(&json!({"kind":"both"})).unwrap();
+        let out=inspect("clips_select",&view,&args).unwrap();
+        assert_eq!(out["total"],306);
+        assert_eq!(out["clipIds"].as_array().unwrap().len(),306);
+        assert_eq!(out["nextOffset"],Value::Null);
+        assert_eq!(compact(&view).unwrap()["totalClips"],486);
+        assert_eq!(compact(&view).unwrap()["generatedCanvasClips"],178);
     }
     #[test]
     fn bulk_target_filters_fail_closed(){
