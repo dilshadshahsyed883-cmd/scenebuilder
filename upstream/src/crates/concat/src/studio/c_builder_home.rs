@@ -94,3 +94,91 @@ impl Studio {
             move|studio,_,_,result|studio.builder_archive_finished(pending,result));
     }
 }
+
+
+impl Studio {
+    /// The live builder is deliberately separate from the active-project API.
+    /// It can only inspect and run the user-configured C Builder Home.
+    pub(super) fn live_builder_status(&self) -> Result<concat_api::Reply, concat_api::ApiError> {
+        use concat_api::{ApiError, ErrorCode, Reply};
+        if !self.cb_home || self.session.is_some() {
+            return Err(ApiError::new(ErrorCode::Refused, "Open C Builder on Home first; no editor project may be open"));
+        }
+        let state = &self.c_builder;
+        let profile = serde_json::from_str::<serde_json::Value>(&state.profile_json).unwrap_or(serde_json::Value::Null);
+        let fingerprint = serde_json::json!({
+            "folder": &state.folder, "introFolder": &state.intro_folder,
+            "assets": &state.assets, "introAssets": &state.intro_assets,
+            "narration": &state.narration, "duration": state.duration,
+            "profile": &state.profile_json, "projectName": state.effective_name(),
+            "output": &self.cb_output_folder, "ratio": self.prefs.c_builder_video_ratio,
+            "busy": state.scanning, "introBusy": state.intro_scanning,
+            "generationActive": self.cb_generation_cancel.is_some(),
+            "archivePending": self.cb_pending_used.is_some(),
+            "generatedProject": &self.cb_generated_project, "status": &state.status,
+        });
+        Ok(Reply::Document(serde_json::json!({
+            "builderRevision": concat_mcp::production::revision(&fingerprint),
+            "busy": state.scanning || state.intro_scanning,
+            "generationActive": self.cb_generation_cancel.is_some(),
+            "archivePending": self.cb_pending_used.is_some(),
+            "previewOpen": self.cb_playback_preview.is_some(),
+            "generatedProject": &self.cb_generated_project,
+            "status": &state.status, "profile": profile,
+            "narration": &state.narration, "durationSeconds": state.duration,
+            "mediaFolder": &state.folder, "introFolder": &state.intro_folder,
+            "outputFolder": &self.cb_output_folder, "projectName": state.effective_name(),
+            "imageCount": state.images(), "videoCount": state.videos(),
+            "introCount": state.intro_assets.len(), "keywords": &state.keyword_summary,
+            "introKeywords": &state.intro_summary,
+            "overallVideoPercent": self.prefs.c_builder_video_ratio.unwrap_or(30).min(100),
+        })))
+    }
+
+    pub(super) fn live_builder_mutate(&mut self, spec: &serde_json::Value) -> Result<concat_api::Reply, concat_api::ApiError> {
+        use concat_api::{ApiError, ErrorCode, Reply};
+        let refused = |message| ApiError::new(ErrorCode::Refused, message);
+        let invalid = |message| ApiError::invalid(message);
+        let Reply::Document(status) = self.live_builder_status()? else {
+            return Err(invalid("Unexpected builder state"));
+        };
+        let action = spec["action"].as_str().ok_or_else(|| invalid("Missing builder action"))?;
+        let fields = spec.as_object().ok_or_else(|| invalid("Expected builder operation object"))?;
+        let allowed: &[&str] = match action {
+            "c_builder_execute" => &["action", "expectedRevision", "profile", "confirmArchiveUsed"],
+            "c_builder_cancel" => &["action", "expectedRevision"],
+            _ => return Err(invalid("Unsupported builder action")),
+        };
+        if fields.keys().any(|k| !allowed.contains(&k.as_str())) {
+            return Err(invalid("Unknown builder operation field"));
+        }
+        if spec["expectedRevision"].as_str().is_none() || spec["expectedRevision"] != status["builderRevision"] {
+            return Err(refused("Builder changed; read c_builder_status again"));
+        }
+        if self.confirm.is_some() { return Err(refused("Finish the GUI confirmation first")); }
+        if action == "c_builder_cancel" {
+            if self.cb_generation_cancel.is_none() { return Err(refused("No active builder generation or archive retry")); }
+            self.builder_cancel_generation();
+            return self.live_builder_status();
+        }
+        if spec["confirmArchiveUsed"].as_bool() != Some(true) {
+            return Err(refused("Explicit approval required: generation archives used source media into used/"));
+        }
+        if self.c_builder.scanning || self.c_builder.intro_scanning || self.cb_pending_used.is_some()
+            || self.cb_playback_preview.is_some() {
+            return Err(refused("Finish the current scan, preview, generation or blocked archival step first"));
+        }
+        if self.c_builder.duration.is_none() || self.c_builder.narration.is_empty()
+            || self.c_builder.folder.is_empty() || self.c_builder.assets.is_empty()
+            || self.cb_output_folder.trim().is_empty() {
+            return Err(refused("Configure and scan the media library, choose narration and output in C Builder Home first"));
+        }
+        let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.to_string();
+        let parsed = concat_project::planning::Profile::from_json(&profile).map_err(|e| ApiError::invalid(e.to_string()))?;
+        if parsed.media_selection.is_none() { return Err(invalid("Profile must include native keyword selection")); }
+        if !crate::c_builder_generate(self, "", "", "", &profile) {
+            return Err(refused("Native builder did not accept generation; inspect GUI notification"));
+        }
+        self.live_builder_status()
+    }
+}
