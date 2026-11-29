@@ -258,6 +258,7 @@ class CloudRender:
             fps = {k: int(self.get(con, k) or default) for k, (default, _, _) in FPS_SETTINGS.items()}
             fps['fps_health_enabled'] = self.get(con, 'fps_health_enabled') != '0'
             fps['fps_diagnostics_allowed'] = os.environ.get('CONCAT_FPS_LOG_DIAGNOSTICS') == '1'
+            fps['fps_recycle_allowed'] = fps['fps_diagnostics_allowed'] and os.environ.get('CONCAT_FPS_SAFE_RECYCLE') == '1'
         return {**GPU, **lifecycle, **fps, "concurrency": int(cfg["render_concurrency"] or "1"),
                 "auto_upload": cfg["auto_upload"] == "1",
                 "endpoint": cfg["endpoint"], "priority": cfg["priority"] or "high",
