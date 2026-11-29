@@ -13,6 +13,7 @@ WARMUP_SECONDS = 60
 WINDOW_SECONDS = 30
 FAILED_WINDOWS = 3
 INGESTION_GRACE_SECONDS = 15
+BRACKET_SECONDS = 40
 
 
 def reserve_query(journal, *, now, active_since, rendering, enabled, paused=False,
@@ -43,7 +44,7 @@ def reserve_query(journal, *, now, active_since, rendering, enabled, paused=Fals
         return state, "invalid_interval", None
     if state.get("blocked") or state.get("count", 0) >= daily_cap:
         return state, "daily_budget_exhausted", None
-    end = now - INGESTION_GRACE_SECONDS
+    end = now - INGESTION_GRACE_SECONDS - BRACKET_SECONDS
     start = end - WINDOW_SECONDS * FAILED_WINDOWS
     if start < active_since + WARMUP_SECONDS:
         return state, "warming_up", None
@@ -56,3 +57,9 @@ def reserve_query(journal, *, now, active_since, rendering, enabled, paused=Fals
 def record_rate_limit(journal):
     """HTTP 429: stop until next UTC day; preserve every attempt."""
     return {**journal, "blocked": True}
+
+
+def log_query_bounds(evaluation_bounds):
+    """Expand the single query to bracket each 30-second evaluation edge."""
+    start, end = evaluation_bounds
+    return start - BRACKET_SECONDS, end + BRACKET_SECONDS
