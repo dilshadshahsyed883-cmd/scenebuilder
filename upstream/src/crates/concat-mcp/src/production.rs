@@ -24,7 +24,7 @@ pub fn schema(name:&str)->Value{
                 item
             }).collect();
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"oneOf":choices}});
-            props["requireAll"]=json!({"type":"boolean","description":"Roll back when any requested target remains unchanged; default false."});
+            props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
             required.push("operations");
         }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
@@ -37,14 +37,14 @@ pub fn schema(name:&str)->Value{
                 "start":{"type":"number","minimum":0},
                 "end":{"type":"number","minimum":0},
                 "selectedOnly":{"type":"boolean","enum":[true]}
-            },"additionalProperties":false,"minProperties":1,"description":"Alternative to clipIds. Resolve eligible original clips in the live GUI at execution time."});
+            },"additionalProperties":false,"minProperties":1,"description":"Scope instead of clipIds."});
             let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
             match n{"bulk_animation"=>props["presetIndex"]=json!({"type":"integer"}),"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
         }
         _=>{}
     }
-    if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Optional project revision returned by live production inspection; refuse if project content changed."});}
+    if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Revision from inspection; reject stale edits."});}
     let mut result=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     if result["properties"].get("target").is_some(){result["oneOf"]=json!([{"required":["clipIds"]},{"required":["target"]}]);}
     result
