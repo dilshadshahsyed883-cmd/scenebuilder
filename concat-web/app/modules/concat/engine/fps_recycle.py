@@ -43,6 +43,11 @@ def idle_activity(data):
         for k in ("active_renders", "active_jobs", "queued_renders", "delivering")))
 
 
+def thresholds(manager, con):
+    return [int(manager.get(con, "fps_single_min") or "35"),
+            int(manager.get(con, "fps_dual_min") or "60")]
+
+
 def load(manager, con, key):
     value = json.loads(manager.get(con, key) or "{}")
     if not isinstance(value, dict):
@@ -86,8 +91,10 @@ def before_dispatch(controller, con, *, manual=False, now=None):
     m = controller.manager
     now = time.time() if now is None else now
     record = load(m, con, RECORD_KEY)
-    path = m.salad_group_path(con)
     phase = record.get("phase", "idle")
+    if phase == "idle" and not gate_enabled():
+        return True
+    path = m.salad_group_path(con)
     # A committed POST must be reconciled even after settings are disabled.
     if phase == "requested":
         if path != record.get("group") or not path:
@@ -117,13 +124,15 @@ def before_dispatch(controller, con, *, manual=False, now=None):
         return True
     if record.get("group") != path:
         record = {"group": path, "phase": "idle", "attempts": 0}
+        save(m, con, record)
         phase = "idle"
     if phase == "idle":
         candidate = load(m, con, CANDIDATE_KEY)
         if not candidate:
             return True
         age = now - candidate.get("observed_at", 0)
-        if candidate.get("group") != path or not 0 <= age <= CANDIDATE_TTL:
+        if (candidate.get("group") != path or not 0 <= age <= CANDIDATE_TTL
+                or candidate.get("thresholds") != thresholds(m, con)):
             clear_candidate(m, con)
             return True
         if record.get("attempts", 0) >= MAX_ATTEMPTS:
@@ -138,13 +147,15 @@ def before_dispatch(controller, con, *, manual=False, now=None):
             clear_candidate(m, con)
             return True
         record.update(phase="draining", group=path, instance=candidate["instance"],
-                      jobs=candidate["jobs"], started=now, next_poll=0)
+                      jobs=candidate["jobs"], thresholds=candidate["thresholds"], started=now, next_poll=0)
         save(m, con, record)
         clear_candidate(m, con)
         emit(m, con, "slow_worker_draining", record)
         return False
     if phase != "draining":
         return False
+    if record.get("thresholds") != thresholds(m, con):
+        return finish(m, con, record, "thresholds_changed")
     if now - record.get("started", 0) > DRAIN_TTL:
         return finish(m, con, record, "drain_expired")
     if con.execute(ACTIVE_SQL).fetchone():
@@ -169,6 +180,7 @@ def before_dispatch(controller, con, *, manual=False, now=None):
         return False
     record["next_poll"] = now + POLL
     save(m, con, record)
+    from .cloud_render_production import WorkerWait, JobError
     try:
         group = controller._request(con, "GET", path)
         if (group.get("current_state", {}).get("status") != "running"
@@ -203,6 +215,6 @@ def before_dispatch(controller, con, *, manual=False, now=None):
         con.commit()
         controller._request(con, "POST", instance_path + "/reallocate")
         return False
-    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError, WorkerWait, JobError):
         # If POST failed or timed out, retain requested phase for reconciliation.
         return False
