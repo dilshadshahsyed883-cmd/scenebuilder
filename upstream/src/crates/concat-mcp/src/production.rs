@@ -219,6 +219,15 @@ mod tests{
         assert_eq!(compact(&view).unwrap()["generatedCanvasClips"],178);
     }
     #[test]
+    fn batch_schema_accepts_scoped_visual_ops_and_rejects_nested_or_ambiguous_ops(){
+        let schema=schema("batch_edit");
+        let check=|value: Value|crate::schema::check(&schema,&value,&schema,"batch");
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"random"},{"action":"bulk_transition","clipIds":["a"],"mode":"remove"}]})).is_ok());
+        assert!(check(json!({"path":"/p","operations":[{"action":"batch_edit","operations":[]}]})).is_err());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"clipIds":["a"],"mode":"random"}]})).is_err());
+        assert!(check(json!({"path":"/p","operations":[{"action":"caption_configure","presetId":"cuda-caption.classic"}]})).is_err());
+    }
+    #[test]
     fn bulk_target_filters_fail_closed(){
         assert!(target_args(&json!({})).is_err());
         assert!(target_args(&json!({"selectedOnly":false})).is_err());
