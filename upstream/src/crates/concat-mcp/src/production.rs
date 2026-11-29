@@ -17,7 +17,7 @@ pub fn schema(name:&str)->Value{
     match name{
         "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "batch_edit"=>{
-            let choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas"].into_iter().map(|action|{
+            let choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment"].into_iter().map(|action|{
                 let mut item=schema(action);
                 if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
                 if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
@@ -38,9 +38,9 @@ pub fn schema(name:&str)->Value{
                 "end":{"type":"number","minimum":0},
                 "selectedOnly":{"type":"boolean","enum":[true]}
             },"additionalProperties":false,"minProperties":1,"description":"Scope."});
-            let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites"]),_=>json!(["apply","random","favorites","remove"])};
+            let modes=match n{"bulk_adjustment"=>json!(["set","canvas","fit","fill"]),"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
-            match n{"bulk_effects"=>props["presetId"]=json!({"type":"string"}),"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["settings"]=json!({"type":"object","description":"Native family control overrides; snake_case keys."});},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
+            match n{"bulk_adjustment"=>props["settings"]=json!({"type":"object","description":"Partial scale,x,y,rotation,opacity,flip_h,flip_v."}),"bulk_effects"=>props["presetId"]=json!({"type":"string"}),"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["settings"]=json!({"type":"object","description":"Native family control overrides; snake_case keys."});},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
         }
         _=>{}
     }
@@ -222,6 +222,7 @@ mod tests{
     fn batch_schema_accepts_scoped_visual_ops_and_rejects_nested_or_ambiguous_ops(){
         let schema=schema("batch_edit");
         let check=|value: Value|crate::schema::check(&schema,&value,&schema,"batch");
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_adjustment","target":{"kind":"image"},"mode":"set","settings":{"scale":1.2}},{"action":"bulk_adjustment","target":{"kind":"video"},"mode":"fit"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"apply","presetIndex":9,"settings":{"auto_fit":false,"duration_seconds":3.0}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"random"},{"action":"bulk_transition","clipIds":["a"],"mode":"remove"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{"kind":"both"},"mode":"particle","presetId":"concat.particles-snow"},{"action":"bulk_effects","target":{"kind":"image"},"mode":"remove_particles"}]})).is_ok());
