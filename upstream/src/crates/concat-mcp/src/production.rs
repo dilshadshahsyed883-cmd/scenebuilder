@@ -4,12 +4,18 @@ use serde_json::{Value,json};
 use std::collections::{BTreeMap,HashSet};
 use crate::backend::Backend;
 
+pub fn revision(project: &Value) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    project.to_string().hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
 fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate")}
 pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});}
+        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
         "c_builder_plan"=>{props["profile"]=json!({"type":"object"});required.push("profile");}
         n if !read_only(n)=>{
@@ -20,6 +26,7 @@ pub fn schema(name:&str)->Value{
         }
         _=>{}
     }
+    if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Optional project revision returned by live production inspection; refuse if project content changed."});}
     json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
@@ -55,7 +62,13 @@ fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let start=args["start"].as_f64().unwrap_or(0.0);let end=args["end"].as_f64().unwrap_or(f64::MAX);
     if start<0.0||end<=start{return Err(ApiError::invalid("Invalid time range"));}
     let offset=args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["limit"].as_u64().unwrap_or(500).clamp(1,1024) as usize;
-    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|original(c)&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
+    let selection = if args["selectedOnly"].as_bool()==Some(true) {
+        Some(view["guiSelection"].as_array().ok_or_else(||ApiError::invalid("selectedOnly requires live GUI inspection"))?.iter().filter_map(Value::as_str).collect::<HashSet<_>>())
+    } else { None };
+    let editable = if args["editableOnly"].as_bool()==Some(true) {
+        Some(view["editableTrackIds"].as_array().ok_or_else(||ApiError::invalid("editableOnly requires live GUI inspection"))?.iter().filter_map(Value::as_str).collect::<HashSet<_>>())
+    } else { None };
+    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|original(c)&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
     clips.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
     let total=clips.len();let ids:Vec<_>=clips.into_iter().skip(offset).take(limit).map(|c|c["id"].clone()).collect();let next=offset.saturating_add(ids.len());
     Ok(json!({"timelineId":t["id"],"total":total,"offset":offset,"clipIds":ids,"nextOffset":(next<total).then_some(next)}))
@@ -97,11 +110,33 @@ fn validate(view:&Value)->Result<Value,ApiError>{
     let picture_end=clips.iter().filter(|c|original(c)).map(clip_end).fold(0.0,f64::max);let audio_end=clips.iter().filter(|c|c["kind"]=="audio").map(clip_end).fold(0.0,f64::max);
     Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"orphanCanvasCount":orphan_count,"orphanCanvasSample":orphan_sample,"duplicateClipIdCount":duplicate_count,"duplicateClipIdSample":duplicate_ids,"invalidTimingCount":invalid_timing_count,"invalidTimingSample":invalid_timing,"missingTrackReferenceCount":missing_track_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing.len(),"missingMediaReferenceSample":missing.into_iter().take(40).collect::<Vec<_>>(),"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
 }
+/// Read-only production inspection. Live callers run this on the GUI host,
+/// returning only the compact result across the automation socket.
+pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError> {
+    let mut out = match name {
+        "clips_select" => select(view,args)?,
+        "timeline_validate" => validate(view)?,
+        "project_summary" => compact(view)?,
+        _ => return Err(ApiError::invalid("Unknown production inspection")),
+    };
+    out["revision"] = json!(revision(&view["project"]));
+    Ok(out)
+}
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
+    if read_only(name) {
+        if backend.describe()["mode"]=="live" {
+            if let Request::ProjectGet{path}=request {
+                return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
+            }
+            return Err(ApiError::invalid("Invalid inspection request"));
+        }
+        let view=backend.call(request)?;
+        return inspect(name,&view,&args);
+    }
     let view=backend.call(request)?;
-    match name{"clips_select"=>select(&view,&args),"timeline_validate"=>validate(&view),"project_summary"=>compact(&view),_=>{let mut out=compact(&view)?;if let Some(report)=view.get("productionReport"){out["productionReport"]=report.clone();}else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}Ok(out)}}
+    match name{_=>{let mut out=compact(&view)?;out["revision"]=json!(revision(&view["project"]));if let Some(report)=view.get("productionReport"){out["productionReport"]=report.clone();}else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}Ok(out)}}
 }
 #[cfg(test)]
 mod tests{
@@ -113,6 +148,17 @@ mod tests{
         let page=select(&view,&json!({"limit":1})).unwrap();assert_eq!(page["total"],2);assert_eq!(page["clipIds"],json!(["a"]));assert_eq!(page["nextOffset"],1);
         assert_eq!(validate(&view).unwrap()["gapCount"],1);
         assert_eq!(validate(&view).unwrap()["orphanCanvasCount"],0);
+    }
+    #[test]
+    fn live_selection_and_editable_filters_intersect(){
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"a","kind":"image","trackId":"v","start":0,"duration":2},{"id":"b","kind":"video","trackId":"locked","start":2,"duration":2},{"id":"g","kind":"video","canvasOwner":"a","trackId":"v","start":0,"duration":2}]}]},"guiSelection":["a","b","g"],"editableTrackIds":["v"]});
+        let out=inspect("clips_select",&view,&json!({"selectedOnly":true,"editableOnly":true})).unwrap();
+        assert_eq!(out["clipIds"],json!(["a"]));
+        assert_eq!(out["revision"],json!(revision(&view["project"])));
+        let mut changed=view["project"].clone();
+        changed["activeTimelineId"]=json!("other");
+        assert_ne!(revision(&view["project"]),revision(&changed));
+        assert!(select(&json!({"project":view["project"]}),&json!({"selectedOnly":true})).is_err());
     }
     #[test]
     fn validation_detects_orphan_canvas_and_broken_structure(){
