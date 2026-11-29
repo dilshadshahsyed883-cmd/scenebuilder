@@ -183,6 +183,16 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
     out["revision"] = json!(revision(&view["project"]));
     Ok(out)
 }
+/// Compact a native mutation on its host, without sending full project JSON
+/// over the live automation socket. Also handles older hosts' full replies.
+pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
+    let mut out=compact(view)?;
+    out["revision"]=json!(revision(&view["project"]));
+    if let Some(report)=view.get("batchReport"){out["batchReport"]=report.clone();}
+    else if let Some(report)=view.get("productionReport"){out["productionReport"]=report.clone();}
+    else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}
+    Ok(out)
+}
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
     if builder_home_action(name) {
@@ -201,11 +211,23 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         return inspect(name,&view,&args);
     }
     let view=backend.call(request)?;
-    match name{_=>{let mut out=compact(&view)?;out["revision"]=json!(revision(&view["project"]));if let Some(report)=view.get("batchReport"){out["batchReport"]=report.clone();}else if let Some(report)=view.get("productionReport"){out["productionReport"]=report.clone();}else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}Ok(out)}}
+    if let Some(out)=view.get("productionCompact"){
+        return Ok(out.clone());
+    }
+    compact_edit(&view)
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn compact_mutation_keeps_reports_and_revision_without_full_project(){
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"a","kind":"image"}]}]},"settings":{"name":"Cut"},"productionReport":{"requested":1,"changed":1}});
+        let out=compact_edit(&view).unwrap();
+        assert_eq!(out["totalClips"],1);
+        assert_eq!(out["revision"],revision(&view["project"]));
+        assert_eq!(out["productionReport"]["changed"],1);
+        assert!(out["project"].get("timelines").is_none());
+    }
     #[test]
     fn builder_home_has_no_remote_path_and_requires_archive_approval() {
         let schema=schema("c_builder_execute");
