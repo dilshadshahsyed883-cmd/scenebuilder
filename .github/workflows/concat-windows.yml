@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 190
     env:
       ORT_VERSION: 1.28.0
-      CONCAT_BUILD_SHA: ${{ github.sha }}
+      CONCAT_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       GGML_NATIVE: "OFF"
       GGML_AVX2: "OFF"
       GGML_FMA: "OFF"
@@ -213,9 +213,11 @@ jobs:
           Copy-Item "$($crt.FullName)\*.dll" $out
           $env:CONCAT_GPU = "software"
           & ".\upstream\scripts\ci\smoke-windows.ps1" -Bundle $out
+          python tools/test_concat_mcp_exe.py "$out\concat.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Concat MCP smoke failed" }
           $hash = (Get-FileHash "$out\concat.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  concat.exe" | Set-Content -LiteralPath "$out\SHA256SUMS" -Encoding ascii
-          $revision = $env:GITHUB_SHA
+          $revision = $env:CONCAT_BUILD_SHA
           $binary = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$out\concat.exe"))
           if (-not $binary.Contains($revision)) { throw "EXE does not embed the exact source SHA" }
           $metadata = [ordered]@{ source_sha=$revision; app_version="0.2.8"; executable_sha256=$hash; render_contract=[ordered]@{id="concat-cuda-hybrid-v1";version=2}; smoke="passed" }
@@ -226,6 +228,17 @@ jobs:
         if: github.ref_name != 'gpu/final-integration' && github.head_ref != 'gpu/final-integration'
         working-directory: upstream/src
         run: cargo test --locked -p concat-project --target x86_64-pc-windows-msvc
+      - name: Test live MCP opt-in and transport
+        working-directory: upstream/src
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: '1'
+          CARGO_INCREMENTAL: '0'
+          CONCAT_GPU: software
+        run: |
+          $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
+          cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
+          if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
       - name: Test Recent Projects rename, forget and manifest safety
         working-directory: upstream/src
         run: cargo test --locked -p concat-host --target x86_64-pc-windows-msvc

@@ -65,6 +65,7 @@ pub enum SettingsMsg {
     DownloadSourceChanged(i32),
     DownloadBaseEdited(String),
     ServerEnabledChanged(bool),
+    ServerLiveChanged(bool),
     /// The address half of where the server listens; the port is its own
     /// field, so a person types "127.0.0.1" and "7420" and never a colon.
     ServerHostEdited(String),
@@ -197,6 +198,9 @@ pub struct SettingsPane {
     /// Why the server is not running when the switch is on: the bind that
     /// failed. Empty while it runs, or is off.
     pub server_error: String,
+    /// Session-only, explicit permission for the active GUI project.
+    live_enabled: bool,
+    live_grant: Option<Arc<AtomicBool>>,
     /// The transcriber models, installed or not.
     pub transcribers: Vec<ModelState>,
     /// The voice models, installed or not.
@@ -358,6 +362,11 @@ impl SettingsPane {
             SettingsMsg::ServerEnabledChanged(on) => {
                 studio.prefs.server.enabled = on;
                 studio.prefs.save(&studio.host.dirs);
+                self.apply_server(studio);
+            }
+            SettingsMsg::ServerLiveChanged(on) => {
+                self.live_enabled = on && studio.host.server.as_ref()
+                    .and_then(|server| server.json_addr()).is_some_and(|address| address.ip().is_loopback());
                 self.apply_server(studio);
             }
             SettingsMsg::ServerHostEdited(text) => {
@@ -624,6 +633,9 @@ impl SettingsPane {
     /// takes effect; a bind that fails turns the switch back off and says
     /// why on the page.
     fn apply_server(&mut self, studio: &mut Studio) {
+        if let Some(grant) = self.live_grant.take() {
+            grant.store(false, Ordering::Release);
+        }
         // Detached: the address is free again when this returns, and a
         // call or an export the old server was in the middle of is
         // cancelled and finished off the event loop, not waited for on it.
@@ -636,6 +648,7 @@ impl SettingsPane {
         let dirs = studio.host.dirs.clone();
         let prefs = &studio.prefs.server;
         if !prefs.enabled {
+            self.live_enabled = false;
             return;
         }
         // A token being typed is weak until it is long enough; the switch
@@ -651,6 +664,9 @@ impl SettingsPane {
             .parse::<std::net::SocketAddr>()
             .map_err(|_| tf("settings.notAnAddress", &[&prefs.listen]))
             .and_then(|address| {
+                self.live_enabled &= address.ip().is_loopback();
+                let grant = self.live_enabled.then(|| Arc::new(AtomicBool::new(true)));
+                self.live_grant = grant.clone();
                 let config = concat_server::Config {
                     json: Some(address),
                     token: Some(prefs.token.clone()).filter(|token| !token.is_empty()),
@@ -666,12 +682,19 @@ impl SettingsPane {
                     let mut api = concat_api::Api::new(events)?;
                     api.share_exporter(exporter);
                     api.share_open_projects(open_projects);
+                    if let Some(grant) = grant {
+                        api.enable_live(move |request| crate::host::live_request(request, grant.clone()));
+                    }
                     Ok(api)
                 })
             });
         match started {
             Ok(server) => studio.host.server = Some(server),
             Err(error) => {
+                self.live_enabled = false;
+                if let Some(grant) = self.live_grant.take() {
+                    grant.store(false, Ordering::Release);
+                }
                 studio.prefs.server.enabled = false;
                 studio.prefs.save(&studio.host.dirs);
                 self.server_error = error.clone();
@@ -866,6 +889,7 @@ impl SettingsPane {
             download_source: self.download_source as i32,
             download_base: self.download_base.as_str().into(),
             server_enabled: studio.prefs.server.enabled,
+            server_live: self.live_enabled && studio.host.server.is_some(),
             server_host: split_listen(&studio.prefs.server.listen).0.into(),
             server_port: i32::from(split_listen(&studio.prefs.server.listen).1),
             server_token: match &studio.host.server {

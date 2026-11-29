@@ -414,6 +414,8 @@
   "settings.accent": "Naglasak",
   "settings.address": "Adresa",
   "settings.addressHint": "Gdje se spajaju skripte i aplikacije: adresa i port. 127.0.0.1 je samo ovo računalo.",
+  "settings.liveAiEditing": "Uređivanje uživo uz AI",
+  "settings.liveAiEditingHint": "Dopusti pouzdanim lokalnim MCP klijentima pokrenutima s --mcp live uređivanje otvorene vremenske crte. Promjene koriste istu povijest poništavanja i automatsko spremanje. Isključeno nakon ponovnog pokretanja.",
   "settings.agentsConnectWithMcp": "AI agenti poput Claudea spajaju se preko MCP-a: usmjerite agenta na ovu aplikaciju s --mcp. Dok je ovo uključeno, rade preko ovog poslužitelja i ne diraju projekt na zaslonu.",
   "settings.aheadOfReleases": "Ova je gradnja, {0}, novija od bilo kojeg izdanja.",
   "settings.amber": "Jantar",

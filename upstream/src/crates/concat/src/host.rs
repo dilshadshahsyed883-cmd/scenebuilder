@@ -417,6 +417,70 @@ fn on_ui_gated(epoch: Option<u64>, body: impl FnOnce(&mut Studio, &App, &Models)
     });
 }
 
+/// Bridge live API requests to the GUI's single owner of the edit.
+/// The epoch and revocable grant are checked again on the event loop.
+/// A timed-out queued call is cancelled before it can mutate the project.
+pub(crate) fn live_request(
+    request: concat_api::Request,
+    grant: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<concat_api::Reply, concat_api::ApiError> {
+    use concat_api::{ApiError, ErrorCode, Request};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    let revoked = || ApiError::new(ErrorCode::Refused, "Live editing permission was revoked");
+    if !grant.load(Ordering::Acquire) {
+        return Err(revoked());
+    }
+    let epoch = project_epoch();
+    // File probing can take seconds; it belongs on this API worker, not
+    // the GUI thread. The eventual add is still a normal GUI edit command.
+    let request = match request {
+        Request::MediaImport { path, file } => {
+            let item = concat_host::media::probe(&file).map_err(ApiError::failed)?.to_new_media();
+            Request::EditApply { path, command: Box::new(concat_project::Command::AddMedia { item }) }
+        }
+        other => other,
+    };
+    let state = std::sync::Arc::new(AtomicU8::new(0));
+    let queued = state.clone();
+    let (send, receive) = mpsc::sync_channel(1);
+    slint::invoke_from_event_loop(move || {
+        if queued.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        Shell::with(|shell, app| {
+            let result = if !grant.load(Ordering::Acquire) {
+                Err(ApiError::new(ErrorCode::Refused, "Live editing permission was revoked"))
+            } else if epoch != project_epoch() {
+                Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
+            } else if let Ok(mut studio) = shell.studio.try_borrow_mut() {
+                let result = studio.live_request(request);
+                drop(studio);
+                if result.is_ok() {
+                    shell.studio.borrow().publish(&app, &shell.models);
+                }
+                result
+            } else {
+                Err(ApiError::new(ErrorCode::Busy, "GUI is busy; finish the current operation"))
+            };
+            let _ = send.send(result);
+        });
+    }).map_err(|_| ApiError::failed("Concat GUI event loop is unavailable"))?;
+    match receive.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => {
+            // Cancel only before the GUI starts. If it started already,
+            // wait for its actual result rather than misreporting a commit.
+            if state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                Err(ApiError::new(ErrorCode::Busy, "GUI did not accept the live request"))
+            } else {
+                receive.recv().map_err(|_| ApiError::failed("GUI closed during live request"))?
+            }
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(ApiError::failed("Concat GUI is unavailable")),
+    }
+}
+
 /// A decoded frame as a Slint image.
 pub fn image_of(frame: &concat_core::frame::Frame) -> slint::Image {
     let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(

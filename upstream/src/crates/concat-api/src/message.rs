@@ -57,6 +57,10 @@ pub enum Request {
     #[serde(rename = "version")]
     Version,
 
+    /// Explicitly routes a request to the GUI-owned active project, when permitted.
+    #[serde(rename = "live.call")]
+    Live { request: Value },
+
     /// Creates a project folder under `location`, named `name`, and opens
     /// it. Refuses a folder that already holds a project.
     #[serde(rename = "project.create")]

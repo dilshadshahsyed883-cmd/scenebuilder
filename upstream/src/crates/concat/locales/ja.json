@@ -414,6 +414,8 @@
   "settings.accent": "アクセント",
   "settings.address": "アドレス",
   "settings.addressHint": "スクリプトやアプリの接続先: アドレスとポートです。127.0.0.1 はこのコンピューターだけです。",
+  "settings.liveAiEditing": "AI ライブ編集",
+  "settings.liveAiEditingHint": "--mcp live で起動した信頼できるローカル MCP クライアントに、開いているタイムラインの編集を許可します。同じ取り消し履歴と自動保存を使用します。再起動後はオフになります。",
   "settings.agentsConnectWithMcp": "Claude などの AI エージェントは MCP で接続します：エージェントにこのアプリを --mcp 付きで指定してください。これがオンの間は、このサーバーを通して作業し、画面上のプロジェクトには触れません。",
   "settings.aheadOfReleases": "このビルド {0} は、どのリリースよりも新しいものです。",
   "settings.amber": "アンバー",
