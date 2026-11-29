@@ -29,6 +29,9 @@ from .cloud_render_production import ProductionQueue, Worker, WorkerWait
 from .salad_idle import SaladIdleStop, group_path, SLUG
 from .salad_worker import SaladAutoWorker, DEFAULTS, LIMITS, GROUP_KEYS
 
+FPS_SETTINGS = {"fps_single_min": (35, 1, 1000), "fps_dual_min": (60, 1, 2000),
+                "fps_poll_seconds": (300, 300, 3600), "fps_daily_cap": (250, 0, 250)}
+
 CHUNK_MAX = 8 * 1024 * 1024
 MEDIA_MAX = 20 * 1024 * 1024 * 1024
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
@@ -252,7 +255,10 @@ class CloudRender:
             cfg = {k: self.get(con, k) for k in ("auto_upload","endpoint","priority","health_path","timeout","salad_key","worker_key","enabled","render_concurrency","auto_shutdown",
                 "idle_timeout_minutes","salad_idle_status","salad_idle_since", *GROUP_KEYS)}
             lifecycle = self.salad_worker.snapshot(con)
-        return {**GPU, **lifecycle, "concurrency": int(cfg["render_concurrency"] or "1"),
+            fps = {k: int(self.get(con, k) or default) for k, (default, _, _) in FPS_SETTINGS.items()}
+            fps['fps_health_enabled'] = self.get(con, 'fps_health_enabled') != '0'
+            fps['fps_diagnostics_allowed'] = os.environ.get('CONCAT_FPS_LOG_DIAGNOSTICS') == '1'
+        return {**GPU, **lifecycle, **fps, "concurrency": int(cfg["render_concurrency"] or "1"),
                 "auto_upload": cfg["auto_upload"] == "1",
                 "endpoint": cfg["endpoint"], "priority": cfg["priority"] or "high",
                 "health_path": cfg["health_path"] or "/health/ready",
@@ -268,7 +274,7 @@ class CloudRender:
                 "drive_bridge_available": self.production.drive.available()}
 
     def save(self, obj):
-        accepted = {"auto_upload","endpoint","priority","health_path","timeout","salad_key","worker_key","concurrency","auto_shutdown","idle_timeout_minutes", *DEFAULTS, *GROUP_KEYS}
+        accepted = {"auto_upload","endpoint","priority","health_path","timeout","salad_key","worker_key","concurrency","auto_shutdown","idle_timeout_minutes", *DEFAULTS, *GROUP_KEYS, *FPS_SETTINGS, "fps_health_enabled"}
         if not isinstance(obj, dict) or set(obj) - accepted:
             raise HTTPException(400, "Unknown GPU configuration field")
         if "auto_shutdown" in obj and type(obj["auto_shutdown"]) is not bool:
@@ -278,6 +284,11 @@ class CloudRender:
             raise HTTPException(400, "Idle timeout must be a whole number from 1 to 60 minutes")
         if "auto_start" in obj and type(obj["auto_start"]) is not bool:
             raise HTTPException(400, "Auto worker must be enabled or disabled")
+        if "fps_health_enabled" in obj and type(obj["fps_health_enabled"]) is not bool:
+            raise HTTPException(400, "FPS health monitoring must be enabled or disabled")
+        for key, (_, minimum, maximum) in FPS_SETTINGS.items():
+            if key in obj and (type(obj[key]) is not int or not minimum <= obj[key] <= maximum):
+                raise HTTPException(400, f"{key} must be a whole number from {minimum} to {maximum}")
         for key, (minimum, maximum) in LIMITS.items():
             if key in obj and (type(obj[key]) is not int or not minimum <= obj[key] <= maximum):
                 raise HTTPException(400, f"{key} must be a whole number from {minimum} to {maximum}")
@@ -288,6 +299,11 @@ class CloudRender:
         with self.lock, self.connection() as con:
             if obj.get('auto_start') and self.get(con, 'salad_manual_action'):
                 raise HTTPException(409, "Wait for the manual worker action to finish before enabling Automatic mode")
+            for key in FPS_SETTINGS:
+                if key in obj:
+                    self.put(con, key, obj[key])
+            if 'fps_health_enabled' in obj:
+                self.put(con, 'fps_health_enabled', int(obj['fps_health_enabled']))
             for key in (*DEFAULTS, *GROUP_KEYS):
                 if key in obj:
                     value = int(obj[key]) if key == "auto_start" else obj[key]
