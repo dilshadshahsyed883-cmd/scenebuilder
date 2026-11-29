@@ -13,13 +13,64 @@ fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), Ap
             || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random") && spec.get("settings").is_some()),
         "bulk_transition" => (mode != "apply" && spec.get("presetId").is_some())
             || (mode == "remove" && spec.get("duration").is_some()),
-        "bulk_effects" => mode != "particle" && spec.get("presetId").is_some(),
+        "bulk_effects" => (!matches!(mode, "particle" | "apply" | "remove_preset") && spec.get("presetId").is_some())
+            || (!matches!(mode, "particle" | "apply") && spec.get("settings").is_some()),
         "bulk_canvas" => mode != "apply" && (spec.get("presetNumber").is_some() || spec.get("settings").is_some()),
         "bulk_adjustment" => !matches!(mode, "set" | "canvas") && spec.get("settings").is_some(),
         _ => false,
     };
     if incompatible { return Err(invalid("Supplied fields are incompatible with the requested mode")); }
     Ok(())
+}
+
+// Use manifest bounds and discrete values, rather than accepting arbitrary renderer parameters.
+fn effect_overrides(id: &str, settings: Option<&Value>) -> Result<std::collections::BTreeMap<String,f64>, ApiError> {
+    let package = Studio::effect_package(id).filter(|p| p.id()==id && gpu_catalogue_has("video_effects",id))
+        .ok_or_else(|| invalid("Unknown or unsupported GPU effect preset"))?;
+    let mut overrides = std::collections::BTreeMap::new();
+    if let Some(settings) = settings {
+        let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Effect settings must be a nonempty object"))?;
+        for (key, value) in fields {
+            let param = package.manifest.params.iter().find(|p| p.key==*key)
+                .ok_or_else(|| invalid("Unknown effect parameter"))?;
+            let v = value.as_f64().filter(|v| v.is_finite() && *v>=param.min && *v<=param.max)
+                .ok_or_else(|| invalid("Effect parameter must be numeric and within native bounds"))?;
+            let valid = match param.kind {
+                ParamType::Float => true,
+                ParamType::Int => v.fract()==0.0,
+                ParamType::Bool => v==0.0 || v==1.0,
+                ParamType::Enum => param.values.contains(&v),
+                _ => false,
+            };
+            if !valid { return Err(invalid("Unsupported compound/color control or invalid discrete parameter")); }
+            overrides.insert(key.clone(),v);
+        }
+    }
+    Ok(overrides)
+}
+
+fn effect_chain_edit(chain: &[AppliedFilter], base: &AppliedFilter, overrides: &std::collections::BTreeMap<String,f64>,
+    remove: bool, seed: u64) -> Option<Vec<AppliedFilter>> {
+    let id = base.id.as_str();
+    let particle = id.starts_with("concat.particles-");
+    let same = |e: &AppliedFilter| e.id==id;
+    let mut next = chain.to_vec();
+    if remove {
+        // Explicit removal is limited to this ID and protects authored effect keys.
+        if chain.iter().filter(|e| same(e)).any(|e| !e.keys.is_empty()) {return None;}
+        next.retain(|e| !same(e));
+    } else {
+        // Never collapse authored duplicate tracks or replace a keyed particle with another preset.
+        if chain.iter().filter(|e| same(e)).count()>1 {return None;}
+        if particle && chain.iter().any(|e| e.id.starts_with("concat.particles-") && !same(e) && !e.keys.is_empty()) {return None;}
+        let mut entry = chain.iter().find(|e| same(e)).cloned().unwrap_or_else(|| base.clone());
+        if overrides.keys().any(|key| entry.keys.get(key).is_some_and(|keys| !keys.is_empty())) {return None;}
+        entry.params.extend(overrides.iter().map(|(k,v)|(k.clone(),*v)));
+        if particle && !entry.params.contains_key("seed") {entry.params.insert("seed".into(),(seed%65536) as f64);}
+        if !concat_project::particle_validation::valid(&entry) {return None;}
+        model::upsert_effect(&mut next,entry);
+    }
+    (next!=chain).then_some(next)
 }
 
 // Merge only recognized native control fields, without changing preferences.
@@ -311,16 +362,17 @@ impl Studio {
                     if family=="effect" && particle {continue;}
                     if !gpu_catalogue_has(if transition {"transitions"} else {"video_effects"},id) {continue;}
                     let random = !transition && !particle && super::bulk_presets::gpu_effect_preset(id).is_some();
+                    let explicit = transition || Studio::effect_package(id).is_some();
                     let meta = &package.manifest.effect;
                     let mut entry = json!({"id":id,"name":&meta.name,"category":&meta.category,
                         "favorite":self.prefs.favourites.iter().any(|f| f==id),
                         "tool":if transition {"bulk_transition"} else {"bulk_effects"},
-                        "mode":if transition {"apply"} else if particle {"particle"} else if random {"random"} else {"gui_only"},
-                        "explicitPresetSupported":transition || particle,"randomPool":transition || random});
+                        "mode":if transition {"apply"} else if particle {"particle"} else if explicit {"apply"} else if random {"random"} else {"gui_only"},
+                        "explicitPresetSupported":explicit,"customSettingsSupported":!transition && explicit,"randomPool":transition || random});
                     if settings {
                         entry["parameters"] = json!(package.manifest.params.iter().map(|p|json!({"key":&p.key,"label":&p.label,
                             "min":p.min,"max":p.max,"default":p.default,"step":p.step,"unit":&p.unit,
-                            "compound":p.kind.is_compound()})).collect::<Vec<_>>());
+                            "compound":p.kind.is_compound(),"scalarOverrideSupported":!transition && explicit && !p.kind.is_compound() && p.kind!=ParamType::Color,"values":&p.values})).collect::<Vec<_>>());
                     }
                     entries.push(entry);
                 }
@@ -442,7 +494,7 @@ impl Studio {
         let allowed: &[&str] = match action {
             "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings"],
             "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],
-            "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId"],
+            "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId", "settings"],
             "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber", "settings"],
             "bulk_adjustment" => &["action", "clipIds", "target", "mode", "settings"],
             "caption_configure" => &["action", "presetId"],
@@ -495,6 +547,7 @@ impl Studio {
                 "bulk_transition" if mode == "apply" && preset.is_some_and(|id| !id.is_empty()) && (0.1..=10.0).contains(&duration) => {},
                 "bulk_effects" if matches!(mode, "random" | "remove" | "remove_particles") && preset.is_none() => {},
                 "bulk_effects" if mode == "particle" && preset.and_then(super::particle_bulk::particle_preset_index).is_some() => {},
+                "bulk_effects" if matches!(mode, "apply" | "remove_preset") && preset.is_some_and(|id| !id.is_empty()) => {},
                 "bulk_canvas" if mode == "remove" && spec.get("settings").is_none() => {},
                 "bulk_adjustment" if matches!(mode, "set" | "canvas" | "fit" | "fill") => {},
                 "bulk_canvas" if mode == "apply" && number.is_some_and(|n| concat_project::canvas_preset::ACTIVE_PRESETS.contains(&n)) => {},
@@ -524,6 +577,32 @@ impl Studio {
                     _ => return Err(invalid("Fit/Fill do not accept settings")),
                 }
             } else { None };
+            if action == "bulk_effects" && matches!(mode, "apply" | "particle" | "remove_preset") {
+                let id = preset.expect("validated effect ID");
+                let remove = mode == "remove_preset";
+                // Removing an existing obsolete effect is safe; applying requires a supported package.
+                let overrides = if remove {std::collections::BTreeMap::new()} else {effect_overrides(id,spec.get("settings"))?};
+                let base = if remove {AppliedFilter::new(id)} else {self.effect_application(id)};
+                if !remove {
+                    let mut candidate = base.clone();
+                    candidate.params.extend(overrides.clone());
+                    if !concat_project::particle_validation::valid(&candidate) {return Err(invalid("Particle parameters violate native worker constraints"));}
+                }
+                let targets: std::collections::HashSet<_> = targets.iter().map(String::as_str).collect();
+                let seed = crate::c_builder::random_seed();
+                let commands: Vec<_> = self.timeline().clips.iter()
+                    .filter(|c| targets.contains(c.id.as_str()))
+                    .filter_map(|c| {
+                        let draw = c.id.bytes().fold(seed, |s,b| s.wrapping_mul(0x100000001b3)^u64::from(b));
+                        effect_chain_edit(&c.video_effects,&base,&overrides,remove,draw)
+                            .map(|effects|Command::UpdateClip {clip_id:c.id.clone(),patch:ClipPatch {video_effects:Some(effects),..Default::default()}})
+                    }).collect();
+                if commands.is_empty() {return Err(refused("No eligible effect changes; existing values or authored parameter keys protected"));}
+                let view = self.apply_result(Command::Batch {commands}).map_err(ApiError::failed)?;
+                let result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+                if before == result["project"] {return Err(refused("No effect project change"));}
+                return reported_view(&before,result,&report_targets,self.production_transaction);
+            }
             if action == "bulk_canvas" && mode == "apply" {
                 let config = canvas_override(number.unwrap_or_default(), spec.get("settings"))?;
                 let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
@@ -572,7 +651,6 @@ impl Studio {
                 ("bulk_transition", "favorites") => { if spec.get("duration").is_some() { self.transition_draft_duration = duration; } self.apply_random_gpu_transitions(true, true, true, true); },
                 ("bulk_effects", "random") => self.apply_random_gpu_effects_scoped(true, true, true),
                 ("bulk_effects", "remove") => self.clear_visual_effects_scoped(true, true, true),
-                ("bulk_effects", "particle") => self.apply_particle_bulk(preset.and_then(super::particle_bulk::particle_preset_index).expect("validated particle preset"), true, true, true),
                 ("bulk_effects", "remove_particles") => self.clear_particles_selected(),
                 ("bulk_canvas", "remove") => self.clear_canvas_presets(true, true, true),
                 ("bulk_adjustment", "set" | "canvas") => self.apply_scoped_adjustment(adjustment.as_ref().expect("validated adjustment"), mode == "canvas"),
@@ -601,6 +679,28 @@ impl Studio {
 #[cfg(test)]
 mod production_report_tests {
     use super::*;
+    #[test]
+    fn effect_chain_edits_preserve_other_effects_and_authored_keys() {
+        let contrast=AppliedFilter::new("concat.contrast");
+        let mut exposure=AppliedFilter::new("concat.exposure");
+        exposure.params.insert("stops".into(),0.5);
+        let chain=vec![contrast.clone(),exposure.clone()];
+        let overrides=std::collections::BTreeMap::from([("stops".into(),1.0)]);
+        let changed=effect_chain_edit(&chain,&exposure,&overrides,false,0).unwrap();
+        assert_eq!(changed[0],contrast);
+        assert_eq!(changed[1].params["stops"],1.0);
+        assert_eq!(effect_chain_edit(&changed,&exposure,&Default::default(),true,0).unwrap(),vec![contrast.clone()]);
+        exposure.keys.insert("stops".into(),vec![model::ParamKey{at:0.0,value:0.5,ease:model::KeyEase::LINEAR}]);
+        let keyed=vec![contrast,exposure.clone()];
+        assert!(effect_chain_edit(&keyed,&exposure,&overrides,false,0).is_none());
+        assert!(effect_chain_edit(&keyed,&exposure,&Default::default(),true,0).is_none());
+        let snow=AppliedFilter::new("concat.particles-snow");
+        let rain=AppliedFilter::new("concat.particles-rain");
+        let updated=effect_chain_edit(&[snow],&rain,&Default::default(),false,42).unwrap();
+        assert_eq!(updated.len(),1);
+        assert_eq!(updated[0].id,"concat.particles-rain");
+        assert_eq!(updated[0].params["seed"],42.0);
+    }
     #[test]
     fn catalogue_search_and_pagination_are_bounded() {
         let entries = vec![serde_json::json!({"id":"motion.push-in","name":"Push In"}),
