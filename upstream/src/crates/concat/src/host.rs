@@ -421,11 +421,42 @@ fn on_ui_gated(epoch: Option<u64>, body: impl FnOnce(&mut Studio, &App, &Models)
 
 /// Revocable session-only access levels. Enforced before any work and
 /// again on the GUI thread immediately before execution.
-pub(crate) const LIVE_REVOKED: u8 = 0;
-pub(crate) const LIVE_READ: u8 = 1;
-pub(crate) const LIVE_EDIT: u8 = 2;
+pub(crate) const LIVE_REVOKED: u64 = 0;
+pub(crate) const LIVE_READ: u64 = 1;
+pub(crate) const LIVE_EDIT: u64 = 2;
 
-fn check_live_access(level: u8, request: &concat_api::Request) -> Result<(), concat_api::ApiError> {
+/// The low two bits are access level, the remaining bits are generation.
+/// A request queued under an earlier grant cannot regain authority even
+/// when the user switches editing off and back on while it is waiting.
+pub(crate) fn live_level(state: u64) -> u64 { state & 3 }
+
+fn next_live_state(state: u64, level: u64) -> u64 {
+    (state & !3).wrapping_add(4) | level
+}
+
+pub(crate) fn set_live_access(grant: &std::sync::atomic::AtomicU64, level: u64) {
+    use std::sync::atomic::Ordering;
+    let _ = grant.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| Some(next_live_state(state, level)));
+}
+
+pub(crate) fn downgrade_live_access(grant: &std::sync::atomic::AtomicU64) {
+    use std::sync::atomic::Ordering;
+    let _ = grant.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+        (live_level(state) == LIVE_EDIT).then(|| next_live_state(state, LIVE_READ))
+    });
+}
+
+fn check_live_generation(initial: u64, current: u64) -> Result<(), concat_api::ApiError> {
+    if initial == current {
+        Ok(())
+    } else {
+        Err(concat_api::ApiError::new(concat_api::ErrorCode::Refused,
+            "Live AI permission changed; re-read the timeline before retrying"))
+    }
+}
+
+fn check_live_access(state: u64, request: &concat_api::Request) -> Result<(), concat_api::ApiError> {
+    let level = live_level(state);
     use concat_api::{ApiError, ErrorCode, Request};
     let denied = |message| ApiError::new(ErrorCode::Refused, message);
     if level != LIVE_READ && level != LIVE_EDIT {
@@ -494,12 +525,13 @@ fn local_media_path(path: &std::path::Path) -> bool {
 /// A timed-out queued call is cancelled before it can mutate the project.
 pub(crate) fn live_request(
     request: concat_api::Request,
-    grant: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    grant: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> Result<concat_api::Reply, concat_api::ApiError> {
     use concat_api::{ApiError, ErrorCode, Request};
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError};
-    check_live_access(grant.load(Ordering::Acquire), &request)?;
+    let initial_grant = grant.load(Ordering::Acquire);
+    check_live_access(initial_grant, &request)?;
     if let Request::EditApply { command, .. } = &request {
         check_live_command(command, 0)?;
     }
@@ -510,7 +542,7 @@ pub(crate) fn live_request(
         Request::MediaImport { path, file } => {
             // Verify project before any file I/O; check epoch again at commit.
             live_request(Request::ProjectOpen { path: path.clone() }, grant.clone())?;
-            check_live_access(grant.load(Ordering::Acquire), &Request::MediaImport { path: path.clone(), file: file.clone() })?;
+            check_live_generation(initial_grant, grant.load(Ordering::Acquire))?;
             let requested = std::path::Path::new(&file);
             if !local_media_path(requested) {
                 return Err(ApiError::new(ErrorCode::Refused, "Import requires an absolute local media file"));
@@ -533,7 +565,10 @@ pub(crate) fn live_request(
             return;
         }
         Shell::with(|shell, app| {
-            let result = if let Err(error) = check_live_access(grant.load(Ordering::Acquire), &request) {
+            let current_grant = grant.load(Ordering::Acquire);
+            let access = check_live_generation(initial_grant, current_grant)
+                .and_then(|()| check_live_access(current_grant, &request));
+            let result = if let Err(error) = access {
                 Err(error)
             } else if epoch != project_epoch() {
                 Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
@@ -982,6 +1017,22 @@ mod live_access_tests {
         assert!(check_live_access(LIVE_EDIT, &edit).is_ok());
         assert!(check_live_access(LIVE_EDIT, &Request::MediaProbe { path: "file".into() }).is_err());
         assert!(check_live_access(LIVE_EDIT, &Request::ProjectSave { path: "project".into(), name: Some("renamed".into()) }).is_err());
+    }
+    #[test]
+    fn revoked_then_regranted_access_cannot_revive_a_queued_edit() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let grant = AtomicU64::new(LIVE_EDIT);
+        let initial = grant.load(Ordering::Acquire);
+        set_live_access(&grant, LIVE_READ);
+        set_live_access(&grant, LIVE_EDIT);
+        let current = grant.load(Ordering::Acquire);
+        assert_eq!(live_level(current), LIVE_EDIT);
+        assert!(check_live_generation(initial, current).is_err());
+        downgrade_live_access(&grant);
+        assert_eq!(live_level(grant.load(Ordering::Acquire)), LIVE_READ);
+        set_live_access(&grant, LIVE_REVOKED);
+        downgrade_live_access(&grant);
+        assert_eq!(live_level(grant.load(Ordering::Acquire)), LIVE_REVOKED);
     }
     #[test]
     fn live_access_rejects_nested_unreviewed_commands() {

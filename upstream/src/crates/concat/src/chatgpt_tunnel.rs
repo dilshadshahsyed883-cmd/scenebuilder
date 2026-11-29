@@ -45,7 +45,7 @@ impl Tunnel {
     /// No implicit reconnect after an explicit stop, a revoked local grant
     /// or a changed Automation endpoint. The runtime's own retry mechanism
     /// handles network loss; unexpected process exit gets bounded retries.
-    pub fn start(&mut self, binary: &str, id: &str, key: String, address: SocketAddr, token: &str, config_dir: &Path) -> Result<(), String> {
+    pub fn start(&mut self, binary: &str, id: &str, key: String, address: SocketAddr, token: &str, config_dir: &Path, grant: Arc<std::sync::atomic::AtomicU64>) -> Result<(), String> {
         if self.status().active {
             return Err("A ChatGPT tunnel is already running".into());
         }
@@ -85,7 +85,7 @@ impl Tunnel {
             return Err("Cannot write isolated tunnel configuration".into());
         }
         let settings = Launch {
-            binary, id: id.to_owned(), key, address, token: token.to_owned(), command, run_dir,
+            binary, id: id.to_owned(), key, address, token: token.to_owned(), command, run_dir, grant,
         };
         let (send, receive) = mpsc::channel();
         let status = Arc::clone(&self.status);
@@ -145,10 +145,16 @@ struct Launch {
     token: String,
     command: String,
     run_dir: PathBuf,
+    grant: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Drop for Launch {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.run_dir); }
+    fn drop(&mut self) {
+        // Once the owned supervisor is gone, write authority must not
+        // survive its failure. A previously revoked grant stays revoked.
+        crate::host::downgrade_live_access(&self.grant);
+        let _ = std::fs::remove_dir_all(&self.run_dir);
+    }
 }
 
 impl Launch {
