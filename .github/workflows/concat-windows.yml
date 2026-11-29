@@ -40,6 +40,7 @@ jobs:
       host: ${{ steps.select.outputs.host }}
       post_tests: ${{ steps.select.outputs.post_tests }}
       post_matrix: ${{ steps.select.outputs.post_matrix }}
+      matching: ${{ steps.matching.outputs.required }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,6 +51,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FULL_VERIFICATION: ${{ inputs.full_verification || false }}
         run: node tools/select_windows_tests.cjs
+      - name: Detect explicit matched Windows and GPU request
+        id: matching
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=false
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA?per_page=100" --jq '.files[].filename')"
+            if grep -Fxq '.github/release-requests/concat-final-20261108.txt' <<< "$files" || grep -Fxq '.github/release-requests/issue-109-build.txt' <<< "$files"; then
+              required=true
+            fi
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
 
   effect-catalogue-preflight:
     needs: plan
@@ -286,6 +302,14 @@ jobs:
           path: dist/Concat-0.2.8-GPU-Windows-x64/
           if-no-files-found: error
           retention-days: 3
+      - name: Upload exact Windows compatibility metadata
+        if: needs.plan.outputs.matching == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Concat-Windows-compatibility-metadata
+          path: dist/Concat-0.2.8-GPU-Windows-x64/release-metadata.json
+          if-no-files-found: error
+          retention-days: 3
 
   windows-regression:
     name: Windows regression (${{ matrix.group }})
@@ -432,3 +456,44 @@ jobs:
         timeout-minutes: 95
         working-directory: upstream/src
         run: cargo test --locked -p concat-host --target x86_64-pc-windows-msvc
+
+  matching-artifacts:
+    name: Mandatory exact-SHA EXE and GPU compatibility
+    needs: [plan, native-editor-windows, windows-regression]
+    if: always() && needs.plan.outputs.matching == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require successful Windows package and selected regressions
+        env:
+          NATIVE_RESULT: ${{ needs.native-editor-windows.result }}
+          REGRESSION_RESULT: ${{ needs.windows-regression.result }}
+          POST_TESTS: ${{ needs.plan.outputs.post_tests }}
+        run: |
+          set -euo pipefail
+          test "$NATIVE_RESULT" = success
+          if [[ "$POST_TESTS" == true ]]; then
+            test "$REGRESSION_RESULT" = success
+          else
+            test "$REGRESSION_RESULT" = skipped || test "$REGRESSION_RESULT" = success
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Concat-Windows-compatibility-metadata
+          path: windows-metadata
+      - name: Require matching GPU smoke, immutable digest and render contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/verify_matching_release.py windows-metadata/release-metadata.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Concat-matching-compatibility
+          path: matching-release.json
+          if-no-files-found: error
+          retention-days: 3
