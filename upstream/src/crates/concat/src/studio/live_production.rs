@@ -400,7 +400,7 @@ impl Studio {
     /// save, preview, or history step is published.
     fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll")) {
+        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll" | "dryRun")) {
             return Err(invalid("Unknown batch field"));
         }
         let operations = spec["operations"].as_array().filter(|ops| (1..=8).contains(&ops.len()))
@@ -408,6 +408,10 @@ impl Studio {
         let require_all = match spec.get("requireAll") {
             None => false,
             Some(v) => v.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
+        };
+        let dry_run = match spec.get("dryRun") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| invalid("dryRun must be boolean"))?,
         };
         for op in operations {
             if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment"))
@@ -452,7 +456,7 @@ impl Studio {
         self.production_transaction = false;
         // No asynchronous callbacks run between staging and this point.
         let committed = self.session.as_mut().expect("live bulk retains the session")
-            .finish_transaction(checkpoint, staged.is_ok());
+            .finish_transaction(checkpoint, staged.is_ok() && !dry_run);
         self.revision = revision;
         self.transition_draft_duration = duration;
         if !committed {
@@ -465,6 +469,19 @@ impl Studio {
             self.bulk_motion = motion;
             self.bulk_effects = effects;
             self.bulk_transitions = transitions;
+            if dry_run {
+                return match staged {
+                    Ok(reports) => {
+                        let view = self.session.as_ref().expect("live bulk retains the session").view();
+                        let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+                        result["batchReport"] = json!({"operationCount":reports.len(),"operations":reports,
+                            "dryRun":true,"committed":false,"singleUndo":false,"autosaveScheduled":false,
+                            "gpuVerified":false,"note":"Native staged changes rolled back. No rendering was performed."});
+                        compact_reply(&result)
+                    }
+                    Err(e) => Err(refused(&format!("Dry run rolled back: {}", e.message))),
+                };
+            }
             return Err(match staged {
                 Err(e) => refused(&format!("Batch rolled back: {}", e.message)),
                 Ok(_) => refused("Batch made no net change; rolled back"),
