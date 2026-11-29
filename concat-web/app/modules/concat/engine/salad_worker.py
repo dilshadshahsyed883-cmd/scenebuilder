@@ -17,6 +17,7 @@ import requests
 
 from .salad_idle import SALAD_API
 from .cloud_render_production import WorkerWait, JobError
+from .fps_recycle import before_dispatch as fps_before_dispatch, CANDIDATE_KEY, RECORD_KEY
 
 INTAKE = ('Queued', 'Downloading', 'Verifying ZIP', 'Retrying Drive')
 ACTIVE = ('Waiting for Worker', 'Uploading to GPU', 'GPU Ready', 'Rendering', 'Delivering')
@@ -54,6 +55,8 @@ class SaladAutoWorker:
                 raise HTTPException(409, "Wait for active GPU jobs to finish before retrying auto worker")
             self._save(con, {}, 'retry_requested')
             self.manager.put(con, 'salad_stop_record', '')
+            self.manager.put(con, CANDIDATE_KEY, '')
+            self.manager.put(con, RECORD_KEY, '')
             self.manager.put(con, 'salad_manual_action', '')
             self.manager.put(con, 'salad_idle_attempt', 0)
         self.manager.production.wake.set()
@@ -149,6 +152,9 @@ class SaladAutoWorker:
     def ensure_ready(self, con, *, manual=False):
         """Return permission for a *new* dispatch; never touch active renders."""
         m, now = self.manager, time.time()
+        # Reconcile a committed FPS replacement before admitting another job.
+        if not fps_before_dispatch(self, con, manual=manual, now=now):
+            return False
         if m.get(con, 'auto_start') != '1' and not manual:
             return True
         record = self._record(con)

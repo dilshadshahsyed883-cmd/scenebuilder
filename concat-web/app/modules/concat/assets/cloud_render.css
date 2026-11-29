@@ -85,3 +85,8 @@
 #cloud-render [aria-busy="true"]{cursor:progress}
 
 #cloud-render .cr-delivery-progress{display:block;width:100%;height:9px;margin:9px 0 3px;accent-color:#6157da}
+
+#cloud-render #cr-fps-dialog{border:1px solid #d1d9e5;border-radius:16px;padding:24px;width:min(640px,calc(100vw - 24px));max-height:85vh;overflow:auto;box-shadow:0 20px 80px #17234a40}
+#cloud-render #cr-fps-dialog::backdrop{background:#10182870}
+#cloud-render #cr-fps-dialog .cr-fields .cr-field{margin:0}
+#cloud-render #cr-fps-dialog .cr-actions{justify-content:flex-end}

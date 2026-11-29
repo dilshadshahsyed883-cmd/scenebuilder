@@ -371,6 +371,62 @@
   $("cr-save-auto").onclick=()=>operations("Preference saved",async()=>{
     await send("/config",{auto_upload:$("cr-auto").checked});await loadConfig();
   });
+  if ($("cr-fps-dialog")) {
+    const dialog=$("cr-fps-dialog"), form=$("cr-fps-form");
+    const fields={fps_single_min:"cr-fps-single",fps_dual_min:"cr-fps-dual",
+      fps_poll_seconds:"cr-fps-poll",fps_daily_cap:"cr-fps-budget"};
+    const defaults={fps_health_enabled:true,fps_single_min:35,fps_dual_min:60,
+      fps_poll_seconds:300,fps_daily_cap:250};
+    let saving=false, loading=false;
+    function fillFPS(values){
+      $("cr-fps-enabled").checked=values.fps_health_enabled!==false;
+      for(const [key,id] of Object.entries(fields)) $(id).value=String(values[key]??defaults[key]);
+    }
+    $("cr-fps-settings").onclick=async()=>{
+      if(dialog.open||loading||saving)return;
+      loading=true;
+      $("cr-fps-settings").disabled=true;
+      $("cr-fps-save").disabled=true;
+      try{
+        const saved=await api("/config");
+        fillFPS(saved);
+        $("cr-fps-mode").textContent=saved.fps_recycle_allowed
+          ?"Safe replacement available: existing renders and deliveries finish first."
+          :saved.fps_diagnostics_allowed
+            ?"Read-only collector available. Automatic reallocation not active."
+            :"Collector is gated off on this server. Preferences can still be saved.";
+        $("cr-fps-message").textContent="";
+        dialog.showModal();
+      }catch(error){msg(error.message,true);}
+      finally{loading=false;$("cr-fps-settings").disabled=false;$("cr-fps-save").disabled=false;}
+    };
+    $("cr-fps-reset").onclick=()=>{if(!saving)fillFPS(defaults);};
+    $("cr-fps-close").onclick=()=>{if(!saving){dialog.close();$("cr-fps-settings").focus();}};
+    dialog.addEventListener("cancel",event=>{if(saving)event.preventDefault();});
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();
+      if(saving||loading||!form.reportValidity())return;
+      const values={fps_health_enabled:$("cr-fps-enabled").checked};
+      for(const [key,id] of Object.entries(fields)){
+        const input=$(id),value=Number(input.value);
+        if(!input.value||!Number.isInteger(value)||value<Number(input.min)||value>Number(input.max)){
+          $("cr-fps-message").textContent="Enter valid whole-number settings.";return;
+        }
+        values[key]=value;
+      }
+      saving=true;$("cr-fps-save").disabled=true;$("cr-fps-reset").disabled=true;
+      $("cr-fps-close").disabled=true;
+      try{
+        await send("/config",values);
+        dialog.close();msg("FPS diagnostic settings saved");
+      }catch(error){$("cr-fps-message").textContent=error.message;}
+      finally{
+        saving=false;$("cr-fps-save").disabled=false;$("cr-fps-reset").disabled=false;
+        $("cr-fps-close").disabled=false;
+        if(!dialog.open)$("cr-fps-settings").focus();
+      }
+    });
+  }
   $("cr-auto-start").addEventListener("change",updateAutomation);
   for(const id of Object.values(workerFields)) $(id).addEventListener("input",updateAutomation);
   for(const [button,input,step] of [["cr-threshold-minus","cr-pull-threshold",-1],["cr-threshold-plus","cr-pull-threshold",1],["cr-timer-minus","cr-pull-seconds",-1],["cr-timer-plus","cr-pull-seconds",1]]) $(button).onclick=()=>stepInput(input,step);
