@@ -3,7 +3,7 @@
 //! exposed beyond loopback, no runtime credentials are persisted or logged,
 //! and no shell or downloaded executable is implicitly trusted.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_secs(2);
 const IO_TIMEOUT: Duration = Duration::from_millis(800);
-const START_TIMEOUT: Duration = Duration::from_secs(45);
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(120);
+const STABLE_READY: Duration = Duration::from_secs(60);
 const MAX_RESTARTS: u8 = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,6 +60,7 @@ impl Tunnel {
         if !binary.is_absolute() || !binary.is_file() {
             return Err("Select the absolute path to the official tunnel-client.exe".into());
         }
+        let binary = binary.canonicalize().map_err(|_| "Cannot resolve tunnel-client executable")?;
         let id = id.trim();
         if !valid_id(id) {
             return Err("Enter a valid OpenAI tunnel ID (tunnel_...)".into());
@@ -69,6 +72,9 @@ impl Tunnel {
             return Err("Enter a valid OpenAI runtime API key".into());
         }
         let exe = std::env::current_exe().map_err(|_| "Cannot locate Concat executable")?;
+        if exe.canonicalize().ok().as_ref() == Some(&binary) {
+            return Err("Select OpenAI tunnel-client.exe, not Concat.exe".into());
+        }
         let command = mcp_command(&exe)?;
         let nonce = concat_server::mint_token().map_err(|_| "Cannot allocate tunnel runtime directory")?;
         let run_dir = config_dir.join(format!("chatgpt-tunnel-{nonce}"));
@@ -166,7 +172,8 @@ impl Launch {
             .arg("--health.listen-addr=127.0.0.1:0")
             .arg("--health.url-file").arg(self.run_dir.join("health-url"))
             .arg("--mcp.stdio-failure-policy=restart")
-            .arg("--allow-remote-ui=false")
+            // Health/UI is confined to loopback; remote UI is off by default.
+            // Avoid full-edition-only UI flags in the portable runtime.
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
@@ -182,11 +189,29 @@ fn stopped(stop: &mpsc::Receiver<()>, delay: Duration) -> bool {
 }
 
 fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Status>>) {
+    // Prevent two Concat-managed clients for the same ID in the same
+    // Windows logon session. This is an OS handle, not a stale lock file.
+    #[cfg(windows)]
+    let _claim = match windows_process::claim(&settings.id) {
+        Ok(claim) => claim,
+        Err(_) => {
+            set(&status, false, false, "Tunnel already managed by another Concat window, or Windows could not reserve it");
+            return;
+        }
+    };
     let mut failures = 0;
     loop {
         if stopped(&stop, Duration::ZERO) { break; }
         let health_file = settings.run_dir.join("health-url");
         let _ = std::fs::remove_file(&health_file);
+        #[cfg(windows)]
+        let job = match windows_process::Job::new() {
+            Ok(job) => job,
+            Err(_) => {
+                set(&status, false, false, "Windows process cleanup could not be initialized");
+                return;
+            }
+        };
         let mut child = match settings.spawn() {
             Ok(child) => child,
             Err(_) => {
@@ -194,7 +219,17 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
                 return;
             }
         };
-        let start = Instant::now();
+        // Attach immediately. If the OS refuses, stop the child instead
+        // of running a tunnel whose lifetime cannot be controlled.
+        #[cfg(windows)]
+        if job.attach(&child).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            set(&status, false, false, "Windows could not contain the tunnel process; connection stopped");
+            return;
+        }
+        let mut not_ready_since = Instant::now();
+        let mut ready_since = None;
         let mut ever_ready = false;
         loop {
             if stopped(&stop, POLL) {
@@ -211,22 +246,34 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
                 .and_then(|url| health_addr(&url)).is_some_and(ready_at);
             if ready {
                 ever_ready = true;
-                if start.elapsed() > Duration::from_secs(60) { failures = 0; }
+                let since = ready_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= STABLE_READY { failures = 0; }
+                not_ready_since = Instant::now();
                 set(&status, true, true, "Tunnel ready — authorize and test in ChatGPT");
-            } else if ever_ready {
-                set(&status, true, false, "Reconnecting — waiting for tunnel readiness");
-            } else if start.elapsed() >= START_TIMEOUT {
-                set(&status, true, false, "Not ready — check tunnel ID, runtime key and network");
             } else {
-                set(&status, true, false, "Connecting to OpenAI tunnel...");
+                ready_since = None;
+                let limit = if ever_ready { RECOVERY_TIMEOUT } else { START_TIMEOUT };
+                if not_ready_since.elapsed() >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                if ever_ready {
+                    set(&status, true, false, "Reconnecting — waiting for tunnel readiness");
+                } else {
+                    set(&status, true, false, "Connecting to OpenAI tunnel...");
+                }
             }
         }
+        // Closing the job kills remaining descendants before retry.
+        #[cfg(windows)]
+        drop(job);
         failures += 1;
         if failures >= MAX_RESTARTS {
             set(&status, false, false, "Tunnel stopped after repeated exits; check official client, key and tunnel permissions");
             return;
         }
-        set(&status, true, false, "Tunnel exited — retrying connection");
+        set(&status, true, false, "Tunnel exited or stayed unready — retrying connection");
         if stopped(&stop, Duration::from_secs(5 * u64::from(failures))) { break; }
     }
 }
@@ -245,16 +292,29 @@ fn ready_at(address: SocketAddr) -> bool {
     if write!(stream, "GET /readyz HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").is_err() {
         return false;
     }
-    let mut line = String::new();
-    // Bound the response; only the HTTP status line is needed.
-    use std::io::Read;
-    BufReader::new(stream).take(256).read_line(&mut line).is_ok()
-        && line.split_ascii_whitespace().nth(1) == Some("200")
+    // A slow or malformed local endpoint must not block Disconnect:
+    // use an overall deadline, not a timeout that resets for every byte.
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let mut line = Vec::with_capacity(128);
+    while line.len() < 256 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() { return false; }
+        let mut byte = [0u8; 1];
+        if stream.read_exact(&mut byte).is_err() { return false; }
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            let Ok(line) = std::str::from_utf8(&line) else { return false };
+            let mut words = line.split_ascii_whitespace();
+            return matches!(words.next(), Some("HTTP/1.0" | "HTTP/1.1")) && words.next() == Some("200");
+        }
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
     #[test]
     fn accepts_only_loopback_health_urls() {
         assert!(health_addr("http://127.0.0.1:4321\n").is_some());
@@ -287,5 +347,140 @@ mod tests {
         assert!(!valid_id("tunnel_test --other"));
         assert_eq!(mcp_command(Path::new(r"C:\Program Files\Concat\concat.exe")).unwrap(),
             "\"C:\\\\Program Files\\\\Concat\\\\concat.exe\" --mcp live");
+    }
+}
+
+/// Windows kernel-owned process containment and an instance claim. The
+/// handles are not inherited by child processes; closing the job kills
+/// the attached runtime and its descendants, including on editor crash.
+#[cfg(windows)]
+mod windows_process {
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use std::ptr;
+    use sha2::{Digest, Sha256};
+
+    type Handle = *mut c_void;
+
+    #[repr(C)]
+    struct BasicLimits {
+        per_process_user_time: i64,
+        per_job_user_time: i64,
+        limit_flags: u32,
+        minimum_working_set: usize,
+        maximum_working_set: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    struct ExtendedLimits {
+        basic: BasicLimits,
+        io_counters: [u64; 6],
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory: usize,
+        peak_job_memory: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(attributes: *const c_void, initial_owner: i32, name: *const u16) -> Handle;
+        fn GetLastError() -> u32;
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: i32, info: *const c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    pub(super) struct Owned(Handle);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: this is a valid handle uniquely owned by this wrapper.
+            unsafe { CloseHandle(self.0); }
+        }
+    }
+
+    pub(super) fn claim(id: &str) -> io::Result<Owned> {
+        let name = format!("Local\\Concat.ChatGPT.{:x}", Sha256::digest(id.as_bytes()));
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: nul-terminated name lives through the call, attributes
+        // null means no inheritance. Capture last error immediately.
+        let (handle, error) = unsafe {
+            let handle = CreateMutexW(ptr::null(), 0, wide.as_ptr());
+            (handle, GetLastError())
+        };
+        if handle.is_null() { return Err(io::Error::from_raw_os_error(error as i32)); }
+        let owned = Owned(handle);
+        if error == 183 { // ERROR_ALREADY_EXISTS
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Tunnel already reserved"));
+        }
+        Ok(owned)
+    }
+
+    pub(super) struct Job(Owned);
+    impl Job {
+        pub(super) fn new() -> io::Result<Self> {
+            // SAFETY: null attributes/name create an unnamed, noninherited job.
+            let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+            if handle.is_null() { return Err(io::Error::last_os_error()); }
+            let owned = Owned(handle);
+            // SAFETY: this C-layout structure contains only integers.
+            let mut limits: ExtendedLimits = unsafe { std::mem::zeroed() };
+            limits.basic.limit_flags = 0x00002000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            // SAFETY: valid job handle and structure with correct byte length.
+            let ok = unsafe { SetInformationJobObject(
+                owned.0, 9, // JobObjectExtendedLimitInformation
+                (&limits as *const ExtendedLimits).cast(),
+                std::mem::size_of::<ExtendedLimits>() as u32,
+            ) };
+            if ok == 0 { return Err(io::Error::last_os_error()); }
+            Ok(Self(owned))
+        }
+        pub(super) fn attach(&self, child: &Child) -> io::Result<()> {
+            // SAFETY: both handles are valid for the lifetime of this call.
+            let ok = unsafe { AssignProcessToJobObject(self.0.0, child.as_raw_handle().cast()) };
+            if ok == 0 { return Err(io::Error::last_os_error()); }
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn tunnel_claim_blocks_duplicate_until_released() {
+            let id = format!("tunnel_test_{}", std::process::id());
+            let first = claim(&id).unwrap();
+            assert!(claim(&id).is_err());
+            drop(first);
+            assert!(claim(&id).is_ok());
+        }
+        #[test]
+        fn job_close_terminates_owned_child() {
+            let job = Job::new().unwrap();
+            let mut child = std::process::Command::new("cmd.exe")
+                .args(["/D", "/C", "ping -n 60 127.0.0.1 > nul"])
+                .spawn().unwrap();
+            if let Err(error) = job.attach(&child) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("job assignment failed: {error}");
+            }
+            drop(job);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if child.try_wait().unwrap().is_some() { break; }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("job did not terminate its child");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
     }
 }
