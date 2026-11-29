@@ -737,7 +737,12 @@ pub trait NativeEditor {
             }
             _=>return Err(refused("Headless recipes require explicit deterministic native preset modes")),
         }
-        if commands.is_empty(){return Err(refused("No eligible change"));}
+        // A valid scoped preset may have no eligible changes (e.g. an
+        // opening clip has no incoming cut). Return an honest no-op report;
+        // the enclosing batch decides whether every target must change.
+        if commands.is_empty(){
+            return Ok(Reply::Document(json!({"productionReport":production_report(&before,&before,&ids)})));
+        }
         let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
