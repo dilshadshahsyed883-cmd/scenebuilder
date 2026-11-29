@@ -543,6 +543,47 @@ pub enum Gesture {
     },
 }
 
+impl Gesture {
+    /// A pointer gesture owns the edit from press to release, even before
+    /// it has produced a preview echo.
+    fn blocks_live_edit(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+#[cfg(test)]
+mod live_access_tests {
+    use super::{Gesture, BRUSHES};
+
+    #[test]
+    fn idle_brush_preference_does_not_block_live_edit() {
+        assert!(!Gesture::None.blocks_live_edit());
+    }
+
+    #[test]
+    fn active_brush_stroke_blocks_live_edit() {
+        let gesture = Gesture::Paint {
+            clip: "c1".into(),
+            tool: BRUSHES[0],
+            size: 0.06,
+            at: 0.0,
+            points: vec![[0.5, 0.5]],
+            screen: vec![(0.5, 0.5)],
+        };
+        assert!(gesture.blocks_live_edit());
+    }
+
+    #[test]
+    fn active_pointer_move_blocks_live_edit_before_echo() {
+        let gesture = Gesture::Move {
+            primary: "c1".into(),
+            origins: Vec::new(),
+            lanes: Vec::new(),
+        };
+        assert!(gesture.blocks_live_edit());
+    }
+}
+
 /// The custom cutout's brushes, in the inspector's order.
 pub const BRUSHES: [model::BrushTool; 4] = [
     model::BrushTool::SmartBrush,
@@ -2927,9 +2968,11 @@ impl Studio {
         }
         // Manual gestures and the recording transport own the edit while
         // active. Never replace a drag's echo or an in-flight take.
+        // The painting flag is a brush preference (true by default), not
+        // evidence of an active stroke. Guard the actual pointer gesture.
         if self.echo.is_some() || self.commit_pending || self.drag_request.is_some()
             || self.playing || self.voiceover.recording()
-            || self.painting || self.confirm.is_some() || self.cb_home || self.export.open
+            || self.gesture.blocks_live_edit() || self.confirm.is_some() || self.cb_home || self.export.open
         {
             return Err(ApiError::new(ErrorCode::Busy, "Finish the current GUI gesture, playback, recording or dialog before live editing"));
         }
