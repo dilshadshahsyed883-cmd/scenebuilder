@@ -5,6 +5,11 @@ name: Concat native development build
 
 on:
   workflow_dispatch:
+    inputs:
+      full_verification:
+        description: Run all Windows regression groups
+        type: boolean
+        default: false
   push:
     branches: [main, issue-109-editor-consistency]
     paths:
@@ -20,7 +25,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      effects: ${{ steps.select.outputs.effects }}
+      gpu: ${{ steps.select.outputs.gpu }}
+      project: ${{ steps.select.outputs.project }}
+      mcp: ${{ steps.select.outputs.mcp }}
+      tunnel: ${{ steps.select.outputs.tunnel }}
+      host: ${{ steps.select.outputs.host }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select regression tests since last successful build
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL_VERIFICATION: ${{ inputs.full_verification || false }}
+        run: node tools/select_windows_tests.cjs
+
   effect-catalogue-preflight:
+    needs: plan
+    if: needs.plan.outputs.effects == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -43,7 +74,8 @@ jobs:
           cargo test --locked -p concat-effects --lib every_built_in_package_loads_and_its_fixtures_pass
 
   native-editor-windows:
-    needs: effect-catalogue-preflight
+    needs: [plan, effect-catalogue-preflight]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.effect-catalogue-preflight.result == 'success' || needs.effect-catalogue-preflight.result == 'skipped') }}
     runs-on: windows-2022
     timeout-minutes: 190
     env:
@@ -63,6 +95,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Verify embedded GPU bundle contract
+        if: needs.plan.outputs.gpu == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -104,6 +137,7 @@ jobs:
             Write-Host "Offline queue snapshot and retry PASS"
           } finally { $env:LOCALAPPDATA = $originalLocalData }
       - name: Regression tests - offline Cancel/Delete and live GPU progress
+        if: needs.plan.outputs.gpu == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -231,10 +265,11 @@ jobs:
           Copy-Item concat_gpu/concat_gpu_client.ps1 "$out\concat_gpu_client.ps1"
           Get-ChildItem $out -File | Select-Object Name,Length | Format-Table
       - name: Test project editing and persistence
-        if: github.ref_name != 'gpu/final-integration' && github.head_ref != 'gpu/final-integration'
+        if: needs.plan.outputs.project == 'true'
         working-directory: upstream/src
         run: cargo test --locked -p concat-project --target x86_64-pc-windows-msvc
       - name: Test live MCP opt-in and transport
+        if: needs.plan.outputs.mcp == 'true'
         working-directory: upstream/src
         shell: pwsh
         env:
@@ -246,6 +281,7 @@ jobs:
           cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
           if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
       - name: Test ChatGPT tunnel configuration and loopback readiness
+        if: needs.plan.outputs.tunnel == 'true'
         working-directory: upstream/src
         shell: pwsh
         env:
@@ -260,6 +296,7 @@ jobs:
           cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc live_access_tests::
           if ($LASTEXITCODE -ne 0) { throw "Live access permission tests failed" }
       - name: Test Recent Projects rename, forget and manifest safety
+        if: needs.plan.outputs.host == 'true'
         working-directory: upstream/src
         run: cargo test --locked -p concat-host --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v4
