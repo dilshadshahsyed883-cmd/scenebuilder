@@ -11,6 +11,7 @@ from math import floor, isfinite
 from pathlib import Path
 
 from .animations import Transform
+from .compositor import BLEND_MODES
 from .canvas import CanvasBackground, parse_background
 from .viewport import Viewport, parse_viewport
 from .canvas_shapes import Rectangle, RectangleMask, parse_shape, parse_mask
@@ -116,7 +117,7 @@ def _validated_timeline(document):
     track_ids = index_by_id(tracks, "track")
     media_items = index_by_id(media, "media")
     index_by_id(clips, "clip")
-    unsupported_fields = ("crop", "cutout", "stabilize", "enhanced",
+    unsupported_fields = ("cutout", "stabilize", "enhanced",
                           "speedCurve", "transitionOut")
     if not clips:
         raise ValueError("Active timeline has no clips to render")
@@ -152,8 +153,12 @@ def _validated_timeline(document):
         for field in unsupported_fields:
             if clip.get(field):
                 raise ValueError(f"Unsupported GPU feature {field} on clip {ident}")
-        if clip.get("blend", "normal") not in ("", "normal"):
+        blend = clip.get("blend", "") or "normal"
+        if blend not in BLEND_MODES or (blend != "normal" and kind not in ("image", "video", "shape")):
             raise ValueError(f"Unsupported GPU blend mode on clip {ident}")
+        crop = parse_crop(clip.get("crop"), ident)
+        if crop is not None and kind not in ("image", "video"):
+            raise ValueError(f"Unsupported GPU crop on clip {ident}")
         for field in ("stretchX", "stretchY"):
             value = number(clip.get(field, 1), f"{field} on {ident}")
             if not .1 <= value <= 10:
@@ -210,6 +215,20 @@ def number(value, name):
     if type(value) not in (float, int) or not isfinite(value):
         raise ValueError(f"Invalid {name} in Concat project")
     return float(value)
+
+
+def parse_crop(spec, ident="?"):
+    """Native crop fractions, in source coordinates before fitting."""
+    if spec is None:
+        return None
+    fields = ("left", "top", "right", "bottom")
+    if not isinstance(spec, dict) or set(spec) != set(fields):
+        raise ValueError(f"Invalid GPU crop on clip {ident}")
+    values = tuple(number(spec[key], f"crop {key} on {ident}") for key in fields)
+    left, top, right, bottom = values
+    if any(not 0 <= n <= .9 for n in values) or left + right > .9 + 1e-9 or top + bottom > .9 + 1e-9:
+        raise ValueError(f"Invalid GPU crop bounds on clip {ident}")
+    return values if any(values) else None
 
 
 def positive_time(value, name):
@@ -288,6 +307,8 @@ class Picture:
     canvas_backdrop: bool = False
     canvas_companion: bool = False
     viewport: Viewport | None = None
+    crop: tuple[float, float, float, float] | None = None
+    blend: str = "normal"
 
     def transform(self, index):
         fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
@@ -710,7 +731,8 @@ def _plan_project(document, timeline, resolve_media):
                           mask=parse_mask(clip.get("mask")),
                           canvas_backdrop=clip.get("canvasRole") == "backdrop",
                           canvas_companion="canvasOwner" in clip,
-                          viewport=parse_viewport(clip["canvasViewportV1"]) if "canvasViewportV1" in clip else None)
+                          viewport=parse_viewport(clip["canvasViewportV1"]) if "canvasViewportV1" in clip else None,
+                          crop=parse_crop(clip.get("crop"), ident), blend=clip.get("blend", "") or "normal")
         lanes[clip["trackId"]].append(picture)
         media_durations[ident] = item.get("duration")
         if clip.get("transitionIn"):
