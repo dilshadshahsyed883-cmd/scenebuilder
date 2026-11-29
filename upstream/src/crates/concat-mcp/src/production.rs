@@ -54,6 +54,28 @@ pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
     Ok(ids.into_iter().collect())
 }
 
+fn pacing_schema()->Value {
+    let id=json!({"type":"string","minLength":1,"maxLength":128});
+    json!({"type":"object","properties":{"action":{"const":"visual_pacing"},"sourceClipId":id,"trackId":id,
+        "spans":{"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{
+            "clipId":id,"duration":{"type":"number","minimum":0.016666666666666666,"maximum":14400}
+        },"required":["clipId","duration"],"additionalProperties":false}}},
+        "required":["action","sourceClipId","trackId","spans"],"additionalProperties":false})
+}
+pub fn validate_pacing(op:&Value)->Result<(),ApiError>{
+    let contract=pacing_schema();
+    crate::schema::check(&contract,op,&contract,"visual pacing")
+        .map_err(|_|ApiError::invalid("Invalid visual pacing operation"))?;
+    let mut seen=HashSet::new();
+    for row in op["spans"].as_array().ok_or_else(||ApiError::invalid("Missing pacing spans"))? {
+        let id=row["clipId"].as_str().ok_or_else(||ApiError::invalid("Invalid pacing clip ID"))?;
+        if !seen.insert(id)||op["sourceClipId"]==id {
+            return Err(ApiError::invalid("Duplicate visual clip or narration source in pacing targets"));
+        }
+    }
+    Ok(())
+}
+
 fn text_operation_schema()->Value {
     let style=json!({"type":"object","minProperties":1,"properties":{
         "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
@@ -183,6 +205,7 @@ pub fn schema(name:&str)->Value{
                 if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
                 item
             }).collect();
+            choices.push(pacing_schema());
             choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
             choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema()},"required":["action","commands"],"additionalProperties":false}));
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
@@ -369,6 +392,22 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
     let mut operations = Vec::new();
     let mut report = Vec::new();
     for (index, op) in recipe["operations"].as_array().ok_or_else(|| ApiError::invalid("Missing operations"))?.iter().enumerate() {
+        if op["action"]=="visual_pacing" {
+            if percent!=100{return Err(ApiError::invalid("Explicit pacing requires samplePercent 100"));}
+            validate_pacing(op)?;
+            let track=op["trackId"].as_str().ok_or_else(||ApiError::invalid("Missing visual track"))?;
+            if !editable.contains(track){return Err(ApiError::invalid("Pacing track is not editable"));}
+            if !clips.iter().any(|c|c["id"]==op["sourceClipId"]&&c["trackId"]!=track&&matches!(c["kind"].as_str(),Some("audio"|"video"))){
+                return Err(ApiError::invalid("Choose an existing narration clip on a separate track"));
+            }
+            let spans=op["spans"].as_array().expect("validated spans");
+            for row in spans {
+                let c=by_id.get(row["clipId"].as_str().expect("validated ID")).ok_or_else(||ApiError::invalid("Pacing target must be an original picture"))?;
+                if c["trackId"]!=track{return Err(ApiError::invalid("All pacing targets must be on the specified visual track"));}
+            }
+            report.push(json!({"operation":index,"action":op["action"],"requested":spans.len(),"selected":spans.len()}));
+            operations.push(op.clone());continue;
+        }
         if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
             if percent!=100 {return Err(ApiError::invalid("Explicit text operations require samplePercent 100"));}
             validate_text_operation(op)?;
@@ -510,7 +549,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         "project_summary" => compact(view)?,
         "editing_quality" => quality_report(view)?,
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"colorOperation":"bulk_color","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"colorOperation":"bulk_color","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
@@ -572,6 +611,17 @@ mod tests{
         let mut bad=good;
         bad["style"]["karaokeWords"]=json!([]);
         assert!(validate_text_operation(&bad).is_err());
+    }
+    #[test]
+    fn pacing_schema_protects_source_and_unique_targets(){
+        let valid=json!({"action":"visual_pacing","trackId":"v","sourceClipId":"voice","spans":[{"clipId":"a","duration":3},{"clipId":"b","duration":2}]});
+        assert!(validate_pacing(&valid).is_ok());
+        let mut bad=valid.clone();bad["spans"][1]["clipId"]=json!("a");
+        assert!(validate_pacing(&bad).is_err());
+        bad=valid.clone();bad["spans"][0]["clipId"]=json!("voice");
+        assert!(validate_pacing(&bad).is_err());
+        bad=valid;bad["spans"][0]["duration"]=json!(0);
+        assert!(validate_pacing(&bad).is_err());
     }
     #[test]
     fn native_commands_allowlist_and_bounds() {

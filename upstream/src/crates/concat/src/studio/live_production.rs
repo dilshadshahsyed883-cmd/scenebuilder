@@ -432,6 +432,127 @@ impl Studio {
 
     /// Execute only explicitly allowlisted legacy native commands inside the
     /// existing production checkpoint. No new command engine or nested transaction.
+    fn live_visual_pacing(&mut self, spec:&Value)->Result<Reply,ApiError>{
+        if !self.production_transaction{return Err(refused("Pacing requires the production transaction"));}
+        concat_mcp::production::validate_pacing(spec)?;
+        const EPS:f64=1e-6;
+        let source_id=spec["sourceClipId"].as_str().ok_or_else(||invalid("Missing narration ID"))?;
+        let track_id=spec["trackId"].as_str().ok_or_else(||invalid("Missing visual track"))?;
+        let spans=spec["spans"].as_array().ok_or_else(||invalid("Missing visual spans"))?;
+        let source=self.clip(source_id).filter(|c|self.clip_has_sound(c))
+            .ok_or_else(||refused("Choose the existing narration audio clip"))?.clone();
+        if source.track_id==track_id||!source.start.is_finite()||source.start<0.0
+            ||!source.duration.is_finite()||source.duration<=0.0||source.start+source.duration>14400.0{
+            return Err(refused("Narration must occupy a separate track and valid timeline span"));
+        }
+        let track=self.timeline().tracks.iter().find(|t|t.id==track_id&&t.visible&&!self.locked(&t.id))
+            .ok_or_else(||refused("Pacing requires an unlocked visible picture track"))?;
+        let mut lane:Vec<Clip>=self.timeline().clips.iter().filter(|c|c.track_id==track_id)
+            .map(|c|c.as_ref().clone()).collect();
+        lane.sort_by(|a,b|a.start.total_cmp(&b.start).then_with(||a.id.cmp(&b.id)));
+        if lane.len()!=spans.len(){
+            return Err(refused("Supply every original picture on the specified track, in current sequence"));
+        }
+        let targets:std::collections::HashSet<String>=lane.iter().map(|c|c.id.clone()).collect();
+        let owned_canvas=|c:&Clip|matches!(c.kind,model::ClipKind::Image|model::ClipKind::Video|model::ClipKind::Shape|model::ClipKind::Layer)
+            &&c.extra.get("canvasOwner").and_then(Value::as_str).is_some_and(|id|targets.contains(id))
+            &&!self.clip_has_sound(c);
+        let protected:Vec<Clip>=self.timeline().clips.iter()
+            .filter(|c|!targets.contains(&c.id)&&!owned_canvas(c)).map(|c|c.as_ref().clone()).collect();
+        // Linked audio/captions cannot be silently shifted by picture pacing.
+        if protected.iter().any(|c|c.detached_from.as_ref().is_some_and(|id|targets.contains(id))
+            ||c.extra.get("gpuCaptionSource").and_then(Value::as_str).is_some_and(|id|targets.contains(id))){
+            return Err(refused("Pacing cannot modify pictures with linked audio or captions"));
+        }
+        let mut cursor=source.start;
+        let mut expected=Vec::with_capacity(lane.len());
+        let mut shrink=Vec::new();let mut grow=Vec::new();let mut moves=Vec::new();
+        let mut changed=0usize;
+        for (c,row) in lane.iter().zip(spans){
+            if row["clipId"]!=c.id.as_str()||!matches!(c.kind,model::ClipKind::Image|model::ClipKind::Video)
+                ||c.extra.contains_key("canvasOwner")||c.detached_from.is_some()||c.speed_curve.is_some(){
+                return Err(refused("Pacing preserves the original picture sequence; linked, generated and speed-curve targets are excluded"));
+            }
+            if self.clip_has_sound(c)&&!track.muted&&c.muted!=Some(true){
+                return Err(refused("Pacing cannot retime audible video; mute or detach audio explicitly first"));
+            }
+            let duration=row["duration"].as_f64().filter(|d|d.is_finite()&&*d>=1.0/60.0&&*d<=14400.0)
+                .ok_or_else(||invalid("Invalid visual duration"))?;
+            if c.kind==model::ClipKind::Video{
+                let media=self.project().media_by_id(&c.media_id).ok_or_else(||refused("Video source missing"))?;
+                if !c.source_start.is_finite()||c.source_start<0.0||!c.speed.is_finite()||c.speed<=0.0{
+                    return Err(refused("Invalid video source window"));
+                }
+                if let Some(available)=media.duration{
+                    if !available.is_finite()||c.source_start+duration*c.speed>available+EPS{
+                        return Err(refused("Requested visual duration exceeds available video footage"));
+                    }
+                }else if duration>c.duration+EPS{
+                    return Err(refused("Cannot extend video with unknown source duration"));
+                }
+            }
+            let delta=duration-c.duration;
+            if delta.abs()>EPS|| (cursor-c.start).abs()>EPS {changed+=1;}
+            if delta < -EPS {shrink.push(Command::TrimClip{clip_id:c.id.clone(),edge:TrimEdge::End,delta,ripple:false});}
+            if delta > EPS {grow.push(Command::TrimClip{clip_id:c.id.clone(),edge:TrimEdge::End,delta,ripple:false});}
+            moves.push(ClipMove{clip_id:c.id.clone(),track_id:track_id.to_owned(),start:cursor});
+            expected.push((c.id.clone(),cursor,duration));
+            cursor+=duration;
+        }
+        if (cursor-source.start-source.duration).abs()>EPS{
+            return Err(refused("Visual durations must sum to the exact narration duration"));
+        }
+        if changed==0{return Err(refused("Visual pacing would make no change"));}
+        // Shrink before moving the complete lane; extend only once the
+        // intended slots are free. All steps use the existing native engine.
+        let mut commands=shrink;
+        if lane.iter().zip(&expected).any(|(c,(_,start,_))|(c.start-*start).abs()>EPS){
+            commands.push(Command::MoveClips{moves});
+        }
+        commands.extend(grow);
+        self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        // Native moves and trims can snap or clamp. Fail closed on any
+        // mismatch; the outer production checkpoint rolls everything back.
+        for (old,(id,start,duration)) in lane.iter().zip(&expected){
+            let c=self.clip(id).ok_or_else(||refused("Paced clip disappeared"))?;
+            if c.track_id!=track_id|| (c.start-*start).abs()>EPS|| (c.duration-*duration).abs()>EPS
+                ||c.media_id!=old.media_id||c.source_start!=old.source_start||c.speed!=old.speed{
+                return Err(refused("Native pacing could not honor exact visual boundaries"));
+            }
+            if c.transition_in!=old.transition_in{
+                return Err(refused("Existing transitions would change; pace before applying transitions"));
+            }
+        }
+        for old in &protected {
+            if self.clip(&old.id)!=Some(old){
+                return Err(refused("Pacing would modify a protected clip, including narration"));
+            }
+        }
+        if self.clip(source_id)!=Some(&source){
+            return Err(refused("Narration changed during pacing"));
+        }
+        // Do not allow a newly introduced non-Canvas clip or a foreign
+        // picture on the paced track.
+        let protected_ids:std::collections::HashSet<&str>=protected.iter().map(|c|c.id.as_str()).collect();
+        for c in &self.timeline().clips{
+            if !targets.contains(&c.id)&&!protected_ids.contains(c.id.as_str()) {
+                if !matches!(c.kind,model::ClipKind::Image|model::ClipKind::Video|model::ClipKind::Shape|model::ClipKind::Layer)
+                    ||!c.extra.get("canvasOwner").and_then(Value::as_str).is_some_and(|id|targets.contains(id))
+                    ||self.clip_has_sound(c){
+                    return Err(refused("Unexpected clip created during pacing"));
+                }
+            }
+            if c.track_id==track_id&&!targets.contains(&c.id){
+                return Err(refused("Unexpected clip on paced picture track"));
+            }
+        }
+        Ok(Reply::Document(serde_json::json!({"productionReport":{
+            "requested":changed,"changed":changed,"verifiedClipCount":expected.len(),
+            "sourceClipId":source_id,"trackId":track_id,"narrationUnchanged":true,
+            "visualStart":source.start,"visualEnd":cursor,"gapCount":0,"overlapCount":0
+        }})))
+    }
+
     fn live_native_commands(&mut self, spec:&Value) -> Result<Reply,ApiError> {
         if !self.production_transaction {return Err(refused("Native command groups require a production batch"));}
         if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"))) {
@@ -514,6 +635,10 @@ impl Studio {
         let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
         let mut native_work=0usize;
         for op in operations {
+            if op["action"]=="visual_pacing" {
+                concat_mcp::production::validate_pacing(op)?;
+                native_work=native_work.saturating_add(op["spans"].as_array().map_or(0,Vec::len).saturating_mul(3));
+            }
             if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
                 concat_mcp::production::validate_text_operation(op)?;
                 let targets=op["clipIds"].as_array().map_or(1,Vec::len);
@@ -532,7 +657,7 @@ impl Studio {
             if candidate_bound && !candidate_replay_mode(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "visual_pacing"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
@@ -560,6 +685,8 @@ impl Studio {
             for (index, operation) in operations.iter().enumerate() {
                 let reply = if operation["action"]=="native_commands" {
                     self.live_native_commands(operation)
+                } else if operation["action"]=="visual_pacing" {
+                    self.live_visual_pacing(operation)
                 } else if operation["action"]=="bulk_color" {
                     self.live_color_operation(operation)
                 } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
