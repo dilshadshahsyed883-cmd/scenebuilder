@@ -6,6 +6,8 @@ use concat_mcp::Backend;
 use serde::Deserialize;
 use serde_json::{Value,json};
 use std::path::PathBuf;
+use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+use std::thread::JoinHandle;
 
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -16,9 +18,9 @@ struct Generate {
     expected_revision:String, intro_seconds:u32, intro_video_ids:Vec<usize>,
     confirm:bool, profile:Option<concat_project::planning::Profile>,
 }
-pub(crate) struct SharedBuilder {inner:Box<dyn Backend>, snapshot:Option<Snapshot>, narration:Option<LocalNarration>}
+pub(crate) struct SharedBuilder {inner:Box<dyn Backend>, snapshot:Option<Snapshot>, narration:Option<LocalNarration>, groq:Option<GroqJob>, groq_terminal:Option<GroqTerminal>}
 impl SharedBuilder {
-    pub(crate) fn new(inner:Box<dyn Backend>)->Self{Self{inner,snapshot:None,narration:None}}
+    pub(crate) fn new(inner:Box<dyn Backend>)->Self{Self{inner,snapshot:None,narration:None,groq:None,groq_terminal:None}}
     fn desktop(&self)->Result<PathBuf,ApiError>{
         let desktop=dirs::desktop_dir().ok_or_else(||ApiError::invalid("Desktop folder not found"))?
             .canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
@@ -54,19 +56,24 @@ impl SharedBuilder {
 }
 impl Backend for SharedBuilder{
     fn call(&mut self,request:Request)->Result<Value,ApiError>{
+        self.reap_groq();
         match request{
             Request::LiveInspect{path,action,args} if path=="c-builder-shared"&&action=="c_builder_headless_inspect"=>self.inspect(args),
             Request::LiveBulk{path,spec} if path=="c-builder-shared"&&spec["action"]=="c_builder_headless_generate"=>self.generate(spec),
             Request::LiveInspect{path,action,args} if matches!(action.as_str(),"narration_status"|"narration_read")=>self.local_narration(&path,&action,args),
-            Request::LiveBulk{path,spec} if matches!(spec["action"].as_str(),Some("narration_import"|"narration_export"))=>{
+            Request::LiveBulk{path,spec} if matches!(spec["action"].as_str(),Some("narration_import"|"narration_export"|"narration_transcribe"|"narration_cancel"))=>{
                 let action=spec["action"].as_str().expect("matched action").to_owned();
                 self.local_narration(&path,&action,spec)
             },
+            Request::ProjectClose{..} if self.groq.is_some()=>Err(denied("Cancel or finish the active narration job before closing its project")),
             other=>self.inner.call(other),
         }
     }
     fn describe(&self)->Value{self.inner.describe()}
-    fn finish(&mut self){self.inner.finish();}
+    fn finish(&mut self){
+        if let Some(job)=self.groq.take(){job.cancel.store(true,Ordering::Relaxed);let _=job.worker.join();}
+        self.inner.finish();
+    }
 }
 
 
@@ -77,6 +84,11 @@ struct LocalNarration {
     fingerprint: Value,
     transcript: Value,
 }
+struct GroqJob {
+    dir:PathBuf, source:String, fingerprint:Value,
+    cancel:Arc<AtomicBool>, worker:JoinHandle<Result<Value,String>>,
+}
+struct GroqTerminal { dir:PathBuf, source:String, state:&'static str, error:Option<String> }
 
 fn denied(message:&str)->ApiError { ApiError::new(ErrorCode::Refused,message) }
 
@@ -149,13 +161,79 @@ impl SharedBuilder {
         Ok((fingerprint,(start*1000.0).round() as u64,(duration*1000.0).round() as u64))
     }
 
+    fn reap_groq(&mut self){
+        if !self.groq.as_ref().is_some_and(|job|job.worker.is_finished()){return;}
+        let job=self.groq.take().expect("finished job");
+        let canceled=job.cancel.load(Ordering::Relaxed);
+        let result=job.worker.join().unwrap_or_else(|_|Err("Narration worker failed".into()));
+        let mut terminal=GroqTerminal{dir:job.dir.clone(),source:job.source.clone(),state:"error",error:None};
+        if canceled{terminal.state="cancelled";}
+        else{match result{
+            Ok(transcript)=>{
+                let current=self.inner.call(Request::ProjectGet{path:job.dir.to_string_lossy().into_owned()})
+                    .and_then(|view|self.narration_source(&job.dir,&view,&job.source));
+                if current.is_ok_and(|(fingerprint,_,_)|fingerprint==job.fingerprint){
+                    self.narration=Some(LocalNarration{dir:job.dir,source:job.source,fingerprint:job.fingerprint,transcript});
+                    terminal.state="ready";
+                }else{terminal.error=Some("Narration source changed during transcription".into());}
+            },
+            Err(error)=>terminal.error=Some(error),
+        }}
+        self.groq_terminal=Some(terminal);
+    }
+
+    fn start_groq(&mut self,dir:PathBuf,source:&str,fingerprint:Value,args:&Value,revision:&str)->Result<Value,ApiError>{
+        if args["confirmUpload"]!=true{return Err(denied("Explicitly approve sending narration audio to Groq"));}
+        if args["applyCaptions"]==true{return Err(denied("Headless transcription is analysis-only; add native titles with batch_edit or use Live mode for automatic editable captions"));}
+        if args.get("expectedRevision").is_some_and(|v|v.as_str()!=Some(revision)){
+            return Err(denied("Project revision changed; inspect narration again"));
+        }
+        if self.groq.is_some(){return Err(denied("One narration job is already active"));}
+        let cache=dir.join("groq-transcript.json");
+        match std::fs::symlink_metadata(&cache){
+            Ok(m) if !m.is_file()||m.file_type().is_symlink()=>return Err(denied("Unsafe narration cache path")),
+            Err(e) if e.kind()!=std::io::ErrorKind::NotFound=>return Err(ApiError::failed(e.to_string())),
+            _=>{},
+        }
+        let field=|key:&str|fingerprint[key].as_f64().ok_or_else(||ApiError::invalid("Invalid source timing"));
+        let auto_language=concat_host::AppDirs::locate().ok().is_some_and(|dirs|crate::prefs::Preferences::load(&dirs).groq_auto_language);
+        let request=concat_speech::groq::Request{
+            path:fingerprint["path"].as_str().ok_or_else(||ApiError::invalid("Missing source path"))?.to_owned(),
+            project_dir:dir.clone(),source_id:source.to_owned(),
+            source_start:field("sourceStart")?,duration:field("duration")?,speed:field("speed")?,
+            audio_stream:fingerprint["audioStream"].as_u64().and_then(|v|u32::try_from(v).ok()),
+            language:if auto_language{None}else{Some("en".into())},
+        };
+        let cancel=Arc::new(AtomicBool::new(false));
+        let flag=Arc::clone(&cancel);
+        let worker=std::thread::Builder::new().name("concat-headless-groq".into())
+            .spawn(move||concat_speech::groq::transcribe(&request,&flag,|_|{}))
+            .map_err(|e|ApiError::failed(e.to_string()))?;
+        self.groq=Some(GroqJob{dir,source:source.to_owned(),fingerprint,cancel,worker});
+        self.groq_terminal=None;
+        self.narration=None;
+        Ok(json!({"started":true,"state":"working","sourceClipId":source,"transcriptReady":false,"headless":true,"applyCaptions":false}))
+    }
+
     fn local_narration(&mut self,path:&str,action:&str,args:Value)->Result<Value,ApiError>{
         use std::io::{Read,Write};
         let dir=self.allowed_path(std::path::Path::new(path))?;
         let view=self.inner.call(Request::ProjectGet{path:path.to_owned()})?;
+        if action=="narration_cancel"{
+            let job=self.groq.as_ref().filter(|j|j.dir==dir).ok_or_else(||denied("No active narration job for this project"))?;
+            job.cancel.store(true,Ordering::Relaxed);
+            return Ok(json!({"state":"cancelling","sourceClipId":job.source,"cancelRequested":true}));
+        }
         if action=="narration_status" {
+            if let Some(job)=self.groq.as_ref().filter(|j|j.dir==dir){
+                return Ok(json!({"state":if job.cancel.load(Ordering::Relaxed){"cancelling"}else{"working"},
+                    "sourceClipId":job.source,"transcriptReady":false,"headless":true}));
+            }
             let ready=self.narration.as_ref().filter(|n|n.dir==dir).filter(|n|
                 self.narration_source(&dir,&view,&n.source).is_ok_and(|(f,_,_)|f==n.fingerprint));
+            if ready.is_none(){if let Some(job)=self.groq_terminal.as_ref().filter(|j|j.dir==dir&&j.state!="ready"){
+                return Ok(json!({"state":job.state,"sourceClipId":job.source,"error":job.error,"transcriptReady":false,"headless":true}));
+            }}
             return Ok(json!({"state":if ready.is_some(){"ready"}else{"idle"},"transcriptReady":ready.is_some(),
                 "sourceClipId":ready.map(|n|n.source.as_str()),"headless":true}));
         }
@@ -165,7 +243,9 @@ impl SharedBuilder {
         let stem:String=name.chars().map(|c|if c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'){ '_' }else{c}).collect();
         let default_name=format!("{}.captions.json",stem.trim_start_matches('.'));
         let revision=concat_mcp::production::revision(&view["project"]);
+        if action=="narration_transcribe"{return self.start_groq(dir,source,fingerprint,&args,&revision);}
         if action=="narration_import"{
+            if self.groq.is_some(){return Err(denied("Finish or cancel the active narration job before importing"));}
             if args["confirmImport"]!=true{return Err(denied("Confirm local narration import"));}
             let filename=args["filename"].as_str().unwrap_or(&default_name);
             if filename.len()>240||filename.starts_with('.')||!filename.ends_with(".captions.json")||
@@ -229,6 +309,7 @@ impl SharedBuilder {
                 shared_segments(&value,duration).map_err(ApiError::invalid)?
             }else{concat_speech::groq::import_transcript(&value,duration).map_err(ApiError::invalid)?};
             let count=transcript["cues"].as_array().map_or(0,Vec::len);
+            self.groq_terminal=None;
             self.narration=Some(LocalNarration{dir,source:source.to_owned(),fingerprint,transcript});
             return Ok(json!({"imported":true,"transcriptReady":true,"cueCount":count,"sourceClipId":source,
                 "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"revision":revision}));
