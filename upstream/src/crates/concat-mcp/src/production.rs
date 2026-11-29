@@ -10,7 +10,7 @@ pub fn revision(project: &Value) -> String {
     project.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
-fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate")}
+fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue")}
 fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
 pub fn schema(name:&str)->Value{
     if builder_home_action(name) {
@@ -30,6 +30,7 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
         "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "batch_edit"=>{
             let choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment"].into_iter().map(|action|{
@@ -201,6 +202,7 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"C Builder Home requires live GUI mode"));}
         return backend.call(request);
     }
+    if name=="preset_catalogue" && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Native preset discovery requires live GUI mode"));}
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
     if read_only(name) {
         if backend.describe()["mode"]=="live" {
@@ -221,6 +223,15 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn preset_catalogue_is_read_only_and_bounded(){
+        let schema=schema("preset_catalogue");
+        let check=|v:Value|crate::schema::check(&schema,&v,&schema,"catalogue");
+        assert!(check(json!({"path":"/p","family":"animation","includeSettings":true,"limit":100})).is_ok());
+        assert!(check(json!({"path":"/p","family":"unknown"})).is_err());
+        assert!(check(json!({"path":"/p","family":"canvas","limit":101})).is_err());
+        assert!(matches!(build_request("preset_catalogue",json!({"path":"/p","family":"particle"})).unwrap(),Request::ProjectGet{path} if path=="/p"));
+    }
     #[test]
     fn compact_mutation_keeps_reports_and_revision_without_full_project(){
         let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"a","kind":"image"}]}]},"settings":{"name":"Cut"},"productionReport":{"requested":1,"changed":1}});
