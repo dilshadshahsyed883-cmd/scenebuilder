@@ -274,8 +274,11 @@ impl SettingsPane {
                 self.refresh(studio);
             }
             SettingsMsg::Open => {
-                self.refresh(studio);
-                self.open = true;
+                // Application settings are available only on the main Home screen.
+                if studio.on_start && !studio.cb_home {
+                    self.refresh(studio);
+                    self.open = true;
+                }
             }
             SettingsMsg::Close => {
                 // A row left listening when the sheet goes would take

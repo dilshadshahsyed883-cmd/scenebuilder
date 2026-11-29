@@ -31,6 +31,27 @@ class HomeProjectManagement(unittest.TestCase):
             self.assertNotIn('BarAction { glyph:Glyph.slot;', page)
         self.assertNotIn("component CBuilderPane inherits", HOME)
 
+    def test_settings_launchers_are_home_only(self):
+        wide = HOME.split("component WideHome inherits", 1)[1].split("component NarrowHome inherits", 1)[0]
+        narrow = HOME.split("component NarrowHome inherits", 1)[1].split("export component StartScreen inherits", 1)[0]
+        for page in (wide, narrow):
+            self.assertEqual(page.count('label: I18n.t("common.settings");'), 1)
+            row = page.split('label: "C Builder";', 1)[1].split('clicked => { root.open-settings(); }', 1)[0]
+            self.assertIn('label: I18n.t("common.settings");', row)
+        app = (ROOT / "concat/ui/app.slint").read_text(encoding="utf-8")
+        title = (ROOT / "concat/ui/title-bar.slint").read_text(encoding="utf-8")
+        phone = (ROOT / "concat/ui/phone/editor.slint").read_text(encoding="utf-8")
+        settings = (ROOT / "concat/src/panes/settings.rs").read_text(encoding="utf-8")
+        self.assertEqual(app.count("open-settings => { root.open-settings(); }"), 1)
+        self.assertNotIn("root.open-settings()", title)
+        self.assertNotIn("root.open-settings()", phone)
+        self.assertIn("if studio.on_start && !studio.cb_home {", settings)
+        self.assertIn("SettingsDialog {", app)
+
+    def test_recycle_process_has_no_console(self):
+        self.assertIn("use std::os::windows::process::CommandExt;", BACKEND)
+        self.assertIn(".creation_flags(0x08000000)", BACKEND)
+
     def test_separate_visible_delete_with_no_card_open_callback(self):
         card = HOME.split("component PosterCard inherits Pressable {", 1)[1].split(
             "component ProjectsGrid inherits Rectangle {", 1

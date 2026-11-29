@@ -144,7 +144,6 @@ export component TitleBar inherits Rectangle {
     /// it knows where it is.
     in property <int> keyboard-menu: -1;
     in property <int> keyboard-token;
-    callback open-settings();
     /// A view was picked from the add-panel list.
     callback add-pane(kind: PaneKind);
     callback export-clicked();
@@ -248,30 +247,13 @@ export component TitleBar inherits Rectangle {
 
         Rectangle { horizontal-stretch: 1; }
 
-        // Beside Settings, because it is the same sort of thing: neither one
-        // is about the project, both are about the window you are looking at
-        // it through. A seat's own corner button changes or closes that seat;
+        // A seat's own corner button changes or closes that seat;
         // this is the only place a seat can be brought into existence, which
         // is why it lives on the window and not in a pane.
         if !root.minimal: VerticalLayout {
             alignment: center;
             AddPaneButton {
                 added(kind) => { root.add-pane(kind); }
-            }
-        }
-
-        // The one control that is on both screens, and the theme's sun and
-        // moon gave it the job when they moved into Settings > Appearance.
-        // Nothing behind this gear needs a project — a theme, a transcriber
-        // model, a voice, a version number are all facts about the
-        // application — so the launch screen has no reason to be shut out of
-        // it, and every reason not to be: it is now the only way through to
-        // the theme.
-        VerticalLayout {
-            alignment: center;
-            HeaderIconButton {
-                glyph: Glyph.settings;
-                clicked => { root.open-settings(); }
             }
         }
 

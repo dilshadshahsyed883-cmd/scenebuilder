@@ -629,7 +629,6 @@ export component App inherits Window {
                         root.app-menu-selected("close-project");
                     }
                 }
-                open-settings => { root.open-settings(); }
                 add-pane(kind) => { Editor.dock-add(kind); }
                 export-clicked => { root.export-clicked(); }
             }
@@ -679,15 +678,14 @@ export component App inherits Window {
             }
 
             // The phone's editor reads the same global; only the shell round
-            // it differs. Its three verbs that are the window's - export,
-            // settings, closing the project - go where the strip's went.
+            // it differs. Its window verbs - export and closing the
+            // project - go where the strip's went.
             if !root.on-start && root.phone: PhoneEditor {
                 vertical-stretch: 1;
                 project-name: root.project-name;
                 status: root.project-status;
 
                 export-clicked => { root.export-clicked(); }
-                open-settings => { root.open-settings(); }
                 close-project => { root.app-menu-selected("close-project"); }
             }
         }

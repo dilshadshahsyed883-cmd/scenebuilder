@@ -323,6 +323,7 @@ pub fn recycle(
 
 #[cfg(windows)]
 fn recycle_directory(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
     // Use the Windows shell through the .NET FileIO RecycleOption API.
     // There is no permanent-delete code path, even if the volume cannot
     // recycle (network drive, long path, policy, permissions, etc).
@@ -354,6 +355,7 @@ if ([String]::IsNullOrWhiteSpace($target)) { throw 'Missing project directory' }
         text.into_owned()
     };
     let output = std::process::Command::new("powershell.exe")
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .env("CONCAT_DELETE_PROJECT_TARGET", shell_path)
         .output()

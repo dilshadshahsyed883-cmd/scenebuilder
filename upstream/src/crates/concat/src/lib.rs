@@ -2330,11 +2330,6 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             if chord == "escape" && matches!(shell.studio.borrow().gesture, crate::studio::Gesture::Move {..} | crate::studio::Gesture::Trim {..} | crate::studio::Gesture::TransitionResize {..}) {
                 shell.studio.borrow_mut().clip_cancelled();shell.studio.borrow().publish(&app,&shell.models);handled=true;return;
             }
-            if on_start {
-                // The launch screen has no project to act on. Capture
-                // is handled above, so its keys work there too.
-                return;
-            }
             let action = {
                 let state = shell.studio.borrow();
                 keymap::resolve(&state.prefs, &chord)
@@ -2342,6 +2337,17 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             let Some(action) = action else {
                 return;
             };
+            // The Settings shortcut follows the relocated Home launcher.
+            if on_start {
+                if action == "settings" && !app.get_c_builder_home() {
+                    handled = true;
+                    app.invoke_open_settings();
+                }
+                return;
+            }
+            if action == "settings" {
+                return;
+            }
             handled = true;
             match action {
                 // The playhead, straight: these were never menu rows and
