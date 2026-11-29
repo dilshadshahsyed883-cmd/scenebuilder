@@ -1,0 +1,33 @@
+name: Concat Groq desktop targeted source checks
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'upstream/src/crates/concat-speech/src/groq*.rs'
+      - 'upstream/src/crates/concat-project/tests/groq_timing.rs'
+      - '.github/workflows/concat-groq-desktop-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: concat-groq-desktop-source-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  groq-timing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+          components: rustfmt
+      - name: Actual timing conversion and rejection tests (no desktop build)
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-project --test groq_timing
+      - name: Parse touched Rust sources
+        run: |
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-speech/src/groq.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-speech/src/groq_timing.rs > /dev/null

@@ -370,7 +370,7 @@ pub fn verify(file: &Path, expected: &str) -> Result<(), String> {
 }
 
 /// The SHA-256 of a file, as lowercase hex.
-fn sha256(file: &Path) -> Result<String, String> {
+pub fn sha256(file: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
 

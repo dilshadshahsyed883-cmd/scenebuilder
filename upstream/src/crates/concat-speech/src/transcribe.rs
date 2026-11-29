@@ -634,6 +634,12 @@ impl Transcriber {
             .collect())
     }
 
+    /// Cloud ASR uses the same single-flight slot as the legacy transcriber.
+    pub fn groq_transcribe(&self, request: &crate::groq::Request, progress: impl FnMut(JobStage)) -> Result<serde_json::Value, String> {
+        let job = self.gate.begin("transcription")?;
+        crate::groq::transcribe(request, job.cancel_flag(), progress)
+    }
+
     /// Asks the running transcription to stop at its next check.
     pub fn cancel(&self) {
         self.gate.cancel();

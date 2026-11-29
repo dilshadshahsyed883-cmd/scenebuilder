@@ -19,6 +19,8 @@
 
 #[cfg(feature = "chatterbox")]
 pub mod chatterbox;
+pub mod groq;
+mod groq_timing;
 pub mod transcribe;
 pub mod tts;
 
