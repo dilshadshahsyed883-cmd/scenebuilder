@@ -12,7 +12,7 @@ Rust/Slint desktop editor plus project-bundle and GPU-rendering components. A Wi
 | [`concat_gpu/`](../concat_gpu/) | Desktop GPU client integration |
 | [`cloud_render/concat/`](../cloud_render/concat/) | Bundle, rendering and worker implementation |
 | [`.github/workflows/concat-linux.yml`](../.github/workflows/concat-linux.yml) | Linux source and compatibility checks |
-| [`.github/workflows/concat-windows.yml`](../.github/workflows/concat-windows.yml) | Windows packaging and matched release publishing |
+| [`.github/workflows/concat-windows.yml`](../.github/workflows/concat-windows.yml) | Windows packaging and downloadable Actions artifact only |
 
 ## Development and validation
 
@@ -20,11 +20,17 @@ Use the exact targeted commands in .github/workflows/concat-linux.yml and concat
 
 ## Build and storage policy
 
-The target retention policy is 3 days for PR/test packages, 7 days for ordinary development candidates and sanitized failure diagnostics, and versioned GitHub Releases for supported downloads. The workflow's explicit retention-days is authoritative; this document alone does not change expiry. Release evidence consumed by another workflow needs its own retention exception.
+### Permanent Windows build-only policy (owner instruction, 2026-11-29)
 
-Before retiring any artifact, identify its full source SHA and active consumers. Preserve active integration candidates and the current and previous verified release outside short-lived Actions storage. A candidate that needs longer testing must be copied to a named prerelease with checksums before expiry. No automatic artifact, branch, release or package deletion is introduced by this guide.
+- A request to build the EXE means build, test, package and upload a downloadable Actions artifact only, from the reviewed main revision unless another branch is explicitly requested.
+- The workflow must not automatically create GitHub Releases, prereleases or Git tags, including on main. Do not restore the removed publish-main-release job or equivalent automatic publishing step without explicit owner approval.
+- Download Actions > selected successful run > Artifacts > Concat-Windows-x64-dev. The ZIP contains concat.exe, runtime DLLs, licensing notices, SHA256SUMS and exact source-SHA metadata. Retention is 3 days; download it before expiry.
+- Use workflow_dispatch on main or update .github/release-requests/windows-build-only.txt for desktop-only builds. The latter path is deliberately absent from the GPU candidate workflow. Do not touch the historical shared release-request files for a desktop-only request: those intentionally trigger both Windows and GPU candidates.
+- Keep all native compilation, smoke, regression and checksum gates. Ordinary desktop builds do not require a GPU candidate or create a deployment. A separately and explicitly approved matched EXE/GPU release must still pass exact-SHA matching verification using tools/verify_matching_release.py; no bypass is authorized.
+- Do not automatically create a replacement release for expiring artifacts. Retain the latest verified stable and previous verified stable release/image for rollback; verify dependencies before any separately approved cleanup. No release/image deletion, live worker deployment or VPS restart follows from a build request.
+- Workflow definitions are fixed at a run's triggering revision. This policy applies to future runs; it does not retroactively remove a job from a previously started run.
 
-Heavy Windows/container packaging should use explicit release or manual triggers where source tests can run independently. Existing frozen-binary, media and compatibility tests remain release gates. Do not cancel an in-progress publication or deployment just to save CI minutes.
+Heavy packaging uses explicit build requests or manual triggers; source checks may run independently. The workflow's explicit retention-days is authoritative. Before retiring any artifact, identify its full source SHA and active consumers.
 
 ## Release record
 
