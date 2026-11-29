@@ -2916,9 +2916,8 @@ impl Studio {
                 "Live mode only edits the open GUI project. Use the GUI for project creation, closing, preview rendering and export.")),
         };
         let session = self.session.as_ref().ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Open a project in Concat first"))?;
-        let actual = std::fs::canonicalize(session.path()).map_err(|e| ApiError::failed(e.to_string()))?;
-        let requested = std::fs::canonicalize(path).map_err(|e| ApiError::failed(e.to_string()))?;
-        if actual != requested {
+        // Use the exact path from project_list; do not resolve a remote path.
+        if session.path() != path.as_str() {
             return Err(ApiError::new(ErrorCode::Refused, "Project is not the currently open GUI project"));
         }
         match &request {
@@ -2928,7 +2927,8 @@ impl Studio {
         }
         // Manual gestures and the recording transport own the edit while
         // active. Never replace a drag's echo or an in-flight take.
-        if self.echo.is_some() || self.playing || self.voiceover.recording()
+        if self.echo.is_some() || self.commit_pending || self.drag_request.is_some()
+            || self.playing || self.voiceover.recording()
             || self.painting || self.confirm.is_some() || self.cb_home || self.export.open
         {
             return Err(ApiError::new(ErrorCode::Busy, "Finish the current GUI gesture, playback, recording or dialog before live editing"));
@@ -2969,6 +2969,7 @@ impl Studio {
                     }
                     Err(error) => {
                         self.dirty = true;
+                        self.schedule_autosave();
                         Err(ApiError::failed(error))
                     }
                 }

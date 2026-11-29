@@ -86,6 +86,7 @@ export struct SettingsData {
     /// the Concat API served on a socket while the window is open
     server-enabled: bool,
     server-live: bool,
+    server-live-edit: bool,
     tunnel-supported: bool,
     tunnel-binary: string,
     tunnel-active: bool,
@@ -628,6 +629,7 @@ export component SettingsDialog inherits Modal {
     callback download-base-edited(text: string);
     callback server-enabled-changed(on: bool);
     callback server-live-changed(on: bool);
+    callback server-live-edit-changed(on: bool);
     callback chatgpt-connect(binary: string, id: string, key: string);
     callback chatgpt-disconnect();
     callback chatgpt-link(action: int);
@@ -1313,6 +1315,15 @@ export component SettingsDialog inherits Modal {
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
                     }
+                }
+
+                if root.data.server-live: DialogSection {
+                    ruled: false;
+                    title: "Allow AI editing";
+                    hint: "Off: read-only access. On: allow timeline changes, media import, undo, redo and save. Resets when Automation restarts.";
+                    switchable: true;
+                    on: root.data.server-live-edit;
+                    switched(on) => { root.server-live-edit-changed(on); }
                 }
 
                 if root.data.tunnel-supported: DialogSection {

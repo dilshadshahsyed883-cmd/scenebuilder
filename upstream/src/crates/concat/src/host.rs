@@ -419,26 +419,108 @@ fn on_ui_gated(epoch: Option<u64>, body: impl FnOnce(&mut Studio, &App, &Models)
     });
 }
 
+/// Revocable session-only access levels. Enforced before any work and
+/// again on the GUI thread immediately before execution.
+pub(crate) const LIVE_REVOKED: u8 = 0;
+pub(crate) const LIVE_READ: u8 = 1;
+pub(crate) const LIVE_EDIT: u8 = 2;
+
+fn check_live_access(level: u8, request: &concat_api::Request) -> Result<(), concat_api::ApiError> {
+    use concat_api::{ApiError, ErrorCode, Request};
+    let denied = |message| ApiError::new(ErrorCode::Refused, message);
+    if level != LIVE_READ && level != LIVE_EDIT {
+        return Err(denied("Live AI access was revoked"));
+    }
+    match request {
+        Request::ProjectList | Request::ProjectOpen { .. } |
+        Request::ProjectGet { .. } | Request::ProjectDocument { .. } => Ok(()),
+        Request::ProjectSave { name: None, .. } | Request::ProjectSetVideo { .. } |
+        Request::EditApply { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
+        Request::MediaImport { .. } if level == LIVE_EDIT => Ok(()),
+        _ if level == LIVE_READ => Err(denied("Read-only AI access: enable Allow AI editing in Automation to make changes")),
+        _ => Err(denied("This operation is outside live AI access; use the Concat GUI")),
+    }
+}
+
+/// Only reviewed ordinary editing commands reach the live session.
+/// Host-generated file snapshots and preconfirmed/internal commands are
+/// refused, even inside a batch. New variants fail closed.
+fn check_live_command(command: &concat_project::Command, depth: usize) -> Result<(), concat_api::ApiError> {
+    use concat_project::Command as C;
+    use concat_api::{ApiError, ErrorCode};
+    let denied = || ApiError::new(ErrorCode::Refused, "This command requires the Concat GUI; use media_import for new media");
+    if depth > 16 { return Err(denied()); }
+    match command {
+        C::Batch { commands } if commands.len() <= 256 => {
+            for command in commands { check_live_command(command, depth + 1)?; }
+            Ok(())
+        }
+        C::RemoveMedia { .. } | C::SetMediaPlaceholder { .. } |
+        C::AddClip { .. } | C::AddClipAtFirstFree { .. } | C::AddClipsInSequence { .. } |
+        C::AddTextClip { .. } | C::AddShapeClip { .. } | C::AddLayerClip { .. } |
+        C::SetClipSpeedCurve { .. } | C::SetClipKey { .. } | C::ClearClipKey { .. } |
+        C::ClearClipKeys { .. } | C::SetEffectKey { .. } | C::ClearEffectKey { .. } |
+        C::ClearEffectKeys { .. } | C::SetClipCutout { .. } | C::SetClipStabilize { .. } |
+        C::AddCutoutStroke { .. } | C::ReplaceMediaInSlot { .. } |
+        C::CloseTrackGaps { .. } | C::CloseAllTrackGaps { .. } | C::SetClipGroup { .. } |
+        C::ClearCanvasPresets { .. } | C::SetTimelineMagnetic { .. } |
+        C::MoveClips { .. } | C::TrimClip { .. } | C::SplitClips { .. } |
+        C::SetClipEnhanced { .. } | C::MergeClips { .. } | C::RemoveClips { .. } |
+        C::UpdateClip { .. } | C::SetClipSpeed { .. } | C::SetClipTransform { .. } |
+        C::FrameClip { .. } | C::DetachAudio { .. } | C::ReattachAudio { .. } |
+        C::AddTrack { .. } | C::RemoveTrack { .. } | C::SetTrackFlag { .. } |
+        C::AddTimeline | C::RemoveTimeline { .. } | C::SetTimelineVideo { .. } |
+        C::SetTimelineBackground { .. } | C::RenameTimeline { .. } |
+        C::SelectTimeline { .. } | C::MoveTimeline { .. } | C::SetMediaColorRange { .. } => Ok(()),
+        _ => Err(denied()),
+    }
+}
+
+fn local_media_path(path: &std::path::Path) -> bool {
+    if !path.is_absolute() { return false; }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))) {
+            return false;
+        }
+    }
+    !path.components().any(|component| matches!(component, std::path::Component::ParentDir))
+}
+
 /// Bridge live API requests to the GUI's single owner of the edit.
 /// The epoch and revocable grant are checked again on the event loop.
 /// A timed-out queued call is cancelled before it can mutate the project.
 pub(crate) fn live_request(
     request: concat_api::Request,
-    grant: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    grant: std::sync::Arc<std::sync::atomic::AtomicU8>,
 ) -> Result<concat_api::Reply, concat_api::ApiError> {
     use concat_api::{ApiError, ErrorCode, Request};
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError};
-    let revoked = || ApiError::new(ErrorCode::Refused, "Live editing permission was revoked");
-    if !grant.load(Ordering::Acquire) {
-        return Err(revoked());
+    check_live_access(grant.load(Ordering::Acquire), &request)?;
+    if let Request::EditApply { command, .. } = &request {
+        check_live_command(command, 0)?;
     }
     let epoch = project_epoch();
     // File probing can take seconds; it belongs on this API worker, not
     // the GUI thread. The eventual add is still a normal GUI edit command.
     let request = match request {
         Request::MediaImport { path, file } => {
-            let item = concat_host::media::probe(&file).map_err(ApiError::failed)?.to_new_media();
+            // Verify project before any file I/O; check epoch again at commit.
+            live_request(Request::ProjectOpen { path: path.clone() }, grant.clone())?;
+            check_live_access(grant.load(Ordering::Acquire), &Request::MediaImport { path: path.clone(), file: file.clone() })?;
+            let requested = std::path::Path::new(&file);
+            if !local_media_path(requested) {
+                return Err(ApiError::new(ErrorCode::Refused, "Import requires an absolute local media file"));
+            }
+            let canonical = requested.canonicalize().map_err(|_| ApiError::failed("Media file is unavailable"))?;
+            if !local_media_path(&canonical) || !canonical.is_file() {
+                return Err(ApiError::new(ErrorCode::Refused, "Import requires a regular local media file"));
+            }
+            let file = canonical.to_str().ok_or_else(|| ApiError::invalid("Media path is not valid Unicode"))?;
+            let item = concat_host::media::probe(file).map_err(ApiError::failed)?.to_new_media();
             Request::EditApply { path, command: Box::new(concat_project::Command::AddMedia { item }) }
         }
         other => other,
@@ -451,12 +533,15 @@ pub(crate) fn live_request(
             return;
         }
         Shell::with(|shell, app| {
-            let result = if !grant.load(Ordering::Acquire) {
-                Err(ApiError::new(ErrorCode::Refused, "Live editing permission was revoked"))
+            let result = if let Err(error) = check_live_access(grant.load(Ordering::Acquire), &request) {
+                Err(error)
             } else if epoch != project_epoch() {
                 Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
             } else if let Ok(mut studio) = shell.studio.try_borrow_mut() {
                 let result = studio.live_request(request);
+                if result.is_ok() {
+                    studio.refresh_art();
+                }
                 drop(studio);
                 if result.is_ok() {
                     shell.studio.borrow().publish(&app, &shell.models);
@@ -879,5 +964,32 @@ mod epoch_tests {
             "the project it was made in has closed"
         );
         assert!(!super::stale(Some(super::project_epoch())));
+    }
+}
+
+#[cfg(test)]
+mod live_access_tests {
+    use super::*;
+    use concat_api::Request;
+    #[test]
+    fn live_access_fails_closed_and_downgrades_to_read_only() {
+        let read = Request::ProjectGet { path: "project".into() };
+        let edit = Request::EditUndo { path: "project".into() };
+        assert!(check_live_access(LIVE_REVOKED, &read).is_err());
+        assert!(check_live_access(255, &read).is_err());
+        assert!(check_live_access(LIVE_READ, &read).is_ok());
+        assert!(check_live_access(LIVE_READ, &edit).is_err());
+        assert!(check_live_access(LIVE_EDIT, &edit).is_ok());
+        assert!(check_live_access(LIVE_EDIT, &Request::MediaProbe { path: "file".into() }).is_err());
+        assert!(check_live_access(LIVE_EDIT, &Request::ProjectSave { path: "project".into(), name: Some("renamed".into()) }).is_err());
+    }
+    #[test]
+    fn live_access_rejects_nested_unreviewed_commands() {
+        use concat_project::Command as C;
+        let change = C::SetTimelineMagnetic { enabled: true };
+        assert!(check_live_command(&change, 0).is_ok());
+        assert!(check_live_command(&change, 17).is_err());
+        let wrapped = C::ProtectTrackLocks { timeline_id: "t".into(), locked_tracks: Vec::new(), command: Box::new(change) };
+        assert!(check_live_command(&C::Batch { commands: vec![wrapped] }, 0).is_err());
     }
 }
