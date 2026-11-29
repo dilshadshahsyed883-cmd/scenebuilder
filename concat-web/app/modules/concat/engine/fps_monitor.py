@@ -42,15 +42,18 @@ def labels_for(path, instance):
     version = instance["version"]
     if type(version) is not int or version < 0:
         raise ValueError("invalid version")
-    return org, {"project_name": project, "container_group_name": group,
+    return org, {"organization_name": org, "project_name": project, "container_group_name": group,
                  "instance_id": str(UUID(instance["id"])),
                  "machine_id": str(UUID(instance["machine_id"])),
                  "container_group_version": str(version)}
 
 
 def parse_batch(body, org, labels, query_bounds, now, render_count, *, single_min=35, dual_min=60, expected_totals=None):
-    if not isinstance(body, dict) or body.get("organization_name") != org:
+    if not isinstance(body, dict) or ("organization_name" in body and body["organization_name"] != org):
         return {"decision": "unknown", "reason": "invalid_organization"}
+    # The live API omits the top-level organization field; require the
+    # organization label on every entry instead, in addition to instance scope.
+    labels = {**labels, "organization_name": org}
     items = body.get("items")
     if not isinstance(items, list) or len(items) >= 100:
         return {"decision": "unknown", "reason": "incomplete_or_truncated_page"}
