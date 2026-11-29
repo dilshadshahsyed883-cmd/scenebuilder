@@ -390,9 +390,11 @@
       try{
         const saved=await api("/config");
         fillFPS(saved);
-        $("cr-fps-mode").textContent=saved.fps_diagnostics_allowed
-          ?"Read-only collector available. Automatic reallocation not active."
-          :"Collector is gated off on this server. Preferences can still be saved.";
+        $("cr-fps-mode").textContent=saved.fps_recycle_allowed
+          ?"Safe replacement available: existing renders and deliveries finish first."
+          :saved.fps_diagnostics_allowed
+            ?"Read-only collector available. Automatic reallocation not active."
+            :"Collector is gated off on this server. Preferences can still be saved.";
         $("cr-fps-message").textContent="";
         dialog.showModal();
       }catch(error){msg(error.message,true);}
