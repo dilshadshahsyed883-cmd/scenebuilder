@@ -1,0 +1,82 @@
+[
+  {
+    "version": 1,
+    "name": "Documentary",
+    "seed": "documentary-v1",
+    "samplePercent": 100,
+    "operations": [
+      {
+        "action": "bulk_animation",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetIndex": 15
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "name": "Tennis Highlights",
+    "seed": "tennis-v1",
+    "samplePercent": 100,
+    "operations": [
+      {
+        "action": "bulk_animation",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetIndex": 14
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "name": "Cinematic Slideshow",
+    "seed": "cinematic-v1",
+    "samplePercent": 100,
+    "operations": [
+      {
+        "action": "bulk_animation",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetIndex": 52
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "name": "News Documentary",
+    "seed": "news-v1",
+    "samplePercent": 100,
+    "operations": [
+      {
+        "action": "bulk_animation",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetIndex": 7
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "name": "Fast-Paced YouTube",
+    "seed": "youtube-v1",
+    "samplePercent": 100,
+    "operations": [
+      {
+        "action": "bulk_animation",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetIndex": 49
+      }
+    ]
+  }
+]
