@@ -100,13 +100,13 @@ fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_proje
 }
 
 // Compare the actual native edit on the GUI thread, not two remote reads.
-fn target_index<'a>(project: &'a Value, timeline_id: &Value) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
+fn target_index<'a>(project: &'a Value, timeline_id: &Value, targets: &std::collections::HashSet<&str>) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
     let mut index = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
     for clip in project["timelines"].as_array().into_iter().flatten()
         .filter(|t| &t["id"] == timeline_id)
         .flat_map(|t| t["clips"].as_array().into_iter().flatten()) {
         if let Some(owner) = clip["canvasOwner"].as_str().or_else(|| clip["id"].as_str()) {
-            index.entry(owner).or_default().push(clip);
+            if targets.contains(owner) { index.entry(owner).or_default().push(clip); }
         }
     }
     for records in index.values_mut() {
@@ -117,8 +117,9 @@ fn target_index<'a>(project: &'a Value, timeline_id: &Value) -> std::collections
 
 fn production_report(before: &Value, after: &Value, ids: &[String]) -> Value {
     let timeline_id = &before["activeTimelineId"];
-    let before_index = target_index(before, timeline_id);
-    let after_index = target_index(after, timeline_id);
+    let targets = ids.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
+    let before_index = target_index(before, timeline_id, &targets);
+    let after_index = target_index(after, timeline_id, &targets);
     let mut changed = 0;
     let mut unchanged_sample = Vec::new();
     for id in ids {
@@ -335,7 +336,9 @@ impl Studio {
             let preset = spec["presetId"].as_str().filter(|p| p.starts_with("cuda-caption.")).ok_or_else(|| invalid("Supply a CUDA caption preset ID"))?;
             let selection = std::mem::take(&mut self.selection);
             self.apply_caption_preset(preset, true);
-            self.selection = selection.into_iter().filter(|id| self.clip(id).is_some()).collect();
+            let surviving = self.timeline().clips.iter().map(|clip| clip.id.as_str()).collect::<std::collections::HashSet<_>>();
+            let restored = selection.into_iter().filter(|id| surviving.contains(id.as_str())).collect();
+            self.selection = restored;
         } else {
             let targets = {
                 let timeline = self.timeline();
@@ -447,7 +450,9 @@ impl Studio {
                 _ => unreachable!("validated operation"),
             }
             self.transition_draft_duration = old_duration;
-            self.selection = selection.into_iter().filter(|id| self.clip(id).is_some()).collect();
+            let surviving = self.timeline().clips.iter().map(|clip| clip.id.as_str()).collect::<std::collections::HashSet<_>>();
+            let restored = selection.into_iter().filter(|id| surviving.contains(id.as_str())).collect();
+            self.selection = restored;
             self.transition_selected = transition_selection.filter(|id| self.clip(id).is_some_and(|c| c.transition_in.is_some()));
         }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
