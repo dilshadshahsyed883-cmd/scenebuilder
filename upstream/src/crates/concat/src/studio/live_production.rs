@@ -211,7 +211,8 @@ impl Studio {
             };
             match action {
                 "bulk_animation" if matches!(mode, "random" | "favorites" | "remove") => {},
-                "bulk_animation" if mode == "apply" && index.is_some_and(|i| matches!(i, 0..=8 | 30..=44)) => {},
+                "bulk_animation" if mode == "apply" && index.is_some_and(|i| matches!(i, 0..=58)) => {},
+                "bulk_animation" if matches!(mode, "canvas_random" | "canvas_favorites") && index.is_none() => {},
                 "bulk_transition" if mode == "remove" => {},
                 "bulk_transition" if matches!(mode, "random" | "favorites") && (0.1..=10.0).contains(&duration) => {},
                 "bulk_transition" if mode == "apply" && preset.is_some_and(|id| !id.is_empty()) && (0.1..=10.0).contains(&duration) => {},
@@ -233,7 +234,23 @@ impl Studio {
             let old_duration = self.transition_draft_duration;
             match (action, mode) {
                 ("bulk_animation", "remove") => self.clear_generated_motion_bulk(true, true, true),
-                ("bulk_animation", "apply") => self.apply_bulk_gpu_motion_with_preset(0, index.unwrap_or_default(), true, true, true),
+                ("bulk_animation", "apply") => {
+                    let index = index.expect("validated animation index");
+                    if let Some(canvas_index) = super::bulk_presets::canvas_preset_index(index) {
+                        let settings = self.animation_settings(index);
+                        self.apply_canvas_motion_controls(canvas_index, 0, true, true, true, settings.canvas, settings.corners);
+                    } else {
+                        self.apply_bulk_gpu_motion_with_preset(0, index, true, true, true);
+                    }
+                },
+                ("bulk_animation", "canvas_random") => {
+                    let settings = concat_project::animation_settings::Settings::default();
+                    self.apply_canvas_motion_controls(0, 2, true, true, true, settings.canvas, settings.corners);
+                },
+                ("bulk_animation", "canvas_favorites") => {
+                    let pool = (9..=29).chain(45..=58).collect();
+                    self.apply_animation_favourites(pool, true, true, true);
+                },
                 ("bulk_animation", "random") => self.apply_bulk_gpu_motion_with_preset(1, 0, true, true, true),
                 ("bulk_animation", "favorites") => self.apply_bulk_gpu_motion_with_preset(2, 0, true, true, true),
                 ("bulk_transition", "remove") => self.clear_transitions_scoped(true, true, true),
