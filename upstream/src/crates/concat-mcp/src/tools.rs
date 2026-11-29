@@ -557,7 +557,7 @@ impl Toolbox {
 
     /// `tools/list`'s list.
     pub fn list(&self) -> Vec<Value> {
-        self.tools
+        let mut listed: Vec<Value> = self.tools
             .iter()
             .map(|(tool, schema)| {
                 // Keep the full internal schema for request validation.
@@ -582,7 +582,25 @@ impl Toolbox {
                     },
                 })
             })
-            .collect()
+            .collect();
+        // Prefer the annotated catalogue. If it grows past the discovery
+        // budget, remove only generated schema prose, largest schemas first.
+        // Production guidance, tool descriptions and validation rules stay.
+        if discovery_size(&listed) > DISCOVERY_BUDGET_BYTES {
+            let mut legacy: Vec<usize> = self.tools.iter().enumerate()
+                .filter_map(|(index, (tool, _))| {
+                    (!matches!(&tool.action, Action::Production(_))).then_some(index)
+                }).collect();
+            legacy.sort_by_key(|&index| std::cmp::Reverse(
+                listed[index]["inputSchema"].to_string().len()));
+            for index in legacy {
+                strip_schema_descriptions(&mut listed[index]["inputSchema"]);
+                if discovery_size(&listed) <= DISCOVERY_BUDGET_BYTES {
+                    break;
+                }
+            }
+        }
+        listed
     }
 
     /// The tool called `name`, with its schema.
@@ -612,6 +630,42 @@ impl Toolbox {
 impl Default for Toolbox {
     fn default() -> Self {
         Toolbox::new()
+    }
+}
+
+/// Serialized tools/list result budget (bytes, not a tokenizer estimate).
+const DISCOVERY_BUDGET_BYTES: usize = 160_000;
+
+fn discovery_size(tools: &[Value]) -> usize {
+    serde_json::to_vec(&json!({"tools": tools})).expect("serializable tools").len()
+}
+
+/// Remove annotations only from schema nodes. Property names, defaults,
+/// enum/const values and required keys are literal data, not schemas.
+fn strip_schema_descriptions(schema: &mut Value) {
+    let Some(fields) = schema.as_object_mut() else { return };
+    fields.remove("description");
+    for (key, child) in fields {
+        match key.as_str() {
+            "properties" | "patternProperties" | "$defs" | "dependentSchemas" => {
+                if let Some(children) = child.as_object_mut() {
+                    for value in children.values_mut() {
+                        strip_schema_descriptions(value);
+                    }
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" | "prefixItems" => {
+                if let Some(items) = child.as_array_mut() {
+                    for item in items {
+                        strip_schema_descriptions(item);
+                    }
+                }
+            }
+            "items" | "additionalProperties" | "unevaluatedProperties" |
+            "unevaluatedItems" | "propertyNames" | "contains" | "not" |
+            "if" | "then" | "else" => strip_schema_descriptions(child),
+            _ => {}
+        }
     }
 }
 
@@ -1150,6 +1204,55 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn combined_discovery_fits_budget_and_preserves_tool_contracts() {
+        let toolbox = Toolbox::new();
+        let listed = toolbox.list();
+        let size = discovery_size(&listed);
+        eprintln!("Combined MCP tools/list: {} tools, {} bytes", listed.len(), size);
+        assert!(size <= DISCOVERY_BUDGET_BYTES, "tools/list: {size} bytes exceeds {DISCOVERY_BUDGET_BYTES}");
+        let advertised: std::collections::BTreeSet<_> =
+            listed.iter().map(|tool| tool["name"].as_str().expect("named")).collect();
+        let samples = samples();
+        let sampled: std::collections::BTreeSet<_> =
+            samples.iter().map(|(name, _)| *name).collect();
+        assert_eq!(sampled.len(), samples.len(), "duplicate sample name");
+        assert_eq!(advertised, sampled, "exact discovery/sample coverage");
+        for (name, sample) in samples {
+            let advertised_tool = listed.iter().find(|tool| tool["name"].as_str() == Some(name)).unwrap();
+            let schema = &advertised_tool["inputSchema"];
+            check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
+            let (tool, internal) = toolbox.find(name).unwrap();
+            if matches!(&tool.action, Action::Production(_)) {
+                assert_eq!(schema, internal, "{name}: production guidance changed");
+            } else {
+                let mut expected = crate::schema::compact(internal.clone());
+                let mut actual = schema.clone();
+                strip_schema_descriptions(&mut expected);
+                strip_schema_descriptions(&mut actual);
+                assert_eq!(actual, expected, "{name}: validation rules changed");
+            }
+        }
+    }
+
+    #[test]
+    fn discovery_compaction_preserves_literal_description_keys() {
+        let mut schema = json!({
+            "type":"object", "description":"schema prose",
+            "properties":{"description":{"type":"string","description":"field prose",
+                "enum":["description","other"]}},
+            "required":["description"], "additionalProperties":false,
+            "const":{"description":"literal"}
+        });
+        strip_schema_descriptions(&mut schema);
+        assert_eq!(schema, json!({
+            "type":"object",
+            "properties":{"description":{"type":"string","enum":["description","other"]}},
+            "required":["description"], "additionalProperties":false,
+            "const":{"description":"literal"}
+        }));
     }
 
     /// The round trip: what each tool's schema accepts is what its Rust
