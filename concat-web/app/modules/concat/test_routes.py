@@ -371,6 +371,40 @@ class StudioTests(unittest.TestCase):
             headers=token).status_code, 200)
         self.assertEqual(self.client.get("/api/cloud-render/production").json()["items"][0]["state"], "Cancelled")
 
+    def test_delivery_progress_from_push_and_pull(self):
+        with tempfile.TemporaryDirectory() as folder:
+            manager = CloudRender(Path(folder) / "owner", tenant_key="d" * 64)
+            try:
+                manager.production.close()
+                queue = manager.production
+                with manager.connection() as db:
+                    db.execute("""INSERT INTO production_jobs
+                        (remote_id,drive_id,name,resource_keys,drive_size,drive_md5,folder_id,drive_path,state)
+                        VALUES(?,?,?,?,?,?,?,?,?)""",
+                        ("production-progress", "drive-progress", "one.zip", "", 2, "", "", "", "Delivering"))
+                    db.execute("""INSERT INTO files(id,name,size,received,sha256,state)
+                        VALUES(?,?,?,?,?,?)""", ("production-progress", "one.mp4", 100, 20, "a"*64, "receiving"))
+                item = queue.snapshot()["items"][0]
+                self.assertEqual(item["delivery_progress"], {"source": "push", "received_bytes": 20, "total_bytes": 100})
+                self.assertNotIn("remote_id", item)
+                queue.output_part(item["id"]).write_bytes(b"x" * 40)
+                queue.delivery_marker(item["id"]).write_text(
+                    '{"remote_id":"production-progress","total_bytes":100}', encoding="utf-8")
+                self.assertEqual(queue.snapshot()["items"][0]["delivery_progress"],
+                                 {"source": "pull", "received_bytes": 40, "total_bytes": 100})
+                queue.delivery_marker(item["id"]).unlink()
+                self.assertEqual(queue.snapshot()["items"][0]["delivery_progress"]["source"], "push")
+                with manager.connection() as db:
+                    db.execute("UPDATE production_jobs SET output_sha=?,output_size=100", ("a"*64,))
+                self.assertEqual(queue.snapshot()["items"][0]["delivery_progress"],
+                                 {"source": "verified", "received_bytes": 100, "total_bytes": 100})
+                with manager.connection() as db:
+                    db.execute("UPDATE production_jobs SET state='Completed'")
+                self.assertNotIn("delivery_progress", queue.snapshot()["items"][0])
+            finally:
+                manager.production.close()
+                manager.pool.shutdown(wait=True)
+
     def test_callback_token_is_scoped_and_rotates(self):
         token = self.auth_csrf()
         manager = get_registry(self.app).for_principal(Principal("alice"))
