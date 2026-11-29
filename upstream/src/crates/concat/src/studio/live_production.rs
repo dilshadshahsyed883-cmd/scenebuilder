@@ -209,8 +209,138 @@ fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], edit
     }
 }
 
+fn readable_preset_name(id: &str) -> String {
+    id.rsplit('.').next().unwrap_or(id).split('-').map(|word| {
+        let mut chars = word.chars();
+        chars.next().map(|c| c.to_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+    }).collect::<Vec<_>>().join(" ")
+}
+
+fn catalogue_page(mut entries: Vec<Value>, args: &Value) -> Result<Value, ApiError> {
+    use serde_json::json;
+    let query = match args.get("query") {
+        None => String::new(),
+        Some(q) => q.as_str().filter(|s| s.chars().count() <= 128).ok_or_else(|| invalid("Invalid catalogue query"))?.to_lowercase(),
+    };
+    let offset = match args.get("offset") {
+        None => 0,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| invalid("Invalid catalogue offset"))?,
+    };
+    let limit = match args.get("limit") {
+        None => 50,
+        Some(v) => v.as_u64().filter(|n| (1..=100).contains(n)).ok_or_else(|| invalid("Invalid catalogue limit"))? as usize,
+    };
+    if !query.is_empty() {
+        entries.retain(|entry| ["id","name","family","category"].iter().any(|key|
+            entry[*key].as_str().is_some_and(|v| v.to_lowercase().contains(&query))));
+    }
+    let total = entries.len();
+    let entries: Vec<_> = entries.into_iter().skip(offset).take(limit).collect();
+    let next = offset.saturating_add(entries.len());
+    Ok(json!({"family":args["family"],"total":total,"offset":offset,"entries":entries,
+        "nextOffset":(next<total).then_some(next)}))
+}
+
 impl Studio {
+    fn live_preset_catalogue(&self, args: &Value) -> Result<Reply, ApiError> {
+        use serde_json::json;
+        let fields = args.as_object().ok_or_else(|| invalid("Catalogue arguments must be an object"))?;
+        if fields.keys().any(|k| !matches!(k.as_str(), "path"|"family"|"query"|"offset"|"limit"|"includeSettings")) {
+            return Err(invalid("Unknown catalogue argument"));
+        }
+        let settings = match args.get("includeSettings") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| invalid("includeSettings must be boolean"))?,
+        };
+        let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
+        let mut entries = Vec::new();
+        match family {
+            "animation" => {
+                for index in 0..=58 {
+                    let Some(id) = super::bulk_presets::animation_favourite_id(index) else { continue };
+                    let canvas = super::bulk_presets::canvas_preset_index(index).is_some();
+                    let group = if canvas {"canvas-motion"} else if id.starts_with("motion.") {"basic"} else {"physics"};
+                    let mut entry = json!({"id":id,"name":readable_preset_name(id),"family":group,
+                        "presetIndex":index,"tool":"bulk_animation","mode":"apply",
+                        "favorite":self.prefs.physics_motion_favourites.iter().any(|f| f==id),
+                        "durationUnit":if canvas {"seconds"} else {"clip fraction"}});
+                    if settings {
+                        let native = self.animation_settings(index);
+                        let mut controls = if canvas {serde_json::to_value(native.canvas)} else {serde_json::to_value(native.physics)}
+                            .map_err(|e| ApiError::failed(e.to_string()))?;
+                        if canvas { controls["corners"] = json!(native.corners); }
+                        else { controls["auto_fit"] = json!(native.canvas.auto_fit); }
+                        entry["settings"] = controls;
+                    }
+                    entries.push(entry);
+                }
+            },
+            "canvas" => {
+                use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
+                for number in ACTIVE_PRESETS {
+                    let Some(config) = Config::editor_default(number) else { continue };
+                    let name = match number {1=>"Canvas 1",3=>"Adaptive Blur",4=>"Gallery Mat",5=>"Floating Card",
+                        6=>"Photo Print",13=>"Diagonal Cut",15=>"Browser Window",16=>"Taped Memory",
+                        18=>"Broken Grid",10=>"Arch Window",17=>"Orbital Frame",_=>"Canvas preset"};
+                    let id = format!("canvas:{number}");
+                    let mut entry = json!({"id":id,"name":name,"presetNumber":number,"tool":"bulk_canvas","mode":"apply",
+                        "favorite":self.prefs.canvas_preset_favourites.contains(&id),
+                        "adaptiveRequiresGui":config.background=="adaptive"});
+                    if settings {
+                        let value = serde_json::to_value(config).map_err(|e| ApiError::failed(e.to_string()))?;
+                        let schema = concat_mcp::production::schema("bulk_canvas");
+                        let mut controls = serde_json::Map::new();
+                        if let Some(keys) = schema.pointer("/properties/settings/properties").and_then(Value::as_object) {
+                            for key in keys.keys() {
+                                if key == "bleedEdge" { continue; } // retired Edge Bleed is not active
+                                if let Some(v) = value.get(key) { controls.insert(key.clone(),v.clone()); }
+                            }
+                        }
+                        entry["settings"] = Value::Object(controls);
+                    }
+                    entries.push(entry);
+                }
+            },
+            "transition" | "effect" | "particle" => {
+                let transition = family=="transition";
+                let kind = if transition {PackageKind::Transition} else {PackageKind::Effect};
+                for package in Catalogue::builtin().of_kind(kind) {
+                    let id = package.id();
+                    let particle = super::particle_bulk::particle_preset_index(id).is_some();
+                    if family=="particle" && !particle {continue;}
+                    if family=="effect" && particle {continue;}
+                    if !gpu_catalogue_has(if transition {"transitions"} else {"video_effects"},id) {continue;}
+                    let random = !transition && !particle && super::bulk_presets::gpu_effect_preset(id).is_some();
+                    let meta = &package.manifest.effect;
+                    let mut entry = json!({"id":id,"name":&meta.name,"category":&meta.category,
+                        "favorite":self.prefs.favourites.iter().any(|f| f==id),
+                        "tool":if transition {"bulk_transition"} else {"bulk_effects"},
+                        "mode":if transition {"apply"} else if particle {"particle"} else if random {"random"} else {"gui_only"},
+                        "explicitPresetSupported":transition || particle,"randomPool":transition || random});
+                    if settings {
+                        entry["parameters"] = json!(package.manifest.params.iter().map(|p|json!({"key":&p.key,"label":&p.label,
+                            "min":p.min,"max":p.max,"default":p.default,"step":p.step,"unit":&p.unit,
+                            "compound":p.kind.is_compound()})).collect::<Vec<_>>());
+                    }
+                    entries.push(entry);
+                }
+            },
+            "caption" => {
+                for preset in self.text_presets.iter().filter(|p|p.id.starts_with("cuda-caption.")) {
+                    entries.push(json!({"id":&preset.id,"name":&preset.name,"tool":"caption_configure",
+                        "mode":"apply","customSettingsSupported":false}));
+                }
+            },
+            _ => return Err(invalid("Unknown preset family")),
+        }
+        let mut page = catalogue_page(entries,args)?;
+        page["gpuBulkFormatReady"] = json!(self.timeline().video == model::VideoSettings::default());
+        page["note"] = json!("Native catalogue discovery only. Individual target eligibility and authored protections still apply. Parameter metadata does not imply MCP override support.");
+        Ok(Reply::Document(page))
+    }
+
     pub(super) fn live_inspect(&self, action: &str, args: &Value) -> Result<Reply, ApiError> {
+        if action == "preset_catalogue" { return self.live_preset_catalogue(args); }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
         let mut view = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
         view["guiSelection"] = serde_json::json!(&self.selection);
@@ -471,6 +601,19 @@ impl Studio {
 #[cfg(test)]
 mod production_report_tests {
     use super::*;
+    #[test]
+    fn catalogue_search_and_pagination_are_bounded() {
+        let entries = vec![serde_json::json!({"id":"motion.push-in","name":"Push In"}),
+            serde_json::json!({"id":"motion.push-out","name":"Push Out"}),serde_json::json!({"id":"motion.fade","name":"Fade"})];
+        let page = catalogue_page(entries.clone(),&serde_json::json!({"family":"animation","query":"PUSH","limit":1})).unwrap();
+        assert_eq!(page["total"],2);
+        assert_eq!(page["entries"][0]["id"],"motion.push-in");
+        assert_eq!(page["nextOffset"],1);
+        let page = catalogue_page(entries.clone(),&serde_json::json!({"family":"animation","query":"push","offset":1,"limit":1})).unwrap();
+        assert_eq!(page["entries"][0]["id"],"motion.push-out");
+        assert!(page["nextOffset"].is_null());
+        assert!(catalogue_page(entries,&serde_json::json!({"limit":101})).is_err());
+    }
     #[test]
     fn native_scope_matches_timeline_order_and_protects_nonoriginals() {
         let mut timeline = model::Project::new().active().clone();
