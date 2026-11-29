@@ -46,7 +46,15 @@ Choose explicitly with `--mcp window` (fail rather than run on its own) or `--mc
 
 Either way the agent writes files - projects, exports, frames - only under your home folder. Set `CONCAT_MCP_ROOTS` (a path list, `:`-separated, `;` on Windows) to allow other folders in headless mode.
 
-The agent edits projects of its own; it does not edit the project open in the window while you watch. That ("live mode") is planned in [#337](https://github.com/jub0t/Concat/issues/337).
+### Live editing of the open timeline
+
+Open the intended project in Concat, enable **Settings > Automation > Scripts and apps**, keep the address on loopback (127.0.0.1), then enable **Live AI editing**. Configure the MCP client to launch the same EXE with `--mcp live`, not `--mcp window`. The permission resets on restart; turning Automation or Live AI editing off revokes it. Changing automation settings restarts the local server and may disconnect existing clients.
+
+In live mode, `project_list` returns only the active GUI project. Use its exact path for editing commands. `project_open` attaches without opening another session; edits, media imports, video settings, undo, redo and save use the GUI's session, track locks, preview updates and autosave. Live mutations are refused during a manual gesture, playback, recording or a conflicting dialog. If the project changes while a request is queued, the request is refused.
+
+Live mode intentionally does not create or close GUI projects, export or render remote preview frames; use the GUI for those actions. Ordinary window/headless modes keep their existing separate-session behavior. If a connection drops during a live edit, read the timeline before retrying, because the edit might already have completed.
+
+For ChatGPT's local tunnel, configure the executable using its full path and arguments `["--mcp", "live"]`. The tunnel is separate from Concat and must be authorized in ChatGPT. Keep the local token private.
 
 ## What the agent can do
 
@@ -66,7 +74,7 @@ Tools are named for what they do, and their argument schemas are generated from 
 | Export | `export_start`, `export_status`, `export_wait` (with progress), `export_cancel` |
 | Looking | `preview_frame` (the composited frame as an image) |
 
-Edits stay in memory until `project_save`, as in the window. Times are seconds; a keyframe's position is a fraction of its clip (0 to 1); sizes and offsets are fractions of the frame.
+In separate-session modes edits stay in memory until `project_save`. Live mode uses the GUI autosave, and an explicit save acknowledges the ordered disk write. Times are seconds; a keyframe's position is a fraction of its clip (0 to 1); sizes and offsets are fractions of the frame.
 
 ## Protocol
 

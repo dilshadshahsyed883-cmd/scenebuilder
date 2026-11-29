@@ -455,9 +455,9 @@ pub(crate) fn live_request(
                 Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
             } else if let Ok(mut studio) = shell.studio.try_borrow_mut() {
                 let result = studio.live_request(request);
-                // No publication is needed for refused calls.
+                drop(studio);
                 if result.is_ok() {
-                    studio.publish(&app, &shell.models);
+                    shell.studio.borrow().publish(&app, &shell.models);
                 }
                 result
             } else {

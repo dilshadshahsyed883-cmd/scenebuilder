@@ -413,3 +413,51 @@ fn through_a_running_server_the_agent_shares_its_api() {
     drop(other);
     server.stop();
 }
+
+#[test]
+fn live_mcp_routes_explicit_requests_without_using_the_separate_api_session() {
+    use concat_api::{Api, ApiError, AppDirs, ErrorCode, Reply, Request};
+    use std::sync::{Arc, Mutex};
+    let scratch = tempfile::tempdir().expect("scratch");
+    let home = scratch.path().to_path_buf();
+    let dirs = AppDirs { config: home.join("server-config"), data: home.join("server-data") };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let calls = seen.clone();
+    let server = concat_server::Server::start(
+        concat_server::Config {
+            json: Some("127.0.0.1:0".parse().expect("address")),
+            roots: vec![home.clone()],
+            ..concat_server::Config::default()
+        },
+        move |events| {
+            let mut api = Api::with_dirs(dirs, events);
+            api.enable_live(move |request| {
+                calls.lock().expect("calls").push(request.clone());
+                match request {
+                    Request::ProjectList => Ok(Reply::Projects(Vec::new())),
+                    _ => Err(ApiError::new(ErrorCode::Refused, "test active project only")),
+                }
+            });
+            Ok(api)
+        },
+    ).expect("server");
+    let extra = [
+        ("CONCAT_API_ADDRESS", server.json_addr().expect("address").to_string()),
+        ("CONCAT_API_TOKEN", server.token().to_owned()),
+    ];
+    let mut live = Agent::spawn(&home, "live", &extra);
+    assert_eq!(live.tool("concat_version", json!({}))["structuredContent"]["mcp"]["mode"], "live");
+    live.tool("project_list", json!({}));
+    let (_, refused) = live.ask("tools/call", json!({
+        "name": "edit_undo", "arguments": {"path": "not-the-active-project"}
+    }));
+    assert_eq!(refused["result"]["isError"], true);
+    let mut ordinary = Agent::spawn(&home, "window", &extra);
+    ordinary.tool("project_list", json!({}));
+    ordinary.end();
+    live.end();
+    let seen = seen.lock().expect("calls");
+    assert_eq!(seen.len(), 2);
+    assert!(matches!(&seen[0], Request::ProjectList));
+    assert!(matches!(&seen[1], Request::EditUndo { .. }));
+}
