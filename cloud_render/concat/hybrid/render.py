@@ -25,6 +25,7 @@ from .codec import Nvdec, Nvenc, nv12_from_rgba
 from .compositor import Layer, composite
 from .contract import FrameRate, cuda
 from .filters import apply as filter_picture, apply_contrast, apply_exposure
+from .adjust import Adjust, apply_adjust
 from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, load_project
 from .performance import StageProfiler
 from .transitions import render_transition
@@ -254,12 +255,14 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
         pixels = apply_mask(pixels, clip.mask, sources.dimensions(clip.path), transform.scale)
     # Native packages run on the fitted picture before placement. Preserve
     # the old post-placement order for clips with only legacy filters.
-    native_chain = any(isinstance(settings, (NativeColorEffect, ParticleEffect)) for settings in clip.filters)
+    native_chain = any(isinstance(settings, (NativeColorEffect, Adjust, ParticleEffect)) for settings in clip.filters)
     if not native_chain:
         pixels = apply_transform(pixels, transform)
     for settings in clip.filters:
         if isinstance(settings, ParticleEffect):
             pixels = apply_particles(pixels, settings, index)
+        elif isinstance(settings, Adjust):
+            pixels = apply_adjust(pixels, settings, index)
         elif isinstance(settings, NativeColorEffect):
             handler = NATIVE_COLOR_PASSES[settings.id]
             pixels = handler(pixels, settings.at_frame(index))
@@ -329,8 +332,12 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         below = composite(layers, width=WIDTH, height=HEIGHT, background=(0,0,0,1))
                         effect = below
                         for settings in clip.filters:
-                            effect = (apply_particles(effect, settings, index) if isinstance(settings, ParticleEffect)
-                                      else filter_picture(effect, settings))
+                            if isinstance(settings, Adjust):
+                                effect=apply_adjust(effect,settings,index)
+                            elif isinstance(settings, ParticleEffect):
+                                effect=apply_particles(effect,settings,index)
+                            else:
+                                effect=filter_picture(effect,settings)
                         layers = [Layer(below), Layer(effect, opacity=clip.transform(index).opacity)]
                     continue
                 clip_layers = picture_layers(
