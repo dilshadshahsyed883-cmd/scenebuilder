@@ -601,7 +601,18 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
         "canvas"=>for n in concat_project::canvas_preset::ACTIVE_PRESETS{
             if let Ok(config)=canvas_override(n,None){
                 let mut row=json!({"id":format!("canvas-{n}"),"presetNumber":n,"tool":"bulk_canvas","mode":"apply"});
-                if settings{row["settings"]=serde_json::to_value(config).map_err(|e|ApiError::failed(e.to_string()))?;}
+                if settings{
+                    // The catalogue is an executable contract: expose only controls
+                    // accepted by both the MCP schema and canvas_override.
+                    let mut controls=serde_json::to_value(config).map_err(|e|ApiError::failed(e.to_string()))?;
+                    let fields=controls.as_object_mut().ok_or_else(||invalid("Invalid native Canvas settings"))?;
+                    fields.retain(|key,_|matches!(key.as_str(),
+                        "foreground"|"radius"|"borderColor"|"borderWidth"|"background"
+                        |"patternIntensity"|"patternDensity"|"patternSize"|"lightingSpread"|"patternOpacity"
+                        |"blur"|"backgroundColor"|"backgroundTint"|"tintOpacity"|"shadowOpacity"
+                        |"shadowOffset"|"shadowColor"|"matBottom"|"matColor"|"rotation"|"derivativeOpacity"));
+                    row["settings"]=controls;
+                }
                 rows.push(row);
             }
         },
@@ -1045,6 +1056,21 @@ impl NativeEditor for SavedEditor<'_>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn saved_canvas_catalogue_settings_round_trip_without_protected_fields(){
+        let rows=saved_catalogue("canvas",true).unwrap();
+        assert!(!rows.as_array().unwrap().is_empty());
+        for row in rows.as_array().unwrap(){
+            let number=row["presetNumber"].as_u64().unwrap() as u32;
+            let controls=&row["settings"];
+            for key in ["version","preset","adaptivePalette","bleedEdge","headline","badge"]{
+                assert!(controls.get(key).is_none(),"protected setting {key}");
+            }
+            let expected=canvas_override(number,None).unwrap();
+            let actual=canvas_override(number,Some(controls)).unwrap();
+            assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(expected).unwrap());
+        }
+    }
     #[test]
     fn adjust_partial_preserves_other_links_and_parameters(){
         let mut adjust=AppliedFilter::new("concat.adjust");
