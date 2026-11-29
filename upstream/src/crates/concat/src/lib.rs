@@ -1284,7 +1284,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_cb_preview_close(on_window!(|studio|{studio.builder_preview_close();}));
     editor.on_cb_generate_project(on_window!(
         |studio, name: SharedString, images: SharedString, videos: SharedString, _coverage: i32, profile_json: SharedString| {
-            c_builder_generate(studio, &name, &images, &videos, &profile_json);
+            c_builder_generate(&mut studio, &name, &images, &videos, &profile_json);
         }
     ));
 
