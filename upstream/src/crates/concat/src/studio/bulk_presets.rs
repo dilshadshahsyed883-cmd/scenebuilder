@@ -1097,6 +1097,18 @@ impl Studio {
         selected_only: bool, strength: f32, duration: f32, speed: f32, intensity: f32,
         auto_fit: bool,
     ) {
+        let controls = PhysicsControls {
+            strength: strength as f64, duration: duration as f64,
+            speed: speed as f64, intensity: intensity as f64,
+        };
+        self.apply_physics_controls(index, mode, images, videos, selected_only, controls, auto_fit);
+    }
+
+    /// Shared native Basic/Physics execution, accepting validated native controls.
+    pub(super) fn apply_physics_controls(
+        &mut self, index: i32, mode: i32, images: bool, videos: bool,
+        selected_only: bool, controls: PhysicsControls, auto_fit: bool,
+    ) {
         if !images && !videos {
             self.notify("Select Images or Video Clips before applying animations.", true);
             return;
@@ -1125,12 +1137,6 @@ impl Studio {
             self.notify("Select at least one timeline clip first.", true);
             return;
         }
-        let controls = PhysicsControls {
-            strength: strength as f64,
-            duration: duration as f64,
-            speed: speed as f64,
-            intensity: intensity as f64,
-        };
         let timeline = self.timeline();
         let frame = self.frame_seconds();
         let media = self.gpu_picture_media();
