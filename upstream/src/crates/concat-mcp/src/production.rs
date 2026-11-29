@@ -37,14 +37,14 @@ pub fn schema(name:&str)->Value{
                 "start":{"type":"number","minimum":0},
                 "end":{"type":"number","minimum":0},
                 "selectedOnly":{"type":"boolean","enum":[true]}
-            },"additionalProperties":false,"minProperties":1,"description":"Scope instead of clipIds."});
+            },"additionalProperties":false,"minProperties":1,"description":"Scope."});
             let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
-            match n{"bulk_effects"=>props["presetId"]=json!({"type":"string"}),"bulk_animation"=>props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58}),"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
+            match n{"bulk_effects"=>props["presetId"]=json!({"type":"string"}),"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["settings"]=json!({"type":"object","description":"Native family control overrides; snake_case keys."});},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
         }
         _=>{}
     }
-    if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Revision from inspection; reject stale edits."});}
+    if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Reject stale revision."});}
     let mut result=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     if result["properties"].get("target").is_some(){result["oneOf"]=json!([{"required":["clipIds"]},{"required":["target"]}]);}
     result
@@ -222,6 +222,7 @@ mod tests{
     fn batch_schema_accepts_scoped_visual_ops_and_rejects_nested_or_ambiguous_ops(){
         let schema=schema("batch_edit");
         let check=|value: Value|crate::schema::check(&schema,&value,&schema,"batch");
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"apply","presetIndex":9,"settings":{"auto_fit":false,"duration_seconds":3.0}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"random"},{"action":"bulk_transition","clipIds":["a"],"mode":"remove"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{"kind":"both"},"mode":"particle","presetId":"concat.particles-snow"},{"action":"bulk_effects","target":{"kind":"image"},"mode":"remove_particles"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"batch_edit","operations":[]}]})).is_err());
