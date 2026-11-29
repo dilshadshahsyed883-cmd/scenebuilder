@@ -81,3 +81,15 @@ In separate-session modes edits stay in memory until `project_save`. Live mode u
 MCP over stdio, newline-delimited JSON-RPC 2.0. Both protocol eras are served: the `initialize` handshake (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05) and the per-request `_meta` of 2026-07-28 with `server/discover`. `ping`, `tools/list`, `tools/call`, progress notifications for `export_wait`, and `notifications/cancelled` are supported. Standard output carries only protocol; the server logs to standard error.
 
 For scripts that do not speak MCP, the same API is served as JSON-RPC lines on a socket from Settings > Automation; see [the developer docs](https://concatenate.pages.dev/docs).
+
+## Windows: built-in ChatGPT tunnel controls
+
+The Automation page includes a ChatGPT section. This uses the official OpenAI client, not a new remote HTTP listener. Initial setup still needs the user to download/extract a trusted release from https://github.com/openai/tunnel-client/releases/latest and create a tunnel and **runtime** API key at https://platform.openai.com/settings/organization/tunnels (not an admin key).
+
+1. Open the intended project. Turn on Scripts and apps, keep the local listener on 127.0.0.1, and turn on Live AI editing.
+2. Enter the absolute path to the extracted tunnel-client executable (a sibling tunnel-client.exe is suggested automatically), the tunnel ID and the runtime key. Alternatively the key can come from the existing CONTROL_PLANE_API_KEY environment variable. Do not paste the key into ChatGPT. Do not run another client for the same tunnel ID.
+3. Click Connect ChatGPT. Concat configures an isolated stdio command for its own executable with --mcp live, starts the client with loopback health, and polls /readyz off the UI thread. A ready status confirms the tunnel runtime is ready, not that ChatGPT has authorized the plugin.
+4. In ChatGPT add the custom MCP server using Tunnel and the same ID. Authorize the app and test concat_version and project_list. Write permissions depend on the ChatGPT account/workspace.
+5. Disconnect ChatGPT stops the owned client and revokes Live AI editing. Changing the Automation address/token or disabling Automation also stops it. Normal application exit stops the client. Runtime keys are not saved in preferences or generated configuration; no automatic connection is made after an editor restart.
+
+The official client supervises its stdio child and retries network failures. Concat reports non-readiness and retries unexpected client exits up to a bounded number. A forcibly terminated editor may leave an external client process; stop that process before reusing the same tunnel ID. The live GUI permission is off at restart. This integration does not install third-party binaries unattended or create OpenAI accounts/tunnels/keys on the user's behalf. See https://developers.openai.com/api/docs/guides/secure-mcp-tunnels for the supported account setup.

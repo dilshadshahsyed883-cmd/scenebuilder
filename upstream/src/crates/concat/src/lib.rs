@@ -44,6 +44,7 @@ mod gpu;
 mod cloud_gpu;
 mod grading;
 mod host;
+mod chatgpt_tunnel;
 mod i18n;
 /// The iPhone's pickers and its way to Photos; see the module.
 #[cfg(target_os = "ios")]
@@ -2633,6 +2634,19 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.on_settings_server_live_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Settings(SettingsMsg::ServerLiveChanged(on)));
     }));
+    app.on_settings_chatgpt_connect(on_window!(|state, binary: SharedString, id: SharedString, key: SharedString| {
+        state.handle(Msg::Settings(SettingsMsg::ChatGptConnect {
+            binary: binary.to_string(),
+            id: id.to_string(),
+            key: crate::panes::settings::RuntimeKey(key.to_string()),
+        }));
+    }));
+    app.on_settings_chatgpt_disconnect(on_window!(|state| {
+        state.handle(Msg::Settings(SettingsMsg::ChatGptDisconnect));
+    }));
+    app.on_settings_chatgpt_link(on_window!(|state, action: i32| {
+        state.handle(Msg::Settings(SettingsMsg::ChatGptLink(action)));
+    }));
     app.on_settings_server_host_edited(on_window!(|state, text: SharedString| {
         state.handle(Msg::Settings(SettingsMsg::ServerHostEdited(
             text.to_string(),
@@ -3199,7 +3213,28 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         Shell::with(|_, app| platform::apply_ui_scale(app.window()));
     });
 
+    // Refresh only on changes and only while Automation is visible.
+    // The worker, not the GUI, owns the HTTP readiness polling.
+    let tunnel_watch = slint::Timer::default();
+    let last_tunnel_status = std::cell::RefCell::new(crate::chatgpt_tunnel::Status::default());
+    tunnel_watch.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), move || {
+        Shell::with(|shell, app| {
+            if let Ok(studio) = shell.studio.try_borrow() {
+                if !studio.settings.open || studio.settings.tab != 4 {
+                    return;
+                }
+                let status = studio.host.chatgpt_tunnel.status();
+                if *last_tunnel_status.borrow() != status {
+                    *last_tunnel_status.borrow_mut() = status;
+                    studio.publish(&app, &shell.models);
+                }
+            }
+        });
+    });
     let result = app.run();
+    drop(tunnel_watch);
+    // leave() intentionally skips destructors, so stop our own child now.
+    shell.studio.borrow_mut().host.chatgpt_tunnel.stop();
     drop(reader_sweep);
     log::info!("close: event loop exited (ok={})", result.is_ok());
     // The loop failing is the window never having run at all - on a phone

@@ -86,6 +86,11 @@ export struct SettingsData {
     /// the Concat API served on a socket while the window is open
     server-enabled: bool,
     server-live: bool,
+    tunnel-supported: bool,
+    tunnel-binary: string,
+    tunnel-active: bool,
+    tunnel-ready: bool,
+    tunnel-status: string,
     /// the two halves of "127.0.0.1:7420"
     server-host: string,
     server-port: int,
@@ -623,6 +628,18 @@ export component SettingsDialog inherits Modal {
     callback download-base-edited(text: string);
     callback server-enabled-changed(on: bool);
     callback server-live-changed(on: bool);
+    callback chatgpt-connect(binary: string, id: string, key: string);
+    callback chatgpt-disconnect();
+    callback chatgpt-link(action: int);
+
+    property <string> tunnel-binary: root.data.tunnel-binary;
+    property <string> tunnel-id;
+    property <string> tunnel-key;
+    changed data => {
+        if (!root.data.open || root.data.tab != 4) {
+            root.tunnel-key = "";
+        }
+    }
     callback server-host-edited(text: string);
     callback server-port-edited(port: int);
     callback server-token-edited(text: string);
@@ -1292,6 +1309,102 @@ export component SettingsDialog inherits Modal {
                     switched(on) => { root.server-live-changed(on); }
                     Text {
                         text: I18n.t("settings.liveAiEditingHint");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.data.tunnel-supported: DialogSection {
+                    ruled: false;
+                    title: "ChatGPT";
+                    hint: "Connect the official OpenAI Secure MCP Tunnel to this editor.";
+                    Text {
+                        text: root.data.tunnel-status;
+                        color: root.data.tunnel-ready ? Theme.green : Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+                    if !root.data.tunnel-active: VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Download and extract the official client, create a tunnel and runtime key in OpenAI Platform, then enter the details below.";
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                label: "Get Tunnel Client";
+                                clicked => { root.chatgpt-link(0); }
+                            }
+                            Button {
+                                label: "OpenAI Platform";
+                                clicked => { root.chatgpt-link(1); }
+                            }
+                        }
+                        Field {
+                            value: root.tunnel-binary;
+                            placeholder: "Full path to tunnel-client.exe";
+                            technical: true;
+                            edited(text) => { root.tunnel-binary = text; }
+                        }
+                        Field {
+                            value: root.tunnel-id;
+                            placeholder: "Tunnel ID (tunnel_...)";
+                            technical: true;
+                            edited(text) => { root.tunnel-id = text; }
+                        }
+                        Text {
+                            text: "Runtime API key (leave blank to use existing environment)";
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            min-height: 28px;
+                            max-height: 28px;
+                            border-radius: Theme.r;
+                            background: Theme.field;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                y: (parent.height - self.height) / 2;
+                                height: self.preferred-height;
+                                text <=> root.tunnel-key;
+                                input-type: InputType.password;
+                                single-line: true;
+                                color: Theme.fg;
+                                font-family: Theme.font-technical;
+                                font-size: Theme.fs;
+                            }
+                        }
+                        Button {
+                            label: "Connect ChatGPT";
+                            enabled: root.data.server-live && root.tunnel-binary != "" && root.tunnel-id != "";
+                            clicked => {
+                                root.chatgpt-connect(root.tunnel-binary, root.tunnel-id, root.tunnel-key);
+                                root.tunnel-key = "";
+                            }
+                        }
+                        if !root.data.server-live: Text {
+                            text: "Enable Scripts and apps and Live AI editing above first.";
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.data.tunnel-active: Button {
+                        label: "Disconnect ChatGPT";
+                        clicked => { root.chatgpt-disconnect(); }
+                    }
+                    Button {
+                        label: "Open ChatGPT";
+                        clicked => { root.chatgpt-link(2); }
+                    }
+                    Text {
+                        text: "Runtime keys are not saved. Tunnel ready is not ChatGPT authorization: add a Tunnel MCP plugin in ChatGPT using the same ID and test a tool. Disconnect also revokes live editing.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
