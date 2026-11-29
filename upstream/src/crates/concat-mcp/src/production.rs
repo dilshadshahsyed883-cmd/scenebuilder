@@ -38,9 +38,9 @@ pub fn schema(name:&str)->Value{
                 "end":{"type":"number","minimum":0},
                 "selectedOnly":{"type":"boolean","enum":[true]}
             },"additionalProperties":false,"minProperties":1,"description":"Scope instead of clipIds."});
-            let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove"]),_=>json!(["apply","random","favorites","remove"])};
+            let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove","particle","remove_particles"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
-            match n{"bulk_animation"=>props["presetIndex"]=json!({"type":"integer"}),"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
+            match n{"bulk_effects"=>props["presetId"]=json!({"type":"string"}),"bulk_animation"=>props["presetIndex"]=json!({"type":"integer"}),"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
         }
         _=>{}
     }
