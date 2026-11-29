@@ -186,10 +186,24 @@ pub(crate) fn compact(schema: Value) -> Value {
 /// The first sentence of a doc comment, on one line.
 fn first_sentence(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.find(". ") {
-        Some(end) => flat[..=end].to_owned(),
-        None => flat,
+    let sentence = match flat.find(". ") {
+        Some(end) => &flat[..=end],
+        None => &flat,
+    };
+    // Discovery annotations are hints, not validation constraints. Bound long
+    // generated prose so new tools do not exhaust the shared catalogue budget.
+    // Prefer a word boundary, and never split a UTF-8 character.
+    const MAX_DESCRIPTION_BYTES: usize = 80;
+    if sentence.len() <= MAX_DESCRIPTION_BYTES {
+        return sentence.to_owned();
     }
+    let mut end = MAX_DESCRIPTION_BYTES - 3;
+    while !sentence.is_char_boundary(end) { end -= 1; }
+    let prefix = &sentence[..end];
+    let clipped = prefix.rsplit_once(' ').map_or(prefix, |(before, _)| {
+        if before.len() >= end / 2 { before } else { prefix }
+    });
+    format!("{}...", clipped.trim_end())
 }
 
 /// The alternatives of a tagged enum's schema: `oneOf`, or `anyOf`.
@@ -506,6 +520,19 @@ mod tests {
             "payload": {"title": "literal", "default": [1, 2]}});
         assert!(check(&shortened, &sample, &shortened, "$").is_ok());
         assert!(check(&shortened, &json!({"default": 3}), &shortened, "$").is_err());
+    }
+
+    #[test]
+    fn discovery_description_budget_is_utf8_safe_and_keeps_constraints() {
+        let long = "é".repeat(100);
+        let short = first_sentence(&long);
+        assert!(short.len() <= 80 && short.ends_with("..."));
+        assert_eq!(first_sentence("Keep this. Extra prose."), "Keep this.");
+        let schema = json!({"type":"number","description":long,"minimum":0,"maximum":10});
+        let result = compact(schema);
+        assert_eq!(result["minimum"], 0);
+        assert_eq!(result["maximum"], 10);
+        assert!(check(&result, &json!(11), &result, "$").is_err());
     }
 
     #[test]
