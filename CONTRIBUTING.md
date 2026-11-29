@@ -21,6 +21,10 @@ Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUI
 
 The deliverable is a playable video, not a diagnostic log. Prefer supported native editing choices and verified renderer-compatible alternatives. When the user permits best-effort optional styling, retain successful edits and skip only validated ineligible or already-matching optional presets, reporting the omissions briefly. Preserve source media, narration timing, authored edits, project locks, explicit approval boundaries and atomic save/rollback. Never silently substitute a materially different edit or claim a successful render from source checks, a manifest receipt or an incomplete output. A genuine blocking failure must preserve the last safe project and surface a concise actionable reason; keep detailed diagnostics available separately. Actual export and output verification remain mandatory for video delivery.
 
+## Permanent product rule — native feature parity
+
+Desktop and MCP editing features must have equivalent GPU rendering behavior, including the applied settings, timing, and compositing. Fix missing renderer implementations rather than suppressing validation, silently dropping applied features, or substituting a different appearance. A validated no-op is not an unsupported feature. A compatibility gap must remain explicit until implemented and verified using the exact renderer version. A passing manifest check is not a rendered-video acceptance test.
+
 ## Change and review
 
 1. Keep documentation, application behavior and CI changes reviewable as separate concerns. Preserve unrelated apps and existing upstream notices.
