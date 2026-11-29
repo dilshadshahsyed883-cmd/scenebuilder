@@ -186,7 +186,7 @@ class GpuManifestValidationTests(unittest.TestCase):
 
     def test_existing_custom_caption_style_is_not_silently_dropped(self):
         for field, value in (("fontFamily", "Unsupported family"), ("fontWeight", 333),
-                             ("tracking", .01), ("background", "not-a-color"), ("align", "left")):
+                             ("tracking", .01), ("background", "not-a-color")):
             with self.subTest(field=field):
                 document = minimal_project()
                 native_caption(document, **{field: value})
@@ -194,6 +194,36 @@ class GpuManifestValidationTests(unittest.TestCase):
                     validate_gpu_manifest(document)
                 with self.assertRaisesRegex(ValueError, rf"caption styling.*{field}.*caption1"):
                     load_fixture(document)
+
+    def test_invalid_caption_alignment_is_rejected(self):
+        document = minimal_project()
+        native_caption(document, align="justify")
+        with self.assertRaisesRegex(ValueError, r"alignment.*caption1"):
+            validate_gpu_manifest(document)
+        with self.assertRaisesRegex(ValueError, r"alignment.*caption1"):
+            load_fixture(document)
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "caption glyph dependency unavailable")
+    def test_supported_caption_alignment_is_preserved_and_rendered(self):
+        positions = {}
+        for align in ("left", "center", "right"):
+            with self.subTest(align=align):
+                document = minimal_project()
+                native_caption(document, content="Hello", align=align, maxWidth=.4, shadow=False)
+                validate_gpu_manifest(document)
+                cue, style = load_fixture(document).captions[0]
+                self.assertEqual(style.align, align)
+                tile = _glyph_texture(cue, None, style, 1920, 1080)
+                self.assertEqual(tile.width, round(.4 * 1920))
+                bounds = tile.getchannel("A").getbbox()
+                self.assertIsNotNone(bounds)
+                positions[align] = (bounds[0], bounds[2])
+        left, center, right = (positions[align] for align in ("left", "center", "right"))
+        self.assertGreater(center[0] - left[0], 100)
+        self.assertGreater(right[0] - center[0], 100)
+        self.assertEqual(left[1] - left[0], center[1] - center[0])
+        self.assertEqual(center[1] - center[0], right[1] - right[0])
+        self.assertAlmostEqual(center[0] - left[0], right[0] - center[0], delta=1)
 
     def test_seven_caption_looks_and_karaoke_timing_pass_worker_validation(self):
         document = minimal_project()
