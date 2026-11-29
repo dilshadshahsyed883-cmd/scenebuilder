@@ -165,7 +165,12 @@ impl SharedBuilder {
                 .map_err(|e|ApiError::failed(e.to_string()))?;
             if bytes.len() as u64>MAX{return Err(denied("Narration JSON exceeds 32 MiB"));}
             let value:Value=serde_json::from_slice(&bytes).map_err(|e|ApiError::invalid(e.to_string()))?;
-            let transcript=if shared && value["timeBase"].is_null(){
+            let transcript=if value["timeBase"].is_null() {
+                // The builder copies the original sidecar into the project.
+                // Phrase timing refers to the entire original normal-speed audio.
+                if fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
+                    return Err(denied("Raw narration JSON requires untrimmed normal-speed narration"));
+                }
                 shared_segments(&value,duration).map_err(ApiError::invalid)?
             }else if value["timing"]=="segment-timestamps"{
                 if value["timeBase"]!="source-clip-playback-ms"||value["durationMs"].as_u64()!=Some(duration){
