@@ -14,7 +14,40 @@ const IDS: [&str; 12] = [
     "shooting-stars",
     "confetti",
 ];
+/// Stable catalogue IDs, shared by the native callback and live MCP.
+pub(super) fn particle_preset_index(id: &str) -> Option<i32> {
+    let name = id.strip_prefix("concat.particles-")?;
+    IDS.iter().position(|candidate| *candidate == name).map(|i| i as i32)
+}
+
+fn without_particles(chain: &[model::AppliedFilter]) -> Vec<model::AppliedFilter> {
+    chain.iter().filter(|entry| !entry.id.starts_with("concat.particles-")).cloned().collect()
+}
+
 impl Studio {
+    /// Remove only particle overlays from the selected original media.
+    pub(super) fn clear_particles_selected(&mut self) {
+        self.flush_commit();
+        let commands: Vec<_> = self.timeline().clips.iter().filter(|clip|
+            self.selection.contains(&clip.id)
+            && matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video)
+            && !clip.extra.contains_key("canvasOwner")
+            && !self.locked(&clip.track_id)
+            && self.timeline().track(&clip.track_id).is_some_and(|t| t.visible)
+        ).filter_map(|clip| {
+            let effects = without_particles(&clip.video_effects);
+            (effects.len() != clip.video_effects.len()).then(|| Command::UpdateClip {
+                clip_id: clip.id.clone(),
+                patch: ClipPatch { video_effects: Some(effects), ..Default::default() },
+            })
+        }).collect();
+        if commands.is_empty() {
+            self.notify("No particle overlays to remove on selected original media", false);
+            return;
+        }
+        self.apply(Command::Batch { commands });
+    }
+
     pub fn apply_particle_bulk(
         &mut self,
         preset: i32,
@@ -75,5 +108,21 @@ impl Studio {
             return;
         }
         self.apply(Command::Batch { commands });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stable_particle_ids_and_particle_only_clear() {
+        assert_eq!(particle_preset_index("concat.particles-snow"), Some(6));
+        assert_eq!(particle_preset_index("concat.particles-rain"), Some(7));
+        assert_eq!(particle_preset_index("snow"), None);
+        assert_eq!(particle_preset_index("concat.particles-unknown"), None);
+        let color = model::AppliedFilter::new("concat.color");
+        let other = model::AppliedFilter::new("concat.other");
+        let chain = vec![color.clone(), model::AppliedFilter::new("concat.particles-snow"), other.clone(), model::AppliedFilter::new("concat.particles-rain")];
+        assert_eq!(without_particles(&chain), vec![color, other]);
     }
 }
