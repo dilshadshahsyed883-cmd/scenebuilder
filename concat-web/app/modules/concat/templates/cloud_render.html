@@ -106,6 +106,7 @@
       <p id="cr-idle-status">Automatic shutdown: 1 minute after the queue and deliveries finish (Automatic mode only).</p>
       <div class="cr-actions">
         <button class="cr-btn primary" id="cr-save-automation" type="button">Save Automation Settings</button>
+        <button class="cr-btn secondary" id="cr-fps-settings" type="button">FPS Health Check</button>
         <button class="cr-btn secondary" id="cr-manual-start" type="button">Start Worker</button>
         <button class="cr-btn danger" id="cr-manual-stop" type="button">Stop Worker</button>
         <button class="cr-btn secondary" id="cr-auto-retry" type="button">Retry Worker Action</button>
@@ -122,6 +123,23 @@
       <p class="cr-note">Token is displayed only after rotation. Configure the same token as RENDER_OUTPUT_TOKEN in the Salad worker; keep it secret. Rotation invalidates old worker access.</p>
     </div>
   </section>
+  <dialog id="cr-fps-dialog" aria-labelledby="cr-fps-title">
+    <div class="cr-row cr-row-wrap"><h3 id="cr-fps-title">FPS Health Check</h3><button class="cr-btn secondary" id="cr-fps-close" type="button">Close</button></div>
+    <form id="cr-fps-form">
+      <label class="cr-check"><input id="cr-fps-enabled" type="checkbox"> Enable FPS monitoring</label>
+      <p id="cr-fps-mode" role="status">Checking monitoring availability…</p>
+      <div class="cr-fields">
+        <div class="cr-field"><label for="cr-fps-single">Parallel 1 minimum FPS</label><input id="cr-fps-single" type="number" min="1" max="1000" step="1" required></div>
+        <div class="cr-field"><label for="cr-fps-dual">Parallel 2 combined FPS</label><input id="cr-fps-dual" type="number" min="1" max="2000" step="1" required></div>
+        <div class="cr-field"><label for="cr-fps-poll">Polling interval (seconds)</label><input id="cr-fps-poll" type="number" min="300" max="3600" step="1" required></div>
+        <div class="cr-field"><label for="cr-fps-budget">Maximum log queries / UTC day</label><input id="cr-fps-budget" type="number" min="0" max="250" step="1" required></div>
+      </div>
+      <p class="cr-note">Warm-up: 60 seconds · evaluation: 3 consecutive 30-second windows · extra boundary and ingestion allowance: 55 seconds.</p>
+      <p class="cr-note">Diagnostics only: the collector reports measured bounds in the performance TXT. Automatic FPS-based worker replacement is not active. Existing image-download automation is unchanged.</p>
+      <p id="cr-fps-message" role="status" aria-live="polite"></p>
+      <div class="cr-actions"><button class="cr-btn secondary" id="cr-fps-reset" type="button">Reset defaults</button><button class="cr-btn primary" id="cr-fps-save" type="submit">Save FPS Settings</button></div>
+    </form>
+  </dialog>
   <dialog id="cr-drive-source-dialog" aria-labelledby="cr-drive-source-title">
     <div class="cr-row cr-row-wrap"><h3 id="cr-drive-source-title">Save / Edit Drive Link</h3><button class="cr-btn secondary" id="cr-close-drive-source" type="button" aria-label="Close saved Drive link">Close</button></div>
     <form id="cr-drive-source-form">
@@ -132,5 +150,5 @@
     </form>
   </dialog>
 </section>
-<script defer src="/concat/assets/cloud_render.js?v=20261123-drive-source-v1"></script>
+<script defer src="/concat/assets/cloud_render.js?v=20261129-fps-diagnostics"></script>
 {% endblock %}
