@@ -307,6 +307,11 @@ impl ScopedAdjustment {
 }
 
 pub fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_project::canvas_preset::Config, ApiError> {
+    let config=canvas_config(number,settings)?;
+    if config.background=="adaptive"{return Err(refused("Adaptive Canvas requires original-source color extraction"));}
+    Ok(config)
+}
+fn canvas_config(number:u32,settings:Option<&Value>)->Result<concat_project::canvas_preset::Config,ApiError>{
     use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
     if !ACTIVE_PRESETS.contains(&number) { return Err(invalid("Unknown or retired Canvas preset")); }
     let mut config = Config::editor_default(number).ok_or_else(|| invalid("Unknown Canvas preset"))?;
@@ -344,7 +349,6 @@ pub fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_p
         }
         config.validate().map_err(|e| invalid(&e))?;
     }
-    if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
     Ok(config)
 }
 
@@ -599,8 +603,8 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
             }
         },
         "canvas"=>for n in concat_project::canvas_preset::ACTIVE_PRESETS{
-            if let Ok(config)=canvas_override(n,None){
-                let mut row=json!({"id":format!("canvas-{n}"),"presetNumber":n,"tool":"bulk_canvas","mode":"apply"});
+            if let Ok(config)=canvas_config(n,None){
+                let mut row=json!({"id":format!("canvas:{n}"),"presetNumber":n,"tool":"bulk_canvas","mode":"apply","adaptive":config.background=="adaptive"});
                 if settings{
                     // The catalogue is an executable contract: expose only controls
                     // accepted by both the MCP schema and canvas_override.
@@ -644,7 +648,7 @@ fn starred(prefs:&Value,key:&str,id:&str)->bool{
 }
 pub trait NativeEditor {
     /// Deterministic scoped transform/Canvas commands for saved sessions.
-    fn saved_preset_operation(&mut self,op:&Value,prefs:&Value)->Result<Reply,ApiError>{
+    fn saved_preset_operation(&mut self,op:&Value,prefs:&Value,project_dir:&std::path::Path,roots:&[std::path::PathBuf])->Result<Reply,ApiError>{
         let ids={
             let timeline=self.timeline();
             let editable=timeline.tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
@@ -669,9 +673,35 @@ pub trait NativeEditor {
             }
             ("bulk_canvas","apply")=>{
                 let number=op["presetNumber"].as_u64().and_then(|n|u32::try_from(n).ok()).ok_or_else(||invalid("Missing Canvas preset number"))?;
-                let config=canvas_override(number,op.get("settings"))?;
-                let locked_tracks=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-                commands.push(Command::ApplyCanvasPreset{config,targets:ids.clone(),locked_tracks});
+                let config=canvas_config(number,op.get("settings"))?;
+                let locked_tracks:Vec<_>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
+                if config.background!="adaptive"{
+                    commands.push(Command::ApplyCanvasPreset{config,targets:ids.clone(),locked_tracks});
+                }else{
+                    let mut palettes=std::collections::HashMap::new();
+                    for id in &ids{
+                        let clip=self.clip(id).ok_or_else(||refused("Missing Canvas target"))?;
+                        let source=self.project().media_by_id(&clip.media_id).ok_or_else(||refused("Missing original Canvas media"))?;
+                        let given=std::path::Path::new(&source.path);
+                        let path=if given.is_absolute(){given.to_path_buf()}else{project_dir.join(given)};
+                        let path=path.canonicalize().map_err(|_|refused("Original Canvas media unavailable"))?;
+                        if !path.is_file()||!roots.iter().any(|root|path.starts_with(root)){
+                            return Err(refused("Original Canvas media outside authorized roots or not a file"));
+                        }
+                        let palette=if let Some(palette)=palettes.get(&path){
+                            <[String;2]>::clone(palette)
+                        }else{
+                            let at=if source.kind==model::MediaKind::Image{0.0}else{source.duration.map_or(0.0,|d|(d*0.25).min(2.0))};
+                            let path_text=path.to_str().ok_or_else(||refused("Invalid original media path"))?;
+                            let frame=concat_host::media::still_at(path_text,at,160).map_err(ApiError::failed)?;
+                            let palette=concat_project::canvas_preset::adaptive_palette(frame.pixels()).ok_or_else(||refused("No visible source pixels for adaptive Canvas"))?;
+                            palettes.insert(path,palette.clone());
+                            palette
+                        };
+                        let mut resolved=config.clone();resolved.adaptive_palette=Some(palette);
+                        commands.push(Command::ApplyCanvasPreset{config:resolved,targets:vec![id.clone()],locked_tracks:locked_tracks.clone()});
+                    }
+                }
             }
             ("bulk_canvas","remove")=>{
                 let locked_tracks=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
@@ -1113,6 +1143,15 @@ impl NativeEditor for SavedEditor<'_>{
 mod tests{
     use super::*;
     #[test]
+    fn headless_adaptive_config_requires_real_palette_before_apply(){
+        let number=concat_project::canvas_preset::ACTIVE_PRESETS[0];
+        let settings=json!({"background":"adaptive"});
+        let config=canvas_config(number,Some(&settings)).unwrap();
+        assert_eq!(config.background,"adaptive");
+        assert!(config.adaptive_palette.is_none());
+        assert!(canvas_override(number,Some(&settings)).is_err());
+    }
+    #[test]
     fn saved_canvas_catalogue_settings_round_trip_without_protected_fields(){
         let rows=saved_catalogue("canvas",true).unwrap();
         assert!(!rows.as_array().unwrap().is_empty());
@@ -1122,8 +1161,8 @@ mod tests{
             for key in ["version","preset","adaptivePalette","bleedEdge","headline","badge"]{
                 assert!(controls.get(key).is_none(),"protected setting {key}");
             }
-            let expected=canvas_override(number,None).unwrap();
-            let actual=canvas_override(number,Some(controls)).unwrap();
+            let expected=canvas_config(number,None).unwrap();
+            let actual=canvas_config(number,Some(controls)).unwrap();
             assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(expected).unwrap());
         }
     }
