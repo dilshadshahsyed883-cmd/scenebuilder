@@ -66,6 +66,9 @@ pub enum SettingsMsg {
     DownloadBaseEdited(String),
     ServerEnabledChanged(bool),
     ServerLiveChanged(bool),
+    ChatGptConnect { binary: String, id: String, key: RuntimeKey },
+    ChatGptDisconnect,
+    ChatGptLink(i32),
     /// The address half of where the server listens; the port is its own
     /// field, so a person types "127.0.0.1" and "7420" and never a colon.
     ServerHostEdited(String),
@@ -178,6 +181,17 @@ pub fn installed(models: &[ModelState]) -> Vec<&ModelState> {
     models.iter().filter(|model| model.installed).collect()
 }
 
+/// A runtime key is session-only. Settings messages may be logged; this
+/// wrapper deliberately never formats the underlying secret.
+#[derive(Clone)]
+pub struct RuntimeKey(pub String);
+
+impl std::fmt::Debug for RuntimeKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 /// The settings sheet's state.
 #[derive(Default)]
 pub struct SettingsPane {
@@ -201,6 +215,7 @@ pub struct SettingsPane {
     /// Session-only, explicit permission for the active GUI project.
     live_enabled: bool,
     live_grant: Option<Arc<AtomicBool>>,
+    tunnel_error: String,
     /// The transcriber models, installed or not.
     pub transcribers: Vec<ModelState>,
     /// The voice models, installed or not.
@@ -368,6 +383,43 @@ impl SettingsPane {
                 self.live_enabled = on && studio.host.server.as_ref()
                     .and_then(|server| server.json_addr()).is_some_and(|address| address.ip().is_loopback());
                 self.apply_server(studio);
+            }
+            SettingsMsg::ChatGptConnect { binary, id, key } => {
+                self.tunnel_error.clear();
+                let result = if !self.live_enabled {
+                    Err("Enable Scripts and apps and Live AI editing first".to_owned())
+                } else if let Some(server) = studio.host.server.as_ref() {
+                    if let Some(address) = server.json_addr() {
+                        let token = server.token().to_owned();
+                        let dir = studio.host.dirs.config.clone();
+                        studio.host.chatgpt_tunnel.start(&binary, &id, key.0, address, &token, &dir)
+                    } else {
+                        Err("Local Automation is not listening".to_owned())
+                    }
+                } else {
+                    Err("Local Automation is not running".to_owned())
+                };
+                if let Err(error) = result {
+                    self.tunnel_error = error;
+                }
+            }
+            SettingsMsg::ChatGptDisconnect => {
+                // Revoke the live grant before stopping the tunnel; a stale
+                // MCP child must not be able to commit another edit.
+                self.live_enabled = false;
+                self.tunnel_error.clear();
+                self.apply_server(studio);
+            }
+            SettingsMsg::ChatGptLink(action) => {
+                let url = match action {
+                    0 => "https://github.com/openai/tunnel-client/releases/latest",
+                    1 => "https://platform.openai.com/settings/organization/tunnels",
+                    2 => "https://chatgpt.com/",
+                    _ => return,
+                };
+                if let Err(error) = platform::open_link(url) {
+                    self.tunnel_error = error;
+                }
             }
             SettingsMsg::ServerHostEdited(text) => {
                 let (_, port) = split_listen(&studio.prefs.server.listen);
@@ -636,6 +688,9 @@ impl SettingsPane {
         if let Some(grant) = self.live_grant.take() {
             grant.store(false, Ordering::Release);
         }
+        // Every change to the local endpoint invalidates its tunnel.
+        studio.host.chatgpt_tunnel.stop();
+        self.tunnel_error.clear();
         // Detached: the address is free again when this returns, and a
         // call or an export the old server was in the middle of is
         // cancelled and finished off the event loop, not waited for on it.
@@ -890,6 +945,14 @@ impl SettingsPane {
             download_base: self.download_base.as_str().into(),
             server_enabled: studio.prefs.server.enabled,
             server_live: self.live_enabled && studio.host.server.is_some(),
+            tunnel_supported: cfg!(windows),
+            tunnel_binary: crate::chatgpt_tunnel::Tunnel::suggested_binary().into(),
+            tunnel_active: studio.host.chatgpt_tunnel.status().active,
+            tunnel_ready: studio.host.chatgpt_tunnel.status().ready,
+            tunnel_status: if self.tunnel_error.is_empty() {
+                let message = studio.host.chatgpt_tunnel.status().message;
+                if message.is_empty() { "Disconnected".into() } else { message.into() }
+            } else { self.tunnel_error.as_str().into() },
             server_host: split_listen(&studio.prefs.server.listen).0.into(),
             server_port: i32::from(split_listen(&studio.prefs.server.listen).1),
             server_token: match &studio.host.server {
