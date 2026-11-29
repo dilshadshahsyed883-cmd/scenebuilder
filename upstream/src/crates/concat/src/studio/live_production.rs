@@ -386,6 +386,18 @@ impl Studio {
     }
 
     pub(super) fn live_inspect(&self, action: &str, args: &Value) -> Result<Reply, ApiError> {
+        if action == "narration_status" {
+            if !args.as_object().is_some_and(|o|o.keys().all(|k|k=="path")) {return Err(invalid("Unexpected narration status field"));}
+            return Ok(Reply::Document(self.captions.narration_status(self)));
+        }
+        if action == "narration_read" {
+            if !args.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"path"|"sourceClipId"|"offset"|"limit"|"includeWords"))) {return Err(invalid("Unexpected narration read field"));}
+            let source=args["sourceClipId"].as_str().ok_or_else(||invalid("Specify sourceClipId"))?;
+            let offset=match args.get("offset"){Some(v)=>v.as_u64().filter(|n|*n<=20_000).ok_or_else(||invalid("Invalid offset"))? as usize,None=>0};
+            let limit=match args.get("limit"){Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or_else(||invalid("Invalid limit"))? as usize,None=>50};
+            let words=match args.get("includeWords"){Some(v)=>v.as_bool().ok_or_else(||invalid("Invalid includeWords"))?,None=>false};
+            return self.captions.narration_read(self,source,offset,limit,words).map(Reply::Document).map_err(ApiError::failed);
+        }
         if action == "preset_catalogue" { return self.live_preset_catalogue(args); }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
         let mut view = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
@@ -485,6 +497,27 @@ impl Studio {
         }
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        if matches!(action,"narration_transcribe"|"narration_cancel") {
+            let allowed:&[&str]=if action=="narration_transcribe" {&["action","sourceClipId","confirmUpload","applyCaptions","expectedRevision"]} else {&["action"]};
+            if fields.keys().any(|k|!allowed.contains(&k.as_str())){return Err(invalid("Unknown narration operation field"));}
+            if action=="narration_cancel" {
+                if !self.captions.groq_running {return Err(refused("No active Groq narration job"));}
+                self.captions.cancel_groq(&self.host.transcriber);
+                return Ok(Reply::Document(self.captions.narration_status(self)));
+            }
+            if spec["confirmUpload"].as_bool()!=Some(true){return Err(refused("Explicit Groq audio upload approval is required"));}
+            if let Some(expected)=spec.get("expectedRevision"){
+                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed; inspect again"));}
+            }
+            let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify the exact narration sourceClipId"))?;
+            let apply=match spec.get("applyCaptions"){Some(v)=>v.as_bool().ok_or_else(||invalid("Invalid applyCaptions"))?,None=>false};
+            let mut pane=std::mem::take(&mut self.captions);
+            let result=pane.start_groq(self,Some(source.to_owned()),apply);
+            self.captions=pane;
+            result.map_err(ApiError::failed)?;
+            return Ok(Reply::Document(self.captions.narration_status(self)));
+        }
         let allowed: &[&str] = match action {
             "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings"],
             "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],

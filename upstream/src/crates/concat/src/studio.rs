@@ -2914,7 +2914,7 @@ impl Studio {
 
     /// The same edit path used by the GUI, with a truthful result for a
     /// live automation caller. This preserves track locks and undo history.
-    fn apply_result(&mut self, command: Command) -> Result<concat_host::session::EditorView, String> {
+    pub(crate) fn apply_result(&mut self, command: Command) -> Result<concat_host::session::EditorView, String> {
         // An edit ends whatever burst the view was in.
         self.end_burst();
         log::info!("edit: {}", command_name(&command));
@@ -9278,8 +9278,7 @@ impl Studio {
         self.art_failed.clear();
         self.art_stamp = None;
         self.proxied.clear();
-        if self.captions.groq_running { self.host.transcriber.cancel(); }
-        self.captions.groq_running = false;
+        self.captions.reset_groq(&self.host.transcriber);
         self.captions.running = false;
         self.captions.pace = Default::default();
         self.speech.running = false;
