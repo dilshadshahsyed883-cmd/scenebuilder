@@ -1,7 +1,9 @@
-"""Conservative native v1 frame-count identity for the deployed GPU planner.
+"""Conservative native v1/v2 frame-count identity for the deployed GPU planner.
 
 The source is the already validated and SHA-verified project manifest. This is
-not a render validator. Unsupported/expanded projects remain diagnostic-only.
+not a render validator. At PLANNER_SHA, Rust v2 expansion regenerates keys
+without changing clip start/duration or adding clips. Caption generation may
+alter the manifest and remains diagnostic-only.
 """
 import json
 import math
@@ -14,7 +16,9 @@ MAX_TIME = 14400
 def expected_frames(manifest):
     try:
         document = json.loads(manifest)
-        if not isinstance(document, dict) or type(document.get("version", 1)) is not int or document.get("version", 1) != 1:
+        if not isinstance(document, dict) or type(document.get("version", 1)) is not int or document.get("version", 1) not in (1, 2):
+            return None
+        if document.get("version", 1) == 2 and "timelines" not in document:
             return None
         timelines = document.get("timelines", [document])
         if (not isinstance(timelines, list) or not 1 <= len(timelines) <= 128
@@ -22,7 +26,9 @@ def expected_frames(manifest):
             return None
         timeline = next((t for t in timelines if t.get("id") == document.get("activeTimelineId")), timelines[0])
         # Caption generation may modify the manifest before GPU planning.
-        if any(t.get("gpuCaptionRequest") is not None for t in (document, timeline)):
+        if any(t.get("gpuCaptionRequest") is not None and not (
+                isinstance(t["gpuCaptionRequest"], dict) and t["gpuCaptionRequest"].get("enabled") is False)
+               for t in (document, timeline)):
             return None
         video = timeline.get("video") or document.get("video") or {}
         if not isinstance(video, dict) or (video.get("width"), video.get("height"),
