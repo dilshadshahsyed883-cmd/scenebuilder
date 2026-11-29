@@ -41,6 +41,15 @@ pub(super) fn animation_favourite_id(index: i32) -> Option<&'static str> {
         _ => None,
     }
 }
+/// Translate the global Animations-tab row to its native Canvas Motion index.
+pub(super) fn canvas_preset_index(index: i32) -> Option<i32> {
+    match index {
+        9..=29 => Some(index - 9),
+        45..=58 => Some(index - 24),
+        _ => None,
+    }
+}
+
 fn animation_from_index(index: i32) -> Option<MotionKind> {
     match index {
         0..=5 => PhysicsPreset::from_index(index).map(MotionKind::Physics),
@@ -1204,7 +1213,14 @@ impl Studio {
     pub fn apply_canvas_motion_bulk(&mut self, index: i32, mode: i32, images: bool,
         videos: bool, selected_only: bool, settings: crate::ui::CanvasMotionData) {
         let controls = canvas_controls(&settings);
-        if !settings.corner_radius.is_finite() || !(0.0..=0.2).contains(&settings.corner_radius) {self.notify("Invalid foreground corner radius.",true);return;}
+        let corners = concat_project::animation_settings::ui_endpoint(settings.corner_radius, 0.0, 0.2);
+        self.apply_canvas_motion_controls(index, mode, images, videos, selected_only, controls, corners);
+    }
+
+    /// Shared native execution path for GUI and live MCP (no UI round-trip).
+    pub(super) fn apply_canvas_motion_controls(&mut self, index: i32, mode: i32,
+        images: bool, videos: bool, selected_only: bool, controls: CanvasMotionControls, corners: f64) {
+        if !corners.is_finite() || !(0.0..=0.2).contains(&corners) {self.notify("Invalid foreground corner radius.",true);return;}
         if !images && !videos { self.notify("Select Images or Video Clips first.", true); return; }
         if !controls.valid() || !matches!(mode, 0 | 2 | 3) { self.notify("Invalid Canvas Motion settings.", true); return; }
         if !self.gpu_bulk_ready() { return; }
@@ -1245,9 +1261,9 @@ impl Studio {
         let mut commands = Vec::new(); let mut updates = Vec::new();
         for ((clip, target, choices, _old), chosen) in plans.into_iter().zip(picks) {
             let generated = choices[chosen].clone();
-            let mask = if settings.corner_radius > 0.0 {
+            let mask = if corners > 0.0 {
                 self.project().media_by_id(&clip.media_id).and_then(|m| Some((m.width?, m.height?)))
-                    .and_then(|(w,h)| concat_project::canvas_motion::rounded_mask(w,h,f64::from(settings.corner_radius).min(0.2)))
+                    .and_then(|(w,h)| concat_project::canvas_motion::rounded_mask(w,h,corners))
             } else { None };
             // Style-only changes are real updates even when movement keys match.
             commands.push(generated_motion_command(clip, &generated, Some((controls.blur, mask))));
@@ -1753,5 +1769,20 @@ mod tests {
         incoming.start = 1.0;
         incoming.duration = 1.0 / 30.0;
         assert!(transition_length(&previous, &incoming).is_none());
+    }
+}
+
+#[cfg(test)]
+mod mcp_canvas_index_tests {
+    use super::*;
+    #[test]
+    fn maps_every_canvas_gui_row_to_one_native_preset() {
+        let rows: Vec<i32> = (9..=29).chain(45..=58).collect();
+        let mapped: Vec<_> = rows.iter().map(|&row| canvas_preset_index(row).unwrap()).collect();
+        assert_eq!(mapped, (0..35).collect::<Vec<_>>());
+        for row in rows {
+            assert_eq!(animation_favourite_id(row), CanvasMotionPreset::from_index(canvas_preset_index(row).unwrap()).map(CanvasMotionPreset::id));
+        }
+        for row in [-1, 0, 8, 30, 44, 59] { assert_eq!(canvas_preset_index(row), None); }
     }
 }
