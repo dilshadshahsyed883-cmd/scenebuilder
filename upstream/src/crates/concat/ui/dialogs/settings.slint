@@ -85,6 +85,7 @@ export struct SettingsData {
     download-base: string,
     /// the Concat API served on a socket while the window is open
     server-enabled: bool,
+    server-live: bool,
     /// the two halves of "127.0.0.1:7420"
     server-host: string,
     server-port: int,
@@ -621,6 +622,7 @@ export component SettingsDialog inherits Modal {
     callback download-source-changed(index: int);
     callback download-base-edited(text: string);
     callback server-enabled-changed(on: bool);
+    callback server-live-changed(on: bool);
     callback server-host-edited(text: string);
     callback server-port-edited(port: int);
     callback server-token-edited(text: string);
@@ -1276,6 +1278,20 @@ export component SettingsDialog inherits Modal {
 
                     Text {
                         text: I18n.t("settings.agentsConnectWithMcp");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.data.server-state == 1 && root.data.server-local: DialogSection {
+                    ruled: false;
+                    title: I18n.t("settings.liveAiEditing");
+                    switchable: true;
+                    on: root.data.server-live;
+                    switched(on) => { root.server-live-changed(on); }
+                    Text {
+                        text: I18n.t("settings.liveAiEditingHint");
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;

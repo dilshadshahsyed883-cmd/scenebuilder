@@ -2854,6 +2854,21 @@ impl Studio {
     }
 
     pub fn apply(&mut self, command: Command) -> Option<String> {
+        if self.session.is_none() {
+            return None;
+        }
+        match self.apply_result(command) {
+            Ok(view) => view.created_id,
+            Err(error) => {
+                self.notify(&error, true);
+                None
+            }
+        }
+    }
+
+    /// The same edit path used by the GUI, with a truthful result for a
+    /// live automation caller. This preserves track locks and undo history.
+    fn apply_result(&mut self, command: Command) -> Result<concat_host::session::EditorView, String> {
         // An edit ends whatever burst the view was in.
         self.end_burst();
         log::info!("edit: {}", command_name(&command));
@@ -2864,21 +2879,101 @@ impl Studio {
         self.last_commit = None;
         let chosen = matches!(command, Command::SetTimelineVideo { .. });
         let command = self.protect_tracks(command);
-        let session = self.session.as_mut()?;
+        let session = self.session.as_mut().ok_or_else(|| "No project is open".to_owned())?;
         let before = session.video().color_space;
-        match session.apply(command) {
-            Ok(view) => {
-                let after = session.video().color_space;
-                self.after_change();
-                if !chosen {
-                    self.tell_of_hdr(before, after);
+        let view = session.apply(command)?;
+        let after = session.video().color_space;
+        self.after_change();
+        if !chosen {
+            self.tell_of_hdr(before, after);
+        }
+        Ok(view)
+    }
+
+    /// Execute only against the currently open project, on the GUI thread.
+    /// Never adopt or reopen a second session for the same folder.
+    pub(crate) fn live_request(&mut self, request: concat_api::Request) -> Result<concat_api::Reply, concat_api::ApiError> {
+        use concat_api::{ApiError, ErrorCode, Reply, Request};
+        if matches!(&request, Request::ProjectList) {
+            let Some(session) = self.session.as_ref() else {
+                return Ok(Reply::Projects(Vec::new()));
+            };
+            let settings = session.settings();
+            let path = session.path().to_owned();
+            let opened_at = projects::list(&self.host.dirs.config).into_iter()
+                .find(|info| info.path == path).map_or(0, |info| info.opened_at);
+            return Ok(Reply::Projects(vec![ProjectInfo {
+                path, name: settings.name, width: settings.width, height: settings.height,
+                rate_num: settings.rate_num, rate_den: settings.rate_den, opened_at,
+            }]));
+        }
+        let path = match &request {
+            Request::ProjectOpen { path } | Request::ProjectGet { path } |
+            Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
+            Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } |
+            Request::EditUndo { path } | Request::EditRedo { path } => path,
+            _ => return Err(ApiError::new(ErrorCode::Refused,
+                "Live mode only edits the open GUI project. Use the GUI for project creation, closing, preview rendering and export.")),
+        };
+        let session = self.session.as_ref().ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Open a project in Concat first"))?;
+        let actual = std::fs::canonicalize(session.path()).map_err(|e| ApiError::failed(e.to_string()))?;
+        let requested = std::fs::canonicalize(path).map_err(|e| ApiError::failed(e.to_string()))?;
+        if actual != requested {
+            return Err(ApiError::new(ErrorCode::Refused, "Project is not the currently open GUI project"));
+        }
+        match &request {
+            Request::ProjectOpen { .. } | Request::ProjectGet { .. } => return Ok(Reply::View(Box::new(session.view()))),
+            Request::ProjectDocument { .. } => return Ok(Reply::Document(session.document())),
+            _ => {}
+        }
+        // Manual gestures and the recording transport own the edit while
+        // active. Never replace a drag's echo or an in-flight take.
+        if self.echo.is_some() || self.playing || self.voiceover.recording()
+            || self.painting || self.confirm.is_some() || self.cb_home || self.export.open
+        {
+            return Err(ApiError::new(ErrorCode::Busy, "Finish the current GUI gesture, playback, recording or dialog before live editing"));
+        }
+        let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
+        match request {
+            Request::EditApply { command, .. } => {
+                self.apply_result(*command).map(|view| Reply::View(Box::new(view))).map_err(refusal)
+            }
+            Request::ProjectSetVideo { video, .. } => {
+                let timeline_id = self.timeline().id.clone();
+                self.apply_result(Command::SetTimelineVideo { timeline_id, video })
+                    .map(|view| Reply::View(Box::new(view))).map_err(refusal)
+            }
+            Request::EditUndo { .. } => {
+                self.undo();
+                self.session.as_ref().map(|s| Reply::View(Box::new(s.view())))
+                    .ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Project closed"))
+            }
+            Request::EditRedo { .. } => {
+                self.redo();
+                self.session.as_ref().map(|s| Reply::View(Box::new(s.view())))
+                    .ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Project closed"))
+            }
+            Request::ProjectSave { name, .. } => {
+                self.flush_commit();
+                let session = self.session.as_mut().ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Project closed"))?;
+                // Same ordered atomic save as the existing GUI/GPU save;
+                // acknowledge only after it completes. Autosaves use the
+                // same ticket order and cannot overwrite a newer snapshot.
+                let (path, document) = session.prepare_save(name.as_deref());
+                self.autosave.stop();
+                let ticket = projects::ticket();
+                match projects::save_ordered(&path, &document, ticket) {
+                    Ok(_) => {
+                        self.dirty = false;
+                        Ok(Reply::Done(concat_api::Done {}))
+                    }
+                    Err(error) => {
+                        self.dirty = true;
+                        Err(ApiError::failed(error))
+                    }
                 }
-                view.created_id
             }
-            Err(error) => {
-                self.notify(&error, true);
-                None
-            }
+            _ => Err(ApiError::invalid("Unsupported live request")),
         }
     }
 
