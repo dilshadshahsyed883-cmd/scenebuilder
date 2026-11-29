@@ -273,11 +273,11 @@ pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     if read_only(name){return Ok(Request::ProjectGet{path});}
     fields.insert("action".into(),json!(name));Ok(Request::LiveBulk{path,spec:args})
 }
-fn active(view:&Value)->Result<&Value,ApiError>{
+pub(crate) fn active(view:&Value)->Result<&Value,ApiError>{
     let p=&view["project"];
     p["timelines"].as_array().and_then(|a|a.iter().find(|t|t["id"]==p["activeTimelineId"]).or_else(||a.first())).ok_or_else(||ApiError::invalid("No active timeline"))
 }
-fn original(c:&Value)->bool{matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none()}
+pub(crate) fn original(c:&Value)->bool{matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none()}
 fn num(v:&Value,k:&str)->f64{v[k].as_f64().unwrap_or(0.0)}
 fn clip_end(c:&Value)->f64{num(c,"start")+num(c,"duration")}
 fn compact(view:&Value)->Result<Value,ApiError>{
@@ -578,6 +578,16 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
     else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}
     Ok(out)
 }
+
+// Track locks are GUI-session state and the native API exclusively claims the
+// project folder. Honor hidden and any persisted protected lanes; no GUI selection.
+pub(crate) fn headless_scope(view:&mut Value)->Result<(),ApiError>{
+    let editable:Vec<_>=active(view)?["tracks"].as_array().ok_or_else(||ApiError::invalid("Missing tracks"))?
+        .iter().filter(|t|t["visible"]!=false&&t["locked"]!=true).map(|t|t["id"].clone()).collect();
+    view["editableTrackIds"]=json!(editable);
+    Ok(())
+}
+
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
     if shared_builder_action(name) {
@@ -587,7 +597,10 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         return backend.call(request);
     }
     if narration_action(name) {
-        if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"Narration requires the live GUI project"));}
+        let mode=backend.describe()["mode"].as_str().unwrap_or("").to_owned();
+        if mode!="live" && !(mode=="headless" && matches!(name,"narration_import"|"narration_read"|"narration_status"|"narration_export")) {return Err(ApiError::new(ErrorCode::Refused,"Groq transcription and cancellation require live GUI mode; local narration JSON supports headless desktop mode"));}
+        let contract=schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
         if let Request::ProjectGet {path}=request {
             return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
         } else {
@@ -602,7 +615,35 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"C Builder Home requires live GUI mode"));}
         return backend.call(request);
     }
-    if matches!(name,"preset_catalogue"|"recipe_plan") && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Native preset discovery and recipe planning require live GUI mode"));}
+    if name=="preset_catalogue" && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Native preset discovery requires live GUI mode"));}
+    if backend.describe()["mode"]=="headless" {
+        let contract=schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        if name=="batch_edit" {
+            let result=backend.call(request)?;
+            return result.get("productionCompact").cloned().ok_or_else(||ApiError::failed("Missing native batch result"));
+        }
+        if read_only(name) {
+            let mut view=backend.call(request)?;
+            headless_scope(&mut view)?;
+            if name=="recipe_plan" && (args["recipe"]["operations"].as_array().is_none_or(|ops|ops.iter().any(|op|op["action"]!="native_commands"))) {
+                return Err(ApiError::new(ErrorCode::Refused,"Headless recipe currently supports explicit native_commands only"));
+            }
+            let mut result=inspect(name,&view,&args)?;
+            if name=="editing_capabilities" {
+                result["headless"]=json!(true);
+                result["supportedBatchActions"]=json!(["native_commands"]);
+                result["discover"]=Value::Null;
+                result["visualPacing"]=Value::Null;
+                result["textOperations"]=json!([]);
+                result["colorOperation"]=Value::Null;
+                result["gpuPreflightMode"]=Value::Null;
+                result["note"]=json!("Headless uses native explicit command groups; GUI selection, presets, title/color operations and GPU gate require live mode.");
+            }
+            return Ok(result);
+        }
+    }
+    if name=="recipe_plan" && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Recipe planning requires live or headless mode"));}
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
     if read_only(name) {
         if backend.describe()["mode"]=="live" {
