@@ -149,26 +149,36 @@ fn references(schema: &Value) -> BTreeSet<String> {
     found
 }
 
-/// A definition made short: omit redundant generated titles, shorten descriptions to their first sentence, and the
-/// defaults that are whole objects - a style's every field - left out,
-/// the field's own description saying what absent means.
-fn compact(schema: Value) -> Value {
+/// Compact generated schema annotations, not the input vocabulary.
+/// Property names and literal JSON values (including enums, const and
+/// scalar defaults) are data, not schemas; never recurse into them.
+pub(crate) fn compact(schema: Value) -> Value {
     match schema {
         Value::Object(object) => Value::Object(
             object
                 .into_iter()
                 .filter(|(key, value)| {
-                    key != "title" && !(key == "default" && (value.is_object() || value.is_array()))
+                    !(key == "title" && value.is_string())
+                        && !(key == "default" && (value.is_object() || value.is_array()))
                 })
-                .map(|(key, value)| match (key.as_str(), value) {
-                    ("description", Value::String(text)) => {
-                        (key, Value::String(first_sentence(&text)))
-                    }
-                    (_, value) => (key, compact(value)),
+                .map(|(key, value)| {
+                    let value = match (key.as_str(), value) {
+                        ("description", Value::String(text)) => Value::String(first_sentence(&text)),
+                        ("properties" | "patternProperties" | "$defs" | "dependentSchemas",
+                            Value::Object(children)) => Value::Object(
+                                children.into_iter().map(|(name, child)| (name, compact(child))).collect()
+                            ),
+                        ("oneOf" | "anyOf" | "allOf" | "prefixItems", Value::Array(items)) =>
+                            Value::Array(items.into_iter().map(compact).collect()),
+                        ("items" | "additionalProperties" | "unevaluatedProperties" |
+                            "unevaluatedItems" | "propertyNames" | "contains" | "not" |
+                            "if" | "then" | "else", child) => compact(child),
+                        (_, literal) => literal,
+                    };
+                    (key, value)
                 })
                 .collect(),
         ),
-        Value::Array(items) => Value::Array(items.into_iter().map(compact).collect()),
         other => other,
     }
 }
@@ -468,6 +478,34 @@ mod tests {
         let required = trim["required"].as_array().expect("required");
         assert!(required.contains(&json!("path")) && required.contains(&json!("clipId")));
         assert!(schemas.command("doTheThing").is_none());
+    }
+
+    #[test]
+    fn compact_preserves_property_names_and_literal_constraints() {
+        let schema = json!({
+            "type": "object",
+            "title": "Generated type name",
+            "properties": {
+                "title": {"type": "string", "description": "Display title. More detail."},
+                "description": {"type": "string"},
+                "default": {"type": "integer", "default": 3, "minimum": 0},
+                "payload": {"const": {"title": "literal", "default": [1, 2]}}
+            },
+            "required": ["title", "default", "payload"],
+            "additionalProperties": false
+        });
+        let shortened = compact(schema.clone());
+        assert!(shortened.get("title").is_none());
+        assert_eq!(shortened["properties"]["title"]["description"], "Display title.");
+        assert_eq!(shortened["properties"]["description"]["type"], "string");
+        assert_eq!(shortened["properties"]["default"], schema["properties"]["default"]);
+        assert_eq!(shortened["properties"]["payload"], schema["properties"]["payload"]);
+        assert_eq!(shortened["required"], schema["required"]);
+        assert_eq!(shortened["additionalProperties"], false);
+        let sample = json!({"title": "Hello", "default": 3,
+            "payload": {"title": "literal", "default": [1, 2]}});
+        assert!(check(&shortened, &sample, &shortened, "$").is_ok());
+        assert!(check(&shortened, &json!({"default": 3}), &shortened, "$").is_err());
     }
 
     #[test]
