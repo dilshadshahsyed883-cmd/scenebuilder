@@ -322,7 +322,7 @@ mod headless_production_tests {
         assert_eq!(undone["project"],before["project"]);
         b.call(Request::ProjectSave{path:path.clone(),name:None}).unwrap();
         // Fail the second operation and ensure the first staged edit is rolled back.
-        let bad=json!({"path":path,"operations":[
+        let bad=json!({"path":path,"expectedRevision":crate::production::revision(&before["project"]),"dryRun":true,"operations":[
             {"action":"bulk_adjustment","clipIds":[id],"mode":"set","settings":{"scale":1.3}},
             {"action":"native_commands","commands":[{"op":"setClipKey","clipId":"missing","property":"opacity","at":0.0,"value":0.4}]}
         ]});
