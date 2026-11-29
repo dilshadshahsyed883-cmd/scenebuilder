@@ -98,6 +98,15 @@ fn validate_local_binding(value:&Value,source:&str,fingerprint:&Value,automatic:
             return Err(denied("Narration media or trim changed; import a fresh matching transcript"));
         }
     }
+    if let Some(stamp)=value.get("builderAudioStamp"){
+        let modified=fingerprint["mtimeSec"].as_u64().and_then(|seconds|seconds.checked_mul(1_000_000_000))
+            .and_then(|ns|ns.checked_add(fingerprint["mtimeNano"].as_u64()?));
+        if value["sourceClipId"].as_str()!=Some(source)||modified.is_none()
+            || stamp["modifiedNs"].as_u64()!=modified||stamp["bytes"]!=fingerprint["bytes"]
+            || fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
+            return Err(denied("Generated narration sidecar does not match the original untrimmed audio"));
+        }
+    }
     Ok(())
 }
 
@@ -163,7 +172,16 @@ impl SharedBuilder {
                 filename.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|')){
                 return Err(ApiError::invalid("Choose a project-local .captions.json filename"));
             }
-            let local=dir.join(filename);
+            let mut local=dir.join(filename);
+            let mut builder_sidecar=false;
+            if args.get("filename").is_none()
+                && matches!(std::fs::symlink_metadata(&local),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
+                let candidate=dir.join("narration.captions.json");
+                if candidate!=local && !matches!(std::fs::symlink_metadata(&candidate),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
+                    local=candidate;
+                    builder_sidecar=true;
+                }
+            }
             // When no project-local export exists and no filename was
             // explicitly supplied, use only the exact shared MP3 sidecar.
             let (file,expected_parent,shared)=if args.get("filename").is_none() &&
@@ -188,6 +206,9 @@ impl SharedBuilder {
             if bytes.len() as u64>MAX{return Err(denied("Narration JSON exceeds 32 MiB"));}
             let value:Value=serde_json::from_slice(&bytes).map_err(|e|ApiError::invalid(e.to_string()))?;
             if !shared {
+                if builder_sidecar && value.get("builderAudioStamp").is_none(){
+                    return Err(denied("Legacy narration sidecar is unbound; explicitly select its filename after checking the audio"));
+                }
                 validate_local_binding(&value,source,&fingerprint,args.get("filename").is_none())?;
             }
             // Refuse a transcript if the audio was replaced during the read.
@@ -278,6 +299,18 @@ mod local_narration_tests{
         let mut changed=fingerprint.clone();changed["mtimeSec"]=json!(6);
         assert!(validate_local_binding(&value,"voice",&changed,true).is_err());
         assert!(validate_local_binding(&json!({"sourceClipId":"voice"}),"voice",&fingerprint,true).is_ok());
+    }
+
+    #[test]
+    fn generated_sidecar_binding_refuses_wrong_or_changed_narration(){
+        let fingerprint=json!({"bytes":100,"mtimeSec":5,"mtimeNano":7,"sourceStart":0.0,"speed":1.0});
+        let value=json!({"sourceClipId":"c3","builderAudioStamp":{"bytes":100,"modifiedNs":5000000007u64}});
+        assert!(validate_local_binding(&value,"c3",&fingerprint,true).is_ok());
+        assert!(validate_local_binding(&value,"c4",&fingerprint,false).is_err());
+        let mut changed=fingerprint.clone();changed["mtimeNano"]=json!(8);
+        assert!(validate_local_binding(&value,"c3",&changed,true).is_err());
+        changed=fingerprint.clone();changed["sourceStart"]=json!(0.1);
+        assert!(validate_local_binding(&value,"c3",&changed,true).is_err());
     }
 
     #[test]
