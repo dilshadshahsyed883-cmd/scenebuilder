@@ -4,7 +4,7 @@ use crate::c_builder_headless::Snapshot;
 use concat_api::{ApiError, ErrorCode, Request};
 use concat_mcp::Backend;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value,json};
 use std::path::PathBuf;
 
 #[derive(Deserialize)]
@@ -16,9 +16,9 @@ struct Generate {
     expected_revision:String, intro_seconds:u32, intro_video_ids:Vec<usize>,
     confirm:bool, profile:Option<concat_project::planning::Profile>,
 }
-pub(crate) struct SharedBuilder {inner:Box<dyn Backend>, snapshot:Option<Snapshot>}
+pub(crate) struct SharedBuilder {inner:Box<dyn Backend>, snapshot:Option<Snapshot>, narration:Option<LocalNarration>}
 impl SharedBuilder {
-    pub(crate) fn new(inner:Box<dyn Backend>)->Self{Self{inner,snapshot:None}}
+    pub(crate) fn new(inner:Box<dyn Backend>)->Self{Self{inner,snapshot:None,narration:None}}
     fn desktop(&self)->Result<PathBuf,ApiError>{
         let desktop=dirs::desktop_dir().ok_or_else(||ApiError::invalid("Desktop folder not found"))?
             .canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
@@ -57,9 +57,127 @@ impl Backend for SharedBuilder{
         match request{
             Request::LiveInspect{path,action,args} if path=="c-builder-shared"&&action=="c_builder_headless_inspect"=>self.inspect(args),
             Request::LiveBulk{path,spec} if path=="c-builder-shared"&&spec["action"]=="c_builder_headless_generate"=>self.generate(spec),
+            Request::LiveInspect{path,action,args} if matches!(action.as_str(),"narration_status"|"narration_read")=>self.local_narration(&path,&action,args),
+            Request::LiveBulk{path,spec} if matches!(spec["action"].as_str(),Some("narration_import"|"narration_export"))=>{
+                let action=spec["action"].as_str().expect("matched action").to_owned();
+                self.local_narration(&path,&action,spec)
+            },
             other=>self.inner.call(other),
         }
     }
     fn describe(&self)->Value{self.inner.describe()}
     fn finish(&mut self){self.inner.finish();}
+}
+
+
+// Headless local JSON deliberately does not upload audio or create GPU cache.
+struct LocalNarration {
+    dir: PathBuf,
+    source: String,
+    fingerprint: Value,
+    transcript: Value,
+}
+
+fn denied(message:&str)->ApiError { ApiError::new(ErrorCode::Refused,message) }
+
+impl SharedBuilder {
+    fn allowed_path(&self,path:&std::path::Path)->Result<PathBuf,ApiError>{
+        let path=path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+        if !self.inner.describe()["writesUnder"].as_array().is_some_and(|roots|roots.iter()
+            .filter_map(Value::as_str).filter_map(|p|PathBuf::from(p).canonicalize().ok()).any(|root|path.starts_with(root))){
+            return Err(denied("Narration path outside authorized MCP roots"));
+        }
+        Ok(path)
+    }
+
+    fn narration_source(&self,dir:&std::path::Path,view:&Value,source:&str)->Result<(Value,u64,u64),ApiError>{
+        let p=&view["project"];
+        let t=p["timelines"].as_array().and_then(|ts|ts.iter().find(|t|t["id"]==p["activeTimelineId"]))
+            .ok_or_else(||ApiError::invalid("No active timeline"))?;
+        let c=t["clips"].as_array().and_then(|cs|cs.iter().find(|c|c["id"].as_str()==Some(source)))
+            .ok_or_else(||denied("Narration clip not found"))?;
+        let m=p["media"].as_array().and_then(|ms|ms.iter().find(|m|m["id"]==c["mediaId"]))
+            .ok_or_else(||denied("Narration media missing"))?;
+        if !(c["kind"]=="audio" || (c["kind"]=="video" && m["hasAudio"]==true)) || !c["speedCurve"].is_null() {
+            return Err(denied("Choose an audio-bearing clip without a speed curve"));
+        }
+        let duration=c["duration"].as_f64().filter(|n|n.is_finite()&&*n>0.0&&*n<=14400.0)
+            .ok_or_else(||denied("Invalid narration duration"))?;
+        let start=c["start"].as_f64().filter(|n|n.is_finite()&&*n>=0.0)
+            .ok_or_else(||denied("Invalid narration start"))?;
+        let media_path=PathBuf::from(m["path"].as_str().ok_or_else(||denied("Missing audio path"))?);
+        let absolute=if media_path.is_absolute(){media_path}else{dir.join(media_path)};
+        let media_path=self.allowed_path(&absolute)?;
+        let metadata=std::fs::metadata(&media_path).map_err(|e|ApiError::failed(e.to_string()))?;
+        if !metadata.is_file(){return Err(denied("Narration media is not a regular file"));}
+        let modified=metadata.modified().and_then(|t|t.duration_since(std::time::UNIX_EPOCH)
+            .map_err(std::io::Error::other)).map_err(|e|ApiError::failed(e.to_string()))?;
+        let fingerprint=json!({"timeline":t["id"],"media":c["mediaId"],"path":media_path,
+            "bytes":metadata.len(),"mtimeSec":modified.as_secs(),"mtimeNano":modified.subsec_nanos(),
+            "sourceStart":c["sourceStart"],"duration":c["duration"],"speed":c["speed"],"audioStream":c["audioStream"]});
+        Ok((fingerprint,(start*1000.0).round() as u64,(duration*1000.0).round() as u64))
+    }
+
+    fn local_narration(&mut self,path:&str,action:&str,args:Value)->Result<Value,ApiError>{
+        use std::io::{Read,Write};
+        let dir=self.allowed_path(std::path::Path::new(path))?;
+        let view=self.inner.call(Request::ProjectGet{path:path.to_owned()})?;
+        if action=="narration_status" {
+            let ready=self.narration.as_ref().filter(|n|n.dir==dir).filter(|n|
+                self.narration_source(&dir,&view,&n.source).is_ok_and(|(f,_,_)|f==n.fingerprint));
+            return Ok(json!({"state":if ready.is_some(){"ready"}else{"idle"},"transcriptReady":ready.is_some(),
+                "sourceClipId":ready.map(|n|n.source.as_str()),"headless":true}));
+        }
+        let source=args["sourceClipId"].as_str().ok_or_else(||ApiError::invalid("Specify sourceClipId"))?;
+        let (fingerprint,start,duration)=self.narration_source(&dir,&view,source)?;
+        let name=view["settings"]["name"].as_str().unwrap_or("narration");
+        let stem:String=name.chars().map(|c|if c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'){ '_' }else{c}).collect();
+        let default_name=format!("{}.captions.json",stem.trim_start_matches('.'));
+        let revision=concat_mcp::production::revision(&view["project"]);
+        if action=="narration_import"{
+            if args["confirmImport"]!=true{return Err(denied("Confirm local narration import"));}
+            let filename=args["filename"].as_str().unwrap_or(&default_name);
+            if filename.len()>240||filename.starts_with('.')||!filename.ends_with(".captions.json")||
+                filename.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|')){
+                return Err(ApiError::invalid("Choose a project-local .captions.json filename"));
+            }
+            let file=dir.join(filename);
+            let meta=std::fs::symlink_metadata(&file).map_err(|e|ApiError::failed(e.to_string()))?;
+            const MAX:u64=32*1024*1024;
+            if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>MAX{return Err(denied("Invalid local narration file"));}
+            if self.allowed_path(&file)?.parent()!=Some(dir.as_path()){return Err(denied("Narration file escapes project"));}
+            let mut bytes=Vec::new();
+            std::fs::File::open(&file).map_err(|e|ApiError::failed(e.to_string()))?.take(MAX+1).read_to_end(&mut bytes)
+                .map_err(|e|ApiError::failed(e.to_string()))?;
+            if bytes.len() as u64>MAX{return Err(denied("Narration JSON exceeds 32 MiB"));}
+            let value:Value=serde_json::from_slice(&bytes).map_err(|e|ApiError::invalid(e.to_string()))?;
+            let transcript=concat_speech::groq::import_transcript(&value,duration).map_err(ApiError::invalid)?;
+            let count=transcript["cues"].as_array().map_or(0,Vec::len);
+            self.narration=Some(LocalNarration{dir,source:source.to_owned(),fingerprint,transcript});
+            return Ok(json!({"imported":true,"transcriptReady":true,"cueCount":count,"sourceClipId":source,
+                "apiCalled":false,"gpuCacheWritten":false,"revision":revision}));
+        }
+        let n=self.narration.as_ref().filter(|n|n.dir==dir&&n.source==source&&n.fingerprint==fingerprint)
+            .ok_or_else(||denied("Import narration JSON again; no matching local transcript"))?;
+        if action=="narration_read"{
+            let mut page=concat_mcp::production::narration_page(&n.transcript,args["offset"].as_u64().unwrap_or(0) as usize,
+                args["limit"].as_u64().unwrap_or(50) as usize,args["includeWords"].as_bool().unwrap_or(false)).map_err(ApiError::invalid)?;
+            page["sourceClipId"]=json!(source);page["timelineStartMs"]=json!(start);
+            page["durationMs"]=json!(duration);page["revision"]=json!(revision);
+            return Ok(page);
+        }
+        if action!="narration_export"||args["confirmExport"]!=true{return Err(denied("Confirm local narration export"));}
+        if default_name.len()>240{return Err(ApiError::invalid("Export filename too long"));}
+        let document=json!({"version":1,"projectName":name,"sourceClipId":source,"timelineStartMs":start,
+            "durationMs":duration,"timeBase":"source-clip-playback-ms","model":"imported-json","cues":n.transcript["cues"]});
+        let bytes=serde_json::to_vec_pretty(&document).map_err(|e|ApiError::failed(e.to_string()))?;
+        if bytes.len()>32*1024*1024{return Err(denied("Narration JSON exceeds 32 MiB"));}
+        let output=dir.join(&default_name);
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&output)
+            .map_err(|e|ApiError::failed(format!("Cannot create export (no overwrite): {e}")))?;
+        if let Err(e)=file.write_all(&bytes).and_then(|_|file.sync_all()){
+            drop(file);let _=std::fs::remove_file(&output);return Err(ApiError::failed(e.to_string()));
+        }
+        Ok(json!({"exported":true,"filename":default_name,"path":output,"bytes":bytes.len(),"uploaded":false}))
+    }
 }
