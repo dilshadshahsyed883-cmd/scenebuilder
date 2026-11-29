@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use concat_host::models::SourcePreference;
 use concat_host::updates::{self, Fixed, Installed, Release, Standing, Version};
@@ -66,6 +66,7 @@ pub enum SettingsMsg {
     DownloadBaseEdited(String),
     ServerEnabledChanged(bool),
     ServerLiveChanged(bool),
+    ServerLiveEditChanged(bool),
     ChatGptConnect { binary: String, id: String, key: RuntimeKey },
     ChatGptDisconnect,
     ChatGptLink(i32),
@@ -220,7 +221,8 @@ pub struct SettingsPane {
     pub server_error: String,
     /// Session-only, explicit permission for the active GUI project.
     live_enabled: bool,
-    live_grant: Option<Arc<AtomicBool>>,
+    live_grant: Option<Arc<AtomicU64>>,
+    live_edit: bool,
     tunnel_error: String,
     /// The transcriber models, installed or not.
     pub transcribers: Vec<ModelState>,
@@ -388,7 +390,14 @@ impl SettingsPane {
             SettingsMsg::ServerLiveChanged(on) => {
                 self.live_enabled = on && studio.host.server.as_ref()
                     .and_then(|server| server.json_addr()).is_some_and(|address| address.ip().is_loopback());
+                self.live_edit = false;
                 self.apply_server(studio);
+            }
+            SettingsMsg::ServerLiveEditChanged(on) => {
+                self.live_edit = on && self.live_enabled && self.live_grant.is_some();
+                if let Some(grant) = &self.live_grant {
+                    crate::host::set_live_access(grant, if self.live_edit { crate::host::LIVE_EDIT } else { crate::host::LIVE_READ });
+                }
             }
             SettingsMsg::ChatGptConnect { binary, id, key } => {
                 self.tunnel_error.clear();
@@ -398,7 +407,11 @@ impl SettingsPane {
                     if let Some(address) = server.json_addr() {
                         let token = server.token().to_owned();
                         let dir = studio.host.dirs.config.clone();
-                        studio.host.chatgpt_tunnel.start(&binary, &id, key.0, address, &token, &dir)
+                        if let Some(grant) = self.live_grant.clone() {
+                            studio.host.chatgpt_tunnel.start(&binary, &id, key.0, address, &token, &dir, grant)
+                        } else {
+                            Err("Live AI permission is unavailable".to_owned())
+                        }
                     } else {
                         Err("Local Automation is not listening".to_owned())
                     }
@@ -692,8 +705,9 @@ impl SettingsPane {
     /// why on the page.
     fn apply_server(&mut self, studio: &mut Studio) {
         if let Some(grant) = self.live_grant.take() {
-            grant.store(false, Ordering::Release);
+            crate::host::set_live_access(&grant, crate::host::LIVE_REVOKED);
         }
+        self.live_edit = false;
         // Every change to the local endpoint invalidates its tunnel.
         studio.host.chatgpt_tunnel.stop();
         self.tunnel_error.clear();
@@ -726,7 +740,7 @@ impl SettingsPane {
             .map_err(|_| tf("settings.notAnAddress", &[&prefs.listen]))
             .and_then(|address| {
                 self.live_enabled &= address.ip().is_loopback();
-                let grant = self.live_enabled.then(|| Arc::new(AtomicBool::new(true)));
+                let grant = self.live_enabled.then(|| Arc::new(AtomicU64::new(crate::host::LIVE_READ)));
                 self.live_grant = grant.clone();
                 let config = concat_server::Config {
                     json: Some(address),
@@ -754,7 +768,7 @@ impl SettingsPane {
             Err(error) => {
                 self.live_enabled = false;
                 if let Some(grant) = self.live_grant.take() {
-                    grant.store(false, Ordering::Release);
+                    crate::host::set_live_access(&grant, crate::host::LIVE_REVOKED);
                 }
                 studio.prefs.server.enabled = false;
                 studio.prefs.save(&studio.host.dirs);
@@ -952,6 +966,8 @@ impl SettingsPane {
             download_base: self.download_base.as_str().into(),
             server_enabled: studio.prefs.server.enabled,
             server_live: self.live_enabled && studio.host.server.is_some(),
+            server_live_edit: self.live_grant.as_ref().is_some_and(|grant|
+                crate::host::live_level(grant.load(Ordering::Acquire)) == crate::host::LIVE_EDIT),
             tunnel_supported: cfg!(windows),
             tunnel_binary: crate::chatgpt_tunnel::Tunnel::suggested_binary().into(),
             tunnel_active: tunnel.active,

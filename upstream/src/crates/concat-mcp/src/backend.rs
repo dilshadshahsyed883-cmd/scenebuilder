@@ -179,10 +179,11 @@ struct Live {
 
 impl Live {
     fn find() -> Result<Self, String> {
-        let mut window = Window::find()?;
-        if !window.client.address().ip().is_loopback() {
-            return Err("Live editing requires a local loopback server".into());
+        let (address, token) = locate()?;
+        if !address.ip().is_loopback() {
+            return Err("Live AI access requires a local loopback server".into());
         }
+        let mut window = Window::connect(address, &token)?;
         let version = window.client.call(&Request::Version).map_err(|e| e.to_string())?;
         if !version["capabilities"].as_array().is_some_and(|items| items.iter().any(|item| item.as_str() == Some("live-mcp"))) {
             return Err("Enable Live AI editing in Concat Settings > Automation".into());
@@ -197,7 +198,7 @@ impl Backend for Live {
             *self = Self::find().map_err(ApiError::failed)?;
         }
         let request = match request {
-            Request::Version | Request::CatalogueList { .. } | Request::MediaProbe { .. } | Request::TemplateList => request,
+            Request::Version | Request::CatalogueList { .. } => request,
             other => Request::Live { request: serde_json::to_value(other)
                 .map_err(|e| ApiError::invalid(e.to_string()))? },
         };

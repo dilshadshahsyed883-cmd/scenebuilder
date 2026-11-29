@@ -251,6 +251,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ChatGPT tunnel tests failed" }
           cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc runtime_key_is_redacted_in_debug
           if ($LASTEXITCODE -ne 0) { throw "Runtime key redaction test failed" }
+          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc live_access_tests::
+          if ($LASTEXITCODE -ne 0) { throw "Live access permission tests failed" }
       - name: Test Recent Projects rename, forget and manifest safety
         working-directory: upstream/src
         run: cargo test --locked -p concat-host --target x86_64-pc-windows-msvc

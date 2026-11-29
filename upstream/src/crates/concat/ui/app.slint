@@ -300,6 +300,7 @@ export component App inherits Window {
     callback settings-download-base-edited(text: string);
     callback settings-server-enabled-changed(on: bool);
     callback settings-server-live-changed(on: bool);
+    callback settings-server-live-edit-changed(on: bool);
     callback settings-chatgpt-connect(binary: string, id: string, key: string);
     callback settings-chatgpt-disconnect();
     callback settings-chatgpt-link(action: int);
@@ -950,6 +951,7 @@ export component App inherits Window {
         download-base-edited(text) => { root.settings-download-base-edited(text); }
         server-enabled-changed(on) => { root.settings-server-enabled-changed(on); }
         server-live-changed(on) => { root.settings-server-live-changed(on); }
+        server-live-edit-changed(on) => { root.settings-server-live-edit-changed(on); }
         chatgpt-connect(binary, id, key) => { root.settings-chatgpt-connect(binary, id, key); }
         chatgpt-disconnect => { root.settings-chatgpt-disconnect(); }
         chatgpt-link(action) => { root.settings-chatgpt-link(action); }

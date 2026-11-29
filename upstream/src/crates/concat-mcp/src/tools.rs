@@ -177,7 +177,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "project_open",
             "Open a project",
-            "Opens a project folder so it can be read and edited. Opening one already open returns it as it stands, unsaved edits included. In live mode this attaches only to the already open GUI project; in other modes the GUI project remains locked. Returns the project summary.",
+            "Opens a project folder so it can be read and edited. Opening one already open returns it as it stands, unsaved edits included. In live mode this attaches only to the already open GUI project using its exact path; in other modes the GUI project remains locked. Returns the project summary.",
             "project.open",
             Summary,
         )
