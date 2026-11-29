@@ -400,7 +400,7 @@ impl Studio {
     /// save, preview, or history step is published.
     fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll" | "dryRun")) {
+        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision")) {
             return Err(invalid("Unknown batch field"));
         }
         let operations = spec["operations"].as_array().filter(|ops| (1..=8).contains(&ops.len()))
@@ -412,6 +412,15 @@ impl Studio {
         let dry_run = match spec.get("dryRun") {
             None => false,
             Some(v) => v.as_bool().ok_or_else(|| invalid("dryRun must be boolean"))?,
+        };
+        let include_candidate = match spec.get("includeCandidate") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| invalid("includeCandidate must be boolean"))?,
+        };
+        if include_candidate && !dry_run { return Err(invalid("Candidate manifests require dryRun")); }
+        let expected_candidate = match spec.get("expectedCandidateRevision") {
+            None => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| invalid("expectedCandidateRevision must be a string"))?),
         };
         for op in operations {
             if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment"))
@@ -437,7 +446,7 @@ impl Studio {
         let effects = self.bulk_effects.clone();
         let transitions = self.bulk_transitions.clone();
         self.production_transaction = true;
-        let staged = (|| -> Result<Vec<Value>, ApiError> {
+        let staged = (|| -> Result<(Vec<Value>, String, Option<Value>), ApiError> {
             let mut reports = Vec::with_capacity(operations.len());
             for (index, operation) in operations.iter().enumerate() {
                 let reply = self.live_production(operation.clone())
@@ -451,7 +460,16 @@ impl Studio {
                 }
                 reports.push(serde_json::json!({"action":operation["action"],"report":report}));
             }
-            Ok(reports)
+            let candidate = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+            if candidate == before { return Err(refused("Batch made no net change")); }
+            let candidate_revision = concat_mcp::production::revision(&candidate);
+            if expected_candidate.is_some_and(|expected| expected != candidate_revision.as_str()) {
+                return Err(refused("Staged candidate changed; dry-run and validate again"));
+            }
+            if include_candidate && serde_json::to_vec(&candidate).map_err(|e| ApiError::failed(e.to_string()))?.len() > 8 * 1024 * 1024 {
+                return Err(refused("Candidate manifest exceeds the 8 MiB response limit"));
+            }
+            Ok((reports,candidate_revision,include_candidate.then_some(candidate)))
         })();
         self.production_transaction = false;
         // No asynchronous callbacks run between staging and this point.
@@ -471,12 +489,13 @@ impl Studio {
             self.bulk_transitions = transitions;
             if dry_run {
                 return match staged {
-                    Ok(reports) => {
+                    Ok((reports,candidate_revision,candidate)) => {
                         let view = self.session.as_ref().expect("live bulk retains the session").view();
                         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
                         result["batchReport"] = json!({"operationCount":reports.len(),"operations":reports,
                             "dryRun":true,"committed":false,"singleUndo":false,"autosaveScheduled":false,
-                            "gpuVerified":false,"note":"Native staged changes rolled back. No rendering was performed."});
+                            "gpuVerified":false,"candidateRevision":candidate_revision,"note":"Native staged changes rolled back. No rendering was performed."});
+                        if let Some(candidate) = candidate { result["batchReport"]["candidateManifest"] = candidate; }
                         compact_reply(&result)
                     }
                     Err(e) => Err(refused(&format!("Dry run rolled back: {}", e.message))),
@@ -489,10 +508,10 @@ impl Studio {
         }
         self.after_change();
         self.notify("Production batch committed as one undo step.", false);
-        let reports = staged.expect("committed only on success");
+        let (reports,candidate_revision,_) = staged.expect("committed only on success");
         let view = self.session.as_ref().expect("live bulk retains the session").view();
         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true});
+        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision});
         compact_reply(&result)
     }
 
