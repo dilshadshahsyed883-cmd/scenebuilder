@@ -12714,14 +12714,6 @@ impl Studio {
                     true,
                 ),
                 rule(),
-                row(
-                    "settings",
-                    t("studio.settings"),
-                    Glyph::Settings,
-                    &keymap::label(&self.prefs, "settings"),
-                    true,
-                ),
-                rule(),
                 // The last row is each platform's own word for leaving:
                 // Close Window on a Mac, where ⌘W is it; Exit on Windows,
                 // where Ctrl+Shift+Q and Alt+F4 quit; Quit on Linux, with Ctrl+Q. Off the Mac

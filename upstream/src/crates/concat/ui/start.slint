@@ -1730,6 +1730,7 @@ component WideHome inherits Rectangle {
     callback search-edited(query: string);
     callback sort-changed(sort: int);
     callback link(name: string);
+    callback open-settings();
     callback open-c-builder();
 
     /// The margin the page keeps from the window's edges.
@@ -1808,6 +1809,12 @@ component WideHome inherits Rectangle {
                             label: "C Builder";
                             enabled: !root.busy;
                             clicked => { root.open-c-builder(); }
+                        }
+                        Button {
+                            glyph: Glyph.settings;
+                            label: I18n.t("common.settings");
+                            enabled: !root.busy;
+                            clicked => { root.open-settings(); }
                         }
                     }
                 }
@@ -2064,15 +2071,6 @@ component NarrowHome inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    alignment: center;
-                    BarAction {
-                        glyph: Glyph.settings;
-                        label: I18n.t("common.settings");
-                        enabled: !root.busy;
-                        clicked => { root.open-settings(); }
-                    }
-                }
             }
 
             Rectangle { height: 6px; }
@@ -2096,6 +2094,12 @@ component NarrowHome inherits Rectangle {
                     label: "C Builder";
                     enabled: !root.busy;
                     clicked => { root.open-c-builder(); }
+                }
+                Button {
+                    glyph: Glyph.settings;
+                    label: I18n.t("common.settings");
+                    enabled: !root.busy;
+                    clicked => { root.open-settings(); }
                 }
             }
 
@@ -2255,6 +2259,7 @@ export component StartScreen inherits Rectangle {
         search-edited(query) => { root.search-edited(query); }
         sort-changed(sort) => { root.sort-changed(sort); }
         link(name) => { root.link(name); }
+        open-settings => { root.open-settings(); }
         open-c-builder => { root.open-c-builder(); }
     }
 

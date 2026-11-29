@@ -332,7 +332,6 @@ export component PhoneEditor inherits Rectangle {
     in property <string> status;
 
     callback export-clicked();
-    callback open-settings();
     /// Back to the launch screen; the window saves on the way.
     callback close-project();
 
@@ -453,15 +452,6 @@ export component PhoneEditor inherits Rectangle {
                     color: Theme.fg-dim;
                     font-size: Theme.fs-xs;
                     horizontal-alignment: center;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                RoundButton {
-                    glyph: Glyph.settings;
-                    label: I18n.t("common.settings");
-                    clicked => { root.open-settings(); }
                 }
             }
 
