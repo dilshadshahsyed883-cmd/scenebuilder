@@ -833,15 +833,47 @@ class Handler(BaseHTTPRequestHandler):
             output = self.worker.outputs / (job + ".mp4")
             if item["state"] not in ("rendered", "delivery_failed") or not output.is_file() or output.is_symlink():
                 raise WorkerError(404, "Output unavailable")
-            self.send_response(200)
-            self.send_header("Content-Type", "video/mp4")
-            self.send_header("Content-Length", str(output.stat().st_size))
-            self.send_header("Content-Disposition", content_disposition(item.get("output_filename",job)))
-            self.send_header("Cache-Control", "private, no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
             with output.open("rb") as handle:
-                shutil.copyfileobj(handle, self.wfile, CHUNK)
+                size = os.fstat(handle.fileno()).st_size
+                requested = self.headers.get("Range")
+                start, end = 0, size - 1
+                if requested is not None:
+                    # Single closed/open-ended byte range; no multipart response.
+                    match = re.fullmatch(r"bytes=([0-9]{1,20})-([0-9]{0,20})", requested)
+                    if match:
+                        start = int(match.group(1))
+                        end = min(int(match.group(2)), size - 1) if match.group(2) else size - 1
+                    if not match or not 0 <= start <= end < size:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Cache-Control", "private, no-store")
+                        self.end_headers()
+                        return
+                count = end - start + 1
+                self.send_response(206 if requested is not None else 200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(count))
+                self.send_header("Accept-Ranges", "bytes")
+                if requested is not None:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Disposition", content_disposition(item.get("output_filename",job)))
+                self.send_header("Cache-Control", "private, no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                handle.seek(start)
+                remaining = count
+                try:
+                    while remaining:
+                        block = handle.read(min(CHUNK, remaining))
+                        if not block:
+                            self.close_connection = True
+                            break
+                        self.wfile.write(block)
+                        remaining -= len(block)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    # Headers already sent; never append a second HTTP response.
+                    self.close_connection = True
             return
         raise WorkerError(405, "Method not allowed")
 
