@@ -643,6 +643,10 @@ fn deterministic_pick<T:PartialEq+Copy>(pool:&[T],salt:&str,clip:&str,previous:O
     let first=(hash%pool.len() as u64) as usize;
     (0..pool.len()).map(|n|pool[(first+n)%pool.len()]).find(|p|Some(*p)!=previous).or(Some(pool[first]))
 }
+fn stable_project_seed(project:&Value)->Result<u64,ApiError>{
+    let bytes=serde_json::to_vec(project).map_err(|e|ApiError::failed(e.to_string()))?;
+    Ok(bytes.into_iter().fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3)))
+}
 fn starred(prefs:&Value,key:&str,id:&str)->bool{
     prefs[key].as_array().is_some_and(|items|items.iter().any(|v|v.as_str()==Some(id)))
 }
@@ -729,7 +733,7 @@ pub trait NativeEditor {
                 if let Some(v)=op.get("settings"){settings=animation_override(settings,v,canvas_family)?;}
                 let frame=1.0/self.timeline().video.rate();
                 let mut previous=None;
-                let salt=format!("{}:{}",mode,serde_json::to_string(&before).map_err(|e|ApiError::failed(e.to_string()))?);
+                let salt=format!("{mode}:{}",stable_project_seed(&before)?);
                 for id in &ids{
                     let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
                     let eligible:Vec<_>=pool.iter().copied().filter(|i|{
@@ -1150,6 +1154,17 @@ mod tests{
         assert_eq!(config.background,"adaptive");
         assert!(config.adaptive_palette.is_none());
         assert!(canvas_override(number,Some(&settings)).is_err());
+    }
+    #[test]
+    fn random_selection_is_repeatable_and_avoids_adjacent_repeats(){
+        let pool=[1,2,3];
+        let first=deterministic_pick(&pool,"fixed","c1",None).unwrap();
+        assert_eq!(deterministic_pick(&pool,"fixed","c1",None),Some(first));
+        assert_ne!(deterministic_pick(&pool,"fixed","c2",Some(first)),Some(first));
+        assert_eq!(deterministic_pick(&[1],"fixed","c1",Some(1)),Some(1));
+        assert_eq!(deterministic_pick::<u32>(&[],"fixed","c1",None),None);
+        assert!(starred(&json!({"physicsMotionFavourites":["motion.push-in"]}),"physicsMotionFavourites","motion.push-in"));
+        assert!(!starred(&json!({}),"physicsMotionFavourites","motion.push-in"));
     }
     #[test]
     fn saved_canvas_catalogue_settings_round_trip_without_protected_fields(){
