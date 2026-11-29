@@ -464,7 +464,7 @@ fn check_live_access(state: u64, request: &concat_api::Request) -> Result<(), co
     }
     match request {
         Request::ProjectList | Request::ProjectOpen { .. } |
-        Request::ProjectGet { .. } | Request::ProjectDocument { .. } => Ok(()),
+        Request::ProjectGet { .. } | Request::ProjectDocument { .. } | Request::LiveInspect { .. } => Ok(()),
         Request::ProjectSave { name: None, .. } | Request::ProjectSetVideo { .. } |
         Request::EditApply { .. } | Request::LiveBulk { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
         Request::MediaImport { .. } if level == LIVE_EDIT => Ok(()),
@@ -573,12 +573,13 @@ pub(crate) fn live_request(
             } else if epoch != project_epoch() {
                 Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
             } else if let Ok(mut studio) = shell.studio.try_borrow_mut() {
+                let inspection = matches!(&request, Request::LiveInspect { .. });
                 let result = studio.live_request(request);
-                if result.is_ok() {
+                if result.is_ok() && !inspection {
                     studio.refresh_art();
                 }
                 drop(studio);
-                if result.is_ok() {
+                if result.is_ok() && !inspection {
                     shell.studio.borrow().publish(&app, &shell.models);
                 }
                 result
