@@ -16,6 +16,7 @@ import requests
 from .fps_query_policy import reserve_query, record_rate_limit, log_query_bounds
 from .fps_window_evaluator import evaluate
 from .fps_job_identity import match_totals, PLANNER_SHA
+from .fps_recycle import gate_enabled, CANDIDATE_KEY, RECORD_KEY, load as load_recycle
 from .salad_idle import SALAD_API
 
 FRAME = re.compile(r"CUDA rendered (\d+)/(\d+) frames")
@@ -130,6 +131,7 @@ class FPSMonitor:
             with m.lock, m.connection() as con:
                 jobs = self.snapshot(con)
                 if (not jobs or activity.get("active_renders") != len(jobs)
+                        or activity.get("active_jobs") != len(jobs)
                         or activity.get("delivering") != 0
                         or activity.get("queued_renders") != 0
                         or path != m.salad_group_path(con)
@@ -189,6 +191,14 @@ class FPSMonitor:
                 result.update(instance=labels["instance_id"], rendering_jobs=[r[0] for r in jobs],
                               daily_queries=new["count"], source="Salad logs", mode="diagnostic_only")
                 self.event("fps_health", result, con=con)
+                # Only the single dispatcher may arm and reconcile a recycle.
+                if (gate_enabled() and result.get("verified_frame_count_match") is True
+                        and result.get("diagnostic_decision") == "slow_candidate"
+                        and load_recycle(m, con, RECORD_KEY).get("phase", "idle") == "idle"):
+                    candidate = {"group": path, "instance": [labels["instance_id"],
+                        labels["machine_id"], int(labels["container_group_version"])],
+                        "jobs": [list(r[:3]) for r in jobs], "observed_at": time.time()}
+                    m.put(con, CANDIDATE_KEY, json.dumps(candidate, allow_nan=False))
         except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError, OverflowError):
             self.reset()
             self.event("fps_health", {"decision": "unknown", "reason": "collection_unavailable",
