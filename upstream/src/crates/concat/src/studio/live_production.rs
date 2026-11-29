@@ -91,6 +91,7 @@ impl Studio {
         let transition_selection = self.transition_selected.clone();
         let duration = self.transition_draft_duration;
         let last_commit = self.last_commit.clone();
+        let toast = (self.toast.token, self.toast.message.clone(), self.toast.failed);
         let motion = self.bulk_motion.clone();
         let effects = self.bulk_effects.clone();
         let transitions = self.bulk_transitions.clone();
@@ -121,6 +122,9 @@ impl Studio {
             self.selection = selection;
             self.transition_selected = transition_selection;
             self.last_commit = last_commit;
+            self.toast.token = toast.0;
+            self.toast.message = toast.1;
+            self.toast.failed = toast.2;
             self.bulk_motion = motion;
             self.bulk_effects = effects;
             self.bulk_transitions = transitions;
