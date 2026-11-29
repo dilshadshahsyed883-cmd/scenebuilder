@@ -546,11 +546,19 @@ impl Toolbox {
         self.tools
             .iter()
             .map(|(tool, schema)| {
+                // Keep the full internal schema for request validation.
+                // Production tools already have deliberately concise schemas;
+                // compact the generated legacy schemas only for discovery.
+                let discovery_schema = if matches!(&tool.action, Action::Production(_)) {
+                    schema.clone()
+                } else {
+                    crate::schema::compact(schema.clone())
+                };
                 json!({
                     "name": tool.name,
                     "title": tool.title,
                     "description": tool.description,
-                    "inputSchema": schema,
+                    "inputSchema": discovery_schema,
                     "annotations": {
                         "title": tool.title,
                         "readOnlyHint": tool.read_only,
