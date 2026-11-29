@@ -9,6 +9,9 @@ import json
 import math
 
 PLANNER_SHA = "6d34c6f37549b665223ffa5992980dba928f4de6"
+# The later Range-capable worker has identical project planner, render loop,
+# caption jobs and motion expansion; only HTTP output delivery changed.
+VERIFIED_PLANNER_SHAS = frozenset({PLANNER_SHA, "aaab5035b4e89d739d547681fa8f55e35def5f99"})
 FPS = 30
 MAX_TIME = 14400
 

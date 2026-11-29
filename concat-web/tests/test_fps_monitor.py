@@ -3,7 +3,7 @@ from app.modules.concat.engine.fps_monitor import parse_batch, labels_for
 from app.modules.concat.engine.fps_query_policy import log_query_bounds
 
 ORG = "example"
-LABELS = {"instance_id": "i", "machine_id": "m", "container_group_version": "38",
+LABELS = {"organization_name": ORG, "instance_id": "i", "machine_id": "m", "container_group_version": "38",
           "project_name": "default", "container_group_name": "concat"}
 BASE = 1795924800
 
@@ -15,7 +15,7 @@ def log(seconds, frames, total=30000, delay=1, labels=None):
 
 class FPSMonitorTests(unittest.TestCase):
     def batch(self, items, count=1):
-        return parse_batch({"organization_name": ORG, "items": items}, ORG, LABELS,
+        return parse_batch({"items": items, "page_min_time": "", "page_max_time": ""}, ORG, LABELS,
                            log_query_bounds((BASE+60,BASE+150)), BASE+205,count)
 
     def test_slow_remains_observe_only(self):
@@ -29,6 +29,15 @@ class FPSMonitorTests(unittest.TestCase):
         self.assertEqual(self.batch([log(30,300,labels={**LABELS,"instance_id":"other"})])["reason"],
                          "scope_mismatch")
         self.assertEqual(self.batch([log(30,300,delay=16)])["reason"], "stale_or_clock_skew")
+
+    def test_organization_scope_required(self):
+        self.assertEqual(self.batch([log(30,300,labels={**LABELS,"organization_name":"other"})])["reason"],
+                         "scope_mismatch")
+        missing = {k:v for k,v in LABELS.items() if k != "organization_name"}
+        self.assertEqual(self.batch([log(30,300,labels=missing)])["reason"], "scope_mismatch")
+        self.assertEqual(parse_batch({"organization_name":"other","items":[]}, ORG, LABELS,
+                           log_query_bounds((BASE+60,BASE+150)), BASE+205,1)["reason"],
+                         "invalid_organization")
 
     def test_ambiguity_and_truncation(self):
         self.assertEqual(self.batch([log(30,300)], count=2)["reason"],"ambiguous_stream_count")
