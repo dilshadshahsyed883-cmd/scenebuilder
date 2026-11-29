@@ -9034,6 +9034,9 @@ impl Studio {
             Err(concat_api::Refusal::Here(_)) => {
                 return Err(t("studio.projectOpenThroughRemote"));
             }
+            Err(concat_api::Refusal::LockUnavailable(reason)) => {
+                return Err(format!("Cannot safely open project: {reason}"));
+            }
             // Another process has it - a second window, an agent's
             // `concat --mcp`, the CLI - and two saving one folder lose
             // each other's work.

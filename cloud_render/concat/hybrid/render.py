@@ -25,6 +25,7 @@ from .codec import Nvdec, Nvenc, nv12_from_rgba
 from .compositor import Layer, composite
 from .contract import FrameRate, cuda
 from .filters import apply as filter_picture, apply_contrast, apply_exposure
+from .adjust import Adjust, apply_adjust
 from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, load_project
 from .performance import StageProfiler
 from .transitions import render_transition
@@ -96,13 +97,13 @@ class Sources:
     def backdrop(self, clip, pixels):
         """Reuse still-image Canvas textures across frames without a reblur."""
         cache_key = (("procedural", clip.background) if clip.background.kind == "procedural" and not clip.background.uses_source
-                     else (clip.path, clip.flip_h, clip.flip_v, clip.background) if clip.kind == "image" else None)
+                     else (clip.path, clip.flip_h, clip.flip_v, clip.background, getattr(clip, "crop", None)) if clip.kind == "image" else None)
         if cache_key is not None:
             cached = self.backgrounds.pop(cache_key, None)
             if cached is not None:
                 self.backgrounds[cache_key] = cached
                 return cached
-        dims = (self.dimensions(clip.path) if clip.background.uses_source
+        dims = (cropped_size(self.dimensions(clip.path), getattr(clip, "crop", None)) if clip.background.uses_source
                 else (pixels.shape[1], pixels.shape[0]))
         backing = make_background(pixels, dims, clip.background)
         if cache_key is not None:
@@ -133,16 +134,17 @@ class Sources:
         self.decoders[path] = decoder
         return decoder
 
-    def image(self, path):
-        cached = self.stills.pop(path, None)
+    def image(self, path, crop=None):
+        key = path if crop is None else (path, crop)
+        cached = self.stills.pop(key, None)
         if cached is not None:
-            self.stills[path] = cached
+            self.stills[key] = cached
             return cached
         # Still-image entropy decoding is CPU-side (Pillow); every transform,
         # alpha-aware resize, blend and output encode remains on CUDA/NVENC.
         # Unlike JPEG -> H.264 -> NVDEC, this retains PNG's original alpha.
         cp = cuda()
-        pixels = cp.asarray(decode_still_rgba(path), dtype=cp.float32) / 255.0
+        pixels = crop_source(cp.asarray(decode_still_rgba(path), dtype=cp.float32) / 255.0, crop)
         # Work in premultiplied alpha during GPU interpolation to prevent RGB
         # from transparent texels bleeding into visible PNG edges.
         pixels[..., :3] *= pixels[..., 3:4]
@@ -152,7 +154,7 @@ class Sources:
             alpha > 1e-6, pixels[..., :3] / cp.maximum(alpha, 1e-6), 0.0)
         if len(self.stills) >= 6:
             self.stills.popitem(last=False)
-        self.stills[path] = pixels
+        self.stills[key] = pixels
         return pixels
 
     def video(self, clip, index, tail=False):
@@ -196,7 +198,8 @@ class Sources:
         # Reuse the last real GPU frame, including normal clips and transitions.
         source = min(source, frame_count - 1)
 
-        key = (path, source)
+        crop = getattr(clip, "crop", None)
+        key = (path, source) if crop is None else (path, source, crop)
         cached = self.video_frames.pop(key, None)
         if cached is not None:
             self.video_frames[key] = cached
@@ -204,11 +207,32 @@ class Sources:
             return cached
         self.profiler.count("video_frame_cache_miss")
         with self.profiler.stage("nvdec_and_fit", index):
-            pixels = fitted(decoder.frame(source))
+            pixels = fitted(crop_source(decoder.frame(source), crop))
         if len(self.video_frames) >= 2:
             self.video_frames.popitem(last=False)
         self.video_frames[key] = pixels
         return pixels
+
+
+def crop_rect(width, height, crop):
+    if crop is None:
+        return 0, 0, width, height
+    left, top, right, bottom = crop
+    x0, y0 = min(width - 1, round(width * left)), min(height - 1, round(height * top))
+    x1, y1 = max(x0 + 1, round(width * (1 - right))), max(y0 + 1, round(height * (1 - bottom)))
+    return x0, y0, min(width, x1), min(height, y1)
+
+
+def cropped_size(size, crop):
+    x0, y0, x1, y1 = crop_rect(*size, crop)
+    return x1 - x0, y1 - y0
+
+
+def crop_source(pixels, crop):
+    if crop is None:
+        return pixels
+    x0, y0, x1, y1 = crop_rect(pixels.shape[1], pixels.shape[0], crop)
+    return pixels[y0:y1, x0:x1].copy()
 
 
 def fitted(pixels):
@@ -234,7 +258,8 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
             return_background=False):
     if clip.kind == "image":
         try:
-            pixels = sources.image(clip.path)
+            crop = getattr(clip, "crop", None)
+            pixels = sources.image(clip.path, crop) if crop is not None else sources.image(clip.path)
         except (ValueError, OSError, RuntimeError) as error:
             raise ValueError(f"GPU clip {clip.id} image {clip.path}: {error}") from error
     else:
@@ -251,15 +276,18 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
     if force_opacity:
         transform = replace(transform, opacity=1)
     if clip.mask is not None:
-        pixels = apply_mask(pixels, clip.mask, sources.dimensions(clip.path), transform.scale)
+        dims = cropped_size(sources.dimensions(clip.path), getattr(clip, "crop", None))
+        pixels = apply_mask(pixels, clip.mask, dims, transform.scale)
     # Native packages run on the fitted picture before placement. Preserve
     # the old post-placement order for clips with only legacy filters.
-    native_chain = any(isinstance(settings, (NativeColorEffect, ParticleEffect)) for settings in clip.filters)
+    native_chain = any(isinstance(settings, (NativeColorEffect, Adjust, ParticleEffect)) for settings in clip.filters)
     if not native_chain:
         pixels = apply_transform(pixels, transform)
     for settings in clip.filters:
         if isinstance(settings, ParticleEffect):
             pixels = apply_particles(pixels, settings, index)
+        elif isinstance(settings, Adjust):
+            pixels = apply_adjust(pixels, settings, index)
         elif isinstance(settings, NativeColorEffect):
             handler = NATIVE_COLOR_PASSES[settings.id]
             pixels = handler(pixels, settings.at_frame(index))
@@ -275,8 +303,8 @@ def picture_layers(sources, clip, index, *, with_canvas=False, **kwargs):
     """Background first, sharp foreground last, using the same decoded frame."""
     if with_canvas:
         foreground, backdrop = picture(sources, clip, index, return_background=True, **kwargs)
-        return ([Layer(backdrop)] if backdrop is not None else []) + [Layer(foreground)]
-    return [Layer(picture(sources, clip, index, **kwargs))]
+        return ([Layer(backdrop)] if backdrop is not None else []) + [Layer(foreground, blend=getattr(clip, "blend", "normal"))]
+    return [Layer(picture(sources, clip, index, **kwargs), blend=getattr(clip, "blend", "normal"))]
 
 
 def native_transition_frame(sources, layers, cut, index, background_rank=None):
@@ -329,8 +357,12 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         below = composite(layers, width=WIDTH, height=HEIGHT, background=(0,0,0,1))
                         effect = below
                         for settings in clip.filters:
-                            effect = (apply_particles(effect, settings, index) if isinstance(settings, ParticleEffect)
-                                      else filter_picture(effect, settings))
+                            if isinstance(settings, Adjust):
+                                effect=apply_adjust(effect,settings,index)
+                            elif isinstance(settings, ParticleEffect):
+                                effect=apply_particles(effect,settings,index)
+                            else:
+                                effect=filter_picture(effect,settings)
                         layers = [Layer(below), Layer(effect, opacity=clip.transform(index).opacity)]
                     continue
                 clip_layers = picture_layers(
@@ -338,6 +370,16 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     with_canvas=((rank == plan.background_rank or clip.canvas_backdrop) and clip.kind in ("image", "video")))
                 if clip.transition and clip.transition.span.contains(index):
                     outgoing = picture(sources, clip.outgoing, index, tail=True)
+                    if (getattr(clip, "blend", "normal") != "normal"
+                            or getattr(clip.outgoing, "blend", "normal") != "normal"):
+                        # Resolve each clip's blend against the same lower stack
+                        # before transitioning, rather than dropping either mode.
+                        canvas = dict(width=WIDTH, height=HEIGHT, background=(0, 0, 0, 1))
+                        base = [*layers, *clip_layers[:-1]]
+                        old = composite([*base, Layer(outgoing, blend=clip.outgoing.blend)], **canvas)
+                        new = composite([*base, clip_layers[-1]], **canvas)
+                        layers = [Layer(render_transition(old, new, clip.transition, index))]
+                        continue
                     pixels = render_transition(outgoing, clip_layers[-1].texture,
                                                clip.transition, index)
                     clip_layers[-1] = Layer(pixels)

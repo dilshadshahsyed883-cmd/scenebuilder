@@ -35,7 +35,22 @@ mod ui {
 mod batch_volume;
 mod chips;
 mod c_builder;
-mod c_builder_used;
+mod c_builder_used;#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod c_builder_headless;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod headless_builder_mcp;
+
+/// Start MCP with the shared-folder C Builder adapter when running headlessly.
+pub fn run_mcp(mode: concat_mcp::Mode) -> Result<(), String> {
+    let backend = concat_mcp::backend::open(mode)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let backend: Box<dyn concat_mcp::Backend> = if backend.describe()["mode"] == "headless" {
+        Box::new(headless_builder_mcp::SharedBuilder::new(backend))
+    } else { backend };
+    eprintln!("concat mcp: serving through {}", backend.describe());
+    concat_mcp::protocol::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), backend);
+    Ok(())
+}
 mod dock;
 mod fonts;
 mod format;
@@ -2653,6 +2668,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let msg = match action.as_str() {
             "gpu" => CaptionsMsg::Open,
             "import-gpu" => CaptionsMsg::ImportGpuJson,
+            "import-narration" => CaptionsMsg::ImportNarrationJson,
+            "export-narration" => CaptionsMsg::ExportNarrationJson,
             "import-srt" => CaptionsMsg::ImportSrt,
             "export-srt" => CaptionsMsg::ExportSrt,
             _ => return,

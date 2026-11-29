@@ -219,6 +219,7 @@ impl Backend for Live {
 pub struct Headless {
     api: Api,
     stopper: Stopper,
+    production: crate::headless_production::State,
 }
 
 impl Headless {
@@ -240,12 +241,17 @@ impl Headless {
             api.restrict_writes_to(roots);
         }
         let stopper = api.stopper();
-        Headless { api, stopper }
+        Headless { api, stopper, production: Default::default() }
     }
 }
 
 impl Backend for Headless {
     fn call(&mut self, request: Request) -> Result<Value, ApiError> {
+        let request=match request {
+            Request::LiveInspect{path,action,args}=>return self.production.inspect(&mut self.api,&path,&action,&args),
+            Request::LiveBulk{path,spec}=>return self.production.mutate(&mut self.api,&path,&spec),
+            other=>other,
+        };
         match self.api.dispatch(request) {
             Response::Result(reply) => serde_json::to_value(&reply)
                 .map_err(|error| ApiError::failed(format!("the reply did not encode: {error}"))),
@@ -266,5 +272,83 @@ impl Backend for Headless {
     fn finish(&mut self) {
         self.stopper.cancel_all();
         self.api.finish();
+    }
+}
+
+#[cfg(test)]
+mod headless_production_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn headless_recipe_batch_dry_run_commit_and_undo() {
+        let tmp=tempfile::tempdir().unwrap();
+        let mut api=Api::with_dirs(AppDirs{config:tmp.path().join("config"),data:tmp.path().join("data")},Arc::new(|_|{}));
+        api.restrict_writes_to(vec![tmp.path().to_path_buf()]);
+        let mut b=Headless::with_api(api);
+        let location=tmp.path().to_string_lossy().into_owned();
+        let path=tmp.path().join("Cut").to_string_lossy().into_owned();
+        b.call(Request::ProjectCreate{location,name:"Cut".into(),video:None}).unwrap();
+        let added=b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,"command":{
+            "op":"addMedia","item":{"path":"/nowhere/still.png","name":"still.png","kind":"image",
+            "width":640,"height":360,"hasAudio":false,"audioTracks":[]}
+        }})).unwrap()).unwrap();
+        let media=added["createdId"].as_str().unwrap();
+        let placed=b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,
+            "command":{"op":"addClipAtFirstFree","mediaId":media,"start":0}})).unwrap()).unwrap();
+        let id=placed["createdId"].as_str().unwrap();
+        b.call(Request::ProjectSave{path:path.clone(),name:None}).unwrap();
+        let before=b.call(Request::ProjectGet{path:path.clone()}).unwrap();
+        let plan=crate::production::run("recipe_plan",json!({"path":path,"recipe":{
+            "version":1,"name":"headless smoke","seed":"fixed","operations":[
+                {"action":"bulk_adjustment","clipIds":[id],"mode":"set","settings":{"scale":1.2,"flip_h":true}},
+                {"action":"native_commands","commands":[{"op":"setClipKey","clipId":id,"property":"opacity","at":0.0,"value":0.5}]}
+            ]}}),&mut b).unwrap();
+        let dry=crate::production::run("batch_edit",plan["batch"].clone(),&mut b).unwrap();
+        assert_eq!(dry["batchReport"]["committed"],false);
+        assert_eq!(b.call(Request::ProjectGet{path:path.clone()}).unwrap()["project"],before["project"]);
+        let mut commit=plan["batch"].clone();
+        commit["dryRun"]=json!(false);
+        commit["expectedCandidateRevision"]=dry["batchReport"]["candidateRevision"].clone();
+        let result=crate::production::run("batch_edit",commit.clone(),&mut b).unwrap();
+        assert_eq!(result["batchReport"]["singleUndo"],true);
+        assert_eq!(result["batchReport"]["candidateRevision"],dry["batchReport"]["candidateRevision"]);
+        assert!(crate::production::run("batch_edit",commit,&mut b).is_err(),"stale revision rejected");
+        let changed=b.call(Request::ProjectGet{path:path.clone()}).unwrap();
+        let clip=&crate::production::active(&changed).unwrap()["clips"][0];
+        assert_eq!(clip["scale"],1.2);
+        assert_eq!(clip["flipH"],true);
+        let undone=b.call(Request::EditUndo{path:path.clone()}).unwrap();
+        assert_eq!(undone["project"],before["project"]);
+        b.call(Request::ProjectSave{path:path.clone(),name:None}).unwrap();
+        // The opening clip has no incoming transition. In explicit
+        // best-effort mode that optional preset must not discard a valid edit.
+        let optional=json!({"path":path,"expectedRevision":crate::production::revision(&before["project"]),
+            "dryRun":true,"requireAll":false,"operations":[
+                {"action":"bulk_adjustment","clipIds":[id],"mode":"set","settings":{"scale":1.3}},
+                {"action":"bulk_transition","clipIds":[id],"mode":"remove"}
+            ]});
+        let mut strict=optional.clone();strict["requireAll"]=json!(true);
+        assert!(crate::production::run("batch_edit",strict,&mut b).is_err());
+        let dry=crate::production::run("batch_edit",optional.clone(),&mut b).unwrap();
+        assert_eq!(dry["batchReport"]["operations"][1]["skipped"],true);
+        assert_eq!(b.call(Request::ProjectGet{path:path.clone()}).unwrap()["project"],before["project"]);
+        let mut commit=optional;
+        commit["dryRun"]=json!(false);
+        commit["expectedCandidateRevision"]=dry["batchReport"]["candidateRevision"].clone();
+        let result=crate::production::run("batch_edit",commit,&mut b).unwrap();
+        assert_eq!(result["batchReport"]["committed"],true);
+        let saved=b.call(Request::ProjectGet{path:path.clone()}).unwrap();
+        assert_eq!(crate::production::active(&saved).unwrap()["clips"][0]["scale"],1.3);
+        assert_eq!(b.call(Request::EditUndo{path:path.clone()}).unwrap()["project"],before["project"]);
+        b.call(Request::ProjectSave{path:path.clone(),name:None}).unwrap();
+        // Fail the second operation and ensure the first staged edit is rolled back.
+        let bad=json!({"path":path,"expectedRevision":crate::production::revision(&before["project"]),"dryRun":true,"operations":[
+            {"action":"bulk_adjustment","clipIds":[id],"mode":"set","settings":{"scale":1.3}},
+            {"action":"native_commands","commands":[{"op":"setClipKey","clipId":"missing","property":"opacity","at":0.0,"value":0.4}]}
+        ]});
+        assert!(crate::production::run("batch_edit",bad,&mut b).is_err());
+        assert_eq!(b.call(Request::ProjectGet{path:path.clone()}).unwrap()["project"],before["project"]);
+        b.call(Request::ProjectClose{path,save:false}).unwrap();
     }
 }

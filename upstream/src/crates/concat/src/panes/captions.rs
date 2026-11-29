@@ -46,6 +46,9 @@ pub const CHARS_PER_SECOND: f32 = 14.0;
 #[derive(Clone, Debug)]
 pub enum CaptionsMsg {
     GroqGenerate(Option<String>),
+    ImportNarrationJson,
+    ImportNarrationJsonFrom { path: PathBuf, project: String, source: String },
+    ExportNarrationJson,
     GroqFinished { request: concat_speech::groq::Request, result: Result<serde_json::Value, String> },
 
     /// The tray's Captions tool: the selected clip's voice when it has
@@ -116,6 +119,7 @@ struct GroqState {
     error: Option<String>,
     cancel_requested: bool,
     apply_captions: bool,
+    imported: bool,
 }
 fn media_stamp(path:&str)->Option<(u64,std::time::SystemTime)> {
     let m=std::fs::metadata(path).ok()?;
@@ -373,6 +377,44 @@ impl CaptionsPane {
             }
             // Asked with the studio unborrowed, on a turn of its own; see
             // `host::after_dialog`.
+            CaptionsMsg::ImportNarrationJson => {
+                if self.groq_running || self.running || studio.host.transcriber.is_busy() {
+                    studio.notify("Finish the active transcription first",true);
+                    return;
+                }
+                let Some(project)=studio.session.as_ref().map(|s|s.path().to_owned()) else {
+                    studio.notify("Open a project first",true);return;
+                };
+                let selected=studio.sole_selection().and_then(|id|studio.clip(&id)).filter(|c|studio.clip_has_sound(c));
+                let mut audio=studio.timeline().clips.iter().filter(|c|c.kind==ClipKind::Audio && studio.clip_has_sound(c));
+                let Some(source)=selected.or_else(||{let first=audio.next()?;if audio.next().is_none(){Some(first)}else{None}}).map(|c|c.id.clone()) else {
+                    studio.notify("Select one narration audio clip before importing JSON",true);return;
+                };
+                crate::host::pick_files_then("Import Narration JSON".into(),Some(("Caption JSON".into(), &["json"])),
+                    move |studio,_,_,paths| {
+                        if let Some(path)=paths.into_iter().next(){
+                            studio.handle(Msg::Captions(CaptionsMsg::ImportNarrationJsonFrom{path,project,source}));
+                        }
+                    });
+            }
+            CaptionsMsg::ImportNarrationJsonFrom {path,project,source} => {
+                if !studio.session.as_ref().is_some_and(|s|s.path()==project.as_str()){
+                    studio.notify("Project changed; import cancelled",true);return;
+                }
+                match self.narration_import_path(studio,&source,&path) {
+                    Ok(_)=>studio.notify("Narration JSON imported for intelligent editing",false),
+                    Err(error)=>studio.notify(&error,true),
+                }
+            }
+            CaptionsMsg::ExportNarrationJson => {
+                let Some(source)=self.groq_state.request.as_ref().map(|r|r.source_id.clone()) else {
+                    studio.notify("Generate or import narration first",true);return;
+                };
+                match self.narration_export(studio,&source) {
+                    Ok(result)=>studio.notify(&format!("Narration exported: {}",result["filename"].as_str().unwrap_or("JSON")),false),
+                    Err(error)=>studio.notify(&error,true),
+                }
+            }
             CaptionsMsg::ImportSrt => crate::host::pick_files_then(
                 t("captions.importSrt"),
                 Some((t("captions.subRipSubtitles"), &["srt"])),
@@ -639,7 +681,7 @@ impl CaptionsPane {
             "durationSeconds":request.map(|r|r.duration),"transcriptReady":ready,
             "error":self.groq_state.error.as_deref(),
             "applyCaptions":self.groq_state.apply_captions,
-            "model":concat_speech::groq::MODEL})
+            "model":if self.groq_state.imported {"imported-json"}else{concat_speech::groq::MODEL}})
     }
 
     pub(crate) fn narration_read(&self,studio:&Studio,source:&str,offset:usize,limit:usize,words:bool)->Result<serde_json::Value,String>{
@@ -653,6 +695,106 @@ impl CaptionsPane {
         page["timelineStartMs"]=serde_json::json!((studio.clip(source).ok_or("Narration clip removed")?.start*1000.0).round() as u64);
         page["durationMs"]=serde_json::json!((request.duration*1000.0).round() as u64);
         Ok(page)
+    }
+
+    /// Manual, local export only. Do not overwrite an earlier export or
+    /// transmit this document. The cached source must still match the editor.
+    pub(crate) fn narration_export(&self,studio:&Studio,source:&str)->Result<serde_json::Value,String> {
+        if self.groq_running{return Err("Narration job is still running".into());}
+        let request=self.groq_state.request.as_ref().filter(|r|r.source_id==source)
+            .ok_or("Prepare the requested narration first")?;
+        if !self.groq_source_matches(studio,request){return Err("Narration changed; prepare it again".into());}
+        let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
+        let cues=transcript["cues"].as_array().filter(|c|!c.is_empty()&&c.len()<=20_000)
+            .ok_or("Invalid narration cues")?;
+        let session=studio.session.as_ref().ok_or("No project is open")?;
+        let clip=studio.clip(source).ok_or("Narration clip removed")?;
+        let name=session.settings().name;
+        let filename=format!("{}.captions.json",file_stem(studio));
+        let path=Path::new(session.path()).join(&filename);
+        let document=serde_json::json!({
+            "version":1,"projectName":name,"sourceClipId":source,
+            "timelineStartMs":(clip.start*1000.0).round() as u64,
+            "durationMs":(request.duration*1000.0).round() as u64,
+            "timeBase":"source-clip-playback-ms","model":if self.groq_state.imported {"imported-json"}else{concat_speech::groq::MODEL},
+            "cues":cues
+        });
+        let bytes=serde_json::to_vec_pretty(&document).map_err(|e|e.to_string())?;
+        if bytes.len()>32*1024*1024 {return Err("Narration JSON exceeds 32 MiB".into());}
+        use std::io::Write;
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+            .map_err(|e|format!("Cannot create {filename}: {e}. Existing exports are never overwritten."))?;
+        if let Err(error)=file.write_all(&bytes).and_then(|_|file.sync_all()) {
+            drop(file);
+            let _=std::fs::remove_file(&path);
+            return Err(format!("Caption JSON export failed: {error}"));
+        }
+        Ok(serde_json::json!({"exported":true,"filename":filename,"path":path,
+            "cueCount":cues.len(),"bytes":bytes.len(),"uploaded":false}))
+    }
+
+    /// Explicit, local import into the narration analysis state. Imported
+    /// data is never treated as a verified Groq cache for the GPU packer.
+    pub(crate) fn narration_import(&mut self,studio:&Studio,source:&str,filename:Option<&str>)->Result<serde_json::Value,String>{
+        if self.groq_running||self.running||studio.host.transcriber.is_busy(){
+            return Err("Finish the active transcription first".into());
+        }
+        let session=studio.session.as_ref().ok_or("No project is open")?;
+        let clip=studio.clip(source).filter(|c|studio.clip_has_sound(c)).ok_or("Choose a narration clip with audio")?;
+        if clip.speed_curve.is_some()||!clip.duration.is_finite()||clip.duration<=0.0||clip.duration>14400.0{
+            return Err("Unsupported narration playback duration or speed curve".into());
+        }
+        let default_name=format!("{}.captions.json",file_stem(studio));
+        let filename=filename.unwrap_or(&default_name);
+        if filename.len()>240||!filename.ends_with(".captions.json")
+            || filename.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'))
+            || filename.starts_with('.') {
+            return Err("Choose a .captions.json filename in the open project folder".into());
+        }
+        let path=Path::new(session.path()).join(filename);
+        self.narration_import_path(studio,source,&path)
+    }
+
+    // GUI file picker grants access to the selected file. MCP calls use
+    // the stricter project-local filename wrapper above.
+    fn narration_import_path(&mut self,studio:&Studio,source:&str,path:&Path)->Result<serde_json::Value,String>{
+        if self.groq_running||self.running||studio.host.transcriber.is_busy(){
+            return Err("Finish the active transcription first".into());
+        }
+        let session=studio.session.as_ref().ok_or("No project is open")?;
+        let clip=studio.clip(source).filter(|c|studio.clip_has_sound(c)).ok_or("Choose a narration clip with audio")?;
+        if clip.speed_curve.is_some()||!clip.duration.is_finite()||clip.duration<=0.0||clip.duration>14400.0{
+            return Err("Unsupported narration playback duration or speed curve".into());
+        }
+        let filename=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid JSON filename")?;
+        if !filename.to_ascii_lowercase().ends_with(".captions.json") {
+            return Err("Choose a .captions.json file".into());
+        }
+        let dir=PathBuf::from(session.path());
+        let meta=std::fs::symlink_metadata(path).map_err(|e|format!("Cannot read caption JSON: {e}"))?;
+        const MAX:u64=32*1024*1024;
+        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>MAX{
+            return Err("Caption JSON must be a regular file up to 32 MiB".into());
+        }
+        use std::io::Read;
+        let file=std::fs::File::open(&path).map_err(|e|e.to_string())?;
+        let mut bytes=Vec::new();
+        file.take(MAX+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+        if bytes.len() as u64>MAX{return Err("Caption JSON exceeds 32 MiB".into());}
+        let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|format!("Invalid caption JSON: {e}"))?;
+        let transcript=concat_speech::groq::import_transcript(&value,(clip.duration*1000.0).round() as u64)?;
+        let media=studio.project().media_by_id(&clip.media_id).ok_or("Narration media missing")?;
+        let request=concat_speech::groq::Request{
+            path:source_path(&dir,&media.path),project_dir:dir,source_id:clip.id.clone(),
+            source_start:clip.source_start,duration:clip.duration,speed:clip.speed,
+            audio_stream:clip.audio_stream,language:None,
+        };
+        let stamp=media_stamp(&request.path).ok_or("Narration source file is unavailable")?;
+        let count=transcript["cues"].as_array().map_or(0,Vec::len);
+        self.groq_state=GroqState{request:Some(request),stamp:Some(stamp),transcript:Some(transcript),
+            imported:true,..GroqState::default()};
+        Ok(serde_json::json!({"imported":true,"filename":filename,"sourceClipId":source,
+            "cueCount":count,"transcriptReady":true,"apiCalled":false,"gpuCacheWritten":false}))
     }
 
     pub(crate) fn start_groq(&mut self, studio: &mut Studio, explicit: Option<String>, apply_captions:bool) -> Result<(),String> {

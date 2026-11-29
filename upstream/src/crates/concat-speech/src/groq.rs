@@ -5,6 +5,43 @@ use concat_media::{AudioDecoder,AudioOptions,SampleFormat};
 use serde_json::{Value,json};
 use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
 pub const MODEL:&str="whisper-large-v3-turbo";
+
+/// Validate a portable caption export without an API call or cache write.
+/// The chosen narration clip's playback duration is the authoritative bound.
+pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
+    if limit==0 || limit>14_400_000
+        || value["timeBase"].as_str()!=Some("source-clip-playback-ms")
+        || value["durationMs"].as_u64()!=Some(limit)
+        || !valid_transcript(value,limit) {
+        return Err("Invalid caption JSON or timing does not match the selected narration duration".into());
+    }
+    let cues:Vec<_>=value["cues"].as_array().ok_or("Missing cues")?.iter().map(|cue|{
+        let words:Vec<_>=cue["words"].as_array().expect("validated words").iter()
+            .map(|word|json!({"text":word["text"],"startMs":word["startMs"],"endMs":word["endMs"]})).collect();
+        json!({"startMs":cue["startMs"],"endMs":cue["endMs"],"text":cue["text"],"words":words})
+    }).collect();
+    Ok(json!({"version":1,"timing":"imported-word-timestamps","cues":cues}))
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    #[test]
+    fn portable_caption_import_is_bounded_and_strips_unneeded_metadata(){
+        let value=json!({"version":1,"projectName":"other","durationMs":2000,
+            "timeBase":"source-clip-playback-ms","extra":"ignored",
+            "cues":[{"startMs":0,"endMs":500,"text":"Hello",
+            "words":[{"text":"Hello","startMs":0,"endMs":500}]}]});
+        let imported=import_transcript(&value,2000).unwrap();
+        assert_eq!(imported["cues"][0]["text"],"Hello");
+        assert!(imported.get("projectName").is_none());
+        assert!(import_transcript(&value,1000).is_err());
+        let mut bad=value;
+        bad["cues"][0]["words"][0]["endMs"]=json!(501);
+        assert!(import_transcript(&bad,2000).is_err());
+    }
+}
+
 const CACHE_FILE:&str="groq-transcript.json";
 const MAX_RESPONSE:u64=16*1024*1024;
 const CHUNK_SECONDS:f64=600.0;

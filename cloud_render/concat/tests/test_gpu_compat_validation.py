@@ -89,7 +89,7 @@ class GpuManifestValidationTests(unittest.TestCase):
                 load_project(root, lambda _: None)
 
     def test_rejects_unsupported_keyframes_and_effects(self):
-        for field, value in (("crop", {"left": 1}),
+        for field, value in (("cutout", {"kind": "unknown"}),
                              ("speedCurve", [1, 2]),
                              ("keys", [{"property": "volume", "at": 0, "value": 2}]),
                              ("transitionIn", {"id": "unknown"})):
@@ -142,6 +142,48 @@ class GpuManifestValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source start"):
             validate_gpu_manifest(document)
 
+    def test_native_crop_and_blend_are_preserved_in_picture_plan(self):
+        document = minimal_project()
+        clip = document["timelines"][0]["clips"][0]
+        clip["crop"] = {"left": .2, "top": .1, "right": .3, "bottom": .15}
+        for mode in ("normal", "multiply", "screen", "add", "lighten", "darken"):
+            with self.subTest(mode=mode):
+                clip["blend"] = mode
+                validate_gpu_manifest(document)
+                picture = load_fixture(document).lanes[0][0]
+                self.assertEqual(picture.crop, (.2, .1, .3, .15))
+                self.assertEqual(picture.blend, mode)
+                self.assertEqual(picture.span.end, 30)
+        clip["blend"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "blend"):
+            validate_gpu_manifest(document)
+        clip["blend"] = "normal"
+        clip["crop"]["right"] = .8
+        with self.assertRaisesRegex(ValueError, "crop"):
+            validate_gpu_manifest(document)
+
+    def test_native_picture_stretch_preserves_axes_and_timeline_span(self):
+        for kind, filename in (("image", "photo.jpg"), ("video", "photo.mp4")):
+            with self.subTest(kind=kind):
+                document = minimal_project()
+                document["media"][0].update(kind=kind, path=filename)
+                clip = document["timelines"][0]["clips"][0]
+                clip.update(kind=kind, stretchX=1.5, stretchY=.6, rotation=30, scale=1.2)
+                validate_gpu_manifest(document)
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "concat.json").write_text(json.dumps(document))
+                    (root / filename).write_bytes(b"fixture")
+                    project = load_project(root, lambda _: None)
+                    t = project.lanes[0][0].transform(0)
+                    self.assertEqual((t.stretch_x, t.stretch_y, t.scale, t.rotation_degrees),
+                                     (1.5, .6, 1.2, 30))
+                    self.assertEqual(project.frames, 30)
+                for bad in (0, .09, 10.1, "1.2"):
+                    clip["stretchX"] = bad
+                    with self.assertRaisesRegex(ValueError, "stretchX"):
+                        validate_gpu_manifest(document)
+
     def test_accepts_png_and_jpeg_before_upload_and_rejects_other_images(self):
         document = minimal_project()
         for filename in ("picture.png", "PICTURE.PNG", "picture.jpg", "picture.jpeg"):
@@ -186,7 +228,7 @@ class GpuManifestValidationTests(unittest.TestCase):
 
     def test_existing_custom_caption_style_is_not_silently_dropped(self):
         for field, value in (("fontFamily", "Unsupported family"), ("fontWeight", 333),
-                             ("tracking", .01), ("background", "not-a-color"), ("align", "left")):
+                             ("tracking", .01), ("background", "not-a-color")):
             with self.subTest(field=field):
                 document = minimal_project()
                 native_caption(document, **{field: value})
@@ -194,6 +236,36 @@ class GpuManifestValidationTests(unittest.TestCase):
                     validate_gpu_manifest(document)
                 with self.assertRaisesRegex(ValueError, rf"caption styling.*{field}.*caption1"):
                     load_fixture(document)
+
+    def test_invalid_caption_alignment_is_rejected(self):
+        document = minimal_project()
+        native_caption(document, align="justify")
+        with self.assertRaisesRegex(ValueError, r"alignment.*caption1"):
+            validate_gpu_manifest(document)
+        with self.assertRaisesRegex(ValueError, r"alignment.*caption1"):
+            load_fixture(document)
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "caption glyph dependency unavailable")
+    def test_supported_caption_alignment_is_preserved_and_rendered(self):
+        positions = {}
+        for align in ("left", "center", "right"):
+            with self.subTest(align=align):
+                document = minimal_project()
+                native_caption(document, content="Hello", align=align, maxWidth=.4, shadow=False)
+                validate_gpu_manifest(document)
+                cue, style = load_fixture(document).captions[0]
+                self.assertEqual(style.align, align)
+                tile = _glyph_texture(cue, None, style, 1920, 1080)
+                self.assertEqual(tile.width, round(.4 * 1920))
+                bounds = tile.getchannel("A").getbbox()
+                self.assertIsNotNone(bounds)
+                positions[align] = (bounds[0], bounds[2])
+        left, center, right = (positions[align] for align in ("left", "center", "right"))
+        self.assertGreater(center[0] - left[0], 100)
+        self.assertGreater(right[0] - center[0], 100)
+        self.assertEqual(left[1] - left[0], center[1] - center[0])
+        self.assertEqual(center[1] - center[0], right[1] - right[0])
+        self.assertAlmostEqual(center[0] - left[0], right[0] - center[0], delta=1)
 
     def test_seven_caption_looks_and_karaoke_timing_pass_worker_validation(self):
         document = minimal_project()

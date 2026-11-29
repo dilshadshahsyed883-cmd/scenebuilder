@@ -209,15 +209,20 @@ pub fn catalogue() -> Vec<Tool> {
             idempotent: true,
             action: Action::TimelineRead,
         },
-        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Live read-only. Find native animation, canvas, transition, effect, particle or caption presets and exact IDs, favorites, supported modes and optional settings or parameter metadata. Use family, query and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
-        Tool { name: "narration_transcribe", title: "Prepare narration transcript", description: "Live edit grant. Start an asynchronous Groq narration job for the exact sourceClipId; reuse validated cache first. confirmUpload:true approves cloud audio upload on a cache miss. Default transcript-only; optional applyCaptions:true. Poll narration_status; no visual analysis.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_transcribe") },
-        Tool { name: "narration_status", title: "Narration status", description: "Live read-only. Check the current narration job state, exact source clip, error, and transcript availability. Does not contact Groq.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_status") },
-        Tool { name: "narration_read", title: "Read timed narration", description: "Live read-only. Read a bounded page of validated timestamped phrases for the current sourceClipId. Optional includeWords:true returns word timing. No audio, credentials or API call; use narration_status first.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_read") },
-        Tool { name: "narration_cancel", title: "Cancel narration job", description: "Live edit grant. Request cancellation of the active Groq transcription, without cancelling unrelated GPU rendering or other editor jobs.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_cancel") },
+        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Find native animation, canvas, transition, effect, particle, caption or adjustment controls and exact IDs, favorites, supported modes and optional settings or parameter metadata. Use family, query and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
+        Tool { name: "narration_transcribe", title: "Prepare narration transcript", description: "Live or desktop headless. Start an asynchronous Groq narration job for the exact sourceClipId; reuse validated cache first. confirmUpload:true approves cloud audio upload on a cache miss. Default transcript-only; applyCaptions:true is live-only. Poll narration_status; no visual analysis.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_transcribe") },
+        Tool { name: "narration_status", title: "Narration status", description: "Live or desktop headless. Check the current narration job state, exact source clip, error, and transcript availability. Does not contact Groq.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_status") },
+        Tool { name: "narration_read", title: "Read timed narration", description: "Live or desktop headless. Read a bounded page of validated timestamped phrases for the current sourceClipId. Optional includeWords:true returns word timing. No audio, credentials or API call; use narration_status first.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_read") },
+        Tool { name: "narration_import", title: "Import narration JSON", description: "Live edit grant or desktop headless. Read a local project caption JSON for the chosen sourceClipId; confirmImport:true. No Groq call, GPU cache write or upload.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_import") },
+        Tool { name: "narration_export", title: "Export narration JSON", description: "Live edit grant or desktop headless. Export the validated transcript to a project-named local JSON file; confirmExport:true. Never overwrites or uploads.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_export") },
+        Tool { name: "narration_cancel", title: "Cancel narration job", description: "Live or desktop headless. Request cancellation of the active Groq transcription, without cancelling unrelated GPU rendering or other editor jobs.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_cancel") },
         Tool { name: "project_summary", title: "Project overview", description: "Read compact counts, duration, tracks, original versus generated Canvas objects, and existing feature counts. Start here for large projects.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_summary") },
-        Tool { name: "clips_select", title: "Select production clips", description: "Read a bounded filtered page of original image/video clip IDs by kind, track and time range; generated companions excluded. Live GUI supports selectedOnly and editableOnly. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("clips_select") },
+        Tool { name: "clips_select", title: "Select production clips", description: "Read a bounded filtered page of original picture or independent text clip IDs by kind, track and time range; generated companions excluded. Live GUI supports selectedOnly and editableOnly. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("clips_select") },
+        Tool { name: "editing_capabilities", title: "Discover universal editing contract", description: "Read-only versioned map of native editing tools and their responsibilities; not a deployed GPU compatibility report.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_capabilities") },
+        Tool { name: "editing_quality", title: "Analyze timeline quality", description: "Read-only structural findings and adjacent repeated motion and transition records. No perceptual, face, audio-content or GPU analysis.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_quality") },
+        Tool { name: "recipe_plan", title: "Plan versioned editing recipe", description: "Live or headless. Compile explicit native operations into a revision-bound atomic batch; headless supports replay-stable random and starred presets, native commands, text, color and pacing. Reject locked or generated targets. Schema and scope validation only; does not execute or verify GPU compatibility.", read_only: true, destructive: false, idempotent: true, action: Action::Production("recipe_plan") },
         Tool { name: "timeline_validate", title: "Validate timeline structure", description: "Report original-picture lane gaps and overlaps, missing media references and audio versus visual endpoint difference, not perceptual sync.", read_only: true, destructive: false, idempotent: true, action: Action::Production("timeline_validate") },
-        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live only. Execute 1–8 scoped animation, transition, effects, Canvas or adjustment operations as one transaction and one undo step. Any refused or no-change operation rolls back. requireAll also refuses unchanged targets.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
+        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live or headless: up to 128 scoped operations; headless requires a revision-bound dry run. Execute as one undoable transaction. Any refused or no-change operation rolls back. requireAll also refuses unchanged targets.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
         Tool { name: "bulk_animation", title: "Bulk animation", description: "Live: apply presetIndex 0–58, random, favorites, canvas_random, canvas_favorites, or remove owned motion. Protect manual keys.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
         Tool { name: "bulk_transition", title: "Bulk transitions", description: "Live only. Apply catalogue transition presetId and duration, random, favorites or remove on explicit original incoming clip IDs; native cut rules apply.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_transition") },
         Tool { name: "bulk_effects", title: "Bulk effects", description: "Live only. Apply or remove_preset by presetId, particle, random, remove, or remove_particles. Apply/particle accept validated scalar settings. Explicit edits preserve unrelated effects and authored parameter keys. Discover IDs in preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
@@ -227,6 +232,8 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "project_home_list", title: "List Home projects", description: "Live read-only: list Home project cards and configured creation folder; bounded page, no disk search. Requires Home.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_home_list") },
         Tool { name: "project_home_open", title: "Open Home project", description: "Live edit grant: open an exact Home card path after user approval (confirm:true). Refuses if another project is open.", read_only: false, destructive: false, idempotent: false, action: Action::Production("project_home_open") },
         Tool { name: "project_home_create", title: "Create Home project", description: "Live edit grant: create and open a new project in the configured Home folder with user approval. Default 1080p/30 fps; never overwrite.", read_only: false, destructive: false, idempotent: false, action: Action::Production("project_home_create") },
+        Tool { name: "c_builder_headless_inspect", title: "Inspect shared C Builder folders", description: "Headless only (concat --mcp headless). Discover Desktop/Alexa Media, match MP3/JSON, read opening narration and paged video-only intro inventory. Choose relevant IDs and contextual intro seconds.", read_only: true, destructive: false, idempotent: true, action: Action::Production("c_builder_headless_inspect") },
+        Tool { name: "c_builder_headless_generate", title: "Generate shared C Builder project", description: "Headless only. Use inspected revision, selected intro video IDs and contextual intro seconds (0 or empty IDs disables intro). Reuse native planner and save collision-safe Desktop/Concat project without moving media.", read_only: false, destructive: false, idempotent: false, action: Action::Production("c_builder_headless_generate") },
         Tool { name: "c_builder_status", title: "C Builder Home status", description: "Live only, C Builder Home must be open without an editor project. Read configured inventory, profile, narration, revision and generation status.", read_only: true, destructive: false, idempotent: true, action: Action::Production("c_builder_status") },
         Tool { name: "c_builder_execute", title: "Generate C Builder project", description: "Live C Builder Home only. Generate native project with supplied planning profile using GUI-configured inputs. Requires revision and explicit approval to archive used source media into used/. Returns status, not completion.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_execute") },
         Tool { name: "c_builder_cancel", title: "Cancel C Builder generation", description: "Live C Builder Home only. Request cancellation of active native generation or archival retry using current builder revision; saved output may remain.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_cancel") },
@@ -550,7 +557,7 @@ impl Toolbox {
 
     /// `tools/list`'s list.
     pub fn list(&self) -> Vec<Value> {
-        self.tools
+        let mut listed: Vec<Value> = self.tools
             .iter()
             .map(|(tool, schema)| {
                 // Keep the full internal schema for request validation.
@@ -575,7 +582,25 @@ impl Toolbox {
                     },
                 })
             })
-            .collect()
+            .collect();
+        // Prefer the annotated catalogue. If it grows past the discovery
+        // budget, remove only generated schema prose, largest schemas first.
+        // Production guidance, tool descriptions and validation rules stay.
+        if discovery_size(&listed) > DISCOVERY_BUDGET_BYTES {
+            let mut legacy: Vec<usize> = self.tools.iter().enumerate()
+                .filter_map(|(index, (tool, _))| {
+                    (!matches!(&tool.action, Action::Production(_))).then_some(index)
+                }).collect();
+            legacy.sort_by_key(|&index| std::cmp::Reverse(
+                listed[index]["inputSchema"].to_string().len()));
+            for index in legacy {
+                strip_schema_descriptions(&mut listed[index]["inputSchema"]);
+                if discovery_size(&listed) <= DISCOVERY_BUDGET_BYTES {
+                    break;
+                }
+            }
+        }
+        listed
     }
 
     /// The tool called `name`, with its schema.
@@ -605,6 +630,42 @@ impl Toolbox {
 impl Default for Toolbox {
     fn default() -> Self {
         Toolbox::new()
+    }
+}
+
+/// Serialized tools/list result budget (bytes, not a tokenizer estimate).
+const DISCOVERY_BUDGET_BYTES: usize = 160_000;
+
+fn discovery_size(tools: &[Value]) -> usize {
+    serde_json::to_vec(&json!({"tools": tools})).expect("serializable tools").len()
+}
+
+/// Remove annotations only from schema nodes. Property names, defaults,
+/// enum/const values and required keys are literal data, not schemas.
+fn strip_schema_descriptions(schema: &mut Value) {
+    let Some(fields) = schema.as_object_mut() else { return };
+    fields.remove("description");
+    for (key, child) in fields {
+        match key.as_str() {
+            "properties" | "patternProperties" | "$defs" | "dependentSchemas" => {
+                if let Some(children) = child.as_object_mut() {
+                    for value in children.values_mut() {
+                        strip_schema_descriptions(value);
+                    }
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" | "prefixItems" => {
+                if let Some(items) = child.as_array_mut() {
+                    for item in items {
+                        strip_schema_descriptions(item);
+                    }
+                }
+            }
+            "items" | "additionalProperties" | "unevaluatedProperties" |
+            "unevaluatedItems" | "propertyNames" | "contains" | "not" |
+            "if" | "then" | "else" => strip_schema_descriptions(child),
+            _ => {}
+        }
     }
 }
 
@@ -979,9 +1040,14 @@ mod tests {
             ("narration_status", json!({"path":"/tmp/Cut"})),
             ("narration_read", json!({"path":"/tmp/Cut","sourceClipId":"voice","limit":10})),
             ("narration_cancel", json!({"path":"/tmp/Cut"})),
+            ("narration_export", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmExport":true})),
+            ("narration_import", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmImport":true})),
             ("project_summary", json!({"path":"/tmp/Cut"})),
             ("clips_select", json!({"path":"/tmp/Cut"})),
             ("timeline_validate", json!({"path":"/tmp/Cut"})),
+            ("editing_capabilities", json!({"path":"/tmp/Cut"})),
+            ("editing_quality", json!({"path":"/tmp/Cut"})),
+            ("recipe_plan", json!({"path":"/tmp/Cut","recipe":{"version":1,"name":"Test","seed":"fixed","operations":[{"action":"bulk_adjustment","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}}]}})),
             ("batch_edit", json!({"path":"/tmp/Cut","operations":[{"action":"bulk_animation","clipIds":["c1"],"mode":"remove"},{"action":"bulk_effects","target":{"kind":"video"},"mode":"random"}]})),
             ("bulk_animation", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
             ("bulk_transition", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
@@ -992,6 +1058,8 @@ mod tests {
             ("project_home_list", json!({})),
             ("project_home_open", json!({"path":"/tmp/Cut","confirm":true})),
             ("project_home_create", json!({"location":"/tmp","name":"Cut","confirm":true})),
+            ("c_builder_headless_inspect", json!({})),
+            ("c_builder_headless_generate", json!({"expectedRevision":"r","introSeconds":5,"introVideoIds":[0],"confirm":true})),
             ("c_builder_status", json!({})),
             ("c_builder_execute", json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})),
             ("c_builder_cancel", json!({"expectedRevision":"r"})),
@@ -1136,6 +1204,55 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn combined_discovery_fits_budget_and_preserves_tool_contracts() {
+        let toolbox = Toolbox::new();
+        let listed = toolbox.list();
+        let size = discovery_size(&listed);
+        eprintln!("Combined MCP tools/list: {} tools, {} bytes", listed.len(), size);
+        assert!(size <= DISCOVERY_BUDGET_BYTES, "tools/list: {size} bytes exceeds {DISCOVERY_BUDGET_BYTES}");
+        let advertised: std::collections::BTreeSet<_> =
+            listed.iter().map(|tool| tool["name"].as_str().expect("named")).collect();
+        let samples = samples();
+        let sampled: std::collections::BTreeSet<_> =
+            samples.iter().map(|(name, _)| *name).collect();
+        assert_eq!(sampled.len(), samples.len(), "duplicate sample name");
+        assert_eq!(advertised, sampled, "exact discovery/sample coverage");
+        for (name, sample) in samples {
+            let advertised_tool = listed.iter().find(|tool| tool["name"].as_str() == Some(name)).unwrap();
+            let schema = &advertised_tool["inputSchema"];
+            check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
+            let (tool, internal) = toolbox.find(name).unwrap();
+            if matches!(&tool.action, Action::Production(_)) {
+                assert_eq!(schema, internal, "{name}: production guidance changed");
+            } else {
+                let mut expected = crate::schema::compact(internal.clone());
+                let mut actual = schema.clone();
+                strip_schema_descriptions(&mut expected);
+                strip_schema_descriptions(&mut actual);
+                assert_eq!(actual, expected, "{name}: validation rules changed");
+            }
+        }
+    }
+
+    #[test]
+    fn discovery_compaction_preserves_literal_description_keys() {
+        let mut schema = json!({
+            "type":"object", "description":"schema prose",
+            "properties":{"description":{"type":"string","description":"field prose",
+                "enum":["description","other"]}},
+            "required":["description"], "additionalProperties":false,
+            "const":{"description":"literal"}
+        });
+        strip_schema_descriptions(&mut schema);
+        assert_eq!(schema, json!({
+            "type":"object",
+            "properties":{"description":{"type":"string","enum":["description","other"]}},
+            "required":["description"], "additionalProperties":false,
+            "const":{"description":"literal"}
+        }));
     }
 
     /// The round trip: what each tool's schema accepts is what its Rust

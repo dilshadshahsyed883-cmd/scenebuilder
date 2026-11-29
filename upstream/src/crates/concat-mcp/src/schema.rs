@@ -186,10 +186,24 @@ pub(crate) fn compact(schema: Value) -> Value {
 /// The first sentence of a doc comment, on one line.
 fn first_sentence(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.find(". ") {
-        Some(end) => flat[..=end].to_owned(),
-        None => flat,
+    let sentence = match flat.find(". ") {
+        Some(end) => &flat[..=end],
+        None => &flat,
+    };
+    // Discovery annotations are hints, not validation constraints. Bound long
+    // generated prose so new tools do not exhaust the shared catalogue budget.
+    // Prefer a word boundary, and never split a UTF-8 character.
+    const MAX_DESCRIPTION_BYTES: usize = 80;
+    if sentence.len() <= MAX_DESCRIPTION_BYTES {
+        return sentence.to_owned();
     }
+    let mut end = MAX_DESCRIPTION_BYTES - 3;
+    while !sentence.is_char_boundary(end) { end -= 1; }
+    let prefix = &sentence[..end];
+    let clipped = prefix.rsplit_once(' ').map_or(prefix, |(before, _)| {
+        if before.len() >= end / 2 { before } else { prefix }
+    });
+    format!("{}...", clipped.trim_end())
 }
 
 /// The alternatives of a tagged enum's schema: `oneOf`, or `anyOf`.
@@ -509,6 +523,19 @@ mod tests {
     }
 
     #[test]
+    fn discovery_description_budget_is_utf8_safe_and_keeps_constraints() {
+        let long = "é".repeat(100);
+        let short = first_sentence(&long);
+        assert!(short.len() <= 80 && short.ends_with("..."));
+        assert_eq!(first_sentence("Keep this. Extra prose."), "Keep this.");
+        let schema = json!({"type":"number","description":long,"minimum":0,"maximum":10});
+        let result = compact(schema);
+        assert_eq!(result["minimum"], 0);
+        assert_eq!(result["maximum"], 10);
+        assert!(check(&result, &json!(11), &result, "$").is_err());
+    }
+
+    #[test]
     fn the_tool_list_fits_an_agents_context() {
         // Every tool's schema sits in the agent's context for the whole
         // session. Measured at about 100 KB in all, 41 KB of it the whole
@@ -521,6 +548,12 @@ mod tests {
             .map(|tool| (tool["name"].to_string(), tool.to_string().len()))
             .collect();
         let total: usize = sizes.iter().map(|(_, size)| size).sum();
+        let largest=sizes.iter().max_by_key(|(_, size)| *size).expect("nonempty discovery");
+        eprintln!("MCP_DISCOVERY={} tools; {} bytes; largest {}: {} bytes",sizes.len(),total,largest.0,largest.1);
+        let listed=toolbox.list();
+        for name in ["c_builder_headless_inspect","c_builder_headless_generate","narration_import","narration_read","narration_status","narration_export","recipe_plan","batch_edit","preset_catalogue"] {
+            assert_eq!(listed.iter().filter(|tool|tool["name"].as_str()==Some(name)).count(),1,"missing or duplicate {name}");
+        }
         assert!(total < 160_000, "{total}: {sizes:?}");
         for (name, size) in &sizes {
             assert!(*size < 64_000, "{name}: {size}");

@@ -10,18 +10,125 @@ pub fn revision(project: &Value) -> String {
     project.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
-fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel")}
-fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"narration_status"|"narration_read")}
+fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import")}
+fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read")}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
 fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
 fn project_home_action(name:&str)->bool{matches!(name,"project_home_list"|"project_home_open"|"project_home_create")}
+pub const MAX_BATCH_OPERATIONS: usize = 128;
+pub const MAX_NATIVE_COMMANDS: usize = 512;
+pub const MAX_BATCH_NATIVE_COMMANDS: usize = 2048;
+
+/// Narrow allowlist, rather than arbitrary legacy edit_apply.
+fn native_commands_schema() -> Value {
+    let property=json!({"type":"string","enum":["scale","offsetX","offsetY","rotation","opacity"]});
+    let at=json!({"type":"number","minimum":0,"maximum":1});
+    let clip=json!({"type":"string","minLength":1,"maxLength":128});
+    json!({"type":"array","minItems":1,"maxItems":MAX_NATIVE_COMMANDS,"items":{"oneOf":[
+        {"type":"object","properties":{"op":{"const":"setClipKey"},"clipId":clip,"property":property,"at":at,"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}},"required":["op","clipId","property","at","value"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"clearClipKey"},"clipId":clip,"property":property,"at":at},"required":["op","clipId","property","at"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"moveClips"},"moves":{"type":"array","minItems":1,"maxItems":1024,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}}},"required":["op","moves"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"trimClip"},"clipId":clip,"edge":{"type":"string","enum":["start","end"]},"delta":{"type":"number"},"ripple":{"const":false}},"required":["op","clipId","edge","delta"],"additionalProperties":false}
+    ]}})
+}
+pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
+    let contract=native_commands_schema();
+    crate::schema::check(&contract,commands,&contract,"commands")
+        .map_err(|_|ApiError::invalid("Invalid or unsupported native command"))?;
+    let mut ids=std::collections::BTreeSet::new();
+    for command in commands.as_array().ok_or_else(||ApiError::invalid("Expected commands"))? {
+        if command["op"]=="moveClips" {
+            let mut seen=HashSet::new();
+            for item in command["moves"].as_array().ok_or_else(||ApiError::invalid("Expected moves"))? {
+                let id=item["clipId"].as_str().ok_or_else(||ApiError::invalid("Invalid clip ID"))?;
+                if !seen.insert(id) {return Err(ApiError::invalid("Duplicate move target"));}
+                ids.insert(id.to_owned());
+            }
+        } else {
+            ids.insert(command["clipId"].as_str().ok_or_else(||ApiError::invalid("Invalid clip ID"))?.to_owned());
+        }
+    }
+    if ids.len()>1024 {return Err(ApiError::invalid("Native command group exceeds 1024 targets"));}
+    Ok(ids.into_iter().collect())
+}
+
+fn pacing_schema()->Value {
+    let id=json!({"type":"string","minLength":1,"maxLength":128});
+    json!({"type":"object","properties":{"action":{"const":"visual_pacing"},"sourceClipId":id,"trackId":id,
+        "spans":{"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{
+            "clipId":id,"duration":{"type":"number","minimum":0.016666666666666666,"maximum":14400}
+        },"required":["clipId","duration"],"additionalProperties":false}}},
+        "required":["action","sourceClipId","trackId","spans"],"additionalProperties":false})
+}
+pub fn validate_pacing(op:&Value)->Result<(),ApiError>{
+    let contract=pacing_schema();
+    crate::schema::check(&contract,op,&contract,"visual pacing")
+        .map_err(|_|ApiError::invalid("Invalid visual pacing operation"))?;
+    let mut seen=HashSet::new();
+    for row in op["spans"].as_array().ok_or_else(||ApiError::invalid("Missing pacing spans"))? {
+        let id=row["clipId"].as_str().ok_or_else(||ApiError::invalid("Invalid pacing clip ID"))?;
+        if !seen.insert(id)||op["sourceClipId"]==id {
+            return Err(ApiError::invalid("Duplicate visual clip or narration source in pacing targets"));
+        }
+    }
+    Ok(())
+}
+
+fn text_operation_schema()->Value {
+    let style=json!({"type":"object","minProperties":1,"properties":{
+        "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
+        "fontSize":{"type":"number","minimum":0.01,"maximum":1},"fontWeight":{"type":"number","minimum":100,"maximum":900},
+        "italic":{"type":"boolean"},"color":{"type":"string"},"align":{"enum":["left","center","right"]},
+        "opacity":{"type":"number","minimum":0,"maximum":1},"strokeWidth":{"type":"number","minimum":0,"maximum":1},
+        "strokeColor":{"type":"string"},"shadow":{"type":"boolean"},"background":{"type":"string"},
+        "backgroundRadius":{"type":"number","minimum":0,"maximum":1},
+        "backgroundPaddingX":{"type":"number","minimum":0,"maximum":1},"backgroundPaddingY":{"type":"number","minimum":0,"maximum":1},
+        "lineHeight":{"type":"number","minimum":0.5,"maximum":10},"tracking":{"type":"number","minimum":-1,"maximum":1},
+        "maxWidth":{"type":"number","minimum":0,"maximum":1},"maxHeight":{"type":"number","minimum":0,"maximum":1}
+    },"additionalProperties":false});
+    let ids=json!({"type":"array","minItems":1,"maxItems":1024,"items":{"type":"string","minLength":1,"maxLength":128}});
+    let transform=json!({"type":"object","minProperties":1,"properties":{
+        "scale":{"type":"number","minimum":0.05,"maximum":8},"offsetX":{"type":"number","minimum":-3,"maximum":3},
+        "offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180}
+    },"additionalProperties":false});
+    let keys=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{
+        "property":{"enum":["scale","offsetX","offsetY","rotation","opacity"]},
+        "at":{"type":"number","minimum":0,"maximum":1},"value":{"type":"number"},
+        "ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}
+    },"required":["property","at","value"],"additionalProperties":false}});
+    json!({"oneOf":[
+        {"type":"object","properties":{"action":{"const":"text_add"},"trackId":{"type":"string","minLength":1,"maxLength":128},
+            "start":{"type":"number","minimum":0},"duration":{"type":"number","minimum":0.017,"maximum":14400},
+            "style":style,"transform":transform,"keys":keys},"required":["action","trackId","start","duration","style"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"style":style,"transform":transform,"keys":keys,"start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},"trackId":{"type":"string","minLength":1,"maxLength":128}},
+            "required":["action","clipIds"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids},"required":["action","clipIds"],"additionalProperties":false}
+    ]})
+}
+pub fn validate_text_operation(op:&Value)->Result<(),ApiError>{
+    let contract=text_operation_schema();
+    crate::schema::check(&contract,op,&contract,"text operation").map_err(|_|ApiError::invalid("Invalid text operation"))
+}
+fn custom_text(c:&Value)->bool{
+    c["kind"]=="text" && c.get("canvasOwner").is_none() && c.get("gpuCaptionSource").is_none()
+    && c.get("captionWords").is_none() && c["text"]["karaoke"].as_bool()!=Some(true)
+    && c["text"]["karaokeWords"].as_array().is_none_or(|a|a.is_empty())
+}
+
+fn shared_builder_action(name:&str)->bool{matches!(name,"c_builder_headless_inspect"|"c_builder_headless_generate")}
 pub fn schema(name:&str)->Value{
+    if shared_builder_action(name) {
+        if name=="c_builder_headless_inspect" {
+            return json!({"type":"object","properties":{"story":{"type":"string","description":"Exact MP3/JSON filename stem; omit if only one pair."},"offset":{"type":"integer","minimum":0}},"additionalProperties":false});
+        }
+        return json!({"type":"object","properties":{"expectedRevision":{"type":"string"},"introSeconds":{"type":"integer","minimum":0},"introVideoIds":{"type":"array","maxItems":100,"items":{"type":"integer","minimum":0}},"confirm":{"type":"boolean","enum":[true]},"profile":{"type":"object","description":"Optional complete native profile; intro fields are replaced by this plan."}},"required":["expectedRevision","introSeconds","introVideoIds","confirm"],"additionalProperties":false});
+    }
     if narration_action(name) {
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
         let mut required=vec!["path"];
-        if name=="narration_transcribe" || name=="narration_read" {
+        if matches!(name,"narration_transcribe"|"narration_read"|"narration_export"|"narration_import") {
             props["sourceClipId"]=json!({"type":"string","minLength":1,"maxLength":128});
             required.push("sourceClipId");
         }
@@ -30,6 +137,15 @@ pub fn schema(name:&str)->Value{
             props["applyCaptions"]=json!({"type":"boolean","description":"Default false: only prepare narration for analysis; true also inserts editable captions."});
             props["expectedRevision"]=json!({"type":"string"});
             required.push("confirmUpload");
+        }
+        if name=="narration_import" {
+            props["confirmImport"]=json!({"type":"boolean","enum":[true]});
+            props["filename"]=json!({"type":"string","minLength":1,"maxLength":240,"description":"Optional .captions.json filename in the open project directory."});
+            required.push("confirmImport");
+        }
+        if name=="narration_export" {
+            props["confirmExport"]=json!({"type":"boolean","enum":[true]});
+            required.push("confirmExport");
         }
         if name=="narration_read" {
             props["offset"]=json!({"type":"integer","minimum":0,"maximum":20000});
@@ -80,17 +196,31 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
-        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
+        "editing_capabilities"=>{},
+        "editing_quality"=>{},
+        "recipe_plan"=>{
+            props["expectedRevision"]=json!({"type":"string","description":"Optional revision from narration_read or project_summary; reject stale analysis."});
+            props["recipe"]=json!({"type":"object","properties":{"version":{"type":"integer","enum":[1]},"name":{"type":"string","minLength":1,"maxLength":128},"operations":{"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"type":"object"},"description":"Operations use the batch_edit schema; validated before planning."},"samplePercent":{"type":"integer","minimum":1,"maximum":100},"seed":{"type":"string","minLength":1,"maxLength":128}},"required":["version","name","operations","seed"],"additionalProperties":false});
+            required.push("recipe");
+        }
         "batch_edit"=>{
-            let choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment"].into_iter().map(|action|{
+            let mut choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment","bulk_color"].into_iter().map(|action|{
                 let mut item=schema(action);
                 if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
                 if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
                 item
             }).collect();
-            props["operations"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"oneOf":choices}});
+            choices.push(pacing_schema());
+            choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
+            choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema()},"required":["action","commands"],"additionalProperties":false}));
+            props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
+            props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
+            props["includeCandidate"]=json!({"type":"boolean","description":"Dry-run only, explicitly return staged project manifest (up to 8 MiB; contains project data) for worker preflight."});
+            props["requireGpuPreflight"]=json!({"type":"boolean","description":"Commit only after local pinned worker manifest validation. Requires both revisions."});
+            props["expectedCandidateRevision"]=json!({"type":"string","description":"Reject if staged project does not match the candidate revision from dry-run."});
             required.push("operations");
         }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
@@ -104,9 +234,9 @@ pub fn schema(name:&str)->Value{
                 "end":{"type":"number","minimum":0},
                 "selectedOnly":{"type":"boolean","enum":[true]}
             },"additionalProperties":false,"minProperties":1,"description":"Scope."});
-            let modes=match n{"bulk_adjustment"=>json!(["set","canvas","fit","fill"]),"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["apply","remove_preset","random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites"]),_=>json!(["apply","random","favorites","remove"])};
+            let modes=match n{"bulk_adjustment"=>json!(["set","canvas","fit","fill"]),"bulk_color"=>json!(["set"]),"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["apply","remove_preset","random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
-            match n{"bulk_adjustment"=>props["settings"]=json!({"type":"object","description":"Partial scale,x,y,rotation,opacity,flip_h,flip_v."}),"bulk_effects"=>{props["presetId"]=json!({"type":"string"});props["settings"]=json!({"type":"object","minProperties":1,"additionalProperties":{"type":"number"},"description":"Per-effect scalar parameters from preset_catalogue; apply or particle only."});},"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["settings"]=json!({"type":"object","description":"Native family control overrides; snake_case keys."});},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>{props["presetNumber"]=json!({"type":"integer","minimum":1});props["settings"]=json!({"type":"object","minProperties":1,"description":"Partial native Canvas overrides for apply only; camelCase. Adaptive and authored-conflict replacement remain GUI-only.","properties":{"foreground":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}},"pictureSize":{"type":"number","minimum":40,"maximum":130},"radius":{"type":"number"},"borderColor":{"type":"string"},"borderWidth":{"type":"number"},"background":{"type":"string"},"backgroundColor":{"type":"string"},"backgroundTint":{"type":"string"},"tintOpacity":{"type":"number"},"blur":{"type":"number"},"patternIntensity":{"type":"number"},"patternDensity":{"type":"number"},"patternSize":{"type":"number"},"lightingSpread":{"type":"number"},"patternOpacity":{"type":"number"},"shadowOpacity":{"type":"number"},"shadowOffset":{"type":"number"},"shadowColor":{"type":"string"},"matBottom":{"type":"number"},"matColor":{"type":"string"},"rotation":{"type":"number"},"derivativeOpacity":{"type":"number"}},"additionalProperties":false});},_=>{}}
+            match n{"bulk_color"=>{props["settings"]=json!({"type":"object","minProperties":1,"maxProperties":20,"description":"Native adjustment keys: scalar, partial wheel {x,y,master}, curve point array, or null reset."});required.push("settings");},"bulk_adjustment"=>props["settings"]=json!({"type":"object","description":"Partial scale,x,y,rotation,opacity,flip_h,flip_v."}),"bulk_effects"=>{props["presetId"]=json!({"type":"string"});props["settings"]=json!({"type":"object","minProperties":1,"additionalProperties":{"type":"number"},"description":"Per-effect scalar parameters from preset_catalogue; apply or particle only."});},"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["settings"]=json!({"type":"object","description":"Native family control overrides; snake_case keys."});},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>{props["presetNumber"]=json!({"type":"integer","minimum":1});props["settings"]=json!({"type":"object","minProperties":1,"description":"Partial native Canvas overrides for apply only; camelCase. Adaptive and authored-conflict replacement remain GUI-only.","properties":{"foreground":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}},"pictureSize":{"type":"number","minimum":40,"maximum":130},"radius":{"type":"number"},"borderColor":{"type":"string"},"borderWidth":{"type":"number"},"background":{"type":"string"},"backgroundColor":{"type":"string"},"backgroundTint":{"type":"string"},"tintOpacity":{"type":"number"},"blur":{"type":"number"},"patternIntensity":{"type":"number"},"patternDensity":{"type":"number"},"patternSize":{"type":"number"},"lightingSpread":{"type":"number"},"patternOpacity":{"type":"number"},"shadowOpacity":{"type":"number"},"shadowOffset":{"type":"number"},"shadowColor":{"type":"string"},"matBottom":{"type":"number"},"matColor":{"type":"string"},"rotation":{"type":"number"},"derivativeOpacity":{"type":"number"}},"additionalProperties":false});},_=>{}}
         }
         _=>{}
     }
@@ -117,6 +247,12 @@ pub fn schema(name:&str)->Value{
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     let fields=args.as_object_mut().ok_or_else(||ApiError::invalid("Arguments must be an object"))?;
+    if shared_builder_action(name) {
+        let path="c-builder-shared".to_owned();
+        if name=="c_builder_headless_inspect"{return Ok(Request::LiveInspect{path,action:name.to_owned(),args});}
+        fields.insert("action".into(),json!(name));
+        return Ok(Request::LiveBulk{path,spec:args});
+    }
     if project_home_action(name) {
         let path="project-home".to_owned();
         if name=="project_home_list" {
@@ -137,11 +273,11 @@ pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     if read_only(name){return Ok(Request::ProjectGet{path});}
     fields.insert("action".into(),json!(name));Ok(Request::LiveBulk{path,spec:args})
 }
-fn active(view:&Value)->Result<&Value,ApiError>{
+pub(crate) fn active(view:&Value)->Result<&Value,ApiError>{
     let p=&view["project"];
     p["timelines"].as_array().and_then(|a|a.iter().find(|t|t["id"]==p["activeTimelineId"]).or_else(||a.first())).ok_or_else(||ApiError::invalid("No active timeline"))
 }
-fn original(c:&Value)->bool{matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none()}
+pub(crate) fn original(c:&Value)->bool{matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none()}
 fn num(v:&Value,k:&str)->f64{v[k].as_f64().unwrap_or(0.0)}
 fn clip_end(c:&Value)->f64{num(c,"start")+num(c,"duration")}
 fn compact(view:&Value)->Result<Value,ApiError>{
@@ -161,7 +297,7 @@ fn compact(view:&Value)->Result<Value,ApiError>{
 }
 fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let kind=args["kind"].as_str().unwrap_or("both");
-    if !matches!(kind,"image"|"video"|"both"){return Err(ApiError::invalid("Invalid media kind"));}
+    if !matches!(kind,"image"|"video"|"both"|"text"){return Err(ApiError::invalid("Invalid media kind"));}
     let start=args["start"].as_f64().unwrap_or(0.0);let end=args["end"].as_f64().unwrap_or(f64::MAX);
     if start<0.0||end<=start{return Err(ApiError::invalid("Invalid time range"));}
     let offset=args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["limit"].as_u64().unwrap_or(500).clamp(1,1024) as usize;
@@ -171,7 +307,7 @@ fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let editable = if args["editableOnly"].as_bool()==Some(true) {
         Some(view["editableTrackIds"].as_array().ok_or_else(||ApiError::invalid("editableOnly requires live GUI inspection"))?.iter().filter_map(Value::as_str).collect::<HashSet<_>>())
     } else { None };
-    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|original(c)&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
+    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|(if kind=="text"{custom_text(c)}else{original(c)})&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
     clips.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
     let total=clips.len();let ids:Vec<_>=clips.into_iter().skip(offset).take(limit).map(|c|c["id"].clone()).collect();let next=offset.saturating_add(ids.len());
     Ok(json!({"timelineId":t["id"],"total":total,"offset":offset,"clipIds":ids,"nextOffset":(next<total).then_some(next)}))
@@ -232,6 +368,191 @@ fn validate(view:&Value)->Result<Value,ApiError>{
     let picture_end=clips.iter().filter(|c|original(c)).map(clip_end).fold(0.0,f64::max);let audio_end=clips.iter().filter(|c|c["kind"]=="audio").map(clip_end).fold(0.0,f64::max);
     Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"orphanCanvasCount":orphan_count,"orphanCanvasSample":orphan_sample,"duplicateClipIdCount":duplicate_count,"duplicateClipIdSample":duplicate_ids,"invalidTimingCount":invalid_timing_count,"invalidTimingSample":invalid_timing,"missingTrackReferenceCount":missing_track_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing_count,"missingMediaReferenceSample":missing_sample,"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
 }
+/// Stable sampling independent of input order, process and Rust's hash implementation.
+fn recipe_rank(seed: &str, operation: usize, id: &str) -> u64 {
+    let key = format!("{seed}\0{operation}\0{id}");
+    key.bytes().fold(0xcbf29ce484222325u64, |h,b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
+}
+
+/// Compile a portable, versioned recipe into the existing native batch contract.
+/// Planning never mutates the project and never claims GPU/render validation.
+fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
+    let recipe = &args["recipe"];
+    let contract = schema("recipe_plan");
+    crate::schema::check(&contract, args, &contract, "recipe_plan")
+        .map_err(|_| ApiError::invalid("Invalid versioned recipe or native operation schema"))?;
+    if let Some(expected)=args.get("expectedRevision") {
+        if expected.as_str()!=Some(revision(&view["project"]).as_str()) {
+            return Err(ApiError::new(ErrorCode::Refused,"Project changed since analysis; reread narration and timeline"));
+        }
+    }
+    let batch_contract=schema("batch_edit");
+    let validation_batch=json!({"path":args["path"],"operations":recipe["operations"]});
+    crate::schema::check(&batch_contract,&validation_batch,&batch_contract,"recipe operations")
+        .map_err(|_|ApiError::invalid("Recipe operation does not satisfy batch_edit schema"))?;
+    let seed = recipe["seed"].as_str().ok_or_else(|| ApiError::invalid("Missing seed"))?;
+    let percent = recipe["samplePercent"].as_u64().unwrap_or(100) as usize;
+    let editable: HashSet<_> = view["editableTrackIds"].as_array()
+        .ok_or_else(|| ApiError::invalid("Recipe planning requires live editable-track inspection"))?
+        .iter().filter_map(Value::as_str).collect();
+    let clips = active(view)?["clips"].as_array().ok_or_else(|| ApiError::invalid("Missing clips"))?;
+    let mut by_id = BTreeMap::new();
+    for c in clips.iter().filter(|c| original(c)) {
+        if let Some(id) = c["id"].as_str() {
+            if by_id.insert(id,c).is_some() { return Err(ApiError::invalid("Duplicate original clip ID")); }
+        }
+    }
+    let mut operations = Vec::new();
+    let mut report = Vec::new();
+    for (index, op) in recipe["operations"].as_array().ok_or_else(|| ApiError::invalid("Missing operations"))?.iter().enumerate() {
+        if op["action"]=="visual_pacing" {
+            if percent!=100{return Err(ApiError::invalid("Explicit pacing requires samplePercent 100"));}
+            validate_pacing(op)?;
+            let track=op["trackId"].as_str().ok_or_else(||ApiError::invalid("Missing visual track"))?;
+            if !editable.contains(track){return Err(ApiError::invalid("Pacing track is not editable"));}
+            if !clips.iter().any(|c|c["id"]==op["sourceClipId"]&&c["trackId"]!=track&&matches!(c["kind"].as_str(),Some("audio"|"video"))){
+                return Err(ApiError::invalid("Choose an existing narration clip on a separate track"));
+            }
+            let spans=op["spans"].as_array().expect("validated spans");
+            for row in spans {
+                let c=by_id.get(row["clipId"].as_str().expect("validated ID")).ok_or_else(||ApiError::invalid("Pacing target must be an original picture"))?;
+                if c["trackId"]!=track{return Err(ApiError::invalid("All pacing targets must be on the specified visual track"));}
+            }
+            report.push(json!({"operation":index,"action":op["action"],"requested":spans.len(),"selected":spans.len()}));
+            operations.push(op.clone());continue;
+        }
+        if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+            if percent!=100 {return Err(ApiError::invalid("Explicit text operations require samplePercent 100"));}
+            validate_text_operation(op)?;
+            let count=if op["action"]=="text_add" {
+                if op["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {return Err(ApiError::invalid("Text track is not editable"));}
+                1
+            }else{
+                let ids=op["clipIds"].as_array().ok_or_else(||ApiError::invalid("Missing text IDs"))?;
+                if op.get("start").is_some() || op.get("trackId").is_some() || op.get("duration").is_some(){
+                    if ids.len()!=1{return Err(ApiError::invalid("Title timing edits require one explicit clip"));}
+                    if op["trackId"].as_str().is_some_and(|t|!editable.contains(t)){return Err(ApiError::invalid("Title destination not editable"));}
+                }
+                let mut seen=HashSet::new();
+                for value in ids {
+                    let id=value.as_str().ok_or_else(||ApiError::invalid("Invalid text ID"))?;
+                    if !seen.insert(id) || !clips.iter().any(|c|c["id"]==id&&custom_text(c)&&c["trackId"].as_str().is_some_and(|t|editable.contains(t))) {
+                        return Err(ApiError::invalid("Text target must be a unique editable non-caption title"));
+                    }
+                }
+                ids.len()
+            };
+            report.push(json!({"operation":index,"action":op["action"],"requested":count,"selected":count}));
+            operations.push(op.clone());continue;
+        }
+        if op["action"]=="native_commands" {
+            if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
+            let ids=native_command_targets(&op["commands"])?;
+            for id in &ids {
+                let c=by_id.get(id.as_str()).ok_or_else(||ApiError::invalid("Native command target must be an existing original picture"))?;
+                if c["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {
+                    return Err(ApiError::invalid("Native command targets a locked or non-editable track"));
+                }
+            }
+            for command in op["commands"].as_array().expect("validated commands") {
+                if command["op"]=="moveClips" {
+                    for movement in command["moves"].as_array().expect("validated moves") {
+                        if movement["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {
+                            return Err(ApiError::invalid("Move destination is locked or non-editable"));
+                        }
+                    }
+                }
+            }
+            report.push(json!({"operation":index,"action":op["action"],"requested":ids.len(),"selected":ids.len()}));
+            operations.push(op.clone());
+            continue;
+        }
+        let mode = op["mode"].as_str().unwrap_or("");
+        if view["headless"]!=true && matches!(mode,"random"|"favorites"|"canvas_random"|"canvas_favorites") {
+            return Err(ApiError::invalid("Recipe requires explicit deterministic native preset modes"));
+        }
+        let mut ids: Vec<String> = if let Some(explicit) = op["clipIds"].as_array() {
+            explicit.iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| ApiError::invalid("Invalid clip ID"))).collect::<Result<_,_>>()?
+        } else {
+            let mut filter = target_args(&op["target"])?;
+            // Do not silently skip locked tracks: inspect the entire requested scope.
+            filter["editableOnly"] = json!(false);
+            let page = select(view,&filter)?;
+            if page["nextOffset"] != Value::Null {
+                return Err(ApiError::invalid("Recipe target exceeds 1024 original clips"));
+            }
+            page["clipIds"].as_array().ok_or_else(|| ApiError::invalid("Missing target IDs"))?.iter()
+                .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| ApiError::invalid("Invalid clip ID"))).collect::<Result<_,_>>()?
+        };
+        let mut seen = HashSet::new();
+        for id in &ids {
+            if !seen.insert(id.as_str()) { return Err(ApiError::invalid("Duplicate recipe clip ID")); }
+            let c = by_id.get(id.as_str()).ok_or_else(|| ApiError::invalid("Recipe target must be an existing original picture"))?;
+            if c["trackId"].as_str().is_none_or(|track| !editable.contains(track)) {
+                return Err(ApiError::invalid("Recipe target contains locked or non-editable tracks"));
+            }
+        }
+        if ids.is_empty() { return Err(ApiError::invalid("Recipe operation has no targets")); }
+        let requested = ids.len();
+        ids.sort_by(|a,b| recipe_rank(seed,index,a).cmp(&recipe_rank(seed,index,b)).then_with(|| a.cmp(b)));
+        ids.truncate((requested * percent).div_ceil(100));
+        ids.sort_by(|a,b| num(by_id[a.as_str()],"start").total_cmp(&num(by_id[b.as_str()],"start")).then_with(||a.cmp(b)));
+        report.push(json!({"operation":index,"action":op["action"],"requested":requested,"selected":ids.len()}));
+        let mut resolved = op.clone();
+        let fields = resolved.as_object_mut().ok_or_else(|| ApiError::invalid("Invalid operation"))?;
+        fields.remove("target");
+        fields.insert("clipIds".to_owned(),json!(ids));
+        operations.push(resolved);
+    }
+    let batch = json!({"path":args["path"],"expectedRevision":revision(&view["project"]),"requireAll":true,"dryRun":true,"operations":operations});
+    let batch_schema = schema("batch_edit");
+    crate::schema::check(&batch_schema,&batch,&batch_schema,"batch_edit")
+        .map_err(|_| ApiError::invalid("Resolved recipe does not satisfy native batch schema"))?;
+    Ok(json!({"recipeVersion":1,"name":recipe["name"],"seed":seed,"samplePercent":percent,
+        "batch":batch,"operations":report,"validation":"schema_scope_revision_only","gpuVerified":false,
+        "note":"Read-only plan. Submit batch unchanged for native dry-run; explicitly set dryRun false and pass the reported expectedCandidateRevision only to apply after successful validation. GPU rendering remains unverified."}))
+}
+
+fn quality_report(view: &Value) -> Result<Value, ApiError> {
+    let mut out = validate(view)?;
+    let mut lanes: BTreeMap<&str,Vec<&Value>> = BTreeMap::new();
+    let clips = active(view)?["clips"].as_array().ok_or_else(||ApiError::invalid("Missing clips"))?;
+    for c in clips.iter().filter(|c| original(c)) {
+        lanes.entry(c["trackId"].as_str().unwrap_or("")).or_default().push(c);
+    }
+    let mut image_count = 0usize;
+    let mut images_without_motion = 0usize;
+    let mut repeated_transitions = 0usize;
+    let mut repeated_motions = 0usize;
+    for lane in lanes.values_mut() {
+        lane.sort_by(|a,b| num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
+        let mut prev_transition: Option<&str> = None;
+        let mut prev_motion: Option<String> = None;
+        for c in lane.iter().copied() {
+            let transition = c.pointer("/transitionIn/id").and_then(Value::as_str);
+            if transition.is_some() && transition == prev_transition { repeated_transitions += 1; }
+            prev_transition = transition;
+            let motion = c.get("generatedMotionV1").filter(|v| !v.is_null()).map(Value::to_string)
+                .or_else(||c["keys"].as_array().filter(|v| !v.is_empty()).map(|v|json!(v).to_string()));
+            if c["kind"] == "image" {
+                image_count += 1;
+                if motion.is_none() { images_without_motion += 1; }
+                if motion.is_some() && motion == prev_motion { repeated_motions += 1; }
+                prev_motion = motion;
+            } else { prev_motion = None; }
+        }
+    }
+    out["imageCount"] = json!(image_count);
+    out["imagesWithoutRecordedMotion"] = json!(images_without_motion);
+    out["adjacentRepeatedTransitionIds"] = json!(repeated_transitions);
+    out["adjacentIdenticalImageMotionRecords"] = json!(repeated_motions);
+    out["semanticAnalysisAvailable"] = json!(false);
+    out["visualQualityVerified"] = json!(false);
+    out["gpuVerified"] = json!(false);
+    out["qualityNote"] = json!("Structural and recorded-motion observations only; repetitions and static images may be intentional. No face, audio content, framing, preview or GPU render analysis.");
+    Ok(out)
+}
+
 /// Read-only production inspection. Live callers run this on the GUI host,
 /// returning only the compact result across the automation socket.
 pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError> {
@@ -239,6 +560,9 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         "clips_select" => select(view,args)?,
         "timeline_validate" => validate(view)?,
         "project_summary" => compact(view)?,
+        "editing_quality" => quality_report(view)?,
+        "recipe_plan" => plan_recipe(view,args)?,
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"colorOperation":"bulk_color","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
@@ -254,10 +578,20 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
     else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}
     Ok(out)
 }
+
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
+    if shared_builder_action(name) {
+        if backend.describe()["mode"]!="headless"{return Err(ApiError::new(ErrorCode::Refused,"Start concat --mcp headless for shared-folder generation"));}
+        let schema=schema(name);
+        crate::schema::check(&schema,&args,&schema,name).map_err(ApiError::invalid)?;
+        return backend.call(request);
+    }
     if narration_action(name) {
-        if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"Narration requires the live GUI project"));}
+        let mode=backend.describe()["mode"].as_str().unwrap_or("").to_owned();
+        if mode!="live" && mode!="headless" {return Err(ApiError::new(ErrorCode::Refused,"Narration requires live or desktop headless mode"));}
+        let contract=schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
         if let Request::ProjectGet {path}=request {
             return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
         } else {
@@ -272,7 +606,15 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"C Builder Home requires live GUI mode"));}
         return backend.call(request);
     }
-    if name=="preset_catalogue" && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Native preset discovery requires live GUI mode"));}
+    if backend.describe()["mode"]=="headless" {
+        let contract=schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        if let Request::ProjectGet{path}=request {
+            return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
+        }
+        return backend.call(request);
+    }
+    if name=="recipe_plan" && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Recipe planning requires live or headless mode"));}
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
     if read_only(name) {
         if backend.describe()["mode"]=="live" {
@@ -294,6 +636,82 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
 mod tests{
     use super::*;
     #[test]
+    fn text_schema_blocks_arbitrary_caption_metadata(){
+        let good=json!({"action":"text_add","trackId":"v","start":1,"duration":2,"style":{"content":"Heading","fontSize":0.08},"keys":[{"property":"opacity","at":0,"value":0}]});
+        assert!(validate_text_operation(&good).is_ok());
+        let mut bad=good;
+        bad["style"]["karaokeWords"]=json!([]);
+        assert!(validate_text_operation(&bad).is_err());
+    }
+    #[test]
+    fn pacing_schema_protects_source_and_unique_targets(){
+        let valid=json!({"action":"visual_pacing","trackId":"v","sourceClipId":"voice","spans":[{"clipId":"a","duration":3},{"clipId":"b","duration":2}]});
+        assert!(validate_pacing(&valid).is_ok());
+        let mut bad=valid.clone();bad["spans"][1]["clipId"]=json!("a");
+        assert!(validate_pacing(&bad).is_err());
+        bad=valid.clone();bad["spans"][0]["clipId"]=json!("voice");
+        assert!(validate_pacing(&bad).is_err());
+        bad=valid;bad["spans"][0]["duration"]=json!(0);
+        assert!(validate_pacing(&bad).is_err());
+    }
+    #[test]
+    fn native_commands_allowlist_and_bounds() {
+        assert_eq!(native_command_targets(&json!([{"op":"setClipKey","clipId":"a","property":"scale","at":0,"value":1.1},{"op":"moveClips","moves":[{"clipId":"a","trackId":"v","start":2}]}])).unwrap(),vec!["a".to_owned()]);
+        for bad in [
+            json!([{"op":"deleteClip","clipId":"a"}]),
+            json!([{"op":"trimClip","clipId":"a","edge":"end","delta":1,"ripple":true}]),
+            json!([{"op":"setClipKey","clipId":"a","property":"scale","at":2,"value":1}]),
+            json!([{"op":"moveClips","moves":[{"clipId":"a","trackId":"v","start":0},{"clipId":"a","trackId":"v","start":1}]}])
+        ] {assert!(native_command_targets(&bad).is_err());}
+    }
+    #[test]
+    fn recipe_plan_is_seeded_scoped_revision_bound_and_read_only() {
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[
+            {"id":"a","kind":"image","trackId":"v","start":0,"duration":2},
+            {"id":"b","kind":"image","trackId":"v","start":2,"duration":2},
+            {"id":"c","kind":"video","trackId":"v","start":4,"duration":2},
+            {"id":"locked","kind":"image","trackId":"l","start":6,"duration":2},
+            {"id":"g","kind":"image","canvasOwner":"a","trackId":"v","start":0,"duration":2}]}]},
+            "editableTrackIds":["v"]});
+        let args=json!({"path":"/p","recipe":{"version":1,"name":"Test","seed":"s","samplePercent":50,"operations":[
+            {"action":"bulk_adjustment","mode":"set","target":{"kind":"image","trackId":"v"},"settings":{"scale":1.2}}]}});
+        let before=view.clone();
+        let mut stale=args.clone();
+        stale["expectedRevision"]=json!("stale");
+        assert!(plan_recipe(&view,&stale).is_err());
+        stale["expectedRevision"]=json!(revision(&view["project"]));
+        assert!(plan_recipe(&view,&stale).is_ok());
+        let a=plan_recipe(&view,&args).unwrap();
+        assert_eq!(a,plan_recipe(&view,&args).unwrap());
+        assert_eq!(a["batch"]["expectedRevision"],revision(&view["project"]));
+        assert_eq!(a["batch"]["operations"][0]["clipIds"].as_array().unwrap().len(),1);
+        assert_eq!(a["batch"]["requireAll"],true);
+        assert_eq!(a["batch"]["dryRun"],true);
+        assert_eq!(a["gpuVerified"],false);
+        assert_eq!(view,before);
+        let mut invalid=args.clone();
+        invalid["recipe"]["operations"][0]["target"]=json!({"kind":"image"});
+        assert!(plan_recipe(&view,&invalid).is_err());
+        invalid["recipe"]["operations"][0]=json!({"action":"bulk_adjustment","mode":"set","clipIds":["g"],"settings":{"scale":1.2}});
+        assert!(plan_recipe(&view,&invalid).is_err());
+        invalid["recipe"]["operations"][0]=json!({"action":"bulk_animation","mode":"random","clipIds":["a"]});
+        assert!(plan_recipe(&view,&invalid).is_err());
+        invalid["recipe"]["version"]=json!(2);
+        assert!(plan_recipe(&view,&invalid).is_err());
+    }
+    #[test]
+    fn quality_reports_repetition_without_claiming_visual_validation() {
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","tracks":[{"id":"v"}],"clips":[
+            {"id":"a","kind":"image","trackId":"v","start":0,"duration":2,"keys":[{"property":"scale","at":0,"value":1.2}],"transitionIn":{"id":"concat.dissolve"}},
+            {"id":"b","kind":"image","trackId":"v","start":2,"duration":2,"keys":[{"property":"scale","at":0,"value":1.2}],"transitionIn":{"id":"concat.dissolve"}},
+            {"id":"c","kind":"image","trackId":"v","start":4,"duration":2}]}]}});
+        let out=quality_report(&view).unwrap();
+        assert_eq!(out["adjacentRepeatedTransitionIds"],1);
+        assert_eq!(out["adjacentIdenticalImageMotionRecords"],1);
+        assert_eq!(out["imagesWithoutRecordedMotion"],1);
+        assert_eq!(out["visualQualityVerified"],false);
+    }
+    #[test]
     fn narration_actions_require_explicit_upload_approval_and_bounded_pages() {
         let start=schema("narration_transcribe");
         let check=|v:Value|crate::schema::check(&start,&v,&start,"narration");
@@ -301,6 +719,13 @@ mod tests{
         assert!(check(json!({"path":"/p","sourceClipId":"voice"})).is_err());
         assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":false})).is_err());
         assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":true,"apiKey":"forbidden"})).is_err());
+        let import=schema("narration_import");
+        assert!(crate::schema::check(&import,&json!({"path":"/p","sourceClipId":"voice","confirmImport":true}),&import,"import").is_ok());
+        assert!(crate::schema::check(&import,&json!({"path":"/p","sourceClipId":"voice"}),&import,"import").is_err());
+        assert!(crate::schema::check(&import,&json!({"path":"/p","sourceClipId":"voice","confirmImport":true,"apiKey":"forbidden"}),&import,"import").is_err());
+        let export=schema("narration_export");
+        assert!(crate::schema::check(&export,&json!({"path":"/p","sourceClipId":"voice","confirmExport":true}),&export,"export").is_ok());
+        assert!(crate::schema::check(&export,&json!({"path":"/p","sourceClipId":"voice","confirmExport":false}),&export,"export").is_err());
         let read=schema("narration_read");
         assert!(crate::schema::check(&read,&json!({"path":"/p","sourceClipId":"voice","limit":101}),&read,"read").is_err());
         assert!(matches!(build_request("narration_transcribe",json!({"path":"/p","sourceClipId":"voice","confirmUpload":true})).unwrap(),Request::LiveBulk{path,spec} if path=="/p" && spec["action"]=="narration_transcribe"));
@@ -399,6 +824,8 @@ mod tests{
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{"kind":"image"},"mode":"apply","presetId":"concat.exposure","settings":{"stops":0.5}},{"action":"bulk_effects","target":{"kind":"video"},"mode":"remove_preset","presetId":"concat.contrast"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{"kind":"both"},"mode":"particle","presetId":"concat.particles-snow"},{"action":"bulk_effects","target":{"kind":"image"},"mode":"remove_particles"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[]})).is_err());
+        assert!(check(json!({"path":"/p","dryRun":true,"includeCandidate":true,"expectedCandidateRevision":"abc","operations":[{"action":"bulk_adjustment","clipIds":["a"],"mode":"set","settings":{"scale":1.2}}]})).is_ok());
+        assert!(check(json!({"path":"/p","dryRun":"true","operations":[{"action":"bulk_adjustment","clipIds":["a"],"mode":"set","settings":{"scale":1.2}}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{},"mode":"random"}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_canvas","target":{"kind":"image"},"mode":"apply","presetNumber":1,"settings":{"bleedEdge":"left"}}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"batch_edit","operations":[]}]})).is_err());

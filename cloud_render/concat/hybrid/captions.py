@@ -131,8 +131,14 @@ class CaptionStyle:
     opacity: float = 1.0
     # Keep equal styles on different tracks in separate renderer batches.
     track_rank: int = 0
+    align: str = "center"
+    line_height: float = 1.2
+    # Hashable (constants, keyed tracks, first frame, end frame).
+    motion: tuple | None = None
 
     def __post_init__(self):
+        if self.align not in ("left","center","right") or not .5 <= self.line_height <= 10:
+            raise ValueError("Invalid text alignment or line height")
         for color in (self.fill, self.highlight, self.outline, self.background, self.word_background):
             if (not isinstance(color, tuple) or len(color) != 4
                     or any(type(c) is not int or not 0 <= c <= 255 for c in color)):
@@ -226,7 +232,7 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
         ascent, descent = font.getmetrics()
         ascent = max(ascent, *(-top for _, top, _, _ in boxes))
         descent = max(descent, *(bottom for _, _, _, bottom in boxes))
-        line_height = round(style.font_size * 1.2)
+        line_height = round(style.font_size * style.line_height)
     natural_height = (len(lines) - 1) * line_height + ascent + descent + 2 * pad_y
     width = max(width, style.max_width)
     height = max(natural_height, style.max_height)
@@ -247,7 +253,8 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
     highlight_box = None
     outline_draw, fill_draw = ImageDraw.Draw(outline_mask), ImageDraw.Draw(fill_mask)
     for row, ((line, first, count), (left, _, right, _)) in enumerate(zip(lines, boxes)):
-        x = (width - (right - left)) // 2 - left
+        x = ((pad_x if style.align=="left" else width-pad_x-(right-left) if style.align=="right"
+              else (width-(right-left))//2)-left)
         y = pad_y + ascent + row * line_height + vertical_extra
         outline_draw.text((x, y), line, fill=255, stroke_fill=255,
                           stroke_width=style.outline_width, font=font, anchor="ls")
@@ -357,6 +364,24 @@ class CaptionRenderer:
             self._cache_bytes += tile.nbytes
         return tile
 
+    def _motion_transform(self, index):
+        from .animations import Transform
+        from .project import ease
+        constants, tracks, first, end=self.style.motion
+        values=dict(constants)
+        fraction=min(1,max(0,(index-first)/(end-first)))
+        for name,points in tracks:
+            right=bisect_right(points,fraction,key=lambda p:p[0])
+            if right in (0,len(points)):
+                values[name]=points[0 if right==0 else -1][1]
+            else:
+                a,b=points[right-1],points[right]
+                weight=ease((fraction-a[0])/(b[0]-a[0]),b[2])
+                values[name]=a[1]+(b[1]-a[1])*weight
+        values["opacity"]=min(1,max(0,values["opacity"]))
+        values["scale"]=min(8,max(.05,values["scale"]))
+        return Transform(**values)
+
     def apply(self, frame, frame_index: int, rate: FrameRate):
         frame = rgba(frame)
         active = self.active(frame_index, rate)
@@ -373,6 +398,21 @@ class CaptionRenderer:
             top, left, visible_top, visible_bottom, visible_left, visible_right = _tile_region(
                 result.shape, tile.shape, self.style, offset)
             offset += tile.shape[0] + self.style.padding
+            if self.style.motion is not None:
+                from .animations import apply_transform
+                # Render once at the native centered anchor, then use the
+                # existing alpha-aware CUDA transform, never CPU frame copies.
+                layer=cp.zeros_like(result)
+                if visible_top<visible_bottom and visible_left<visible_right:
+                    layer[visible_top:visible_bottom,visible_left:visible_right]=tile[
+                        visible_top-top:visible_bottom-top,visible_left-left:visible_right-left].astype(cp.float32)/255
+                foreground=apply_transform(layer,self._motion_transform(frame_index))
+                src_alpha=foreground[...,3:4]
+                dst_alpha=result[...,3:4]*(1-src_alpha)
+                alpha=src_alpha+dst_alpha
+                result[...,:3]=(foreground[...,:3]*src_alpha+result[...,:3]*dst_alpha)/cp.where(alpha>0,alpha,1)
+                result[...,3:4]=alpha
+                continue
             if visible_top >= visible_bottom or visible_left >= visible_right:
                 continue
             foreground = tile[visible_top - top:visible_bottom - top,

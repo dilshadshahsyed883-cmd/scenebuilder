@@ -8,6 +8,9 @@ from math import isfinite
 from .contract import cuda, rgba
 
 
+BLEND_MODES = ("normal", "multiply", "screen", "add", "lighten", "darken")
+
+
 @dataclass(frozen=True)
 class Layer:
     """A resident texture placed at integer canvas coordinates."""
@@ -16,12 +19,15 @@ class Layer:
     x: int = 0
     y: int = 0
     opacity: float = 1.0
+    blend: str = "normal"
 
     def __post_init__(self):
         if type(self.x) is not int or type(self.y) is not int:
             raise TypeError("Layer offsets must be integer pixels")
         if type(self.opacity) not in (int, float) or not 0 <= self.opacity <= 1:
             raise ValueError("Layer opacity must be in [0, 1]")
+        if self.blend not in BLEND_MODES:
+            raise ValueError("Invalid layer blend mode")
 
 
 def _clip_axis(offset: int, texture_size: int, canvas_size: int):
@@ -47,7 +53,7 @@ extern "C" __global__ void source_over(
     const float* source, float* dest,
     long long width, long long height,
     long long src_row, long long src_col, long long src_chan,
-    long long dst_row, long long dst_col, float opacity
+    long long dst_row, long long dst_col, float opacity, int mode
 ) {
     const long long index = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (index >= width * height) return;
@@ -56,11 +62,24 @@ extern "C" __global__ void source_over(
     const float* input = source + y * src_row + x * src_col;
     float* output = dest + y * dst_row + x * dst_col;
     const float source_alpha = input[3 * src_chan] * opacity;
-    const float remaining_alpha = output[3] * (1.0f - source_alpha);
+    const float backdrop_alpha = output[3];
+    const float remaining_alpha = backdrop_alpha * (1.0f - source_alpha);
     const float alpha = source_alpha + remaining_alpha;
     for (int c = 0; c < 3; ++c) {
+        const float s = input[c * src_chan], b = output[c];
+        float mixed = s;
+        switch (mode) {
+            case 1: mixed = s * b; break;
+            case 2: mixed = s + b - s * b; break;
+            case 3: mixed = fminf(1.0f, s + b); break;
+            case 4: mixed = fmaxf(s, b); break;
+            case 5: mixed = fminf(s, b); break;
+        }
+        // Blend only where the backdrop exists; transparent areas retain
+        // the unblended source. Compose straight-alpha RGB exactly once.
+        const float color = mode == 0 ? s : (1.0f - backdrop_alpha) * s + backdrop_alpha * mixed;
         output[c] = alpha > 0.0f
-            ? (input[c * src_chan] * source_alpha + output[c] * remaining_alpha) / alpha
+            ? (color * source_alpha + b * remaining_alpha) / alpha
             : 0.0f;
     }
     output[3] = alpha;
@@ -105,6 +124,6 @@ def composite(layers, *, width: int, height: int, background=(0.0, 0.0, 0.0, 0.0
         _source_over()(
             ((roi_width * roi_height + 255) // 256,), (256,),
             (source, dest, cp.int64(roi_width), cp.int64(roi_height),
-             *strides, cp.float32(layer.opacity)),
+             *strides, cp.float32(layer.opacity), cp.int32(BLEND_MODES.index(layer.blend))),
         )
     return result

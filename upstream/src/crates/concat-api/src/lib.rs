@@ -29,6 +29,8 @@
 //! with, from that thread, which is why the sink must be `Send + Sync`.
 
 mod job;
+pub mod native_production;
+pub mod gpu_preflight;
 pub mod message;
 pub mod rpc;
 
@@ -120,12 +122,15 @@ pub enum Refusal {
     /// Another process has it - a second window, `concat --mcp`, the CLI -
     /// as its lock file says.
     Elsewhere(lock::Owner),
+    /// No exclusive lock could be established; never permit an unguarded editor.
+    LockUnavailable(String),
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refusal::Here(holder) => write!(f, "open in {holder}"),
+            Refusal::LockUnavailable(reason) => write!(f, "project lock unavailable: {reason}"),
             Refusal::Elsewhere(owner) => {
                 let what = if owner.role == "window" {
                     "a Concat window"
@@ -145,9 +150,7 @@ impl std::fmt::Display for Refusal {
 /// keeps every other process off it.
 struct Claim {
     holder: Holder,
-    /// `None` where the folder would not take a lock file - one that
-    /// cannot be written - which costs the guard, not the open.
-    _lock: Option<lock::ProjectLock>,
+    _lock: lock::ProjectLock,
 }
 
 /// The project folders open on this machine and who has each, shared
@@ -181,11 +184,9 @@ impl OpenProjects {
                     Holder::Api => "api",
                 };
                 let lock = match lock::ProjectLock::acquire(Path::new(path), role) {
-                    Ok(lock) => Some(lock),
+                    Ok(lock) => lock,
                     Err(lock::LockError::Held(owner)) => return Err(Refusal::Elsewhere(owner)),
-                    // A folder that will not take the file: a read-only
-                    // one, which nobody can save over anyway.
-                    Err(lock::LockError::Io(_)) => None,
+                    Err(lock::LockError::Io(reason)) => return Err(Refusal::LockUnavailable(reason)),
                 };
                 open.insert(
                     key,
@@ -224,6 +225,9 @@ pub struct Api {
     dirs: AppDirs,
     /// Open projects by canonical folder path.
     sessions: BTreeMap<String, Session>,
+    // Exact on-disk snapshot digest for each locked session; a non-cooperating
+    // writer must not silently replace our starting document.
+    disk_revisions: BTreeMap<String, u64>,
     /// Where this API may write: a created project, an instantiated
     /// template, an export or a preview file lands under one of these.
     /// Empty means anywhere, for the process's own owner at a terminal.
@@ -297,6 +301,7 @@ impl Api {
             monitor: Monitor::new(),
             exporter: Exporter::new(),
             sessions: BTreeMap::new(),
+            disk_revisions: BTreeMap::new(),
             roots: Vec::new(),
             open: OpenProjects::default(),
             events,
@@ -573,13 +578,17 @@ impl Api {
                     ". To work on it from an agent, turn on Settings > Automation in that window and run the agent with `concat --mcp window`; the project on screen stays the window's until live mode lands"
                 }
                 Refusal::Elsewhere(_) => ". Close it there first",
-                Refusal::Here(_) => "",
+                Refusal::Here(_) | Refusal::LockUnavailable(_) => "",
             };
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 format!("{} is {refusal}{how}", info.path),
             ));
         }
+        let opened_revision=match disk_revision(&info.path) {
+            Ok(value)=>value,
+            Err(error)=>{self.open.release(&info.path);return Err(error);}
+        };
         let session = match Session::open_info(&info) {
             Ok(session) => session,
             Err(error) => {
@@ -587,11 +596,17 @@ impl Api {
                 return Err(ApiError::failed(error));
             }
         };
+        if disk_revision(&info.path).ok()!=Some(opened_revision){
+            self.open.release(&info.path);
+            return Err(ApiError::new(ErrorCode::Refused,"Project changed while opening; reopen it"));
+        }
         // Recents are a convenience for the launch screen; a machine whose
         // config folder cannot be written still edits.
         let _ = projects::remember(&self.dirs.config, &info);
         let view = session.view();
-        self.sessions.insert(key_of(&info.path), session);
+        let key=key_of(&info.path);
+        self.disk_revisions.insert(key.clone(),opened_revision);
+        self.sessions.insert(key, session);
         Ok(view)
     }
 
@@ -606,6 +621,7 @@ impl Api {
             .map(drop)
             .ok_or_else(|| not_open(path));
         if closed.is_ok() {
+            self.disk_revisions.remove(&key_of(path));
             self.open.release(path);
         }
         closed
@@ -618,7 +634,70 @@ impl Api {
 
     /// [`Request::ProjectSave`].
     pub fn save(&mut self, path: &str, name: Option<&str>) -> Result<(), ApiError> {
-        self.session_mut(path)?.save(name).map_err(ApiError::failed)
+        self.writable(path)?;
+        self.verify_disk_revision(path)?;
+        let (folder,document)=self.session_mut(path)?.prepare_save(name);
+        let encoded=serde_json::to_vec(&document).map_err(|e|ApiError::failed(e.to_string()))?;
+        let revision=bytes_revision(&encoded);
+        // Same ordered atomic save as Session::save, but record the bytes
+        // we actually intended to publish instead of rereading after rename.
+        if !matches!(projects::save_ordered(&folder,&document,projects::ticket()).map_err(ApiError::failed)?,projects::Saved::Written){
+            return Err(ApiError::new(ErrorCode::Refused,"Save superseded; reopen project before retrying"));
+        }
+        self.disk_revisions.insert(key_of(path),revision);
+        Ok(())
+    }
+
+    fn verify_disk_revision(&self,path:&str)->Result<(),ApiError>{
+        let key=key_of(path);
+        let expected=self.disk_revisions.get(&key).ok_or_else(||not_open(path))?;
+        if disk_revision(path)?!=*expected{
+            return Err(ApiError::new(ErrorCode::Refused,"Saved project changed outside this session; close without saving and reopen"));
+        }
+        Ok(())
+    }
+
+    /// Read the current exclusive saved session and verify its disk revision.
+    pub fn production_snapshot(&self,path:&str)->Result<serde_json::Value,ApiError>{
+        self.verify_disk_revision(path)?;
+        let session=self.session(path)?;
+        let mut view=serde_json::to_value(session.view()).map_err(|e|ApiError::failed(e.to_string()))?;
+        view["editableTrackIds"]=serde_json::json!(session.project().active().tracks.iter()
+            .filter(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))
+            .map(|t|t.id.as_str()).collect::<Vec<_>>());
+        Ok(view)
+    }
+
+    /// An exclusive native production transaction. The caller validates and
+    /// stages only approved commands; the API owns disk/save and rollback.
+    /// Dry runs restore editor state, undo/redo and ID mint.
+    pub fn production_transaction(&mut self,path:&str,dry_run:bool,
+        stage:impl FnOnce(&mut Session)->Result<serde_json::Value,ApiError>)
+        ->Result<serde_json::Value,ApiError>{
+        self.writable(path)?;
+        self.verify_disk_revision(path)?;
+        let session=self.session_mut(path)?;
+        let checkpoint=session.transaction_checkpoint();
+        let result=stage(session);
+        if result.is_err(){
+            session.finish_transaction(checkpoint,false);
+            return result;
+        }
+        if dry_run {
+            session.finish_transaction(checkpoint,false);
+            // A successful candidate must describe the same saved baseline
+            // throughout staging, even when no manifest will be written.
+            self.verify_disk_revision(path)?;
+            return result;
+        }
+        // Verify the disk again after staging, before the atomic native save.
+        // Keep the checkpoint until save succeeds.
+        if let Err(error)=self.save(path,None){
+            self.session_mut(path)?.finish_transaction(checkpoint,false);
+            return Err(error);
+        }
+        self.session_mut(path)?.finish_transaction(checkpoint,true);
+        result
     }
 
     /// [`Request::EditApply`].
@@ -894,6 +973,7 @@ impl Api {
     }
 
     fn session_mut(&mut self, path: &str) -> Result<&mut Session, ApiError> {
+        self.writable(path)?;
         self.sessions
             .get_mut(&key_of(path))
             .ok_or_else(|| not_open(path))
@@ -1144,6 +1224,19 @@ fn resolved(path: &Path) -> PathBuf {
             _ => return path.to_path_buf(),
         }
     }
+}
+
+fn disk_revision(path:&str)->Result<u64,ApiError>{
+    let manifest=projects::manifest_path(Path::new(path));
+    let bytes=std::fs::read(&manifest).map_err(|error|ApiError::failed(format!("Could not read saved project: {error}")))?;
+    Ok(bytes_revision(&bytes))
+}
+
+fn bytes_revision(bytes:&[u8])->u64 {
+    use std::hash::{Hash,Hasher};
+    let mut hash=std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hash);
+    hash.finish()
 }
 
 fn key_of(path: &str) -> String {
@@ -1783,6 +1876,87 @@ mod tests {
     /// Two registers are two processes as far as the lock goes: an API
     /// that does not share the window's register - `concat --mcp` on its
     /// own - is kept off a folder the window has, and told the way in.
+    #[test]
+    fn production_transaction_dry_run_and_commit_save_atomically(){
+        let (mut api,scratch,_)=api();
+        let path=project(&mut api,&scratch,"AtomicBatch");
+        let before=api.session(&path).unwrap().document();
+        let manifest=projects::manifest_path(Path::new(&path));
+        let bytes=std::fs::read(&manifest).unwrap();
+        let edit=|session:&mut Session| {
+            session.apply(Command::AddTrack{bottom:false}).map_err(ApiError::failed)?;
+            Ok(session.document())
+        };
+        let planned=api.production_transaction(&path,true,edit).unwrap();
+        assert_ne!(planned,before);
+        assert_eq!(api.session(&path).unwrap().document(),before);
+        assert_eq!(std::fs::read(&manifest).unwrap(),bytes);
+        let applied=api.production_transaction(&path,false,edit).unwrap();
+        assert_eq!(planned,applied);
+        assert_eq!(projects::read_document(&path).unwrap(),Some(applied));
+        api.session_mut(&path).unwrap().undo();
+        assert_eq!(api.session(&path).unwrap().document(),before);
+    }
+
+    #[test]
+    fn external_manifest_change_during_production_rolls_back_dry_run_and_commit() {
+        for dry_run in [true, false] {
+            let (mut api, scratch, _) = api();
+            let path = project(&mut api, &scratch, "ChangedDuringBatch");
+            let before = api.session(&path).unwrap().document();
+            let manifest = projects::manifest_path(Path::new(&path));
+            let mut external = std::fs::read(&manifest).unwrap();
+            external.push(b' ');
+            let result = api.production_transaction(&path, dry_run, |session| {
+                session.apply(Command::AddTrack { bottom: false }).map_err(ApiError::failed)?;
+                std::fs::write(&manifest, &external).map_err(|e| ApiError::failed(e.to_string()))?;
+                Ok(session.document())
+            });
+            let error = result.expect_err("stale baseline must not produce a successful candidate or commit");
+            assert_eq!(error.code, ErrorCode::Refused);
+            assert_eq!(api.session(&path).unwrap().document(), before);
+            assert_eq!(std::fs::read(&manifest).unwrap(), external);
+            // The staged command must not survive as a redoable edit.
+            api.session_mut(&path).unwrap().redo();
+            assert_eq!(api.session(&path).unwrap().document(), before);
+            assert!(api.save(&path, None).is_err(), "stale session cannot save");
+            api.close(&path, false).unwrap();
+            api.open(&path).unwrap();
+            api.save(&path, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn external_manifest_change_refuses_save() {
+        let (mut api,scratch,_)=api();
+        let path=project(&mut api,&scratch,"ExternalChange");
+        let manifest=projects::manifest_path(Path::new(&path));
+        let mut bytes=std::fs::read(&manifest).unwrap();
+        bytes.push(b' ');
+        std::fs::write(&manifest,&bytes).unwrap();
+        assert!(api.save(&path,None).is_err());
+        assert_eq!(std::fs::read(&manifest).unwrap(),bytes);
+        api.close(&path,false).unwrap();
+        api.open(&path).unwrap();
+        api.save(&path,None).unwrap();
+    }
+
+    #[test]
+    fn uncreatable_lock_fails_closed() {
+        let (mut api,scratch,_) = api();
+        let path=project(&mut api,&scratch,"NoLock");
+        api.close(&path,false).unwrap();
+        let obstruction=Path::new(&path).join(lock::FILE);
+        std::fs::create_dir(&obstruction).unwrap();
+        let registry=OpenProjects::default();
+        assert!(matches!(registry.claim(&path,Holder::Api),Err(Refusal::LockUnavailable(_))));
+        assert_eq!(registry.holder(&path),None);
+        assert!(matches!(registry.claim(&path,Holder::Window),Err(Refusal::LockUnavailable(_))));
+        assert!(api.open(&path).is_err());
+        std::fs::remove_dir(&obstruction).unwrap();
+        api.open(&path).unwrap();
+    }
+
     #[test]
     fn a_project_another_process_holds_is_refused_with_the_way_in() {
         let (mut other, _other_scratch, _other_events) = api();

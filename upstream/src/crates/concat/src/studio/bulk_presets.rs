@@ -14,75 +14,8 @@ use super::{
     gpu_catalogue_has, t, tf,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MotionKind {
-    Basic(MotionPreset),
-    Physics(PhysicsPreset),
-    Canvas(CanvasMotionPreset),
-}
-
-/// Favorites retain the six original physics indexes, then three existing basics,
-/// then the Canvas Motion pack. IDs, rather than row numbers, are persisted.
-pub(super) fn animation_favourite_id(index: i32) -> Option<&'static str> {
-    match index {
-        0..=5 => PhysicsPreset::from_index(index).map(PhysicsPreset::id),
-        6 => Some("motion.push-in"), 7 => Some("motion.pan-right"), 8 => Some("motion.fade-in"),
-        9..=29 => CanvasMotionPreset::from_index(index-9).map(CanvasMotionPreset::id),
-        45..=58 => CanvasMotionPreset::from_index(index-24).map(CanvasMotionPreset::id),
-        30..=36 => PhysicsPreset::from_index(index-24).map(PhysicsPreset::id),
-        37 => Some(MotionPreset::PushOut.id()),
-        38 => Some(MotionPreset::PanLeft.id()),
-        39 => Some(MotionPreset::PanUp.id()),
-        40 => Some(MotionPreset::PanDown.id()),
-        41 => Some(MotionPreset::FadeOut.id()),
-        42 => Some(MotionPreset::RotateLeft.id()),
-        43 => Some(MotionPreset::RotateRight.id()),
-        44 => Some(MotionPreset::OpacityPulse.id()),
-        _ => None,
-    }
-}
-/// Translate the global Animations-tab row to its native Canvas Motion index.
-pub(super) fn canvas_preset_index(index: i32) -> Option<i32> {
-    match index {
-        9..=29 => Some(index - 9),
-        45..=58 => Some(index - 24),
-        _ => None,
-    }
-}
-
-fn animation_from_index(index: i32) -> Option<MotionKind> {
-    match index {
-        0..=5 => PhysicsPreset::from_index(index).map(MotionKind::Physics),
-        6 => Some(MotionKind::Basic(MotionPreset::PushIn)),
-        7 => Some(MotionKind::Basic(MotionPreset::PanRight)),
-        8 => Some(MotionKind::Basic(MotionPreset::FadeIn)),
-        30..=36 => PhysicsPreset::from_index(index-24).map(MotionKind::Physics),
-        37 => Some(MotionKind::Basic(MotionPreset::PushOut)),
-        38 => Some(MotionKind::Basic(MotionPreset::PanLeft)),
-        39 => Some(MotionKind::Basic(MotionPreset::PanUp)),
-        40 => Some(MotionKind::Basic(MotionPreset::PanDown)),
-        41 => Some(MotionKind::Basic(MotionPreset::FadeOut)),
-        42 => Some(MotionKind::Basic(MotionPreset::RotateLeft)),
-        43 => Some(MotionKind::Basic(MotionPreset::RotateRight)),
-        44 => Some(MotionKind::Basic(MotionPreset::OpacityPulse)),
-        _ => None,
-    }
-}
-/// Choose compatible families before generating keys or drawing randomly.
-/// A mixed Favorites pool keeps Basic/Physics available on preset clips.
-fn animation_allowed(clip: &Clip, preset: MotionKind) -> bool {
-    !matches!(preset, MotionKind::Canvas(_))
-        || !concat_project::motion_preset::has_canvas_preset(clip)
-}
-
-fn motion_id(preset: MotionKind) -> &'static str {
-    match preset {
-        MotionKind::Physics(p) => p.id(),
-        MotionKind::Basic(p) => p.id(),
-        MotionKind::Canvas(p) => p.id(),
-    }
-}
-
+use concat_api::native_production::{MotionKind,animation_from_index,animation_allowed,motion_id};
+pub(super) use concat_api::native_production::{animation_favourite_id,canvas_preset_index};
 pub(super) fn canvas_controls(settings: &crate::ui::CanvasMotionData)->CanvasMotionControls {
     use concat_project::animation_settings::ui_endpoint;
     CanvasMotionControls {
@@ -365,49 +298,7 @@ fn visual_effect_clear_patch(clip: &Clip, images: bool, videos: bool) -> Option<
 /// Return at most one transform edit per clip. A manually animated property
 /// is skipped independently; applying scale never overwrites animated X/Y.
 /// Per-edit values. Omitted fields never overwrite the clip.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ScopedAdjustment {
-    pub scale: Option<f64>,
-    pub x: Option<f64>,
-    pub y: Option<f64>,
-    pub rotation: Option<f64>,
-    pub opacity: Option<f64>,
-    pub flip_h: Option<bool>,
-    pub flip_v: Option<bool>,
-}
-impl ScopedAdjustment {
-    pub(super) fn valid(&self, canvas: bool) -> bool {
-        let bounded = |v: Option<f64>, lo: f64, hi: f64| v.is_none_or(|x| x.is_finite() && (lo..=hi).contains(&x));
-        let transform = self.scale.is_some() || self.x.is_some() || self.y.is_some();
-        let other = self.rotation.is_some() || self.opacity.is_some() || self.flip_h.is_some() || self.flip_v.is_some();
-        (transform || other) && (!canvas || !other)
-            && bounded(self.scale, 0.05, 8.0)
-            && bounded(self.x, -1.0, 1.0) && bounded(self.y, -1.0, 1.0)
-            && bounded(self.rotation, -180.0, 180.0) && bounded(self.opacity, 0.0, 1.0)
-    }
-    fn commands(&self, clip: &Clip, canvas: bool) -> Vec<Command> {
-        if canvas && (clip.kind != ClipKind::Video || concat_project::canvas_viewport::Viewport::of(clip).is_none()) {
-            return Vec::new();
-        }
-        let changed = |v: Option<f64>, old: f64, key: KeyProperty| v.filter(|n| !clip.is_keyed(key) && (*n - old).abs() > 1e-9);
-        let scale = changed(self.scale, clip.scale, KeyProperty::Scale);
-        let offset_x = changed(self.x, clip.offset_x, KeyProperty::OffsetX);
-        let offset_y = changed(self.y, clip.offset_y, KeyProperty::OffsetY);
-        let rotation = changed(self.rotation, clip.rotation, KeyProperty::Rotation);
-        let mut commands = Vec::new();
-        if scale.is_some() || offset_x.is_some() || offset_y.is_some() || rotation.is_some() {
-            commands.push(Command::SetClipTransform {clip_id:clip.id.clone(),scale,offset_x,offset_y,rotation,stretch_x:None,stretch_y:None});
-        }
-        let opacity = changed(self.opacity, clip.opacity, KeyProperty::Opacity);
-        let flip_h = self.flip_h.filter(|v| *v != clip.flip_h);
-        let flip_v = self.flip_v.filter(|v| *v != clip.flip_v);
-        if opacity.is_some() || flip_h.is_some() || flip_v.is_some() {
-            commands.push(Command::UpdateClip {clip_id:clip.id.clone(),patch:ClipPatch {opacity,flip_h,flip_v,..Default::default()}});
-        }
-        commands
-    }
-}
+pub(super) use concat_api::native_production::ScopedAdjustment;
 
 fn bulk_transform_command(
     clip: &Clip, mode: i32, scale: f64, x: f64, y: f64, rotation: f64,
@@ -490,23 +381,7 @@ fn motion_choices_with_controls(
 }
 
 
-pub(super) fn gpu_effect_preset(id: &str) -> Option<AppliedFilter> {
-    // Never advertise an effect unless both the catalogue and the worker
-    // support it. Values are deliberately non-neutral and within the worker's
-    // validated parameter bounds (Exposure +/-4 EV; Contrast +/-100).
-    let mut entry = AppliedFilter::new(id);
-    match id {
-        "concat.exposure" => {
-            entry.params.insert("stops".to_owned(), 0.5);
-        }
-        "concat.contrast" => {
-            entry.params.insert("amount".to_owned(), 25.0);
-        }
-        _ => return None,
-    }
-    Some(entry)
-}
-
+pub(super) use concat_api::native_production::gpu_effect_preset;
 /// Recognize the previous random choice without treating its presence as an
 /// application conflict. Updates address one effect type and retain the others.
 fn effect_choices(

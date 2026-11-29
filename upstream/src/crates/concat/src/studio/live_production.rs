@@ -2,8 +2,25 @@
 use super::*;
 use concat_api::{ApiError, ErrorCode, Reply};
 use serde_json::Value;
+#[path="gpu_preflight.rs"]
+mod gpu_preflight;
+#[path="live_text_color.rs"]
+mod live_text_color;
 
 fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
+
+/// Explicit candidate-bound operations must be reproducible on the same
+/// project. Existing unbound GUI and MCP random modes retain their behavior.
+fn candidate_replay_mode(spec: &Value) -> bool {
+    !matches!(spec["mode"].as_str(), Some("random" | "favorites" | "canvas_random" | "canvas_favorites"))
+}
+
+fn candidate_effect_seed(before: &Value, spec: &Value) -> u64 {
+    let revision = concat_mcp::production::revision(before);
+    let key = spec.to_string();
+    revision.bytes().chain(std::iter::once(0)).chain(key.bytes())
+        .fold(0xcbf29ce484222325u64, |h,b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
+}
 fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
 
 // Do not silently ignore a supplied preset or duration in an incompatible mode.
@@ -24,163 +41,12 @@ fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), Ap
 }
 
 // Use manifest bounds and discrete values, rather than accepting arbitrary renderer parameters.
-fn effect_overrides(id: &str, settings: Option<&Value>) -> Result<std::collections::BTreeMap<String,f64>, ApiError> {
-    let package = Studio::effect_package(id).filter(|p| p.id()==id && gpu_catalogue_has("video_effects",id))
-        .ok_or_else(|| invalid("Unknown or unsupported GPU effect preset"))?;
-    let mut overrides = std::collections::BTreeMap::new();
-    if let Some(settings) = settings {
-        let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Effect settings must be a nonempty object"))?;
-        for (key, value) in fields {
-            let param = package.manifest.params.iter().find(|p| p.key==*key)
-                .ok_or_else(|| invalid("Unknown effect parameter"))?;
-            let v = value.as_f64().filter(|v| v.is_finite() && *v>=param.min && *v<=param.max)
-                .ok_or_else(|| invalid("Effect parameter must be numeric and within native bounds"))?;
-            let valid = match param.kind {
-                ParamType::Float => true,
-                ParamType::Int => v.fract()==0.0,
-                ParamType::Bool => v==0.0 || v==1.0,
-                ParamType::Enum => param.values.contains(&v),
-                _ => false,
-            };
-            if !valid { return Err(invalid("Unsupported compound/color control or invalid discrete parameter")); }
-            overrides.insert(key.clone(),v);
-        }
-    }
-    Ok(overrides)
-}
-
-fn effect_chain_edit(chain: &[AppliedFilter], base: &AppliedFilter, overrides: &std::collections::BTreeMap<String,f64>,
-    remove: bool, seed: u64) -> Option<Vec<AppliedFilter>> {
-    let id = base.id.as_str();
-    let particle = id.starts_with("concat.particles-");
-    let same = |e: &AppliedFilter| e.id==id;
-    let mut next = chain.to_vec();
-    if remove {
-        // Explicit removal is limited to this ID and protects authored effect keys.
-        if chain.iter().filter(|e| same(e)).any(|e| !e.keys.is_empty()) {return None;}
-        next.retain(|e| !same(e));
-    } else {
-        // Never collapse authored duplicate tracks or replace a keyed particle with another preset.
-        if chain.iter().filter(|e| same(e)).count()>1 {return None;}
-        if particle && chain.iter().any(|e| e.id.starts_with("concat.particles-") && !same(e) && !e.keys.is_empty()) {return None;}
-        let mut entry = chain.iter().find(|e| same(e)).cloned().unwrap_or_else(|| base.clone());
-        if overrides.keys().any(|key| entry.keys.get(key).is_some_and(|keys| !keys.is_empty())) {return None;}
-        entry.params.extend(overrides.iter().map(|(k,v)|(k.clone(),*v)));
-        if particle && !entry.params.contains_key("seed") {entry.params.insert("seed".into(),(seed%65536) as f64);}
-        if !concat_project::particle_validation::valid(&entry) {return None;}
-        model::upsert_effect(&mut next,entry);
-    }
-    (next!=chain).then_some(next)
-}
-
-// Merge only recognized native control fields, without changing preferences.
-fn animation_override(
-    mut settings: concat_project::animation_settings::Settings,
-    overrides: &Value,
-    canvas: bool,
-) -> Result<concat_project::animation_settings::Settings, ApiError> {
-    let fields = overrides.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("settings must be a nonempty object"))?;
-    let mut controls = if canvas { serde_json::to_value(settings.canvas) } else { serde_json::to_value(settings.physics) }
-        .map_err(|e| ApiError::failed(e.to_string()))?;
-    for (key, value) in fields {
-        if canvas && key == "corners" {
-            settings.corners = value.as_f64().ok_or_else(|| invalid("corners must be numeric"))?;
-        } else if !canvas && key == "auto_fit" {
-            settings.canvas.auto_fit = value.as_bool().ok_or_else(|| invalid("auto_fit must be boolean"))?;
-        } else {
-            let entry = controls.get_mut(key).ok_or_else(|| invalid("Unknown or incompatible animation setting"))?;
-            *entry = value.clone();
-        }
-    }
-    if canvas {
-        settings.canvas = serde_json::from_value(controls).map_err(|e| invalid(&format!("Invalid Canvas Motion setting: {e}")))?;
-    } else {
-        settings.physics = serde_json::from_value(controls).map_err(|e| invalid(&format!("Invalid Basic/Physics setting: {e}")))?;
-    }
-    if !settings.valid() { return Err(invalid("Animation settings out of native range")); }
-    Ok(settings)
-}
-
+use concat_api::native_production::{effect_overrides,effect_chain_edit,animation_override};
 // Partial per-edit Canvas overrides reuse the native config and its validation.
-fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_project::canvas_preset::Config, ApiError> {
-    use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
-    if !ACTIVE_PRESETS.contains(&number) { return Err(invalid("Unknown or retired Canvas preset")); }
-    let mut config = Config::editor_default(number).ok_or_else(|| invalid("Unknown Canvas preset"))?;
-    if let Some(settings) = settings {
-        let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Canvas settings must be a nonempty object"))?;
-        let mut value = serde_json::to_value(&config).map_err(|e| ApiError::failed(e.to_string()))?;
-        let mut picture_size = None;
-        if fields.contains_key("pictureSize") && fields.contains_key("foreground") {
-            return Err(invalid("Use pictureSize or explicit foreground coordinates, not both"));
-        }
-        for (key, field) in fields {
-            match key.as_str() {
-                "pictureSize" => picture_size = Some(field.as_f64().ok_or_else(|| invalid("pictureSize must be numeric"))?),
-                "foreground" => {
-                    let rect = field.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("foreground must be a nonempty object"))?;
-                    for (name, coordinate) in rect {
-                        let slot = value["foreground"].get_mut(name).ok_or_else(|| invalid("Unknown foreground coordinate"))?;
-                        *slot = coordinate.clone();
-                    }
-                },
-                "radius" | "borderColor" | "borderWidth" | "background" | "patternIntensity"
-                | "patternDensity" | "patternSize" | "lightingSpread" | "patternOpacity"
-                | "blur" | "backgroundColor" | "backgroundTint" | "tintOpacity" | "shadowOpacity"
-                | "shadowOffset" | "shadowColor" | "matBottom" | "matColor" | "rotation"
-                | "derivativeOpacity" => {
-                    let slot = value.get_mut(key).ok_or_else(|| invalid("Unknown Canvas control"))?;
-                    *slot = field.clone();
-                },
-                _ => return Err(invalid("Unknown or protected Canvas setting")),
-            }
-        }
-        config = Config::from_json(&value.to_string()).map_err(|e| invalid(&e))?;
-        if let Some(size) = picture_size {
-            config.set_picture_size(size).map_err(|e| invalid(&e))?;
-        }
-        config.validate().map_err(|e| invalid(&e))?;
-    }
-    if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
-    Ok(config)
-}
+use concat_api::native_production::canvas_override;
 
 // Compare the actual native edit on the GUI thread, not two remote reads.
-fn target_index<'a>(project: &'a Value, timeline_id: &Value, targets: &std::collections::HashSet<&str>) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
-    let mut index = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
-    for clip in project["timelines"].as_array().into_iter().flatten()
-        .filter(|t| &t["id"] == timeline_id)
-        .flat_map(|t| t["clips"].as_array().into_iter().flatten()) {
-        if let Some(owner) = clip["canvasOwner"].as_str().or_else(|| clip["id"].as_str()) {
-            if targets.contains(owner) { index.entry(owner).or_default().push(clip); }
-        }
-    }
-    for records in index.values_mut() {
-        records.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    }
-    index
-}
-
-fn production_report(before: &Value, after: &Value, ids: &[String]) -> Value {
-    let timeline_id = &before["activeTimelineId"];
-    let targets = ids.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
-    let before_index = target_index(before, timeline_id, &targets);
-    let after_index = target_index(after, timeline_id, &targets);
-    let mut changed = 0;
-    let mut unchanged_sample = Vec::new();
-    for id in ids {
-        if before_index.get(id.as_str()) != after_index.get(id.as_str()) {
-            changed += 1;
-        } else if unchanged_sample.len() < 40 {
-            unchanged_sample.push(id);
-        }
-    }
-    serde_json::json!({
-        "requested": ids.len(), "changed": changed, "unchanged": ids.len() - changed,
-        "unchangedSample": unchanged_sample,
-        "note": "Changed includes owned Canvas companions. Unchanged can mean ineligible or already matching; no failure reason is inferred."
-    })
-}
-
+use concat_api::native_production::{production_report,resolve_native_targets};
 fn compact_reply(view: &Value) -> Result<Reply, ApiError> {
     Ok(Reply::Document(serde_json::json!({"productionCompact":concat_mcp::production::compact_edit(view)?})))
 }
@@ -196,64 +62,6 @@ fn reported_view(before: &Value, mut result: Value, ids: &[String], transaction:
 
 // Resolve the mutation scope directly against native clips. No second
 // full-project serialization or per-target linear search is needed.
-fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], editable: &std::collections::HashSet<&str>, spec: &Value) -> Result<Vec<String>, ApiError> {
-    use std::collections::{HashMap, HashSet};
-    let eligible = |clip: &model::Clip| {
-        matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video)
-            && !clip.extra.contains_key("canvasOwner") && editable.contains(clip.track_id.as_str())
-    };
-    match (spec.get("clipIds"), spec.get("target")) {
-        (Some(ids), None) => {
-            let ids = ids.as_array().filter(|a| !a.is_empty() && a.len() <= 1024)
-                .ok_or_else(|| invalid("Supply 1 to 1024 eligible original image/video clip IDs"))?;
-            let mut by_id = HashMap::with_capacity(timeline.clips.len());
-            for clip in &timeline.clips {
-                if by_id.insert(clip.id.as_str(), clip.as_ref()).is_some() {
-                    return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing"));
-                }
-            }
-            let mut seen = HashSet::with_capacity(ids.len());
-            let mut targets = Vec::with_capacity(ids.len());
-            for id in ids {
-                let id = id.as_str().ok_or_else(|| invalid("Clip IDs must be strings"))?;
-                if !seen.insert(id) { return Err(invalid("Duplicate clip ID")); }
-                let clip = by_id.get(id).ok_or_else(|| refused("A target no longer exists; read clips_select again"))?;
-                if !eligible(clip) { return Err(refused("Targets must be original images/videos on unlocked visible tracks")); }
-                targets.push(id.to_owned());
-            }
-            Ok(targets)
-        }
-        (None, Some(target)) => {
-            let args = concat_mcp::production::target_args(target)?;
-            let kind = args["kind"].as_str().unwrap_or("both");
-            let start = args["start"].as_f64().unwrap_or(0.0);
-            let end = args["end"].as_f64().unwrap_or(f64::MAX);
-            if end <= start { return Err(invalid("Invalid time range")); }
-            let selected = (args["selectedOnly"].as_bool() == Some(true))
-                .then(|| selection.iter().map(String::as_str).collect::<HashSet<_>>());
-            let track = args["trackId"].as_str();
-            let mut matches = Vec::new();
-            let mut seen = HashSet::with_capacity(timeline.clips.len());
-            for clip in &timeline.clips {
-                if !seen.insert(clip.id.as_str()) { return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing")); }
-                if eligible(clip)
-                    && (kind == "both" || (kind == "image" && clip.kind == model::ClipKind::Image)
-                        || (kind == "video" && clip.kind == model::ClipKind::Video))
-                    && track.is_none_or(|id| clip.track_id == id)
-                    && selected.as_ref().is_none_or(|ids| ids.contains(clip.id.as_str()))
-                    && clip.start < end && clip.start + clip.duration > start {
-                    matches.push(clip);
-                    if matches.len() > 1024 { return Err(refused("Target exceeds 1024 eligible clips; narrow the scope")); }
-                }
-            }
-            if matches.is_empty() { return Err(invalid("Supply 1 to 1024 eligible original image/video clip IDs")); }
-            matches.sort_by(|a,b| a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
-            Ok(matches.into_iter().map(|clip| clip.id.clone()).collect())
-        }
-        _ => Err(invalid("Supply exactly one of clipIds or target")),
-    }
-}
-
 fn readable_preset_name(id: &str) -> String {
     id.rsplit('.').next().unwrap_or(id).split('-').map(|word| {
         let mut chars = word.chars();
@@ -300,6 +108,9 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
+            "adjustment" => {
+                entries=live_text_color::adjustment_catalogue()?.as_array().cloned().ok_or_else(||invalid("Missing adjustment catalogue"))?;
+            },
             "animation" => {
                 for index in 0..=58 {
                     let Some(id) = super::bulk_presets::animation_favourite_id(index) else { continue };
@@ -396,7 +207,10 @@ impl Studio {
             let offset=match args.get("offset"){Some(v)=>v.as_u64().filter(|n|*n<=20_000).ok_or_else(||invalid("Invalid offset"))? as usize,None=>0};
             let limit=match args.get("limit"){Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or_else(||invalid("Invalid limit"))? as usize,None=>50};
             let words=match args.get("includeWords"){Some(v)=>v.as_bool().ok_or_else(||invalid("Invalid includeWords"))?,None=>false};
-            return self.captions.narration_read(self,source,offset,limit,words).map(Reply::Document).map_err(ApiError::failed);
+            let mut page=self.captions.narration_read(self,source,offset,limit,words).map_err(ApiError::failed)?;
+            let project=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            page["revision"]=serde_json::json!(concat_mcp::production::revision(&project));
+            return Ok(Reply::Document(page));
         }
         if action == "preset_catalogue" { return self.live_preset_catalogue(args); }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
@@ -407,24 +221,81 @@ impl Studio {
         concat_mcp::production::inspect(action, &view, args).map(Reply::Document)
     }
 
+    /// Execute only explicitly allowlisted legacy native commands inside the
+    /// existing production checkpoint. No new command engine or nested transaction.
+    fn live_visual_pacing(&mut self,spec:&Value)->Result<Reply,ApiError>{
+        if !self.production_transaction{return Err(refused("Pacing requires the production transaction"));}
+        concat_mcp::production::validate_pacing(spec)?;
+        concat_api::native_production::NativeEditor::live_visual_pacing(self,spec)
+    }
+    fn live_native_commands(&mut self,spec:&Value)->Result<Reply,ApiError>{
+        if !self.production_transaction{return Err(refused("Native command groups require a production batch"));}
+        concat_mcp::production::native_command_targets(&spec["commands"])?;
+        concat_api::native_production::NativeEditor::live_native_commands(self,spec)
+    }
+
     /// A bounded transaction of the native scoped visual tools. The GUI
     /// event loop owns the session for the entire call; no intermediate
     /// save, preview, or history step is published.
     fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll")) {
+        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision" | "requireGpuPreflight")) {
             return Err(invalid("Unknown batch field"));
         }
-        let operations = spec["operations"].as_array().filter(|ops| (1..=8).contains(&ops.len()))
-            .ok_or_else(|| invalid("Supply 1 to 8 scoped bulk operations"))?;
+        let operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
+            .ok_or_else(|| invalid("Supply 1 to 128 scoped operations"))?;
         let require_all = match spec.get("requireAll") {
             None => false,
             Some(v) => v.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
         };
+        let dry_run = match spec.get("dryRun") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| invalid("dryRun must be boolean"))?,
+        };
+        let include_candidate = match spec.get("includeCandidate") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| invalid("includeCandidate must be boolean"))?,
+        };
+        if include_candidate && !dry_run { return Err(invalid("Candidate manifests require dryRun")); }
+        let expected_candidate = match spec.get("expectedCandidateRevision") {
+            None => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| invalid("expectedCandidateRevision must be a string"))?),
+        };
+        let require_gpu=match spec.get("requireGpuPreflight") {
+            None=>false,
+            Some(v)=>v.as_bool().ok_or_else(||invalid("requireGpuPreflight must be boolean"))?,
+        };
+        if require_gpu && !dry_run && (expected_candidate.is_none() || spec["expectedRevision"].as_str().is_none()) {
+            return Err(refused("GPU-gated commit requires the original and dry-run candidate revisions"));
+        }
+        let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
+        let mut native_work=0usize;
         for op in operations {
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment"))
+            if op["action"]=="visual_pacing" {
+                concat_mcp::production::validate_pacing(op)?;
+                native_work=native_work.saturating_add(op["spans"].as_array().map_or(0,Vec::len).saturating_mul(3));
+            }
+            if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+                concat_mcp::production::validate_text_operation(op)?;
+                let targets=op["clipIds"].as_array().map_or(1,Vec::len);
+                let keys=op["keys"].as_array().map_or(0,Vec::len);
+                native_work=native_work.saturating_add(targets.saturating_mul(keys+2));
+            }
+            if op["action"]=="native_commands" {
+                concat_mcp::production::native_command_targets(&op["commands"])?;
+                for command in op["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
+                    native_work=native_work.saturating_add(command["moves"].as_array().map_or(1,Vec::len));
+                }
+            }
+            if native_work>concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
+                return Err(invalid("Native command workload exceeds 2048; split the plan"));
+            }
+            if candidate_bound && !candidate_replay_mode(op) {
+                return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
+            }
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "visual_pacing"))
                 || op.get("expectedRevision").is_some() {
-                return Err(invalid("Only native visual bulk operations are allowed; put expectedRevision on the batch"));
+                return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
         }
         if self.production_transaction { return Err(refused("Nested production transaction")); }
@@ -445,11 +316,20 @@ impl Studio {
         let effects = self.bulk_effects.clone();
         let transitions = self.bulk_transitions.clone();
         self.production_transaction = true;
-        let staged = (|| -> Result<Vec<Value>, ApiError> {
+        let staged = (|| -> Result<(Vec<Value>, String, Option<Value>, Option<Value>), ApiError> {
             let mut reports = Vec::with_capacity(operations.len());
             for (index, operation) in operations.iter().enumerate() {
-                let reply = self.live_production(operation.clone())
-                    .map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
+                let reply = if operation["action"]=="native_commands" {
+                    self.live_native_commands(operation)
+                } else if operation["action"]=="visual_pacing" {
+                    self.live_visual_pacing(operation)
+                } else if operation["action"]=="bulk_color" {
+                    self.live_color_operation(operation)
+                } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+                    self.live_text_operation(operation)
+                } else {
+                    self.live_production_operation(operation.clone(), candidate_bound)
+                }.map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
                 let Reply::Document(view) = reply else { return Err(invalid("Missing bulk operation report")); };
                 let report = &view["productionReport"];
                 let changed = report["changed"].as_u64().unwrap_or(0);
@@ -459,12 +339,26 @@ impl Studio {
                 }
                 reports.push(serde_json::json!({"action":operation["action"],"report":report}));
             }
-            Ok(reports)
+            let candidate = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+            if candidate == before { return Err(refused("Batch made no net change")); }
+            let candidate_revision = concat_mcp::production::revision(&candidate);
+            if expected_candidate.is_some_and(|expected| expected != candidate_revision.as_str()) {
+                return Err(refused("Staged candidate changed; dry-run and validate again"));
+            }
+            if include_candidate && serde_json::to_vec(&candidate).map_err(|e| ApiError::failed(e.to_string()))?.len() > 8 * 1024 * 1024 {
+                return Err(refused("Candidate manifest exceeds the 8 MiB response limit"));
+            }
+            // Validate once on commit, before publishing the checkpoint.
+            // Dry-run is fast and returns the candidate revision for replay.
+            let gpu_receipt=if require_gpu && !dry_run {
+                Some(gpu_preflight::validate(&candidate).map_err(|error|refused(&error))?)
+            }else{None};
+            Ok((reports,candidate_revision,include_candidate.then_some(candidate),gpu_receipt))
         })();
         self.production_transaction = false;
         // No asynchronous callbacks run between staging and this point.
         let committed = self.session.as_mut().expect("live bulk retains the session")
-            .finish_transaction(checkpoint, staged.is_ok());
+            .finish_transaction(checkpoint, staged.is_ok() && !dry_run);
         self.revision = revision;
         self.transition_draft_duration = duration;
         if !committed {
@@ -477,6 +371,20 @@ impl Studio {
             self.bulk_motion = motion;
             self.bulk_effects = effects;
             self.bulk_transitions = transitions;
+            if dry_run {
+                return match staged {
+                    Ok((reports,candidate_revision,candidate,_)) => {
+                        let view = self.session.as_ref().expect("live bulk retains the session").view();
+                        let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+                        result["batchReport"] = json!({"operationCount":reports.len(),"operations":reports,
+                            "dryRun":true,"committed":false,"singleUndo":false,"autosaveScheduled":false,
+                            "gpuVerified":false,"gpuPreflightRequired":require_gpu,"candidateRevision":candidate_revision,"note":"Native staged changes rolled back. GPU gate runs on commit; no rendering was performed."});
+                        if let Some(candidate) = candidate { result["batchReport"]["candidateManifest"] = candidate; }
+                        compact_reply(&result)
+                    }
+                    Err(e) => Err(refused(&format!("Dry run rolled back: {}", e.message))),
+                };
+            }
             return Err(match staged {
                 Err(e) => refused(&format!("Batch rolled back: {}", e.message)),
                 Ok(_) => refused("Batch made no net change; rolled back"),
@@ -484,10 +392,11 @@ impl Studio {
         }
         self.after_change();
         self.notify("Production batch committed as one undo step.", false);
-        let reports = staged.expect("committed only on success");
+        let (reports,candidate_revision,_,gpu_receipt) = staged.expect("committed only on success");
         let view = self.session.as_ref().expect("live bulk retains the session").view();
         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true});
+        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision,"gpuVerified":false,"gpuPreflightRequired":require_gpu});
+        if let Some(receipt)=gpu_receipt {result["batchReport"]["gpuPreflight"]=receipt;}
         compact_reply(&result)
     }
 
@@ -495,8 +404,32 @@ impl Studio {
         if spec["action"].as_str() == Some("batch_edit") {
             return self.live_batch(&spec);
         }
+        self.live_production_operation(spec, false)
+    }
+
+    fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        if action=="narration_import" {
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmImport"|"filename")) {
+                return Err(invalid("Unknown narration import field"));
+            }
+            if spec["confirmImport"].as_bool()!=Some(true){return Err(refused("Explicit local transcript import approval required"));}
+            let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify sourceClipId"))?;
+            let filename=match spec.get("filename"){Some(v)=>Some(v.as_str().ok_or_else(||invalid("Invalid filename"))?),None=>None};
+            let mut pane=std::mem::take(&mut self.captions);
+            let result=pane.narration_import(self,source,filename);
+            self.captions=pane;
+            return result.map(Reply::Document).map_err(ApiError::failed);
+        }
+        if action=="narration_export" {
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmExport")) {
+                return Err(invalid("Unknown narration export field"));
+            }
+            if spec["confirmExport"].as_bool()!=Some(true){return Err(refused("Explicit local transcript export approval required"));}
+            let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify sourceClipId"))?;
+            return self.captions.narration_export(self,source).map(Reply::Document).map_err(ApiError::failed);
+        }
         if matches!(action,"narration_transcribe"|"narration_cancel") {
             let allowed:&[&str]=if action=="narration_transcribe" {&["action","sourceClipId","confirmUpload","applyCaptions","expectedRevision"]} else {&["action"]};
             if fields.keys().any(|k|!allowed.contains(&k.as_str())){return Err(invalid("Unknown narration operation field"));}
@@ -616,7 +549,8 @@ impl Studio {
                     if !concat_project::particle_validation::valid(&candidate) {return Err(invalid("Particle parameters violate native worker constraints"));}
                 }
                 let targets: std::collections::HashSet<_> = targets.iter().map(String::as_str).collect();
-                let seed = crate::c_builder::random_seed();
+                let seed = if candidate_bound { candidate_effect_seed(&before, &spec) }
+                    else { crate::c_builder::random_seed() };
                 let commands: Vec<_> = self.timeline().clips.iter()
                     .filter(|c| targets.contains(c.id.as_str()))
                     .filter_map(|c| {
@@ -706,6 +640,22 @@ impl Studio {
 #[cfg(test)]
 mod production_report_tests {
     use super::*;
+    #[test]
+    fn candidate_bound_particle_seed_is_repeatable_and_random_modes_are_refused() {
+        let before = serde_json::json!({"timelines":[]});
+        let op = serde_json::json!({"action":"bulk_effects","mode":"particle","presetId":"concat.particles-rain","clipIds":["a"]});
+        let seed = candidate_effect_seed(&before,&op);
+        assert_eq!(seed,candidate_effect_seed(&before,&op));
+        assert!(candidate_replay_mode(&op));
+        let rain=AppliedFilter::new("concat.particles-rain");
+        let one=effect_chain_edit(&[],&rain,&Default::default(),false,seed).unwrap();
+        let two=effect_chain_edit(&[],&rain,&Default::default(),false,candidate_effect_seed(&before,&op)).unwrap();
+        assert_eq!(one,two);
+        for mode in ["random","favorites","canvas_random","canvas_favorites"] {
+            assert!(!candidate_replay_mode(&serde_json::json!({"mode":mode})));
+        }
+    }
+
     #[test]
     fn effect_chain_edits_preserve_other_effects_and_authored_keys() {
         let contrast=AppliedFilter::new("concat.contrast");
@@ -838,4 +788,11 @@ mod production_report_tests {
         assert_eq!(report["unchanged"], 1);
         assert_eq!(report["unchangedSample"], serde_json::json!(["b"]));
     }
+}
+
+impl concat_api::native_production::NativeEditor for Studio {
+    fn project(&self)->&Project{Studio::project(self)}
+    fn locked(&self,track:&str)->bool{Studio::locked(self,track)}
+    fn selection(&self)->&[String]{&self.selection}
+    fn apply_result(&mut self,command:Command)->Result<concat_host::session::EditorView,String>{Studio::apply_result(self,command)}
 }

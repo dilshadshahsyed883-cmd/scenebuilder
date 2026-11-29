@@ -11,6 +11,7 @@ from math import floor, isfinite
 from pathlib import Path
 
 from .animations import Transform
+from .compositor import BLEND_MODES
 from .canvas import CanvasBackground, parse_background
 from .viewport import Viewport, parse_viewport
 from .canvas_shapes import Rectangle, RectangleMask, parse_shape, parse_mask
@@ -19,6 +20,7 @@ from .captions import CaptionStyle, Cue, WordTiming
 from .fonts import resolve_font
 from .contract import FrameSpan
 from .filters import FilterSettings
+from .adjust import ADJUST, Adjust, parse_adjust
 from .looks import FILTER_LOOKS
 from .transitions import NATIVE_TRANSITIONS, Transition
 
@@ -115,7 +117,7 @@ def _validated_timeline(document):
     track_ids = index_by_id(tracks, "track")
     media_items = index_by_id(media, "media")
     index_by_id(clips, "clip")
-    unsupported_fields = ("crop", "cutout", "stabilize", "enhanced",
+    unsupported_fields = ("cutout", "stabilize", "enhanced",
                           "speedCurve", "transitionOut")
     if not clips:
         raise ValueError("Active timeline has no clips to render")
@@ -151,10 +153,18 @@ def _validated_timeline(document):
         for field in unsupported_fields:
             if clip.get(field):
                 raise ValueError(f"Unsupported GPU feature {field} on clip {ident}")
-        if clip.get("blend", "normal") not in ("", "normal"):
+        blend = clip.get("blend", "") or "normal"
+        if blend not in BLEND_MODES or (blend != "normal" and kind not in ("image", "video", "shape")):
             raise ValueError(f"Unsupported GPU blend mode on clip {ident}")
-        if any(clip.get(field, 1) != 1 for field in ("stretchX", "stretchY")):
-            raise ValueError(f"Unsupported GPU stretch on clip {ident}")
+        crop = parse_crop(clip.get("crop"), ident)
+        if crop is not None and kind not in ("image", "video"):
+            raise ValueError(f"Unsupported GPU crop on clip {ident}")
+        for field in ("stretchX", "stretchY"):
+            value = number(clip.get(field, 1), f"{field} on {ident}")
+            if not .1 <= value <= 10:
+                raise ValueError(f"Invalid GPU {field} on clip {ident}: expected 0.1–10")
+            if value != 1 and kind not in ("image", "video"):
+                raise ValueError(f"Unsupported GPU {field} for {kind} on clip {ident}")
         if clip.get("filters"):
             raise ValueError(f"Unsupported GPU audio/legacy filters on clip {ident}")
         owner = clip.get("generatedMotionV1")
@@ -167,7 +177,7 @@ def _validated_timeline(document):
             raise ValueError(f"GPU clip {ident} has too many animation keyframes (2048 maximum)")
         for key in keys:
             prop = key.get("property") if isinstance(key, dict) else None
-            if kind not in ("image", "video", "layer", "shape") or not isinstance(prop, str) or prop not in KEYS:
+            if kind not in ("image", "video", "layer", "shape", "text") or not isinstance(prop, str) or prop not in KEYS:
                 raise ValueError(f"Unsupported GPU keyframe {prop} on clip {ident}")
         effects = clip.get("videoEffects") or []
         if not isinstance(effects, list):
@@ -182,6 +192,7 @@ def _validated_timeline(document):
             effect_id = effect.get("id")
             if (kind not in ("image", "video", "layer")
                     or not (effect_id == "concat.box-blur"
+                            or effect_id == ADJUST
                             or (kind != "layer" and effect_id in NATIVE_COLOR_PARAMS)
                             or (kind == "layer" and effect_id in FILTER_LOOKS)
                             or effect_id in PARTICLE_IDS)):
@@ -193,9 +204,8 @@ def _validated_timeline(document):
                     or (transition_id not in TRANSITIONS and transition_id not in NATIVE_TRANSITIONS)
                     or set(transition) - {"id", "duration", "intensity", "params"}):
                 raise ValueError(f"Unsupported GPU transition {transition_id} on clip {ident}")
-        if kind == "text" and (any(clip.get(field) for field in ("flipH", "flipV"))
-                               or clip.get("rotation", 0) != 0 or clip.get("scale", 1) != 1):
-            raise ValueError(f"Unsupported caption transform on clip {ident}")
+        if kind == "text" and any(clip.get(field) for field in ("flipH", "flipV")):
+            raise ValueError(f"Unsupported text mirroring on clip {ident}")
         if kind in ("audio", "video") and clip.get("preservePitch", True) is False:
             raise ValueError(f"GPU requires preserved audio pitch on clip {ident}")
     return timeline
@@ -205,6 +215,20 @@ def number(value, name):
     if type(value) not in (float, int) or not isfinite(value):
         raise ValueError(f"Invalid {name} in Concat project")
     return float(value)
+
+
+def parse_crop(spec, ident="?"):
+    """Native crop fractions, in source coordinates before fitting."""
+    if spec is None:
+        return None
+    fields = ("left", "top", "right", "bottom")
+    if not isinstance(spec, dict) or set(spec) != set(fields):
+        raise ValueError(f"Invalid GPU crop on clip {ident}")
+    values = tuple(number(spec[key], f"crop {key} on {ident}") for key in fields)
+    left, top, right, bottom = values
+    if any(not 0 <= n <= .9 for n in values) or left + right > .9 + 1e-9 or top + bottom > .9 + 1e-9:
+        raise ValueError(f"Invalid GPU crop bounds on clip {ident}")
+    return values if any(values) else None
 
 
 def positive_time(value, name):
@@ -272,7 +296,7 @@ class Picture:
     speed: float
     constants: dict
     keys: dict = field(default_factory=dict)
-    filters: tuple[FilterSettings | NativeColorEffect | ParticleEffect, ...] = ()
+    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect, ...] = ()
     transition: Transition | None = None
     outgoing: Picture | None = None
     flip_h: bool = False
@@ -283,6 +307,8 @@ class Picture:
     canvas_backdrop: bool = False
     canvas_companion: bool = False
     viewport: Viewport | None = None
+    crop: tuple[float, float, float, float] | None = None
+    blend: str = "normal"
 
     def transform(self, index):
         fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
@@ -421,6 +447,8 @@ def filters_for(clip, start, duration):
                 raise ValueError("invalid effect parameters")
             if ident in PARTICLE_IDS:
                 settings = parse_effect(effect, start, duration)
+            elif ident == ADJUST:
+                settings = parse_adjust(effect, start, duration)
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in FILTER_LOOKS:
@@ -482,11 +510,10 @@ def _caption(clip, first, end, index, track_rank):
     # The Rust serializer writes every TextStyle field. Accept the native
     # defaults where they have no visible effect and reject changed styles
     # that the worker cannot faithfully draw.
-    neutral = {"italic": False,
-               "lineHeight": 1.2, "tracking": 0}
+    neutral = {"italic": False, "tracking": 0}
     supported = {"content", "fontFamily", "fontSize", "fontWeight", "color",
                  "opacity", "strokeWidth", "strokeColor", "shadow", "align",
-                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight"}
+                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight"}
     for name, value in style.items():
         if name not in supported and (name not in neutral or value != neutral[name]):
             raise ValueError(f"Unsupported caption styling {name} on clip {ident}")
@@ -495,8 +522,12 @@ def _caption(clip, first, end, index, track_rank):
         font = resolve_font(family, style.get("fontWeight", 600))
     except ValueError as exc:
         raise ValueError(f"{exc} on clip {ident}") from exc
-    if style.get("align", "center") != "center":
-        raise ValueError(f"Unsupported caption styling align on clip {ident}")
+    align=style.get("align","center")
+    if align not in ("left","center","right"):
+        raise ValueError(f"Unsupported text alignment on clip {ident}")
+    line_height=number(style.get("lineHeight",1.2),"text lineHeight")
+    if not .5 <= line_height <= 10:
+        raise ValueError(f"Invalid text line height on {ident}")
     karaoke = style.get("karaoke", False)
     if type(karaoke) is not bool:
         raise ValueError(f"Invalid caption karaoke on clip {ident}")
@@ -525,8 +556,37 @@ def _caption(clip, first, end, index, track_rank):
         raise ValueError(f"Unsupported caption size or outline on clip {ident}")
     if not 0 <= opacity <= 1 or not 0 <= clip_opacity <= 1:
         raise ValueError(f"Unsupported caption opacity on clip {ident}")
-    if not all(0 <= anchor <= 1 for anchor in (anchor_x, anchor_y)):
-        raise ValueError(f"Unsupported off-frame caption position on clip {ident}")
+    # Existing static captions keep their original tile placement. Moving,
+    # scaling, rotating or keyed text uses a centered transparent layer.
+    transform_values={name:number(clip.get(key,getattr(Transform(),name)),key) for key,name in KEYS.items()}
+    motion_keys={}
+    for key in clip.get("keys") or []:
+        prop=KEYS[key["property"]]
+        at=number(key.get("at"),"text key position")
+        val=number(key.get("value"),"text key value")
+        bounds={"scale":(.05,8),"pan_x":(-3,3),"pan_y":(-3,3),"rotation_degrees":(-180,180),"opacity":(0,1)}
+        lo,hi=bounds[prop]
+        if not 0<=at<=1 or not lo<=val<=hi:
+            raise ValueError(f"Unsupported text keyframe bounds on {ident}")
+        easing=key.get("ease")
+        if isinstance(easing,list):
+            if len(easing)!=4 or any(type(v) not in (int,float) or not isfinite(v) for v in easing):
+                raise ValueError(f"Invalid text keyframe ease on {ident}")
+            easing=tuple(easing)
+        elif easing not in (None,"linear","in","out","inOut"):
+            raise ValueError(f"Invalid text keyframe ease on {ident}")
+        if at in motion_keys.setdefault(prop,{}):
+            raise ValueError(f"Duplicate text keyframe on {ident}")
+        motion_keys[prop][at]=(at,val,easing)
+    animated=bool(motion_keys) or transform_values["scale"]!=1 or transform_values["rotation_degrees"]!=0 or not all(0<=a<=1 for a in (anchor_x,anchor_y))
+    if not .05<=transform_values["scale"]<=8 or not all(-3<=transform_values[a]<=3 for a in ("pan_x","pan_y")):
+        raise ValueError(f"Text transform out of native bounds on {ident}")
+    motion=(tuple(sorted(transform_values.items())),
+            tuple((k,tuple(sorted(v.values()))) for k,v in sorted(motion_keys.items())),
+            first,end) if animated else None
+    if animated:
+        anchor_x=anchor_y=.5
+        clip_opacity=1
     content = style["content"]
     if not content.strip():
         return None
@@ -588,7 +648,8 @@ def _caption(clip, first, end, index, track_rank):
                                  padding=0, padding_x=px if background[3] else 0, padding_y=py if background[3] else 0, margin=0,
                                  plate_radius=(round(radius * HEIGHT) if background[3] or word_background[3] else 0),
                                  anchor=(anchor_x, anchor_y), shadow=shadow,
-                                 opacity=opacity * clip_opacity, track_rank=track_rank)
+                                 opacity=opacity * clip_opacity, track_rank=track_rank,
+                                 align=align, line_height=line_height, motion=motion)
     return cue, caption_style
 
 
@@ -648,6 +709,8 @@ def _plan_project(document, timeline, resolve_media):
             continue
         defaults = Transform()
         constants = {name: number(clip.get(key, getattr(defaults, name)), key) for key, name in KEYS.items()}
+        constants["stretch_x"] = number(clip.get("stretchX", 1), "stretchX")
+        constants["stretch_y"] = number(clip.get("stretchY", 1), "stretchY")
         keys = {}
         for key in clip.get("keys") or ():
             name = KEYS.get(key.get("property"))
@@ -668,7 +731,8 @@ def _plan_project(document, timeline, resolve_media):
                           mask=parse_mask(clip.get("mask")),
                           canvas_backdrop=clip.get("canvasRole") == "backdrop",
                           canvas_companion="canvasOwner" in clip,
-                          viewport=parse_viewport(clip["canvasViewportV1"]) if "canvasViewportV1" in clip else None)
+                          viewport=parse_viewport(clip["canvasViewportV1"]) if "canvasViewportV1" in clip else None,
+                          crop=parse_crop(clip.get("crop"), ident), blend=clip.get("blend", "") or "normal")
         lanes[clip["trackId"]].append(picture)
         media_durations[ident] = item.get("duration")
         if clip.get("transitionIn"):
