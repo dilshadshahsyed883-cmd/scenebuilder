@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Shared-folder C Builder adapter; all shot planning and native writes use the existing engine.
+#![allow(missing_docs, dead_code)]
+use crate::c_builder::{self, Asset, Shot};
+use concat_project::planning::{Profile, MediaSelection, KeywordSelection};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs, path::{Path, PathBuf}, collections::BTreeSet, io::Read, time::UNIX_EPOCH};
+
+fn err(e: impl std::fmt::Display) -> String { e.to_string() }
+fn direct_dir(parent: &Path, name: &str) -> Result<PathBuf,String> {
+    let path = parent.join(name);
+    let actual = path.canonicalize().map_err(err)?;
+    if !actual.is_dir() || actual.parent() != Some(parent)
+        || !actual.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) {
+        return Err(format!("Unsafe or redirected shared folder: {name}"));
+    }
+    Ok(actual)
+}
+fn direct_file(parent:&Path,name:&str)->Result<PathBuf,String>{
+    let actual=parent.join(name).canonicalize().map_err(err)?;
+    if actual.parent()!=Some(parent)||!actual.is_file()
+        || !actual.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)){
+        return Err("Narration file escapes its dedicated folder".into());
+    }
+    Ok(actual)
+}
+fn story_name(name:&str)->bool {
+    !name.trim().is_empty() && name.len()<=240 && !name.contains(['/', '\\', ':'])
+        && name!="." && name!=".." && !name.ends_with([' ', '.'])
+}
+fn stories(dir:&Path)->Result<Vec<String>,String>{
+    let mut result=Vec::new();
+    for e in fs::read_dir(dir).map_err(err)? {
+        let e=e.map_err(err)?; let p=e.path();
+        if !e.file_type().map_err(err)?.is_file() || p.extension().and_then(|s|s.to_str())!=Some("mp3"){continue;}
+        if let Some(stem)=p.file_stem().and_then(|s|s.to_str()).filter(|s|story_name(s)) {
+            if direct_file(dir,&format!("{stem}.json")).is_ok(){result.push(stem.to_owned());}
+        }
+    }
+    result.sort();result.dedup();Ok(result)
+}
+fn file_stamp(path:&Path)->Result<(u64,u64),String>{
+    let m=fs::metadata(path).map_err(err)?;
+    let ns=m.modified().map_err(err)?.duration_since(UNIX_EPOCH).map_err(err)?.as_nanos();
+    Ok((m.len(),u64::try_from(ns).map_err(err)?))
+}
+fn transcript(path:&Path)->Result<(Value,String),String>{
+    let mut bytes=Vec::new();
+    fs::File::open(path).map_err(err)?.take(16*1024*1024+1).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len()>16*1024*1024 {return Err("Narration JSON exceeds 16 MiB".into());}
+    let value=serde_json::from_slice(&bytes).map_err(err)?;
+    Ok((value,format!("{:x}",Sha256::digest(&bytes))))
+}
+fn opening(v:&Value, duration:f64)->Result<Value,String>{
+    let rows=v.get("segments").and_then(Value::as_array)
+        .or_else(||v.get("cues").and_then(Value::as_array))
+        .or_else(||v.as_array()).ok_or("Expected timestamped narration segments or cues")?;
+    let max=(duration/3.0).floor().min(120.0);
+    let mut out=Vec::new();let mut previous=0.0;let mut chars=0;
+    for row in rows {
+        let time=|seconds:&str,millis:&str|row.get(seconds).and_then(Value::as_f64)
+            .or_else(||row.get(millis).and_then(Value::as_f64).map(|v|v/1000.0));
+        let start=time("start","startMs").ok_or("Missing segment start")?;
+        let end=time("end","endMs").ok_or("Missing segment end")?;
+        if !start.is_finite()||!end.is_finite()||start<previous||end<=start||end>duration+2.0 {
+            return Err("Invalid or unordered narration timestamps".into());
+        }
+        previous=start;
+        if start>=max {break;}
+        let text=row["text"].as_str().ok_or("Missing narration segment text")?;
+        if chars+text.len()>16000||out.len()>=100{break;}
+        chars+=text.len();out.push(json!({"start":start,"end":end,"text":text}));
+    }
+    if out.is_empty() && max>=1.0 {return Err("No timestamped opening narration available".into());}
+    Ok(json!(out))
+}
+fn assert_asset(asset:&Asset,root:&Path)->Result<(),String>{
+    let path=Path::new(&asset.path);
+    if path.canonicalize().map_err(err)?!=path || !path.starts_with(root)
+        || file_stamp(path)?!=(asset.size,asset.modified_ns) {
+        return Err("Media inventory changed; inspect again".into());
+    }
+    Ok(())
+}
+struct Scratch(PathBuf);
+impl Scratch {
+    fn create()->Result<Self,String>{
+        let p=std::env::temp_dir().join(format!("concat-cbuilder-{}-{}",std::process::id(),c_builder::random_seed()));
+        fs::create_dir(&p).map_err(err)?;Ok(Self(p))
+    }
+}
+impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+
+pub struct Snapshot {
+    desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, narration:PathBuf,
+    json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
+    duration:f64, opening:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
+    failures:usize, profile:Profile,
+}
+impl Snapshot {
+    pub fn inspect(desktop:&Path,story:Option<&str>)->Result<(Option<Self>,Value),String>{
+        let desktop=desktop.canonicalize().map_err(err)?;
+        let library=direct_dir(&desktop,"Alexa Media")?;
+        let media=direct_dir(&library,"clips")?;
+        let narr=direct_dir(&library,"Narration")?;
+        let names=stories(&narr)?;
+        let story=match story {
+            Some(s) if names.iter().any(|n|n==s)=>s.to_owned(),
+            Some(_)=>return Err("Choose an exact listed MP3/JSON story name".into()),
+            None if names.len()==1=>names[0].clone(),
+            None=>return Ok((None,json!({"stories":names,"selectionRequired":true}))),
+        };
+        let narration=direct_file(&narr,&format!("{story}.mp3"))?;
+        let json_path=direct_file(&narr,&format!("{story}.json"))?;
+        let audio_stamp=file_stamp(&narration)?;
+        let duration=c_builder::narration_seconds(&narration)?;
+        if duration>86400.0 {return Err("Narration exceeds 24 hours".into());}
+        let (transcript,transcript_hash)=transcript(&json_path)?;
+        let opening=opening(&transcript,duration)?;
+        let intro=match fs::symlink_metadata(library.join("intro")) {
+            Ok(_)=>Some(direct_dir(&library,"intro")?),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
+            Err(e)=>return Err(err(e)),
+        };
+        let scratch=Scratch::create()?;
+        let normal=c_builder::scan(&media,&scratch.0.join("normal.json"),|_,_|{})?;
+        let (intros,failures)=if let Some(root)=&intro {
+            let r=c_builder::scan_intro(root,&scratch.0.join("intro.json"),|_,_|{})?;
+            (r.assets, r.failures.len())
+        }else{(Vec::new(),0)};
+        if normal.assets.is_empty(){return Err("No usable visuals in clips".into());}
+        for a in &normal.assets{assert_asset(a,&media)?;}
+        if let Some(root)=&intro{for a in &intros{assert_asset(a,root)?;}}
+        let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
+            story,audio_stamp,transcript_hash,&normal.assets,&intros,c_builder::random_seed()
+        ])).map_err(err)?));
+        let profile=Profile::default();
+        let s=Self{desktop,media,intro,narration,json_path,audio_stamp,transcript_hash,story,duration,opening,
+            assets:normal.assets,intros,revision,failures:failures+normal.failures.len(),profile};
+        let page=s.page(0)?;Ok((Some(s),page))
+    }
+    pub fn story(&self)->&str{&self.story}
+    pub fn page(&self,offset:usize)->Result<Value,String>{
+        if offset>self.intros.len(){return Err("Invalid intro inventory offset".into());}
+        let rows:Vec<_>=self.intros.iter().enumerate().skip(offset).take(100).map(|(id,a)|json!({
+            "id":id,"filename":Path::new(&a.path).file_name().unwrap_or_default().to_string_lossy(),
+            "keyword":a.keyword,"durationSeconds":a.duration
+        })).collect();
+        let next=offset+rows.len();
+        Ok(json!({"revision":self.revision,"story":self.story,"durationSeconds":self.duration,
+            "maxIntroSeconds":(self.duration/3.0).floor(),"opening":self.opening,
+            "introVideos":rows,"introCount":self.intros.len(),"nextOffset":if next<self.intros.len(){Some(next)}else{None},
+            "normalImages":self.assets.iter().filter(|a|a.kind=="image").count(),
+            "normalVideos":self.assets.iter().filter(|a|a.kind=="video").count(),
+            "probeFailures":self.failures,"profile":self.profile}))
+    }
+    pub fn generate(&self,revision:&str,seconds:u32,ids:&[usize],profile:Option<Profile>)->Result<Value,String>{
+        if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
+        if self.narration.canonicalize().map_err(err)?!=self.narration || file_stamp(&self.narration)?!=self.audio_stamp
+            || self.json_path.canonicalize().map_err(err)?!=self.json_path || transcript(&self.json_path)?.1!=self.transcript_hash {
+            return Err("Narration changed; inspect again".into());
+        }
+        for a in &self.assets{assert_asset(a,&self.media)?;}
+        if let Some(root)=&self.intro{for a in &self.intros{assert_asset(a,root)?;}}
+        let (p,selected)=intro_plan(profile.unwrap_or_else(||self.profile.clone()),self.duration,seconds,ids,&self.intros)?;
+        let (shots,summary)=c_builder::plan_profile_with_intro(&self.assets,Some(&selected),self.duration,"","",&p)?;
+        verify_pools(&shots,p.video_intro_seconds,&selected,&self.assets)?;
+        let output=self.desktop.join("Concat");
+        match fs::create_dir(&output){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
+        let output=direct_dir(&self.desktop,"Concat")?;
+        let project=c_builder::write_native_with_profile(&shots,&self.narration,self.duration,&output,&self.story,Some(&p))?;
+        Ok(json!({"projectPath":project,"story":self.story,"introSeconds":p.video_intro_seconds,
+            "introFallback":seconds>0&&p.video_intro_seconds==0,"durationSeconds":self.duration,
+            "shotCount":shots.len(),"summary":summary,"verified":true,"sourcesMoved":false}))
+    }
+}
+fn intro_plan(mut p:Profile,duration:f64,seconds:u32,ids:&[usize],pool:&[Asset])->Result<(Profile,Vec<Asset>),String>{
+    if f64::from(seconds)>(duration/3.0).floor(){return Err("Intro exceeds one third of narration".into());}
+    if ids.len()>100{return Err("Select at most 100 intro videos".into());}
+    if !p.pins.is_empty(){return Err("Headless intro generation does not accept pinned shots".into());}
+    let mut selected=Vec::new();let mut seen=BTreeSet::new();
+    for &id in ids{
+        let a=pool.get(id).ok_or("Unknown intro video ID")?;
+        if a.kind!="video"||!a.duration.is_some_and(|d|d.is_finite()&&d>0.0){return Err("Invalid intro video".into());}
+        if seen.insert(id){selected.push(a.clone());}
+    }
+    p.video_intro_seconds=if selected.is_empty(){0}else{seconds};
+    p.intro_selection=None;
+    if p.video_intro_seconds==0 {selected.clear();}
+    else{
+        let mut selection=MediaSelection{videos_enabled:true,..Default::default()};
+        for a in &selected{selection.videos.insert(a.keyword.clone(),KeywordSelection{selected:true,weight:1});}
+        selection.normalize();p.intro_selection=Some(selection);
+    }
+    p.validate()?;Ok((p,selected))
+}
+fn verify_pools(shots:&[Shot],seconds:u32,intro:&[Asset],normal:&[Asset])->Result<(),String>{
+    let boundary=u64::from(seconds)*1_000_000;
+    for s in shots{
+        let in_intro=s.start_us<boundary;
+        let pool=if in_intro{intro}else{normal};
+        if (in_intro&&(s.asset.kind!="video"||s.end_us()>boundary))
+            ||!pool.iter().any(|a|a.path==s.asset.path){return Err("Generated timeline violated intro/body isolation".into());}
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn asset(path:&str,kind:&str)->Asset{
+        serde_json::from_value(json!({"path":path,"keyword":"tennis","kind":kind,"size":1,"modified_ns":1,
+            "duration":if kind=="video"{Some(30.)}else{None},"width":1920,"height":1080,
+            "frame_rate":30.,"frame_rate_fraction":"30/1","video_codec":"h264","audio_codec":null,
+            "has_audio":false,"used_count":0})).unwrap()
+    }
+    #[test] fn exact_selected_intro_and_body_use_existing_engine(){
+        let body=vec![asset("/body.jpg","image")];
+        let pool=vec![asset("/wanted.mp4","video"),asset("/unwanted.mp4","video")];
+        let (profile,selected)=intro_plan(Profile::default(),30.,5,&[0],&pool).unwrap();
+        let (shots,_)=c_builder::plan_profile_with_intro(&body,Some(&selected),30.,"","",&profile).unwrap();
+        verify_pools(&shots,5,&selected,&body).unwrap();
+        assert!(shots.iter().filter(|s|s.start_us<5_000_000).all(|s|s.asset.path=="/wanted.mp4"));
+        assert_eq!(shots.iter().find(|s|s.start_us>=5_000_000).unwrap().start_us,5_000_000);
+        assert_eq!(shots.last().unwrap().end_us(),30_000_000);
+    }
+    #[test] fn off_and_missing_intro_fall_back_and_invalid_requests_refuse(){
+        let pool=vec![asset("/intro.mp4","video")];
+        for (sec,ids) in [(0,vec![0]),(5,vec![])]{
+            let (p,s)=intro_plan(Profile::default(),30.,sec,&ids,&pool).unwrap();
+            assert_eq!(p.video_intro_seconds,0);assert!(s.is_empty());
+        }
+        assert!(intro_plan(Profile::default(),30.,11,&[0],&pool).is_err());
+        assert!(intro_plan(Profile::default(),30.,5,&[1],&pool).is_err());
+        assert!(intro_plan(Profile::default(),30.,5,&[0],&[asset("/still.jpg","image")]).is_err());
+    }
+    #[test] fn opening_supports_groq_and_native_cues(){
+        assert_eq!(opening(&json!({"segments":[{"start":0,"end":3,"text":"hook"},{"start":11,"end":12,"text":"body"}]}),30.).unwrap().as_array().unwrap().len(),1);
+        assert_eq!(opening(&json!({"cues":[{"startMs":0,"endMs":3000,"text":"hook"}]}),30.).unwrap()[0]["end"],3.0);
+        assert!(opening(&json!({"text":"untimed"}),30.).is_err());
+        assert!(!story_name("../other"));
+    }
+}

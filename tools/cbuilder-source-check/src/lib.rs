@@ -27,3 +27,6 @@ pub mod c_builder_used;
 // with the same project-only source harness; no desktop linking is needed.
 #[path = "../../../upstream/src/crates/concat/src/studio/transition_duration.rs"]
 pub mod transition_duration;
+
+#[path = "../../../upstream/src/crates/concat/src/c_builder_headless.rs"]
+pub mod c_builder_headless;
