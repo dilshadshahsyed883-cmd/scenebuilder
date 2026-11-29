@@ -589,7 +589,7 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
     }
     if narration_action(name) {
         let mode=backend.describe()["mode"].as_str().unwrap_or("").to_owned();
-        if mode!="live" && !(mode=="headless" && matches!(name,"narration_import"|"narration_read"|"narration_status"|"narration_export")) {return Err(ApiError::new(ErrorCode::Refused,"Groq transcription and cancellation require live GUI mode; local narration JSON supports headless desktop mode"));}
+        if mode!="live" && mode!="headless" {return Err(ApiError::new(ErrorCode::Refused,"Narration requires live or desktop headless mode"));}
         let contract=schema(name);
         crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
         if let Request::ProjectGet {path}=request {
