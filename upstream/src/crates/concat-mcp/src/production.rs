@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+use concat_api::{ApiError, ErrorCode, Request};
+use serde_json::{Value,json};
+use std::collections::{BTreeMap,HashSet};
+use crate::backend::Backend;
+
+fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate")}
+pub fn schema(name:&str)->Value{
+    let mut props=json!({"path":{"type":"string"}});
+    let mut required=vec!["path"];
+    match name{
+        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});}
+        "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
+        "c_builder_plan"=>{props["profile"]=json!({"type":"object"});required.push("profile");}
+        n if !read_only(n)=>{
+            props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":1024,"items":{"type":"string"}});
+            let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove"]),_=>json!(["apply","random","favorites","remove"])};
+            props["mode"]=json!({"type":"string","enum":modes});required.extend(["clipIds","mode"]);
+            match n{"bulk_animation"=>props["presetIndex"]=json!({"type":"integer"}),"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
+        }
+        _=>{}
+    }
+    json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
+}
+pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
+    let fields=args.as_object_mut().ok_or_else(||ApiError::invalid("Arguments must be an object"))?;
+    let path=fields.remove("path").and_then(|p|p.as_str().map(str::to_owned)).filter(|p|!p.is_empty()).ok_or_else(||ApiError::invalid("Missing project path"))?;
+    if read_only(name){return Ok(Request::ProjectGet{path});}
+    fields.insert("action".into(),json!(name));Ok(Request::LiveBulk{path,spec:args})
+}
+fn active(view:&Value)->Result<&Value,ApiError>{
+    let p=&view["project"];
+    p["timelines"].as_array().and_then(|a|a.iter().find(|t|t["id"]==p["activeTimelineId"]).or_else(||a.first())).ok_or_else(||ApiError::invalid("No active timeline"))
+}
+fn original(c:&Value)->bool{matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none()}
+fn num(v:&Value,k:&str)->f64{v[k].as_f64().unwrap_or(0.0)}
+fn clip_end(c:&Value)->f64{num(c,"start")+num(c,"duration")}
+fn compact(view:&Value)->Result<Value,ApiError>{
+    let t=active(view)?;let p=&view["project"];let empty=Vec::new();let clips=t["clips"].as_array().unwrap_or(&empty);
+    let mut kinds=BTreeMap::new();let mut effects=BTreeMap::new();let mut transitions=BTreeMap::new();let mut motion=BTreeMap::new();let mut generated=0;let mut canvas=0;
+    for c in clips{
+        if c.get("canvasOwner").is_some(){generated+=1;continue;}
+        *kinds.entry(c["kind"].as_str().unwrap_or("unknown")).or_insert(0usize)+=1;
+        if c.get("canvasPreset").is_some(){canvas+=1;}
+        if let Some(id)=c.pointer("/generatedMotionV1/preset").and_then(Value::as_str){*motion.entry(id).or_insert(0usize)+=1;}
+        if let Some(id)=c.pointer("/transitionIn/id").and_then(Value::as_str){*transitions.entry(id).or_insert(0usize)+=1;}
+        if let Some(chain)=c["videoEffects"].as_array(){for e in chain{if let Some(id)=e["id"].as_str(){*effects.entry(id).or_insert(0usize)+=1;}}}
+    }
+    let tracks:Vec<_>=t["tracks"].as_array().into_iter().flatten().map(|track|json!({"id":track["id"],"visible":track["visible"],"muted":track["muted"],"canvasRole":track["canvasRole"],"originalPictures":clips.iter().filter(|c|original(c)&&c["trackId"]==track["id"]).count()})).collect();
+    Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
+}
+fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
+    let t=active(view)?;let kind=args["kind"].as_str().unwrap_or("both");
+    if !matches!(kind,"image"|"video"|"both"){return Err(ApiError::invalid("Invalid media kind"));}
+    let start=args["start"].as_f64().unwrap_or(0.0);let end=args["end"].as_f64().unwrap_or(f64::MAX);
+    if start<0.0||end<=start{return Err(ApiError::invalid("Invalid time range"));}
+    let offset=args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["limit"].as_u64().unwrap_or(500).clamp(1,1024) as usize;
+    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|original(c)&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
+    clips.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
+    let total=clips.len();let ids:Vec<_>=clips.into_iter().skip(offset).take(limit).map(|c|c["id"].clone()).collect();let next=offset.saturating_add(ids.len());
+    Ok(json!({"timelineId":t["id"],"total":total,"offset":offset,"clipIds":ids,"nextOffset":(next<total).then_some(next)}))
+}
+fn validate(view:&Value)->Result<Value,ApiError>{
+    let t=active(view)?;let empty=Vec::new();let clips=t["clips"].as_array().unwrap_or(&empty);
+    let media:HashSet<_>=view["project"]["media"].as_array().into_iter().flatten().filter_map(|m|m["id"].as_str()).collect();
+    let missing:Vec<_>=clips.iter().filter(|c|c["mediaId"].as_str().is_some_and(|id|!id.is_empty()&&!media.contains(id))).map(|c|c["id"].clone()).collect();
+    let mut lanes:BTreeMap<&str,Vec<&Value>>=BTreeMap::new();for c in clips.iter().filter(|c|original(c)){lanes.entry(c["trackId"].as_str().unwrap_or("")).or_default().push(c);}
+    let(mut gaps,mut overlaps)=(Vec::new(),Vec::new());let(mut gap_count,mut overlap_count)=(0,0);
+    let rate=view["settings"]["rateNum"].as_f64().unwrap_or(30.0)/view["settings"]["rateDen"].as_f64().unwrap_or(1.0).max(1.0);let tolerance=0.5/rate.max(1.0);
+    for(track,mut lane)in lanes{lane.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")));let mut end=0.0_f64;for c in lane{let start=num(c,"start");if start>end+tolerance{gap_count+=1;if gaps.len()<40{gaps.push(json!({"trackId":track,"start":end,"end":start}));}}else if start<end-tolerance{overlap_count+=1;if overlaps.len()<40{overlaps.push(json!({"trackId":track,"clipId":c["id"],"start":start,"previousEnd":end}));}}end=end.max(clip_end(c));}}
+    let picture_end=clips.iter().filter(|c|original(c)).map(clip_end).fold(0.0,f64::max);let audio_end=clips.iter().filter(|c|c["kind"]=="audio").map(clip_end).fold(0.0,f64::max);
+    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing.len(),"missingMediaReferenceSample":missing.into_iter().take(40).collect::<Vec<_>>(),"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
+}
+pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
+    let request=build_request(name,args.clone())?;
+    if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
+    let view=backend.call(request)?;
+    match name{"clips_select"=>select(&view,&args),"timeline_validate"=>validate(&view),"project_summary"=>compact(&view),_=>{let mut out=compact(&view)?;out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");Ok(out)}}
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn production_reads_exclude_companions_and_bound_results(){
+        let view=json!({"project":{"activeTimelineId":"t","media":[{"id":"m"}],"timelines":[{"id":"t","tracks":[{"id":"v"}],"clips":[{"id":"a","kind":"image","trackId":"v","start":0,"duration":2,"mediaId":"m"},{"id":"b","kind":"video","trackId":"v","start":3,"duration":2,"mediaId":"m"},{"id":"g","kind":"video","canvasOwner":"a","trackId":"v","start":0,"duration":2}]}]},"settings":{"rateNum":30,"rateDen":1}});
+        let summary=compact(&view).unwrap();assert_eq!(summary["totalClips"],3);assert_eq!(summary["generatedCanvasClips"],1);
+        let page=select(&view,&json!({"limit":1})).unwrap();assert_eq!(page["total"],2);assert_eq!(page["clipIds"],json!(["a"]));assert_eq!(page["nextOffset"],1);
+        assert_eq!(validate(&view).unwrap()["gapCount"],1);
+    }
+}

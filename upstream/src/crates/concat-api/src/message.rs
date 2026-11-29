@@ -133,6 +133,9 @@ pub enum Request {
         /// request carries; the JSON is the command as it is.
         command: Box<Command>,
     },
+    /// Native scoped production operation, available only on the live GUI.
+    #[serde(rename = "edit.liveBulk")]
+    LiveBulk { path: String, spec: Value },
     /// Steps the history back one edit.
     #[serde(rename = "edit.undo")]
     EditUndo {

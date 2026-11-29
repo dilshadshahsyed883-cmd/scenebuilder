@@ -51,6 +51,7 @@ pub(crate) mod c_builder_home;
 pub(crate) mod c_builder_preview;
 pub(crate) mod caption_preview;
 mod bulk_presets;
+mod live_production;
 mod particle_bulk;
 mod transition_duration;
 use bulk_presets::{BulkEffects, BulkMotion, BulkTransitions};
@@ -2951,7 +2952,7 @@ impl Studio {
         let path = match &request {
             Request::ProjectOpen { path } | Request::ProjectGet { path } |
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
-            Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } |
+            Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
             Request::EditUndo { path } | Request::EditRedo { path } => path,
             _ => return Err(ApiError::new(ErrorCode::Refused,
                 "Live mode only edits the open GUI project. Use the GUI for project creation, closing, preview rendering and export.")),
@@ -2978,6 +2979,7 @@ impl Studio {
         }
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
         match request {
+            Request::LiveBulk { spec, .. } => self.live_production(spec),
             Request::EditApply { command, .. } => {
                 self.apply_result(*command).map(|view| Reply::View(Box::new(view))).map_err(refusal)
             }

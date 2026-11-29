@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+use super::*;
+use concat_api::{ApiError, ErrorCode, Reply};
+use serde_json::Value;
+
+fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
+fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
+
+impl Studio {
+    pub(super) fn live_production(&mut self, spec: Value) -> Result<Reply, ApiError> {
+        let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
+        let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        let allowed: &[&str] = match action {
+            "bulk_animation" => &["action", "clipIds", "mode", "presetIndex"],
+            "bulk_transition" => &["action", "clipIds", "mode", "presetId", "duration"],
+            "bulk_effects" => &["action", "clipIds", "mode"],
+            "bulk_canvas" => &["action", "clipIds", "mode", "presetNumber"],
+            "caption_configure" => &["action", "presetId"],
+            "c_builder_plan" => &["action", "profile"],
+            _ => return Err(invalid("Unknown production action")),
+        };
+        if fields.keys().any(|key| !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
+        let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+        if action == "c_builder_plan" {
+            let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.clone();
+            return self.apply_result(Command::SetPlanningProfile { profile }).map(|v| Reply::View(Box::new(v))).map_err(ApiError::failed);
+        }
+        if action == "caption_configure" {
+            let preset = spec["presetId"].as_str().filter(|p| p.starts_with("cuda-caption.")).ok_or_else(|| invalid("Supply a CUDA caption preset ID"))?;
+            let selection = std::mem::take(&mut self.selection);
+            self.apply_caption_preset(preset, true);
+            self.selection = selection.into_iter().filter(|id| self.clip(id).is_some()).collect();
+        } else {
+            let ids = spec["clipIds"].as_array().filter(|a| !a.is_empty() && a.len() <= 1024).ok_or_else(|| invalid("Supply 1 to 1024 original image/video clip IDs"))?;
+            let mut targets = Vec::with_capacity(ids.len());
+            let mut seen = std::collections::HashSet::new();
+            for id in ids {
+                let id = id.as_str().ok_or_else(|| invalid("Clip IDs must be strings"))?;
+                if !seen.insert(id) { return Err(invalid("Duplicate clip ID")); }
+                let clip = self.clip(id).ok_or_else(|| refused("A target no longer exists; read clips_select again"))?;
+                if !matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video) || clip.extra.contains_key("canvasOwner") || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t| !t.visible) {
+                    return Err(refused("Targets must be original images/videos on unlocked visible tracks"));
+                }
+                targets.push(id.to_owned());
+            }
+            let mode = spec["mode"].as_str().ok_or_else(|| invalid("Missing mode"))?;
+            let index = spec["presetIndex"].as_i64().and_then(|n| i32::try_from(n).ok());
+            let number = spec["presetNumber"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let preset = spec["presetId"].as_str();
+            let duration = match spec.get("duration") {
+                None => 0.9,
+                Some(v) => v.as_f64().ok_or_else(|| invalid("Duration must be a number"))?,
+            };
+            match action {
+                "bulk_animation" if matches!(mode, "random" | "favorites" | "remove") => {},
+                "bulk_animation" if mode == "apply" && index.is_some_and(|i| matches!(i, 0..=8 | 30..=44)) => {},
+                "bulk_transition" if matches!(mode, "random" | "favorites" | "remove") => {},
+                "bulk_transition" if mode == "apply" && preset.is_some_and(|id| !id.is_empty()) && (0.1..=10.0).contains(&duration) => {},
+                "bulk_effects" if matches!(mode, "random" | "remove") => {},
+                "bulk_canvas" if mode == "remove" => {},
+                "bulk_canvas" if mode == "apply" && number.is_some_and(|n| concat_project::canvas_preset::ACTIVE_PRESETS.contains(&n)) => {},
+                _ => return Err(invalid("Unsupported mode or preset")),
+            }
+            if action == "bulk_canvas" && mode == "apply" {
+                let config = concat_project::canvas_preset::Config::editor_default(number.unwrap_or_default()).ok_or_else(|| invalid("Unknown Canvas preset"))?;
+                if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
+                let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
+                return self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map(|v| Reply::View(Box::new(v))).map_err(ApiError::failed);
+            }
+            let selection = std::mem::replace(&mut self.selection, targets);
+            let transition_selection = self.transition_selected.take();
+            let old_duration = self.transition_draft_duration;
+            match (action, mode) {
+                ("bulk_animation", "remove") => self.clear_generated_motion_bulk(true, true, true),
+                ("bulk_animation", "apply") => self.apply_bulk_gpu_motion_with_preset(0, index.unwrap_or_default(), true, true, true),
+                ("bulk_animation", "random") => self.apply_bulk_gpu_motion_with_preset(1, 0, true, true, true),
+                ("bulk_animation", "favorites") => self.apply_bulk_gpu_motion_with_preset(2, 0, true, true, true),
+                ("bulk_transition", "remove") => self.clear_transitions_scoped(true, true, true),
+                ("bulk_transition", "apply") => { self.transition_draft_duration = duration; self.apply_transition_scoped(preset.unwrap_or_default(), true, true, true); },
+                ("bulk_transition", "random") => self.apply_random_gpu_transitions(true, true, true, false),
+                ("bulk_transition", "favorites") => self.apply_random_gpu_transitions(true, true, true, true),
+                ("bulk_effects", "random") => self.apply_random_gpu_effects_scoped(true, true, true),
+                ("bulk_effects", "remove") => self.clear_visual_effects_scoped(true, true, true),
+                ("bulk_canvas", "remove") => self.clear_canvas_presets(true, true, true),
+                _ => unreachable!("validated operation"),
+            }
+            self.transition_draft_duration = old_duration;
+            self.selection = selection.into_iter().filter(|id| self.clip(id).is_some()).collect();
+            self.transition_selected = transition_selection.filter(|id| self.clip(id).is_some_and(|c| c.transition_in.is_some()));
+        }
+        let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
+        if before == serde_json::to_value(session.project()).map_err(|e| ApiError::failed(e.to_string()))? {
+            return Err(refused("No project change; check native eligibility, existing settings or Concat notification"));
+        }
+        Ok(Reply::View(Box::new(session.view())))
+    }
+}

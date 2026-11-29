@@ -466,7 +466,7 @@ fn check_live_access(state: u64, request: &concat_api::Request) -> Result<(), co
         Request::ProjectList | Request::ProjectOpen { .. } |
         Request::ProjectGet { .. } | Request::ProjectDocument { .. } => Ok(()),
         Request::ProjectSave { name: None, .. } | Request::ProjectSetVideo { .. } |
-        Request::EditApply { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
+        Request::EditApply { .. } | Request::LiveBulk { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
         Request::MediaImport { .. } if level == LIVE_EDIT => Ok(()),
         _ if level == LIVE_READ => Err(denied("Read-only AI access: enable Allow AI editing in Automation to make changes")),
         _ => Err(denied("This operation is outside live AI access; use the Concat GUI")),
