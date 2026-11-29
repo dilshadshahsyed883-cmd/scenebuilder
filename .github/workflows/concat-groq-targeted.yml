@@ -1,0 +1,33 @@
+name: Concat Groq targeted tests
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'upstream/src/crates/concat/src/concat_gpu_client.ps1'
+      - 'concat_gpu/concat_gpu_client.ps1'
+      - 'upstream/src/crates/concat/tests/test_groq_zip_reuse.ps1'
+      - '.github/workflows/concat-groq-targeted.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: concat-groq-targeted-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  groq-zip-contract:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test existing ZIP contract and Groq transcript reuse
+        shell: pwsh
+        run: |
+          $source = "upstream/src/crates/concat/src/concat_gpu_client.ps1"
+          $mirror = "concat_gpu/concat_gpu_client.ps1"
+          if ((Get-FileHash $source).Hash -ne (Get-FileHash $mirror).Hash) { throw "GPU client mirror drift" }
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File upstream/src/crates/concat/tests/test_groq_zip_reuse.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Groq ZIP regression failed" }
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File upstream/src/crates/concat/tests/test_offline_zip_only.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Existing ZIP regression failed" }
