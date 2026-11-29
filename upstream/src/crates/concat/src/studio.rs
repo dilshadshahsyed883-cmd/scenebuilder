@@ -52,6 +52,7 @@ pub(crate) mod c_builder_preview;
 pub(crate) mod caption_preview;
 mod bulk_presets;
 mod live_production;
+mod live_home;
 mod particle_bulk;
 mod transition_duration;
 use bulk_presets::{BulkEffects, BulkMotion, BulkTransitions};
@@ -2957,6 +2958,16 @@ impl Studio {
                 path, name: settings.name, width: settings.width, height: settings.height,
                 rate_num: settings.rate_num, rate_den: settings.rate_den, opened_at,
             }]));
+        }
+        // Home navigation is distinct from legacy project_open (attach-only).
+        match &request {
+            Request::LiveInspect { path, action, args } if path == "project-home" && action == "project_home_list" => {
+                return self.live_home_list(args);
+            }
+            Request::LiveBulk { path, spec } if path == "project-home" => {
+                return self.live_home_mutate(spec);
+            }
+            _ => {}
         }
         // Home-only builder actions do not resolve arbitrary paths or open a project.
         match &request {

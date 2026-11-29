@@ -34,6 +34,14 @@ Use the exact targeted commands in .github/workflows/concat-linux.yml and concat
 
 Heavy packaging uses explicit build requests or manual triggers; source checks may run independently. The workflow's explicit retention-days is authoritative. Before retiring any artifact, identify its full source SHA and active consumers.
 
+
+### Time-saving source workflow (owner instruction, 2026-11-29)
+
+- For a small, owner-approved fix, use the current main revision and one coherent change; avoid unnecessary branches, duplicate PRs, repeated approval requests and unrelated refactors. Respect existing concurrent work and protected-branch rules; never force-push main.
+- Run only the tests covering changed behavior and necessary shared contracts. Do not repeat identical successful checks on the same source; rerun only failed jobs after diagnosing the failure. Do not launch full native typecheck, EXE packaging, GPU builds or deployment unless explicitly requested or required by an approved release gate. Keep existing mandatory safety gates intact.
+- Report exact commit, tests actually executed, failures, and deferred runtime checks. Never label a source-only change a verified release.
+- Narration editing is transcript-based, without visual AI or local desktop ASR inference. Keep the existing GPU caption queue and renderer unchanged. If a validated Groq transcript matches the exact narration source, trim, stream, speed and duration, use the existing ZIP manifest gpuCaptionRequest.transcript contract to skip redundant GPU ASR. Otherwise retain the existing GPU transcription path. Never put credentials in project JSON, ZIP, logs, MCP output, or GitHub. Preserve caption presets and import/export.
+
 ## Release record
 
 For each release record: component/version, full source SHA, package SHA256 or container digest, relevant dependency/model versions, exact verification results, unresolved platform acceptance, and previous verified version/rollback procedure. Use sanitized screenshots from the actual app when available; no fabricated UI or unverified production claims.

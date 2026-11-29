@@ -12,7 +12,33 @@ pub fn revision(project: &Value) -> String {
 }
 fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities")}
 fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
+fn project_home_action(name:&str)->bool{matches!(name,"project_home_list"|"project_home_open"|"project_home_create")}
 pub fn schema(name:&str)->Value{
+    if project_home_action(name) {
+        let mut props=json!({});
+        let mut required=Vec::<&str>::new();
+        match name {
+            "project_home_list"=>{
+                props["offset"]=json!({"type":"integer","minimum":0});
+                props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});
+            }
+            "project_home_open"=>{
+                props["path"]=json!({"type":"string","minLength":1,"maxLength":4096});
+                props["confirm"]=json!({"type":"boolean","enum":[true]});
+                required.extend(["path","confirm"]);
+            }
+            _=>{
+                props["name"]=json!({"type":"string","minLength":1,"maxLength":100});
+                props["location"]=json!({"type":"string","minLength":1,"maxLength":4096});
+                props["confirm"]=json!({"type":"boolean","enum":[true]});
+                props["width"]=json!({"type":"integer","minimum":16,"maximum":8192});
+                props["height"]=json!({"type":"integer","minimum":16,"maximum":8192});
+                props["fps"]=json!({"type":"integer","minimum":1,"maximum":120});
+                required.extend(["name","location","confirm"]);
+            }
+        }
+        return json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+    }
     if builder_home_action(name) {
         let mut props=json!({});
         let mut required=Vec::<&str>::new();
@@ -76,6 +102,14 @@ pub fn schema(name:&str)->Value{
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     let fields=args.as_object_mut().ok_or_else(||ApiError::invalid("Arguments must be an object"))?;
+    if project_home_action(name) {
+        let path="project-home".to_owned();
+        if name=="project_home_list" {
+            return Ok(Request::LiveInspect{path,action:name.to_owned(),args});
+        }
+        fields.insert("action".into(),json!(name));
+        return Ok(Request::LiveBulk{path,spec:args});
+    }
     if builder_home_action(name) {
         let path="c-builder-home".to_owned();
         if name=="c_builder_status" {
@@ -324,6 +358,10 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
+    if project_home_action(name) {
+        if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"Home projects require live GUI mode"));}
+        return backend.call(request);
+    }
     if builder_home_action(name) {
         if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"C Builder Home requires live GUI mode"));}
         return backend.call(request);
@@ -409,6 +447,16 @@ mod tests{
         assert_eq!(out["revision"],revision(&view["project"]));
         assert_eq!(out["productionReport"]["changed"],1);
         assert!(out["project"].get("timelines").is_none());
+    }
+    #[test]
+    fn project_home_routes_and_requires_explicit_approval() {
+        let schema_open=schema("project_home_open");
+        assert!(crate::schema::check(&schema_open,&json!({"path":"/p","confirm":true}),&schema_open,"open").is_ok());
+        assert!(crate::schema::check(&schema_open,&json!({"path":"/p","confirm":false}),&schema_open,"open").is_err());
+        let schema_create=schema("project_home_create");
+        assert!(crate::schema::check(&schema_create,&json!({"location":"/p","name":"New"}),&schema_create,"create").is_err());
+        assert!(matches!(build_request("project_home_list",json!({})).unwrap(),Request::LiveInspect{path,action,..} if path=="project-home" && action=="project_home_list"));
+        assert!(matches!(build_request("project_home_open",json!({"path":"/p","confirm":true})).unwrap(),Request::LiveBulk{path,spec} if path=="project-home" && spec["action"]=="project_home_open"));
     }
     #[test]
     fn builder_home_has_no_remote_path_and_requires_archive_approval() {

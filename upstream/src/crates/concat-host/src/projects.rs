@@ -117,6 +117,21 @@ pub fn create(
     rate_num: i64,
     rate_den: i64,
 ) -> Result<ProjectInfo, String> {
+    create_impl(location, name, width, height, rate_num, rate_den, false)
+}
+
+/// Remote Home creation reserves a brand-new folder and never overwrites
+/// an existing directory or manifest, even when two processes race.
+pub fn create_exclusive(
+    location: &str, name: &str, width: u32, height: u32, rate_num: i64, rate_den: i64,
+) -> Result<ProjectInfo, String> {
+    create_impl(location, name, width, height, rate_num, rate_den, true)
+}
+
+fn create_impl(
+    location: &str, name: &str, width: u32, height: u32, rate_num: i64, rate_den: i64,
+    exclusive: bool,
+) -> Result<ProjectInfo, String> {
     let root = Path::new(location).join(folder_name(name));
     let manifest = root.join(MANIFEST);
 
@@ -129,8 +144,11 @@ pub fn create(
         ));
     }
 
-    std::fs::create_dir_all(&root)
-        .map_err(|error| format!("could not create {}: {error}", root.display()))?;
+    if exclusive {
+        std::fs::create_dir(&root)
+    } else {
+        std::fs::create_dir_all(&root)
+    }.map_err(|error| format!("could not create {}: {error}", root.display()))?;
 
     // Settings only: a fresh project has no edit yet. The full document -
     // timelines included - is written by the session's save from the first
@@ -149,8 +167,13 @@ pub fn create(
 
     let encoded = serde_json::to_vec_pretty(&document)
         .map_err(|error| format!("could not encode the manifest: {error}"))?;
-    std::fs::write(&manifest, encoded)
-        .map_err(|error| format!("could not write {}: {error}", manifest.display()))?;
+    if exclusive {
+        use std::io::Write;
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&manifest)
+            .and_then(|mut file| file.write_all(&encoded))
+    } else {
+        std::fs::write(&manifest, encoded)
+    }.map_err(|error| format!("could not write {}: {error}", manifest.display()))?;
 
     Ok(ProjectInfo {
         path: root.to_string_lossy().into_owned(),
@@ -707,6 +730,24 @@ fn count_files(dir: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusive_home_creation_never_overwrites_existing_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let location = temp.path().to_str().unwrap();
+        let occupied = temp.path().join("Occupied");
+        std::fs::create_dir(&occupied).unwrap();
+        std::fs::write(occupied.join("keep.txt"), b"keep").unwrap();
+        assert!(create_exclusive(location, "Occupied", 1920, 1080, 30, 1).is_err());
+        assert_eq!(std::fs::read(occupied.join("keep.txt")).unwrap(), b"keep");
+        assert!(!is_project(&occupied));
+        let info = create_exclusive(location, "Fresh", 1920, 1080, 30, 1).unwrap();
+        let manifest = manifest_path(Path::new(&info.path));
+        let before = std::fs::read(&manifest).unwrap();
+        assert!(create_exclusive(location, "Fresh", 1080, 1920, 60, 1).is_err());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        assert_eq!(open(&info.path).unwrap().width, 1920);
+    }
 
     #[test]
     fn home_discovers_and_registers_saved_projects_without_changing_manifests() {
