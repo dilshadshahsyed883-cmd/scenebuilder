@@ -62,10 +62,10 @@ impl Studio {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
         let allowed: &[&str] = match action {
-            "bulk_animation" => &["action", "clipIds", "mode", "presetIndex"],
-            "bulk_transition" => &["action", "clipIds", "mode", "presetId", "duration"],
-            "bulk_effects" => &["action", "clipIds", "mode"],
-            "bulk_canvas" => &["action", "clipIds", "mode", "presetNumber"],
+            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex"],
+            "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],
+            "bulk_effects" => &["action", "clipIds", "target", "mode"],
+            "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber"],
             "caption_configure" => &["action", "presetId"],
             "c_builder_plan" => &["action", "profile"],
             _ => return Err(invalid("Unknown production action")),
@@ -87,7 +87,21 @@ impl Studio {
             self.apply_caption_preset(preset, true);
             self.selection = selection.into_iter().filter(|id| self.clip(id).is_some()).collect();
         } else {
-            let ids = spec["clipIds"].as_array().filter(|a| !a.is_empty() && a.len() <= 1024).ok_or_else(|| invalid("Supply 1 to 1024 original image/video clip IDs"))?;
+            let resolved = match (spec.get("clipIds"), spec.get("target")) {
+                (Some(ids), None) => ids.clone(),
+                (None, Some(target)) => {
+                    let args = concat_mcp::production::target_args(target)?;
+                    let Reply::Document(selected) = self.live_inspect("clips_select", &args)? else {
+                        return Err(invalid("Unexpected selection result"));
+                    };
+                    if selected["total"].as_u64().is_none_or(|n| n > 1024) {
+                        return Err(refused("Target exceeds 1024 eligible clips; narrow the scope"));
+                    }
+                    selected["clipIds"].clone()
+                }
+                _ => return Err(invalid("Supply exactly one of clipIds or target")),
+            };
+            let ids = resolved.as_array().filter(|a| !a.is_empty() && a.len() <= 1024).ok_or_else(|| invalid("Supply 1 to 1024 eligible original image/video clip IDs"))?;
             let mut targets = Vec::with_capacity(ids.len());
             let mut seen = std::collections::HashSet::new();
             for id in ids {
