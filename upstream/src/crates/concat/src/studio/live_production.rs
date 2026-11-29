@@ -4,6 +4,8 @@ use concat_api::{ApiError, ErrorCode, Reply};
 use serde_json::Value;
 #[path="gpu_preflight.rs"]
 mod gpu_preflight;
+#[path="live_text_color.rs"]
+mod live_text_color;
 
 fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
 
@@ -315,6 +317,9 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
+            "adjustment" => {
+                entries=live_text_color::adjustment_catalogue()?.as_array().cloned().ok_or_else(||invalid("Missing adjustment catalogue"))?;
+            },
             "animation" => {
                 for index in 0..=58 {
                     let Some(id) = super::bulk_presets::animation_favourite_id(index) else { continue };
@@ -506,19 +511,25 @@ impl Studio {
         let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
         let mut native_work=0usize;
         for op in operations {
+            if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+                concat_mcp::production::validate_text_operation(op)?;
+                let targets=op["clipIds"].as_array().map_or(1,Vec::len);
+                let keys=op["keys"].as_array().map_or(0,Vec::len);
+                native_work=native_work.saturating_add(targets.saturating_mul(keys+2));
+            }
             if op["action"]=="native_commands" {
                 concat_mcp::production::native_command_targets(&op["commands"])?;
                 for command in op["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
                     native_work=native_work.saturating_add(command["moves"].as_array().map_or(1,Vec::len));
                 }
-                if native_work>concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
-                    return Err(invalid("Native command workload exceeds 2048; split the plan"));
-                }
+            }
+            if native_work>concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
+                return Err(invalid("Native command workload exceeds 2048; split the plan"));
             }
             if candidate_bound && !candidate_replay_mode(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
@@ -546,6 +557,10 @@ impl Studio {
             for (index, operation) in operations.iter().enumerate() {
                 let reply = if operation["action"]=="native_commands" {
                     self.live_native_commands(operation)
+                } else if operation["action"]=="bulk_color" {
+                    self.live_color_operation(operation)
+                } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+                    self.live_text_operation(operation)
                 } else {
                     self.live_production_operation(operation.clone(), candidate_bound)
                 }.map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;

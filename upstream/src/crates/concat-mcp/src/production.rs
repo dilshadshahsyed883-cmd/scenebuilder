@@ -54,6 +54,47 @@ pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
     Ok(ids.into_iter().collect())
 }
 
+fn text_operation_schema()->Value {
+    let style=json!({"type":"object","minProperties":1,"properties":{
+        "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
+        "fontSize":{"type":"number","minimum":0.01,"maximum":1},"fontWeight":{"type":"number","minimum":100,"maximum":900},
+        "italic":{"type":"boolean"},"color":{"type":"string"},"align":{"enum":["left","center","right"]},
+        "opacity":{"type":"number","minimum":0,"maximum":1},"strokeWidth":{"type":"number","minimum":0,"maximum":1},
+        "strokeColor":{"type":"string"},"shadow":{"type":"boolean"},"background":{"type":"string"},
+        "backgroundRadius":{"type":"number","minimum":0,"maximum":1},
+        "backgroundPaddingX":{"type":"number","minimum":0,"maximum":1},"backgroundPaddingY":{"type":"number","minimum":0,"maximum":1},
+        "lineHeight":{"type":"number","minimum":0.5,"maximum":10},"tracking":{"type":"number","minimum":-1,"maximum":1},
+        "maxWidth":{"type":"number","minimum":0,"maximum":1},"maxHeight":{"type":"number","minimum":0,"maximum":1}
+    },"additionalProperties":false});
+    let ids=json!({"type":"array","minItems":1,"maxItems":1024,"items":{"type":"string","minLength":1,"maxLength":128}});
+    let transform=json!({"type":"object","minProperties":1,"properties":{
+        "scale":{"type":"number","minimum":0.05,"maximum":8},"offsetX":{"type":"number","minimum":-3,"maximum":3},
+        "offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180}
+    },"additionalProperties":false});
+    let keys=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{
+        "property":{"enum":["scale","offsetX","offsetY","rotation","opacity"]},
+        "at":{"type":"number","minimum":0,"maximum":1},"value":{"type":"number"},
+        "ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}
+    },"required":["property","at","value"],"additionalProperties":false}});
+    json!({"oneOf":[
+        {"type":"object","properties":{"action":{"const":"text_add"},"trackId":{"type":"string","minLength":1,"maxLength":128},
+            "start":{"type":"number","minimum":0},"duration":{"type":"number","minimum":0.017,"maximum":14400},
+            "style":style,"transform":transform,"keys":keys},"required":["action","trackId","start","duration","style"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"style":style,"transform":transform,"keys":keys,"start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},"trackId":{"type":"string","minLength":1,"maxLength":128}},
+            "required":["action","clipIds"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids},"required":["action","clipIds"],"additionalProperties":false}
+    ]})
+}
+pub fn validate_text_operation(op:&Value)->Result<(),ApiError>{
+    let contract=text_operation_schema();
+    crate::schema::check(&contract,op,&contract,"text operation").map_err(|_|ApiError::invalid("Invalid text operation"))
+}
+fn custom_text(c:&Value)->bool{
+    c["kind"]=="text" && c.get("canvasOwner").is_none() && c.get("gpuCaptionSource").is_none()
+    && c.get("captionWords").is_none() && c["text"]["karaoke"].as_bool()!=Some(true)
+    && c["text"]["karaokeWords"].as_array().is_none_or(|a|a.is_empty())
+}
+
 pub fn schema(name:&str)->Value{
     if narration_action(name) {
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
@@ -126,8 +167,8 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
-        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "editing_capabilities"=>{},
         "editing_quality"=>{},
         "recipe_plan"=>{
@@ -135,12 +176,13 @@ pub fn schema(name:&str)->Value{
             required.push("recipe");
         }
         "batch_edit"=>{
-            let mut choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment"].into_iter().map(|action|{
+            let mut choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment","bulk_color"].into_iter().map(|action|{
                 let mut item=schema(action);
                 if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
                 if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
                 item
             }).collect();
+            choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
             choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema()},"required":["action","commands"],"additionalProperties":false}));
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
@@ -161,9 +203,9 @@ pub fn schema(name:&str)->Value{
                 "end":{"type":"number","minimum":0},
                 "selectedOnly":{"type":"boolean","enum":[true]}
             },"additionalProperties":false,"minProperties":1,"description":"Scope."});
-            let modes=match n{"bulk_adjustment"=>json!(["set","canvas","fit","fill"]),"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["apply","remove_preset","random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites"]),_=>json!(["apply","random","favorites","remove"])};
+            let modes=match n{"bulk_adjustment"=>json!(["set","canvas","fit","fill"]),"bulk_color"=>json!(["set"]),"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["apply","remove_preset","random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
-            match n{"bulk_adjustment"=>props["settings"]=json!({"type":"object","description":"Partial scale,x,y,rotation,opacity,flip_h,flip_v."}),"bulk_effects"=>{props["presetId"]=json!({"type":"string"});props["settings"]=json!({"type":"object","minProperties":1,"additionalProperties":{"type":"number"},"description":"Per-effect scalar parameters from preset_catalogue; apply or particle only."});},"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["settings"]=json!({"type":"object","description":"Native family control overrides; snake_case keys."});},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>{props["presetNumber"]=json!({"type":"integer","minimum":1});props["settings"]=json!({"type":"object","minProperties":1,"description":"Partial native Canvas overrides for apply only; camelCase. Adaptive and authored-conflict replacement remain GUI-only.","properties":{"foreground":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}},"pictureSize":{"type":"number","minimum":40,"maximum":130},"radius":{"type":"number"},"borderColor":{"type":"string"},"borderWidth":{"type":"number"},"background":{"type":"string"},"backgroundColor":{"type":"string"},"backgroundTint":{"type":"string"},"tintOpacity":{"type":"number"},"blur":{"type":"number"},"patternIntensity":{"type":"number"},"patternDensity":{"type":"number"},"patternSize":{"type":"number"},"lightingSpread":{"type":"number"},"patternOpacity":{"type":"number"},"shadowOpacity":{"type":"number"},"shadowOffset":{"type":"number"},"shadowColor":{"type":"string"},"matBottom":{"type":"number"},"matColor":{"type":"string"},"rotation":{"type":"number"},"derivativeOpacity":{"type":"number"}},"additionalProperties":false});},_=>{}}
+            match n{"bulk_color"=>{props["settings"]=json!({"type":"object","minProperties":1,"maxProperties":20,"description":"Native adjustment keys: scalar, partial wheel {x,y,master}, curve point array, or null reset."});required.push("settings");},"bulk_adjustment"=>props["settings"]=json!({"type":"object","description":"Partial scale,x,y,rotation,opacity,flip_h,flip_v."}),"bulk_effects"=>{props["presetId"]=json!({"type":"string"});props["settings"]=json!({"type":"object","minProperties":1,"additionalProperties":{"type":"number"},"description":"Per-effect scalar parameters from preset_catalogue; apply or particle only."});},"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["settings"]=json!({"type":"object","description":"Native family control overrides; snake_case keys."});},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>{props["presetNumber"]=json!({"type":"integer","minimum":1});props["settings"]=json!({"type":"object","minProperties":1,"description":"Partial native Canvas overrides for apply only; camelCase. Adaptive and authored-conflict replacement remain GUI-only.","properties":{"foreground":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}},"pictureSize":{"type":"number","minimum":40,"maximum":130},"radius":{"type":"number"},"borderColor":{"type":"string"},"borderWidth":{"type":"number"},"background":{"type":"string"},"backgroundColor":{"type":"string"},"backgroundTint":{"type":"string"},"tintOpacity":{"type":"number"},"blur":{"type":"number"},"patternIntensity":{"type":"number"},"patternDensity":{"type":"number"},"patternSize":{"type":"number"},"lightingSpread":{"type":"number"},"patternOpacity":{"type":"number"},"shadowOpacity":{"type":"number"},"shadowOffset":{"type":"number"},"shadowColor":{"type":"string"},"matBottom":{"type":"number"},"matColor":{"type":"string"},"rotation":{"type":"number"},"derivativeOpacity":{"type":"number"}},"additionalProperties":false});},_=>{}}
         }
         _=>{}
     }
@@ -218,7 +260,7 @@ fn compact(view:&Value)->Result<Value,ApiError>{
 }
 fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let kind=args["kind"].as_str().unwrap_or("both");
-    if !matches!(kind,"image"|"video"|"both"){return Err(ApiError::invalid("Invalid media kind"));}
+    if !matches!(kind,"image"|"video"|"both"|"text"){return Err(ApiError::invalid("Invalid media kind"));}
     let start=args["start"].as_f64().unwrap_or(0.0);let end=args["end"].as_f64().unwrap_or(f64::MAX);
     if start<0.0||end<=start{return Err(ApiError::invalid("Invalid time range"));}
     let offset=args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["limit"].as_u64().unwrap_or(500).clamp(1,1024) as usize;
@@ -228,7 +270,7 @@ fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let editable = if args["editableOnly"].as_bool()==Some(true) {
         Some(view["editableTrackIds"].as_array().ok_or_else(||ApiError::invalid("editableOnly requires live GUI inspection"))?.iter().filter_map(Value::as_str).collect::<HashSet<_>>())
     } else { None };
-    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|original(c)&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
+    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|(if kind=="text"{custom_text(c)}else{original(c)})&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
     clips.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
     let total=clips.len();let ids:Vec<_>=clips.into_iter().skip(offset).take(limit).map(|c|c["id"].clone()).collect();let next=offset.saturating_add(ids.len());
     Ok(json!({"timelineId":t["id"],"total":total,"offset":offset,"clipIds":ids,"nextOffset":(next<total).then_some(next)}))
@@ -321,6 +363,30 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
     let mut operations = Vec::new();
     let mut report = Vec::new();
     for (index, op) in recipe["operations"].as_array().ok_or_else(|| ApiError::invalid("Missing operations"))?.iter().enumerate() {
+        if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+            if percent!=100 {return Err(ApiError::invalid("Explicit text operations require samplePercent 100"));}
+            validate_text_operation(op)?;
+            let count=if op["action"]=="text_add" {
+                if op["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {return Err(ApiError::invalid("Text track is not editable"));}
+                1
+            }else{
+                let ids=op["clipIds"].as_array().ok_or_else(||ApiError::invalid("Missing text IDs"))?;
+                if op.get("start").is_some() || op.get("trackId").is_some() || op.get("duration").is_some(){
+                    if ids.len()!=1{return Err(ApiError::invalid("Title timing edits require one explicit clip"));}
+                    if op["trackId"].as_str().is_some_and(|t|!editable.contains(t)){return Err(ApiError::invalid("Title destination not editable"));}
+                }
+                let mut seen=HashSet::new();
+                for value in ids {
+                    let id=value.as_str().ok_or_else(||ApiError::invalid("Invalid text ID"))?;
+                    if !seen.insert(id) || !clips.iter().any(|c|c["id"]==id&&custom_text(c)&&c["trackId"].as_str().is_some_and(|t|editable.contains(t))) {
+                        return Err(ApiError::invalid("Text target must be a unique editable non-caption title"));
+                    }
+                }
+                ids.len()
+            };
+            report.push(json!({"operation":index,"action":op["action"],"requested":count,"selected":count}));
+            operations.push(op.clone());continue;
+        }
         if op["action"]=="native_commands" {
             if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
             let ids=native_command_targets(&op["commands"])?;
@@ -438,7 +504,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         "project_summary" => compact(view)?,
         "editing_quality" => quality_report(view)?,
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"colorOperation":"bulk_color","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
@@ -493,6 +559,14 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn text_schema_blocks_arbitrary_caption_metadata(){
+        let good=json!({"action":"text_add","trackId":"v","start":1,"duration":2,"style":{"content":"Heading","fontSize":0.08},"keys":[{"property":"opacity","at":0,"value":0}]});
+        assert!(validate_text_operation(&good).is_ok());
+        let mut bad=good;
+        bad["style"]["karaokeWords"]=json!([]);
+        assert!(validate_text_operation(&bad).is_err());
+    }
     #[test]
     fn native_commands_allowlist_and_bounds() {
         assert_eq!(native_command_targets(&json!([{"op":"setClipKey","clipId":"a","property":"scale","at":0,"value":1.1},{"op":"moveClips","moves":[{"clipId":"a","trackId":"v","start":2}]}])).unwrap(),vec!["a".to_owned()]);
