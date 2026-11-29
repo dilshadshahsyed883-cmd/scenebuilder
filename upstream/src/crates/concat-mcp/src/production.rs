@@ -87,16 +87,17 @@ fn num(v:&Value,k:&str)->f64{v[k].as_f64().unwrap_or(0.0)}
 fn clip_end(c:&Value)->f64{num(c,"start")+num(c,"duration")}
 fn compact(view:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let p=&view["project"];let empty=Vec::new();let clips=t["clips"].as_array().unwrap_or(&empty);
-    let mut kinds=BTreeMap::new();let mut effects=BTreeMap::new();let mut transitions=BTreeMap::new();let mut motion=BTreeMap::new();let mut generated=0;let mut canvas=0;
+    let mut kinds=BTreeMap::new();let mut effects=BTreeMap::new();let mut transitions=BTreeMap::new();let mut motion=BTreeMap::new();let mut generated=0;let mut canvas=0;let mut pictures_by_track=std::collections::HashMap::<&str,usize>::new();
     for c in clips{
         if c.get("canvasOwner").is_some(){generated+=1;continue;}
         *kinds.entry(c["kind"].as_str().unwrap_or("unknown")).or_insert(0usize)+=1;
+        if original(c){if let Some(id)=c["trackId"].as_str(){*pictures_by_track.entry(id).or_default()+=1;}}
         if c.get("canvasPreset").is_some(){canvas+=1;}
         if let Some(id)=c.pointer("/generatedMotionV1/preset").and_then(Value::as_str){*motion.entry(id).or_insert(0usize)+=1;}
         if let Some(id)=c.pointer("/transitionIn/id").and_then(Value::as_str){*transitions.entry(id).or_insert(0usize)+=1;}
         if let Some(chain)=c["videoEffects"].as_array(){for e in chain{if let Some(id)=e["id"].as_str(){*effects.entry(id).or_insert(0usize)+=1;}}}
     }
-    let tracks:Vec<_>=t["tracks"].as_array().into_iter().flatten().map(|track|json!({"id":track["id"],"visible":track["visible"],"muted":track["muted"],"canvasRole":track["canvasRole"],"originalPictures":clips.iter().filter(|c|original(c)&&c["trackId"]==track["id"]).count()})).collect();
+    let tracks:Vec<_>=t["tracks"].as_array().into_iter().flatten().map(|track|json!({"id":track["id"],"visible":track["visible"],"muted":track["muted"],"canvasRole":track["canvasRole"],"originalPictures":track["id"].as_str().and_then(|id|pictures_by_track.get(id)).copied().unwrap_or(0)})).collect();
     Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
 }
 fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
@@ -137,7 +138,8 @@ pub fn target_args(target: &Value) -> Result<Value, ApiError> {
 fn validate(view:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let empty=Vec::new();let clips=t["clips"].as_array().unwrap_or(&empty);
     let media:HashSet<_>=view["project"]["media"].as_array().into_iter().flatten().filter_map(|m|m["id"].as_str()).collect();
-    let missing:Vec<_>=clips.iter().filter(|c|c["mediaId"].as_str().is_some_and(|id|!id.is_empty()&&!media.contains(id))).map(|c|c["id"].clone()).collect();
+    let mut missing_count=0;let mut missing_sample=Vec::new();
+    for c in clips.iter().filter(|c|c["mediaId"].as_str().is_some_and(|id|!id.is_empty()&&!media.contains(id))){missing_count+=1;if missing_sample.len()<40{missing_sample.push(c["id"].clone());}}
     let mut seen_ids=HashSet::new();
     let mut duplicate_ids=Vec::new();
     let mut duplicate_count=0;
@@ -169,7 +171,7 @@ fn validate(view:&Value)->Result<Value,ApiError>{
     let rate=view["settings"]["rateNum"].as_f64().unwrap_or(30.0)/view["settings"]["rateDen"].as_f64().unwrap_or(1.0).max(1.0);let tolerance=0.5/rate.max(1.0);
     for(track,mut lane)in lanes{lane.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")));let mut end=0.0_f64;for c in lane{let start=num(c,"start");if start>end+tolerance{gap_count+=1;if gaps.len()<40{gaps.push(json!({"trackId":track,"start":end,"end":start}));}}else if start<end-tolerance{overlap_count+=1;if overlaps.len()<40{overlaps.push(json!({"trackId":track,"clipId":c["id"],"start":start,"previousEnd":end}));}}end=end.max(clip_end(c));}}
     let picture_end=clips.iter().filter(|c|original(c)).map(clip_end).fold(0.0,f64::max);let audio_end=clips.iter().filter(|c|c["kind"]=="audio").map(clip_end).fold(0.0,f64::max);
-    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"orphanCanvasCount":orphan_count,"orphanCanvasSample":orphan_sample,"duplicateClipIdCount":duplicate_count,"duplicateClipIdSample":duplicate_ids,"invalidTimingCount":invalid_timing_count,"invalidTimingSample":invalid_timing,"missingTrackReferenceCount":missing_track_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing.len(),"missingMediaReferenceSample":missing.into_iter().take(40).collect::<Vec<_>>(),"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
+    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"orphanCanvasCount":orphan_count,"orphanCanvasSample":orphan_sample,"duplicateClipIdCount":duplicate_count,"duplicateClipIdSample":duplicate_ids,"invalidTimingCount":invalid_timing_count,"invalidTimingSample":invalid_timing,"missingTrackReferenceCount":missing_track_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing_count,"missingMediaReferenceSample":missing_sample,"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
 }
 /// Read-only production inspection. Live callers run this on the GUI host,
 /// returning only the compact result across the automation socket.
@@ -277,6 +279,8 @@ mod tests{
         assert_eq!(out["nextOffset"],Value::Null);
         assert_eq!(compact(&view).unwrap()["totalClips"],486);
         assert_eq!(compact(&view).unwrap()["generatedCanvasClips"],178);
+        assert_eq!(compact(&view).unwrap()["tracks"][0]["originalPictures"],306);
+        assert_eq!(compact(&view).unwrap()["tracks"][1]["originalPictures"],0);
     }
     #[test]
     fn batch_schema_accepts_scoped_visual_ops_and_rejects_nested_or_ambiguous_ops(){
