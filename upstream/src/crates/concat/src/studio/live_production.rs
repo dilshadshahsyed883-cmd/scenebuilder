@@ -119,10 +119,17 @@ fn production_report(before: &Value, after: &Value, ids: &[String]) -> Value {
     })
 }
 
-fn reported_view(before: &Value, view: concat_host::session::EditorView, ids: &[String]) -> Result<Reply, ApiError> {
-    let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-    result["productionReport"] = production_report(before, &result["project"], ids);
-    Ok(Reply::Document(result))
+fn compact_reply(view: &Value) -> Result<Reply, ApiError> {
+    Ok(Reply::Document(serde_json::json!({"productionCompact":concat_mcp::production::compact_edit(view)?})))
+}
+
+fn reported_view(before: &Value, mut result: Value, ids: &[String], transaction: bool) -> Result<Reply, ApiError> {
+    let report = production_report(before, &result["project"], ids);
+    if transaction {
+        return Ok(Reply::Document(serde_json::json!({"productionReport":report})));
+    }
+    result["productionReport"] = report;
+    compact_reply(&result)
 }
 
 impl Studio {
@@ -216,7 +223,7 @@ impl Studio {
         let view = self.session.as_ref().expect("live bulk retains the session").view();
         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
         result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true});
-        Ok(Reply::Document(result))
+        compact_reply(&result)
     }
 
     pub(super) fn live_production(&mut self, spec: Value) -> Result<Reply, ApiError> {
@@ -244,7 +251,9 @@ impl Studio {
         let mut report_targets = Vec::new();
         if action == "c_builder_plan" {
             let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.clone();
-            return self.apply_result(Command::SetPlanningProfile { profile }).map(|v| Reply::View(Box::new(v))).map_err(ApiError::failed);
+            let view = self.apply_result(Command::SetPlanningProfile { profile }).map_err(ApiError::failed)?;
+            let result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+            return compact_reply(&result);
         }
         if action == "caption_configure" {
             let preset = spec["presetId"].as_str().filter(|p| p.starts_with("cuda-caption.")).ok_or_else(|| invalid("Supply a CUDA caption preset ID"))?;
@@ -329,7 +338,8 @@ impl Studio {
                 let config = canvas_override(number.unwrap_or_default(), spec.get("settings"))?;
                 let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
                 let view = self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map_err(ApiError::failed)?;
-                return reported_view(&before, view, &report_targets);
+                let result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+                return reported_view(&before, result, &report_targets, self.production_transaction);
             }
             let selection = std::mem::replace(&mut self.selection, targets);
             let transition_selection = self.transition_selected.take();
@@ -381,13 +391,14 @@ impl Studio {
             self.transition_selected = transition_selection.filter(|id| self.clip(id).is_some_and(|c| c.transition_in.is_some()));
         }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
-        if before == serde_json::to_value(session.project()).map_err(|e| ApiError::failed(e.to_string()))? {
+        let result = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
+        if before == result["project"] {
             return Err(refused("No project change; check native eligibility, existing settings or Concat notification"));
         }
         if report_targets.is_empty() {
-            Ok(Reply::View(Box::new(session.view())))
+            compact_reply(&result)
         } else {
-            reported_view(&before, session.view(), &report_targets)
+            reported_view(&before, result, &report_targets, self.production_transaction)
         }
     }
 }
