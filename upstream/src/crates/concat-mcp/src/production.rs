@@ -20,14 +20,23 @@ pub fn schema(name:&str)->Value{
         "c_builder_plan"=>{props["profile"]=json!({"type":"object"});required.push("profile");}
         n if !read_only(n)=>{
             props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":1024,"items":{"type":"string"}});
+            props["target"]=json!({"type":"object","properties":{
+                "kind":{"type":"string","enum":["image","video","both"]},
+                "trackId":{"type":"string"},
+                "start":{"type":"number","minimum":0},
+                "end":{"type":"number","minimum":0},
+                "selectedOnly":{"type":"boolean"}
+            },"additionalProperties":false,"minProperties":1,"description":"Alternative to clipIds. Resolve eligible original clips in the live GUI at execution time."});
             let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove"]),_=>json!(["apply","random","favorites","remove"])};
-            props["mode"]=json!({"type":"string","enum":modes});required.extend(["clipIds","mode"]);
+            props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
             match n{"bulk_animation"=>props["presetIndex"]=json!({"type":"integer"}),"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
         }
         _=>{}
     }
     if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Optional project revision returned by live production inspection; refuse if project content changed."});}
-    json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
+    let mut result=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+    if result["properties"].get("target").is_some(){result["oneOf"]=json!([{"required":["clipIds"]},{"required":["target"]}]);}
+    result
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     let fields=args.as_object_mut().ok_or_else(||ApiError::invalid("Arguments must be an object"))?;
@@ -72,6 +81,24 @@ fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     clips.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
     let total=clips.len();let ids:Vec<_>=clips.into_iter().skip(offset).take(limit).map(|c|c["id"].clone()).collect();let next=offset.saturating_add(ids.len());
     Ok(json!({"timelineId":t["id"],"total":total,"offset":offset,"clipIds":ids,"nextOffset":(next<total).then_some(next)}))
+}
+/// A mutation selector must fail closed: never treat malformed filters as all clips.
+pub fn target_args(target: &Value) -> Result<Value, ApiError> {
+    let fields=target.as_object().filter(|m|!m.is_empty()).ok_or_else(||ApiError::invalid("Supply an explicit target filter"))?;
+    for (key,value) in fields {
+        let valid=match key.as_str(){
+            "kind"=>matches!(value.as_str(),Some("image"|"video"|"both")),
+            "trackId"=>value.as_str().is_some_and(|s|!s.is_empty()),
+            "start"|"end"=>value.as_f64().is_some_and(|n|n.is_finite()&&n>=0.0),
+            "selectedOnly"=>value.as_bool()==Some(true),
+            _=>false,
+        };
+        if !valid{return Err(ApiError::invalid("Invalid bulk target filter"));}
+    }
+    let mut args=target.clone();
+    args["editableOnly"]=json!(true);
+    args["limit"]=json!(1024);
+    Ok(args)
 }
 fn validate(view:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let empty=Vec::new();let clips=t["clips"].as_array().unwrap_or(&empty);
@@ -159,6 +186,17 @@ mod tests{
         changed["activeTimelineId"]=json!("other");
         assert_ne!(revision(&view["project"]),revision(&changed));
         assert!(select(&json!({"project":view["project"]}),&json!({"selectedOnly":true})).is_err());
+    }
+    #[test]
+    fn bulk_target_filters_fail_closed(){
+        assert!(target_args(&json!({})).is_err());
+        assert!(target_args(&json!({"selectedOnly":false})).is_err());
+        assert!(target_args(&json!({"kind":"typo"})).is_err());
+        assert!(target_args(&json!({"start":"0"})).is_err());
+        assert!(target_args(&json!({"limit":1})).is_err());
+        let args=target_args(&json!({"kind":"both"})).unwrap();
+        assert_eq!(args["editableOnly"],true);
+        assert_eq!(args["limit"],1024);
     }
     #[test]
     fn validation_detects_orphan_canvas_and_broken_structure(){
