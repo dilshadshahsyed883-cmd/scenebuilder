@@ -149,7 +149,7 @@ fn references(schema: &Value) -> BTreeSet<String> {
     found
 }
 
-/// A definition made short: descriptions to their first sentence, and the
+/// A definition made short: omit redundant generated titles, shorten descriptions to their first sentence, and the
 /// defaults that are whole objects - a style's every field - left out,
 /// the field's own description saying what absent means.
 fn compact(schema: Value) -> Value {
@@ -158,7 +158,7 @@ fn compact(schema: Value) -> Value {
             object
                 .into_iter()
                 .filter(|(key, value)| {
-                    !(key == "default" && (value.is_object() || value.is_array()))
+                    key != "title" && !(key == "default" && (value.is_object() || value.is_array()))
                 })
                 .map(|(key, value)| match (key.as_str(), value) {
                     ("description", Value::String(text)) => {
