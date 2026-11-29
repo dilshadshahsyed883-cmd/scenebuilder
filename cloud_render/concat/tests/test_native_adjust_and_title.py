@@ -95,6 +95,42 @@ class NativeAdjustCudaTests(unittest.TestCase):
         cp.testing.assert_array_equal(frame, original)
         cp.testing.assert_allclose(wide[6, 6], frame[6, 6], atol=1e-6)
 
+    def test_crop_removes_source_edges_before_fitting(self):
+        from cloud_render.concat.hybrid.render import crop_source, cropped_size
+        cp = self.cp
+        source = cp.arange(8*10*4, dtype=cp.float32).reshape(8,10,4)
+        crop = (.2, .25, .3, .125)
+        cropped = crop_source(source, crop)
+        self.assertEqual(cropped_size((10, 8), crop), (5, 5))
+        cp.testing.assert_array_equal(cropped, source[2:7, 2:7])
+        cropped[...] = 0
+        self.assertNotEqual(float(source[2, 2, 0]), 0)
+
+    def test_all_native_blend_modes_and_transparent_backdrop(self):
+        from cloud_render.concat.hybrid.compositor import Layer, composite
+        cp = self.cp
+        foreground = cp.asarray([[[.8, .2, .4, .5]]], dtype=cp.float32)
+        base = (.5, .6, .2, 1)
+        expected = {
+            "normal": (.65, .4, .3),
+            "multiply": (.45, .36, .14),
+            "screen": (.7, .64, .36),
+            "add": (.75, .7, .4),
+            "lighten": (.65, .6, .3),
+            "darken": (.5, .4, .2),
+        }
+        for mode, rgb in expected.items():
+            with self.subTest(mode=mode):
+                out = composite([Layer(foreground, blend=mode)], width=1, height=1,
+                                background=base)
+                cp.testing.assert_allclose(out[0, 0], cp.asarray([*rgb, 1]), atol=1e-6)
+                transparent = composite([Layer(foreground, blend=mode)], width=1, height=1)
+                cp.testing.assert_allclose(transparent, foreground, atol=1e-6)
+        out = composite([Layer(foreground, opacity=.5, blend="multiply")],
+                        width=1, height=1, background=(.5,.6,.2,.5))
+        # Source-only, overlap, and backdrop-only regions all contribute.
+        cp.testing.assert_allclose(out[0, 0], cp.asarray([.54,.424,.216,.625]), atol=1e-6)
+
     def test_animated_title_uses_existing_cuda_transform(self):
         cp=self.cp
         frame=cp.zeros((180,320,4),dtype=cp.float32)
