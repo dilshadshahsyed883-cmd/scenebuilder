@@ -256,6 +256,13 @@ impl Session {
         Ok(self.view_with(outcome.created_id))
     }
 
+    /// Snapshot the editor and its history for an exclusive GUI transaction.
+    pub fn transaction_checkpoint(&self) -> Editor { self.editor.clone() }
+
+    pub fn finish_transaction(&mut self, checkpoint: Editor, commit: bool) -> bool {
+        self.editor.finish_transaction(checkpoint, commit)
+    }
+
     /// Ends the gesture in progress: the next command naming it starts a
     /// new undo step.
     pub fn end_gesture(&mut self) {
