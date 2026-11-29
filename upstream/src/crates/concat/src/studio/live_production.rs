@@ -49,6 +49,15 @@ fn reported_view(before: &Value, view: concat_host::session::EditorView, ids: &[
 }
 
 impl Studio {
+    pub(super) fn live_inspect(&self, action: &str, args: &Value) -> Result<Reply, ApiError> {
+        let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
+        let mut view = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
+        view["guiSelection"] = serde_json::json!(&self.selection);
+        let editable: Vec<_> = self.timeline().tracks.iter().filter(|t| t.visible && !self.locked(&t.id)).map(|t| &t.id).collect();
+        view["editableTrackIds"] = serde_json::json!(editable);
+        concat_mcp::production::inspect(action, &view, args).map(Reply::Document)
+    }
+
     pub(super) fn live_production(&mut self, spec: Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
@@ -61,8 +70,12 @@ impl Studio {
             "c_builder_plan" => &["action", "profile"],
             _ => return Err(invalid("Unknown production action")),
         };
-        if fields.keys().any(|key| !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
+        if fields.keys().any(|key| key != "expectedRevision" && !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
         let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+        if let Some(expected) = spec.get("expectedRevision") {
+            let expected = expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))?;
+            if expected != concat_mcp::production::revision(&before) { return Err(refused("Project revision changed; inspect and plan again")); }
+        }
         let mut report_targets = Vec::new();
         if action == "c_builder_plan" {
             let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.clone();
