@@ -629,3 +629,55 @@ mod mask_upgrade_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+
+    #[test]
+    fn transaction_combines_multiple_native_commands_into_one_undo() {
+        let mut editor=Editor::new();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        let before=editor.project().clone();
+        let checkpoint=editor.clone();
+        editor.apply(Command::AddTrack { bottom: true }).unwrap();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        let after=editor.project().clone();
+        assert!(editor.finish_transaction(checkpoint,true));
+        assert!(editor.undo());
+        assert_eq!(editor.project(),&before);
+        assert!(editor.redo());
+        assert_eq!(editor.project(),&after);
+        assert!(editor.undo());
+        assert!(editor.undo());
+        assert!(!editor.can_undo());
+    }
+
+    #[test]
+    fn transaction_rollback_restores_redo_and_mint() {
+        let mut editor=Editor::new();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        assert!(editor.undo());
+        let before=editor.project().clone();
+        let checkpoint=editor.clone();
+        let mut control=checkpoint.clone();
+        let expected_id=control.apply(Command::AddTrack { bottom: true }).unwrap().created_id;
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        assert!(!editor.finish_transaction(checkpoint,false));
+        assert_eq!(editor.project(),&before);
+        assert!(!editor.can_undo());
+        assert!(editor.can_redo());
+        let actual_id=editor.apply(Command::AddTrack { bottom: true }).unwrap().created_id;
+        assert_eq!(actual_id,expected_id);
+    }
+
+    #[test]
+    fn transaction_with_no_net_change_keeps_history() {
+        let mut editor=Editor::new();
+        let checkpoint=editor.clone();
+        assert!(!editor.finish_transaction(checkpoint,true));
+        assert!(!editor.can_undo());
+        assert!(!editor.can_redo());
+    }
+}
