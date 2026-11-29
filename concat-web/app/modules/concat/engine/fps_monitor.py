@@ -16,7 +16,7 @@ import requests
 from .fps_query_policy import reserve_query, record_rate_limit, log_query_bounds
 from .fps_window_evaluator import evaluate
 from .fps_job_identity import match_totals, PLANNER_SHA
-from .fps_recycle import gate_enabled, CANDIDATE_KEY, RECORD_KEY, load as load_recycle
+from .fps_recycle import gate_enabled, CANDIDATE_KEY, RECORD_KEY, load as load_recycle, thresholds
 from .salad_idle import SALAD_API
 
 FRAME = re.compile(r"CUDA rendered (\d+)/(\d+) frames")
@@ -194,10 +194,12 @@ class FPSMonitor:
                 # Only the single dispatcher may arm and reconcile a recycle.
                 if (gate_enabled() and result.get("verified_frame_count_match") is True
                         and result.get("diagnostic_decision") == "slow_candidate"
+                        and thresholds(m, con) == [single_min, dual_min]
                         and load_recycle(m, con, RECORD_KEY).get("phase", "idle") == "idle"):
                     candidate = {"group": path, "instance": [labels["instance_id"],
                         labels["machine_id"], int(labels["container_group_version"])],
-                        "jobs": [list(r[:3]) for r in jobs], "observed_at": time.time()}
+                        "jobs": [list(r[:3]) for r in jobs], "thresholds": [single_min, dual_min],
+                        "observed_at": time.time()}
                     m.put(con, CANDIDATE_KEY, json.dumps(candidate, allow_nan=False))
         except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError, OverflowError):
             self.reset()
