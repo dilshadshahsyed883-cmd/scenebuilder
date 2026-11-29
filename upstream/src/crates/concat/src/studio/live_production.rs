@@ -4,6 +4,19 @@ use concat_api::{ApiError, ErrorCode, Reply};
 use serde_json::Value;
 
 fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
+
+/// Explicit candidate-bound operations must be reproducible on the same
+/// project. Existing unbound GUI and MCP random modes retain their behavior.
+fn candidate_replay_mode(spec: &Value) -> bool {
+    !matches!(spec["mode"].as_str(), Some("random" | "favorites" | "canvas_random" | "canvas_favorites"))
+}
+
+fn candidate_effect_seed(before: &Value, spec: &Value) -> u64 {
+    let revision = concat_mcp::production::revision(before);
+    let key = spec.to_string();
+    revision.bytes().chain(std::iter::once(0)).chain(key.bytes())
+        .fold(0xcbf29ce484222325u64, |h,b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
+}
 fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
 
 // Do not silently ignore a supplied preset or duration in an incompatible mode.
@@ -422,7 +435,11 @@ impl Studio {
             None => None,
             Some(v) => Some(v.as_str().ok_or_else(|| invalid("expectedCandidateRevision must be a string"))?),
         };
+        let candidate_bound = dry_run || expected_candidate.is_some();
         for op in operations {
+            if candidate_bound && !candidate_replay_mode(op) {
+                return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
+            }
             if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only native visual bulk operations are allowed; put expectedRevision on the batch"));
@@ -449,7 +466,7 @@ impl Studio {
         let staged = (|| -> Result<(Vec<Value>, String, Option<Value>), ApiError> {
             let mut reports = Vec::with_capacity(operations.len());
             for (index, operation) in operations.iter().enumerate() {
-                let reply = self.live_production(operation.clone())
+                let reply = self.live_production_operation(operation.clone(), candidate_bound)
                     .map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
                 let Reply::Document(view) = reply else { return Err(invalid("Missing bulk operation report")); };
                 let report = &view["productionReport"];
@@ -519,6 +536,10 @@ impl Studio {
         if spec["action"].as_str() == Some("batch_edit") {
             return self.live_batch(&spec);
         }
+        self.live_production_operation(spec, false)
+    }
+
+    fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
         let allowed: &[&str] = match action {
@@ -619,7 +640,8 @@ impl Studio {
                     if !concat_project::particle_validation::valid(&candidate) {return Err(invalid("Particle parameters violate native worker constraints"));}
                 }
                 let targets: std::collections::HashSet<_> = targets.iter().map(String::as_str).collect();
-                let seed = crate::c_builder::random_seed();
+                let seed = if candidate_bound { candidate_effect_seed(&before, &spec) }
+                    else { crate::c_builder::random_seed() };
                 let commands: Vec<_> = self.timeline().clips.iter()
                     .filter(|c| targets.contains(c.id.as_str()))
                     .filter_map(|c| {
@@ -709,6 +731,22 @@ impl Studio {
 #[cfg(test)]
 mod production_report_tests {
     use super::*;
+    #[test]
+    fn candidate_bound_particle_seed_is_repeatable_and_random_modes_are_refused() {
+        let before = serde_json::json!({"timelines":[]});
+        let op = serde_json::json!({"action":"bulk_effects","mode":"particle","presetId":"concat.particles-rain","clipIds":["a"]});
+        let seed = candidate_effect_seed(&before,&op);
+        assert_eq!(seed,candidate_effect_seed(&before,&op));
+        assert!(candidate_replay_mode(&op));
+        let rain=AppliedFilter::new("concat.particles-rain");
+        let one=effect_chain_edit(&[],&rain,&Default::default(),false,seed).unwrap();
+        let two=effect_chain_edit(&[],&rain,&Default::default(),false,candidate_effect_seed(&before,&op)).unwrap();
+        assert_eq!(one,two);
+        for mode in ["random","favorites","canvas_random","canvas_favorites"] {
+            assert!(!candidate_replay_mode(&serde_json::json!({"mode":mode})));
+        }
+    }
+
     #[test]
     fn effect_chain_edits_preserve_other_effects_and_authored_keys() {
         let contrast=AppliedFilter::new("concat.contrast");
