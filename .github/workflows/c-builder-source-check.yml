@@ -14,25 +14,14 @@ on:
       - 'upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py'
       - 'upstream/src/crates/concat/src/lib.rs'
       - 'upstream/src/crates/concat/src/studio.rs'
-      - 'upstream/src/crates/concat/ui/workspace/c-builder*.slint'
-      - 'upstream/src/crates/concat/ui/workspace/media-pane.slint'
-      - 'upstream/src/crates/concat/ui/workspace/seat.slint'
-      - 'upstream/src/crates/concat/ui/editor.slint'
+      - 'upstream/src/crates/concat/ui/**'
       - '.github/workflows/c-builder-source-check.yml'
   pull_request:
     paths:
-      - 'upstream/src/crates/concat-project/src/planning.rs'
-      - 'upstream/src/crates/concat/src/studio/c_builder_home.rs'
-      - 'upstream/src/crates/concat/src/studio/bulk_presets.rs'
-      - 'upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py'
-      - 'tools/cbuilder-source-check/**'
       - 'upstream/src/crates/concat/src/c_builder.rs'
       - 'upstream/src/crates/concat/src/lib.rs'
       - 'upstream/src/crates/concat/src/studio.rs'
-      - 'upstream/src/crates/concat/ui/workspace/c-builder*.slint'
-      - 'upstream/src/crates/concat/ui/workspace/media-pane.slint'
-      - 'upstream/src/crates/concat/ui/workspace/seat.slint'
-      - 'upstream/src/crates/concat/ui/editor.slint'
+      - 'upstream/src/crates/concat/ui/**'
       - '.github/workflows/c-builder-source-check.yml'
   workflow_dispatch:
 
@@ -43,46 +32,10 @@ jobs:
   syntax-and-contract:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
-    outputs:
-      ui_only: ${{ steps.scope.outputs.ui_only }}
-      mcp: ${{ steps.mcp_scope.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Select source checks from changed paths
-        id: scope
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
-      - name: Select MCP regression scope
-        id: mcp_scope
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 - <<'PY'
-          import os, subprocess
-          base, head = os.environ.get('BASE'), os.environ.get('HEAD')
-          changed = True
-          if base and head:
-              try:
-                  paths = subprocess.check_output(['git', 'diff', '--name-only', base, head, '--'], text=True).splitlines()
-                  changed = any(p.startswith(('upstream/src/crates/concat-mcp/', 'upstream/src/crates/concat-api/')) or p in {
-                      'upstream/src/crates/concat-project/src/editor.rs',
-                      'upstream/src/crates/concat-host/src/session.rs',
-                      'upstream/src/crates/concat/src/host.rs',
-                      'upstream/src/crates/concat/src/studio.rs',
-                      'upstream/src/crates/concat/src/studio/live_production.rs',
-                      'upstream/src/crates/concat/src/studio/bulk_presets.rs',
-                  } for p in paths)
-              except subprocess.CalledProcessError:
-                  pass
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              out.write(f'changed={str(changed).lower()}\n')
-          PY
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
           toolchain: '1.93.0'
@@ -132,12 +85,9 @@ jobs:
       - name: Validate C Builder linked sliders and planning form contracts
         run: python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
       - name: Validate Animations tab and Captions UI source contracts
-        if: steps.scope.outputs.ui_only != 'true' || steps.scope.outputs.animation == 'true'
         run: python3 upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
 
   rust-and-slint-typecheck:
-    needs: syntax-and-contract
-    if: needs.syntax-and-contract.outputs.ui_only != 'true'
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -148,6 +98,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
           toolchain: "1.93.0"
@@ -195,9 +146,15 @@ jobs:
         working-directory: upstream/src
         run: cargo check -p concat --lib --locked -j 2
       - name: Run focused MCP production and transaction tests (no EXE)
-        if: needs.syntax-and-contract.outputs.mcp == 'true'
-        working-directory: upstream/src
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            if changed=$(git diff --name-only HEAD^1 HEAD -- upstream/src/crates/concat-mcp upstream/src/crates/concat-api upstream/src/crates/concat-project/src/editor.rs upstream/src/crates/concat-host/src/session.rs upstream/src/crates/concat/src/host.rs upstream/src/crates/concat/src/studio.rs upstream/src/crates/concat/src/studio/live_production.rs upstream/src/crates/concat/src/studio/bulk_presets.rs); then
+              if [ -z "$changed" ]; then echo 'No MCP-related changes'; exit 0; fi
+            fi
+          fi
+          cd upstream/src
           cargo test --locked -j 2 -p concat-project --lib transaction_tests
           cargo test --locked -j 2 -p concat-mcp --lib
           cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
@@ -215,8 +172,6 @@ jobs:
           cargo test -p concat --lib --locked -j 2 studio::caption_preview::tests
 
   focused-cbuilder-source:
-    needs: syntax-and-contract
-    if: needs.syntax-and-contract.outputs.ui_only != 'true'
     name: C Builder planner tests + Slint source typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
