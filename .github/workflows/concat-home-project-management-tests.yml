@@ -34,10 +34,19 @@ jobs:
   rust-filesystem-and-ui:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    outputs:
+      ui_only: ${{ steps.scope.outputs.ui_only }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Select source checks from changed paths
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
           toolchain: '1.93.0'
@@ -51,17 +60,22 @@ jobs:
           python3 upstream/src/crates/concat/tests/test_home_project_management.py
           python3 upstream/src/crates/concat/tests/test_home_project_layout.py
       - name: Rust syntax of changed source modules (no app build)
+        if: steps.scope.outputs.ui_only != 'true'
         run: |
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-host/src/projects.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-host/src/project_delete.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/panes/start.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio.rs > /dev/null
       - name: Execute production Rust filesystem unit tests without FFmpeg or EXE
+        if: steps.scope.outputs.ui_only != 'true'
         run: cargo test --manifest-path tools/home-project-source-check/Cargo.toml --lib
       - name: Compile Slint UI source tree (no EXE)
+        if: steps.scope.outputs.ui_only != 'true'
         run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
 
   windows-recycle-bin:
+    needs: rust-filesystem-and-ui
+    if: needs.rust-filesystem-and-ui.outputs.ui_only != 'true'
     runs-on: windows-2022
     timeout-minutes: 35
     steps:

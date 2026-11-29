@@ -14,14 +14,25 @@ on:
       - 'upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py'
       - 'upstream/src/crates/concat/src/lib.rs'
       - 'upstream/src/crates/concat/src/studio.rs'
-      - 'upstream/src/crates/concat/ui/**'
+      - 'upstream/src/crates/concat/ui/workspace/c-builder*.slint'
+      - 'upstream/src/crates/concat/ui/workspace/media-pane.slint'
+      - 'upstream/src/crates/concat/ui/workspace/seat.slint'
+      - 'upstream/src/crates/concat/ui/editor.slint'
       - '.github/workflows/c-builder-source-check.yml'
   pull_request:
     paths:
+      - 'upstream/src/crates/concat-project/src/planning.rs'
+      - 'upstream/src/crates/concat/src/studio/c_builder_home.rs'
+      - 'upstream/src/crates/concat/src/studio/bulk_presets.rs'
+      - 'upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py'
+      - 'tools/cbuilder-source-check/**'
       - 'upstream/src/crates/concat/src/c_builder.rs'
       - 'upstream/src/crates/concat/src/lib.rs'
       - 'upstream/src/crates/concat/src/studio.rs'
-      - 'upstream/src/crates/concat/ui/**'
+      - 'upstream/src/crates/concat/ui/workspace/c-builder*.slint'
+      - 'upstream/src/crates/concat/ui/workspace/media-pane.slint'
+      - 'upstream/src/crates/concat/ui/workspace/seat.slint'
+      - 'upstream/src/crates/concat/ui/editor.slint'
       - '.github/workflows/c-builder-source-check.yml'
   workflow_dispatch:
 
@@ -32,10 +43,19 @@ jobs:
   syntax-and-contract:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    outputs:
+      ui_only: ${{ steps.scope.outputs.ui_only }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Select source checks from changed paths
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
           toolchain: '1.93.0'
@@ -85,9 +105,12 @@ jobs:
       - name: Validate C Builder linked sliders and planning form contracts
         run: python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
       - name: Validate Animations tab and Captions UI source contracts
+        if: steps.scope.outputs.ui_only != 'true' || steps.scope.outputs.animation == 'true'
         run: python3 upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
 
   rust-and-slint-typecheck:
+    needs: syntax-and-contract
+    if: needs.syntax-and-contract.outputs.ui_only != 'true'
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -157,6 +180,8 @@ jobs:
           cargo test -p concat --lib --locked -j 2 studio::caption_preview::tests
 
   focused-cbuilder-source:
+    needs: syntax-and-contract
+    if: needs.syntax-and-contract.outputs.ui_only != 'true'
     name: C Builder planner tests + Slint source typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
