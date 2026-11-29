@@ -188,3 +188,6 @@ Candidate builds only: no live Salad deployment, VPS changes or queue changes.
 REBUILD REQUEST — 2026-11-29 ChatGPT live MCP phases 2–4
 User approved final Windows EXE build after source-only PRs #205, #206 and #208.
 Build the portable Windows x64 EXE and matching Salad candidate from this exact new main commit under the existing release gate. Include native MCP stdio smoke, live access and permission-generation regression tests, tunnel readiness, key redaction and Windows process containment tests. Release only after all existing checks and matching source-SHA verification pass. Actual installed ChatGPT authorization and live GPU acceptance remain unverified until separately tested. No live Salad deployment, VPS restart, web cutover, or deletion of rollback assets.
+
+MATCHED CANDIDATE REQUEST — 2026-11-29 PR #229
+Build portable Windows x64 development EXE and Salad CUDA candidate from this exact same main GITHUB_SHA. Includes PR #229 headless universal native editing, Groq and C Builder changes, and native GPU renderer updates. Mandatory matching-artifacts gate requires selected Windows regressions, package/MCP smoke, GPU worker startup and authenticated capabilities, immutable digest, exact SHA and render-contract match. Preserve prior working artifacts; no GitHub release/tag or live deployment. Hardware render acceptance remains separate.
