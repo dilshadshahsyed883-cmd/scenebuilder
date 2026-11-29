@@ -1,6 +1,6 @@
 import json
 import unittest
-from app.modules.concat.engine.fps_job_identity import expected_frames, match_totals
+from app.modules.concat.engine.fps_job_identity import expected_frames, match_totals, VERIFIED_PLANNER_SHAS
 
 VIDEO = {"width":1920,"height":1080,"rateNum":30,"rateDen":1}
 
@@ -9,6 +9,11 @@ def project(**extra):
                     {"start":9.5,"duration":3}],**extra}).encode()
 
 class FPSJobIdentityTest(unittest.TestCase):
+    def test_reviewed_worker_versions(self):
+        self.assertIn("aaab5035b4e89d739d547681fa8f55e35def5f99", VERIFIED_PLANNER_SHAS)
+        self.assertIn("6d34c6f37549b665223ffa5992980dba928f4de6", VERIFIED_PLANNER_SHAS)
+        self.assertNotIn("unknown", VERIFIED_PLANNER_SHAS)
+
     def test_exact_end_frame_not_sum(self):
         self.assertEqual(expected_frames(project()),375)
 
