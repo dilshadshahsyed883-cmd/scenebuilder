@@ -1012,6 +1012,8 @@ pub struct Studio {
     /// Counts every change to the document. What the flattened clip list
     /// below is keyed on, so a frame of an unchanged document reuses it.
     revision: u64,
+    /// Stage live bulk edits without autosave, preview or other change side effects.
+    production_transaction: bool,
     /// The last flattening of the document for the monitor - titles
     /// included - and the revision and output size it was made at. Shared
     /// with the monitor by pointer, so it can keep its plan for as long as
@@ -2489,6 +2491,7 @@ impl Studio {
             media_jump: 0,
             audition: None,
             revision: 0,
+            production_transaction: false,
             flat: None,
             commit_pending: false,
             commit_targets: Vec::new(),
@@ -2925,6 +2928,12 @@ impl Studio {
         let before = session.video().color_space;
         let view = session.apply(command)?;
         let after = session.video().color_space;
+        if self.production_transaction {
+            // Native bulk callbacks use this counter to detect success.
+            // Publish/cache/autosave work is deferred until final commit.
+            self.revision += 1;
+            return Ok(view);
+        }
         self.after_change();
         if !chosen {
             self.tell_of_hdr(before, after);
