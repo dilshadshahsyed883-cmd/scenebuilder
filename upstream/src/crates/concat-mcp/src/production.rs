@@ -64,18 +64,44 @@ fn validate(view:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let empty=Vec::new();let clips=t["clips"].as_array().unwrap_or(&empty);
     let media:HashSet<_>=view["project"]["media"].as_array().into_iter().flatten().filter_map(|m|m["id"].as_str()).collect();
     let missing:Vec<_>=clips.iter().filter(|c|c["mediaId"].as_str().is_some_and(|id|!id.is_empty()&&!media.contains(id))).map(|c|c["id"].clone()).collect();
+    let mut seen_ids=HashSet::new();
+    let mut duplicate_ids=Vec::new();
+    let mut duplicate_count=0;
+    let mut invalid_timing=Vec::new();
+    let mut invalid_timing_count=0;
+    let mut owners=HashSet::new();
+    let track_ids:HashSet<_>=t["tracks"].as_array().into_iter().flatten().filter_map(|track|track["id"].as_str()).collect();
+    let mut missing_track_count=0;
+    for c in clips {
+        if let Some(id)=c["id"].as_str(){
+            if !seen_ids.insert(id){duplicate_count+=1;if duplicate_ids.len()<40{duplicate_ids.push(id);}}
+            if original(c){owners.insert(id);}
+        }
+        if c["trackId"].as_str().is_none_or(|id|!track_ids.contains(id)){missing_track_count+=1;}
+        if c["start"].as_f64().is_none_or(|n|!n.is_finite()||n<0.0)
+            || c["duration"].as_f64().is_none_or(|n|!n.is_finite()||n<=0.0){
+            invalid_timing_count+=1;if invalid_timing.len()<40{invalid_timing.push(c["id"].clone());}
+        }
+    }
+    let mut orphan_count=0;
+    let mut orphan_sample=Vec::new();
+    for c in clips.iter().filter(|c|c.get("canvasOwner").is_some()){
+        if c["canvasOwner"].as_str().is_none_or(|id|!owners.contains(id)){
+            orphan_count+=1;if orphan_sample.len()<40{orphan_sample.push(c["id"].clone());}
+        }
+    }
     let mut lanes:BTreeMap<&str,Vec<&Value>>=BTreeMap::new();for c in clips.iter().filter(|c|original(c)){lanes.entry(c["trackId"].as_str().unwrap_or("")).or_default().push(c);}
     let(mut gaps,mut overlaps)=(Vec::new(),Vec::new());let(mut gap_count,mut overlap_count)=(0,0);
     let rate=view["settings"]["rateNum"].as_f64().unwrap_or(30.0)/view["settings"]["rateDen"].as_f64().unwrap_or(1.0).max(1.0);let tolerance=0.5/rate.max(1.0);
     for(track,mut lane)in lanes{lane.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")));let mut end=0.0_f64;for c in lane{let start=num(c,"start");if start>end+tolerance{gap_count+=1;if gaps.len()<40{gaps.push(json!({"trackId":track,"start":end,"end":start}));}}else if start<end-tolerance{overlap_count+=1;if overlaps.len()<40{overlaps.push(json!({"trackId":track,"clipId":c["id"],"start":start,"previousEnd":end}));}}end=end.max(clip_end(c));}}
     let picture_end=clips.iter().filter(|c|original(c)).map(clip_end).fold(0.0,f64::max);let audio_end=clips.iter().filter(|c|c["kind"]=="audio").map(clip_end).fold(0.0,f64::max);
-    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing.len(),"missingMediaReferenceSample":missing.into_iter().take(40).collect::<Vec<_>>(),"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
+    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"orphanCanvasCount":orphan_count,"orphanCanvasSample":orphan_sample,"duplicateClipIdCount":duplicate_count,"duplicateClipIdSample":duplicate_ids,"invalidTimingCount":invalid_timing_count,"invalidTimingSample":invalid_timing,"missingTrackReferenceCount":missing_track_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing.len(),"missingMediaReferenceSample":missing.into_iter().take(40).collect::<Vec<_>>(),"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
 }
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
     let view=backend.call(request)?;
-    match name{"clips_select"=>select(&view,&args),"timeline_validate"=>validate(&view),"project_summary"=>compact(&view),_=>{let mut out=compact(&view)?;out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");Ok(out)}}
+    match name{"clips_select"=>select(&view,&args),"timeline_validate"=>validate(&view),"project_summary"=>compact(&view),_=>{let mut out=compact(&view)?;if let Some(report)=view.get("productionReport"){out["productionReport"]=report.clone();}else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}Ok(out)}}
 }
 #[cfg(test)]
 mod tests{
@@ -86,5 +112,15 @@ mod tests{
         let summary=compact(&view).unwrap();assert_eq!(summary["totalClips"],3);assert_eq!(summary["generatedCanvasClips"],1);
         let page=select(&view,&json!({"limit":1})).unwrap();assert_eq!(page["total"],2);assert_eq!(page["clipIds"],json!(["a"]));assert_eq!(page["nextOffset"],1);
         assert_eq!(validate(&view).unwrap()["gapCount"],1);
+        assert_eq!(validate(&view).unwrap()["orphanCanvasCount"],0);
+    }
+    #[test]
+    fn validation_detects_orphan_canvas_and_broken_structure(){
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","tracks":[{"id":"v"}],"clips":[{"id":"a","kind":"image","trackId":"v","start":0,"duration":2},{"id":"a","kind":"video","trackId":"missing","start":-1,"duration":2},{"id":"g","kind":"video","canvasOwner":"absent","trackId":"v","start":0,"duration":2}]}]},"settings":{"rateNum":30,"rateDen":1}});
+        let result=validate(&view).unwrap();
+        assert_eq!(result["orphanCanvasCount"],1);
+        assert_eq!(result["duplicateClipIdCount"],1);
+        assert_eq!(result["invalidTimingCount"],1);
+        assert_eq!(result["missingTrackReferenceCount"],1);
     }
 }
