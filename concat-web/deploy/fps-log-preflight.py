@@ -103,7 +103,7 @@ def main():
         if instance.get("state") != "running" or instance.get("ready") is not True:
             print("Instance is not ready")
             return 1
-        labels = {"project_name": args.project, "container_group_name": args.group,
+        labels = {"organization_name": args.organization, "project_name": args.project, "container_group_name": args.group,
                   "instance_id": str(UUID(instance["id"])),
                   "machine_id": str(UUID(instance["machine_id"])),
                   "container_group_version": str(int(instance["version"]))}
@@ -124,7 +124,8 @@ def main():
         if response.status_code != 200:
             return 1
         result = response.json()
-        if result.get("organization_name") != args.organization:
+        if (not isinstance(result, dict) or ("organization_name" in result
+                and result["organization_name"] != args.organization)):
             print("Unexpected organization")
             return 1
         # Check the exact instance again so a replacement is not reported as live.
@@ -139,7 +140,11 @@ def main():
                 or check.get("ready") is not True):
             print("Instance changed; discard log sample")
             return 1
-        print(json.dumps(summarize(result.get("items"), labels, start.timestamp(), end.timestamp()), indent=2))
+        summary = summarize(result.get("items"), labels, start.timestamp(), end.timestamp())
+        print(json.dumps(summary, indent=2))
+        if not any(s["interval_fps"] is not None for s in summary["streams"]):
+            print("No valid scoped FPS estimate; keep activation gates off.")
+            return 1
         return 0
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
         print("Probe unavailable: request or response validation failed")
