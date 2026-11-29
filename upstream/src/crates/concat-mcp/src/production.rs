@@ -16,6 +16,17 @@ pub fn schema(name:&str)->Value{
     let mut required=vec!["path"];
     match name{
         "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
+        "batch_edit"=>{
+            let choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas"].into_iter().map(|action|{
+                let mut item=schema(action);
+                if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
+                if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
+                item
+            }).collect();
+            props["operations"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"oneOf":choices}});
+            props["requireAll"]=json!({"type":"boolean","description":"Roll back when any requested target remains unchanged; default false."});
+            required.push("operations");
+        }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
         "c_builder_plan"=>{props["profile"]=json!({"type":"object"});required.push("profile");}
         n if !read_only(n)=>{
@@ -163,7 +174,7 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         return inspect(name,&view,&args);
     }
     let view=backend.call(request)?;
-    match name{_=>{let mut out=compact(&view)?;out["revision"]=json!(revision(&view["project"]));if let Some(report)=view.get("productionReport"){out["productionReport"]=report.clone();}else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}Ok(out)}}
+    match name{_=>{let mut out=compact(&view)?;out["revision"]=json!(revision(&view["project"]));if let Some(report)=view.get("batchReport"){out["batchReport"]=report.clone();}else if let Some(report)=view.get("productionReport"){out["productionReport"]=report.clone();}else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}Ok(out)}}
 }
 #[cfg(test)]
 mod tests{
