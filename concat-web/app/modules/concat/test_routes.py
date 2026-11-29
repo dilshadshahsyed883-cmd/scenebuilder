@@ -405,6 +405,103 @@ class StudioTests(unittest.TestCase):
                 manager.production.close()
                 manager.pool.shutdown(wait=True)
 
+    def test_pull_resume_and_legacy_replay(self):
+        import json
+        import threading
+        from types import SimpleNamespace
+        import requests
+        from app.modules.concat.engine.cloud_render_production import ProductionQueue, WorkerWait
+
+        data = b"\x00\x00\x00\x10ftypisom" + b"sample-video-output" * 10
+        sha = hashlib.sha256(data).hexdigest()
+        size = len(data)
+        row = {"id": 43, "remote_id": "production-resume", "name": "dum.zip"}
+        status = {"output_size": size, "output_sha256": sha}
+
+        class Response:
+            def __init__(self, code, body, start=0, interrupted=False):
+                self.status_code = code
+                self.body = body
+                self.interrupted = interrupted
+                self.headers = {"Content-Length": str(size - start)}
+                if code == 206:
+                    self.headers["Content-Range"] = f"bytes {start}-{size - 1}/{size}"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def iter_content(self, chunk_size):
+                yield self.body
+                if self.interrupted:
+                    raise requests.ConnectionError("simulated interruption")
+
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as folder:
+                part = Path(folder) / "43.output.part"
+                marker = Path(folder) / "43.delivery-progress.json"
+                media = Mock()
+                queue = SimpleNamespace(stop=threading.Event(), media=media,
+                    output_part=lambda job: part, delivery_marker=lambda job: marker)
+                worker = Mock()
+                worker.request.side_effect = [
+                    Response(206, data[:40], interrupted=True),
+                    Response(200, data) if legacy else Response(206, data[40:], start=40),
+                ]
+                with self.assertRaises(WorkerWait):
+                    ProductionQueue.pull(queue, row, worker, status)
+                self.assertEqual(part.read_bytes(), data[:40])
+                self.assertEqual(json.loads(marker.read_text())["sha256"], sha)
+                media.publish_production.assert_not_called()
+                ProductionQueue.pull(queue, row, worker, status)
+                self.assertEqual(worker.request.call_args_list[1].kwargs["headers"]["Range"],
+                                 f"bytes=40-{size - 1}")
+                self.assertEqual(part.read_bytes(), data)
+                media.publish_production.assert_called_once_with(
+                    row["remote_id"], "dum.mp4", part, size, sha,
+                    hashlib.md5(data, usedforsecurity=False).hexdigest())
+                self.assertFalse(marker.exists())
+
+    def test_pull_rejects_wrong_range_and_unverified_output(self):
+        import json
+        import threading
+        from types import SimpleNamespace
+        from app.modules.concat.engine.cloud_render_production import ProductionQueue, JobError
+
+        data = b"\x00\x00\x00\x10ftypisom" + b"x" * 40
+        sha = hashlib.sha256(data).hexdigest()
+        row = {"id": 43, "remote_id": "production-resume", "name": "dum.zip"}
+        status = {"output_size": len(data), "output_sha256": sha}
+        with tempfile.TemporaryDirectory() as folder:
+            part = Path(folder) / "43.output.part"
+            marker = Path(folder) / "43.delivery-progress.json"
+            part.write_bytes(data[:20])
+            marker.write_text(json.dumps({"remote_id": row["remote_id"],
+                "total_bytes": len(data), "sha256": sha}))
+            media = Mock()
+            queue = SimpleNamespace(stop=threading.Event(), media=media,
+                output_part=lambda job: part, delivery_marker=lambda job: marker)
+            worker = Mock()
+            from unittest.mock import MagicMock
+            reply = MagicMock()
+            reply.__enter__.return_value = reply
+            reply.status_code = 206
+            reply.headers = {"Content-Range": f"bytes 0-{len(data)-1}/{len(data)}"}
+            worker.request.return_value = reply
+            with self.assertRaisesRegex(JobError, "Content-Range"):
+                ProductionQueue.pull(queue, row, worker, status)
+            self.assertEqual(part.read_bytes(), data[:20])
+            media.publish_production.assert_not_called()
+            reply.headers = {"Content-Range": f"bytes 20-{len(data)-1}/{len(data)}"}
+            reply.iter_content.return_value = iter([b"y" * (len(data) - 20)])
+            with self.assertRaisesRegex(JobError, "SHA256"):
+                ProductionQueue.pull(queue, row, worker, status)
+            self.assertFalse(part.exists())
+            self.assertFalse(marker.exists())
+            media.publish_production.assert_not_called()
+
     def test_callback_token_is_scoped_and_rotates(self):
         token = self.auth_csrf()
         manager = get_registry(self.app).for_principal(Principal("alice"))
