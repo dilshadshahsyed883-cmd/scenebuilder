@@ -219,6 +219,9 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "bulk_adjustment", title: "Bulk adjustments", description: "Live: set partial transform/opacity/flips, canvas viewport adjustment, fit or fill. Protect keyed fields.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_adjustment") },
         Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live only. Apply native presetNumber with optional camelCase settings (layout, pictureSize, colors, blur, border, shadow, patterns), or remove owned presets. Authored conflicts and adaptive remain GUI-only.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
         Tool { name: "caption_configure", title: "Configure GPU captions", description: "Live only. Apply a native cuda-caption presetId to identified captions and GPU caption configuration. Does not start GPU rendering.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_configure") },
+        Tool { name: "c_builder_status", title: "C Builder Home status", description: "Live only, C Builder Home must be open without an editor project. Read configured inventory, profile, narration, revision and generation status.", read_only: true, destructive: false, idempotent: true, action: Action::Production("c_builder_status") },
+        Tool { name: "c_builder_execute", title: "Generate C Builder project", description: "Live C Builder Home only. Generate native project with supplied planning profile using GUI-configured inputs. Requires revision and explicit approval to archive used source media into used/. Returns status, not completion.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_execute") },
+        Tool { name: "c_builder_cancel", title: "Cancel C Builder generation", description: "Live C Builder Home only. Request cancellation of active native generation or archival retry using current builder revision; saved output may remain.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_cancel") },
         Tool { name: "c_builder_plan", title: "Configure C Builder", description: "Live only. Save a complete validated native C Builder profile. Read it from project_get first; this does not generate a project.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_plan") },
         method(
             "project_get",
@@ -965,6 +968,9 @@ mod tests {
             ("bulk_canvas", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
             ("bulk_adjustment", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}})),
             ("caption_configure", json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"})),
+            ("c_builder_status", json!({})),
+            ("c_builder_execute", json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})),
+            ("c_builder_cancel", json!({"expectedRevision":"r"})),
             ("c_builder_plan", json!({"path":"/tmp/Cut","profile":{}})),
             ("project_get", json!({ "path": "/tmp/Cut" })),
             (
