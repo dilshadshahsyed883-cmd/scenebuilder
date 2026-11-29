@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
-const IDS: [&str; 12] = [
+pub(super) const IDS: [&str; 12] = [
     "stars",
     "gold-sparkles",
     "embers",
