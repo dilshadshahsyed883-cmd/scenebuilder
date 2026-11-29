@@ -50,6 +50,10 @@ export component CBuilderPane inherits VerticalLayout {
     in property <int> intro-probed;
     in property <int> intro-reused;
     in property <string> intro-summary;
+    in property <string> intro-status;
+    in property <int> intro-scan-done;
+    in property <int> intro-scan-total;
+    in property <bool> intro-scanning;
     in property <[CBuilderKeywordData]> intro-keywords;
     in property <string> intro-selection-summary;
     callback import-intro-folder();
@@ -147,94 +151,74 @@ export component CBuilderPane inherits VerticalLayout {
 
     if root.page == 0: VerticalLayout {
         spacing: 10px;
-        HorizontalLayout {
-        spacing:16px;
-        VerticalLayout {
-        horizontal-stretch:1;spacing:10px;
         alignment: start;
-        Text { text: "Media Library"; color: Theme.fg; font-size: Theme.fs-lg; font-weight: Theme.weight-title; }
-        HorizontalLayout {
-            spacing: 6px;
-            Button {
-                label: "Import Folder";
-                enabled: !root.busy;
-                clicked => { root.import-folder(); }
-            }
-            Button {
-                label: "Refresh";
-                enabled: !root.busy && root.media-folder != "";
-                clicked => { root.refresh-folder(); }
-            }
-        }
-        Text {
-            text: root.media-folder == "" ? "Choose a media folder. Successful generation moves consumed media into used/Project Name/."
-                : root.media-folder;
-            color: Theme.fg-muted;
-            font-size: Theme.fs-sm;
-            wrap: word-wrap;
-        }
-        Text {
-            text: "Images: \{root.image-count}     Videos: \{root.video-count}";
-            color: Theme.fg;
-            font-size: Theme.fs;
-        }
-        Text {
-            text: "New/changed probed: \{root.cache-probed}     Reused from cache: \{root.cache-reused}";
-            color: Theme.fg-muted;
-            font-size: Theme.fs-sm;
-        }
-        Rectangle {
-            height: 8px;
-            border-radius: 4px;
-            background: Theme.field;
-            Rectangle {
-                width: parent.width * (root.scan-total > 0
-                    ? Math.min(1.0, root.scan-done * 1.0 / root.scan-total)
-                    : 0.0);
-                height: parent.height;
-                border-radius: 4px;
-                background: Theme.accent;
-            }
-        }
-        Text {
-            text: root.busy && !root.generating ? "Scanning media: \{root.scan-done} / \{root.scan-total}"
-                : root.status;
-            color: Theme.fg-muted;
-            font-size: Theme.fs-sm;
-            wrap: word-wrap;
-        }
-        Text { text: "Keyword groups"; color: Theme.fg; font-weight: Theme.weight-title; }
-        Text {
-            text: root.keywords == "" ? "Import a folder to view image/video groups." : root.keywords;
-            color: Theme.fg-muted;
-            font-size: Theme.fs-sm;
-            wrap: word-wrap;
-        }
-        }
-        Rectangle { width:1px; background:Theme.line; }
-        VerticalLayout {
-            horizontal-stretch:1;spacing:10px;
-            alignment: start;
-            Text { text:"Intro Clips Library";color:Theme.fg;font-size:Theme.fs-lg;font-weight:Theme.weight-title; }
+        // Shared rows keep corresponding controls aligned even when one
+        // library has a longer path, more groups or wrapped status text.
+        GridLayout {
+            spacing-horizontal: 16px;
+            spacing-vertical: 10px;
+            Text { row:0; col:0; horizontal-stretch:1; text:"Media Library"; color:Theme.fg; font-size:Theme.fs-lg; font-weight:Theme.weight-title; vertical-alignment:top; }
+            Rectangle { row:0; col:1; rowspan:9; width:1px; background:Theme.line; }
+            Text { row:0; col:2; horizontal-stretch:1; text:"Intro Clips Library"; color:Theme.fg; font-size:Theme.fs-lg; font-weight:Theme.weight-title; vertical-alignment:top; }
             HorizontalLayout {
-                spacing:6px;
-                Button {label:"Import Folder";enabled:!root.busy;clicked=>{root.import-intro-folder();}}
-                Button {label:"Refresh";enabled:!root.busy&&root.intro-folder!="";clicked=>{root.refresh-intro-folder();}}
-                Button {label:"Clear";enabled:!root.busy&&root.intro-folder!="";clicked=>{root.clear-intro-folder();}}
+                row:1; col:0; spacing:6px;
+                Button { label:"Import Folder"; enabled:!root.busy; clicked=>{root.import-folder();} }
+                Button { label:"Refresh"; enabled:!root.busy && root.media-folder!=""; clicked=>{root.refresh-folder();} }
             }
-            Text {text:root.intro-folder==""?"Optional intro-only folder. Otherwise normal media supplies the intro.":root.intro-folder;color:Theme.fg-muted;font-size:Theme.fs-sm;wrap:word-wrap;}
-            Text {text:"Videos: "+root.intro-count;color:Theme.fg;font-size:Theme.fs;}
-            Text {text:"New/changed probed: "+root.intro-probed+"    Reused from cache: "+root.intro-reused;color:Theme.fg-muted;font-size:Theme.fs-sm;wrap:word-wrap;}
-            Text {text:"Keyword groups";color:Theme.fg;font-weight:Theme.weight-title;}
-            Text {text:root.intro-summary==""?"Import a folder to view intro video groups.":root.intro-summary;color:Theme.fg-muted;font-size:Theme.fs-sm;wrap:word-wrap;}
-            Text {text:"Consumed intro clips move into this library's used/Project Name/.";color:Theme.fg-muted;font-size:Theme.fs-sm;wrap:word-wrap;}
-        }
+            HorizontalLayout {
+                row:1; col:2; spacing:6px;
+                Button { label:"Import Folder"; enabled:!root.busy; clicked=>{root.import-intro-folder();} }
+                Button { label:"Refresh"; enabled:!root.busy && root.intro-folder!=""; clicked=>{root.refresh-intro-folder();} }
+                Button { label:"Clear"; enabled:!root.busy && root.intro-folder!=""; clicked=>{root.clear-intro-folder();} }
+            }
+            Text {
+                row:2; col:0; vertical-alignment:top;
+                text:root.media-folder==""?"Choose a media folder. Successful generation moves consumed media into used/Project Name/.":root.media-folder;
+                color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
+            }
+            Text {
+                row:2; col:2; vertical-alignment:top;
+                text:root.intro-folder==""?"Optional intro-only folder. Otherwise normal media supplies the intro.":root.intro-folder;
+                color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
+            }
+            Text { row:3; col:0; vertical-alignment:top; text:"Images: \{root.image-count}     Videos: \{root.video-count}"; color:Theme.fg; font-size:Theme.fs; }
+            Text { row:3; col:2; vertical-alignment:top; text:"Videos: "+root.intro-count; color:Theme.fg; font-size:Theme.fs; }
+            Text { row:4; col:0; vertical-alignment:top; text:"New/changed probed: \{root.cache-probed}     Reused from cache: \{root.cache-reused}"; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
+            Text { row:4; col:2; vertical-alignment:top; text:"New/changed probed: "+root.intro-probed+"    Reused from cache: "+root.intro-reused; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
+            Rectangle {
+                row:5; col:0; height:8px; border-radius:4px; background:Theme.field;
+                Rectangle { width:parent.width*(root.scan-total>0?Math.min(1.0,root.scan-done*1.0/root.scan-total):0.0); height:parent.height; border-radius:4px; background:Theme.accent; }
+            }
+            Rectangle {
+                row:5; col:2; height:8px; border-radius:4px; background:Theme.field;
+                Rectangle { width:parent.width*(root.intro-scan-total>0?Math.min(1.0,root.intro-scan-done*1.0/root.intro-scan-total):0.0); height:parent.height; border-radius:4px; background:Theme.accent; }
+            }
+            Text {
+                row:6; col:0; vertical-alignment:top;
+                text:root.busy&&!root.generating&&!root.intro-scanning?"Scanning media: \{root.scan-done} / \{root.scan-total}":root.status;
+                color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
+            }
+            Text {
+                row:6; col:2; vertical-alignment:top;
+                text:root.intro-scanning?"Scanning intro videos: \{root.intro-scan-done} / \{root.intro-scan-total}":root.intro-status;
+                color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
+            }
+            Text { row:7; col:0; vertical-alignment:top; text:"Keyword groups"; color:Theme.fg; font-weight:Theme.weight-title; }
+            Text { row:7; col:2; vertical-alignment:top; text:"Keyword groups"; color:Theme.fg; font-weight:Theme.weight-title; }
+            Text {
+                row:8; col:0; vertical-alignment:top;
+                text:root.keywords==""?"Import a folder to view image/video groups.":root.keywords;
+                color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
+            }
+            VerticalLayout {
+                row:8; col:2; alignment:start; spacing:10px;
+                Text { text:root.intro-summary==""?"Import a folder to view intro video groups.":root.intro-summary; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
+                Text { text:"Consumed intro clips move into this library's used/Project Name/."; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
+            }
         }
         Text {
-            text: "Media previews remain available in Concat's existing Media tab.";
-            color: Theme.fg-dim;
-            font-size: Theme.fs-xs;
-            wrap: word-wrap;
+            text:"Media previews remain available in Concat's existing Media tab.";
+            color:Theme.fg-dim; font-size:Theme.fs-xs; wrap:word-wrap;
         }
     }
     if root.page == 2: CBuilderSelectionPanel {

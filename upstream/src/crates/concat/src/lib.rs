@@ -1125,7 +1125,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         if studio.c_builder.scanning||studio.cb_pending_used.is_some(){return;}
         studio.prefs.c_builder_intro_folder=None;studio.prefs.save(&studio.host.dirs);
         studio.c_builder.intro_folder.clear();studio.c_builder.intro_assets.clear();studio.c_builder.intro_summary.clear();
-        studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();
+        studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;studio.c_builder.intro_scan_done=0;studio.c_builder.intro_scan_total=0;studio.c_builder.intro_status.clear();studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();
     }));
     editor.on_cb_intro_keyword_changed(on_window!(|studio,json:SharedString,keyword:SharedString,selected:bool,weight:i32|{studio.set_c_builder_intro_keyword(&json,&keyword,selected,weight);}));
     editor.on_cb_equalize_intro_keywords(on_window!(|studio,json:SharedString|{studio.equalize_c_builder_intro(&json);}));
@@ -3601,23 +3601,21 @@ fn check_cb_libraries(normal:&std::path::Path,intro:&std::path::Path)->Result<()
 fn c_builder_intro_scan(studio:&mut Studio,folder:std::path::PathBuf){
     if studio.c_builder.scanning||studio.cb_pending_used.is_some(){return;}
     studio.c_builder.intro_folder=folder.to_string_lossy().into_owned();
-    studio.c_builder.intro_assets.clear();studio.c_builder.intro_summary.clear();studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;
+    studio.c_builder.intro_assets.clear();studio.c_builder.intro_summary.clear();studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;studio.c_builder.intro_scan_done=0;studio.c_builder.intro_scan_total=0;studio.c_builder.intro_status.clear();
     studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();
-    if let Err(e)=check_cb_libraries(&std::path::PathBuf::from(&studio.c_builder.folder),&folder){studio.notify(&e,true);return;}
-    studio.c_builder.scanning=true;studio.c_builder.scan_done=0;studio.c_builder.scan_total=0;studio.c_builder.status="Scanning intro videos...".into();
+    if let Err(e)=check_cb_libraries(&std::path::PathBuf::from(&studio.c_builder.folder),&folder){studio.c_builder.intro_status=e.clone();studio.notify(&e,true);return;}
+    studio.c_builder.scanning=true;studio.c_builder.intro_scanning=true;studio.c_builder.intro_status="Scanning intro videos...".into();
     let cache=studio.host.dirs.data.join("c-builder-intro-cache.json");
     host::spawn(move||c_builder::scan_intro(&folder,&cache,|done,total|{
-        if done==0||done==total||done%8==0{host::on_ui(move|studio,_,_|{if studio.c_builder.scanning{studio.c_builder.scan_done=done;studio.c_builder.scan_total=total;}});}
+        if done==0||done==total||done%8==0{host::on_ui(move|studio,_,_|{if studio.c_builder.intro_scanning{studio.c_builder.intro_scan_done=done;studio.c_builder.intro_scan_total=total;}});}
     }),|studio,_,_,result|{
-        studio.c_builder.scanning=false;
+        studio.c_builder.scanning=false;studio.c_builder.intro_scanning=false;
         match result{
-            Ok(report)=>{studio.c_builder.intro_folder=report.root.to_string_lossy().into_owned();studio.c_builder.intro_summary=report.keywords();
-                studio.c_builder.intro_probed=report.probed;studio.c_builder.intro_reused=report.reused;
-                studio.c_builder.intro_assets=report.assets;studio.c_builder.scan_done=studio.c_builder.intro_assets.len()+report.failures.len();studio.c_builder.scan_total=studio.c_builder.scan_done;
-                studio.c_builder.status=format!("Intro library ready: {} videos; {} probed, {} cached, {} errors",studio.c_builder.intro_assets.len(),report.probed,report.reused,report.failures.len());
+            Ok(report)=>{
                 if let Some(e)=report.failures.first(){studio.notify(&format!("Intro import: {e}"),true);}
+                studio.c_builder.apply_intro_report(report);
             },
-            Err(e)=>{studio.c_builder.status=format!("Intro scan failed: {e}");studio.notify(&e,true);}
+            Err(e)=>{studio.c_builder.intro_status=format!("Intro scan failed: {e}");studio.notify(&e,true);}
         }
     });
 }

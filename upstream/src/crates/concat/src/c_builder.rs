@@ -733,6 +733,10 @@ pub struct State {
     pub intro_summary:String,
     pub intro_probed:usize,
     pub intro_reused:usize,
+    pub intro_status:String,
+    pub intro_scan_done:usize,
+    pub intro_scan_total:usize,
+    pub intro_scanning:bool,
     pub remembered_intro_weights:BTreeMap<String,u32>,
     pub keyword_summary: String,
     pub narration: String,
@@ -753,6 +757,20 @@ pub struct State {
     pub preview_plan_key:String,
 }
 impl State {
+    pub fn apply_intro_report(&mut self, report: ScanReport) {
+        let mut totals = BTreeMap::<String, usize>::new();
+        for asset in &report.assets {
+            if asset.kind == "video" { *totals.entry(asset.keyword.clone()).or_default() += 1; }
+        }
+        self.intro_summary = totals.into_iter().map(|(k, v)| format!("{k}: {v} videos")).collect::<Vec<_>>().join("\n");
+        self.intro_status = format!("Intro library ready: {} videos; {} probed, {} cached, {} errors", report.videos(), report.probed, report.reused, report.failures.len());
+        self.intro_scan_done = report.assets.len() + report.failures.len();
+        self.intro_scan_total = self.intro_scan_done;
+        self.intro_folder = report.root.to_string_lossy().into_owned();
+        self.intro_probed = report.probed;
+        self.intro_reused = report.reused;
+        self.intro_assets = report.assets;
+    }
     pub fn remembered_keyword_weight(&self, video: bool, keyword: &str) -> u32 {
         let weights = if video { &self.remembered_video_weights } else { &self.remembered_image_weights };
         weights.get(keyword).copied().unwrap_or(0)
