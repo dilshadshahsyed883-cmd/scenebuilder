@@ -107,3 +107,7 @@ Live production reads return compact inspection results from the GUI host withou
 ### Native particle overlays
 
 Use `bulk_effects` with `mode: "particle"`, `presetId: "concat.particles-snow"`, and `target: {"kind":"both"}` (or another eligible scope/explicit clip IDs). The native particle callback applies the chosen preset, replaces other particle overlays per clip, and preserves unrelated effects. `mode: "remove_particles"` removes only particle overlays; `mode: "remove"` still clears the full visual chain. Other supported particle suffixes: stars, gold-sparkles, embers, fireflies, bokeh, dust-motes, rain, ash, light-leaks, shooting-stars, confetti. Both particle modes work inside batch_edit. Explicit duration on random/favorites transitions is honored; when omitted the current GUI draft duration is retained.
+
+### Native Canvas Motion
+
+`bulk_animation` mode `apply` accepts all GUI animation row indices 0–58. Canvas Motion occupies rows 9–29 and 45–58 (35 presets); it uses that preset's saved native settings or factory defaults. `canvas_random` chooses among all Canvas Motion presets with factory controls; `canvas_favorites` uses the starred Canvas pool and each preset's saved settings. These operations share the native motion engine, preserve authored keyframes, and skip clips already using Canvas Presets, locked/hidden tracks and generated companions. Existing Basic/Physics modes are unchanged. All modes support atomic batch_edit.
