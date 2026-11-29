@@ -6,6 +6,41 @@ use serde_json::Value;
 fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
 fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
 
+// Compare the actual native edit on the GUI thread, not two remote reads.
+fn target_records<'a>(project: &'a Value, timeline_id: &Value, target: &str) -> Vec<&'a Value> {
+    let mut records: Vec<_> = project["timelines"].as_array().into_iter().flatten()
+        .filter(|t| &t["id"] == timeline_id)
+        .flat_map(|t| t["clips"].as_array().into_iter().flatten())
+        .filter(|c| c["id"].as_str() == Some(target) || c["canvasOwner"].as_str() == Some(target))
+        .collect();
+    records.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    records
+}
+
+fn production_report(before: &Value, after: &Value, ids: &[String]) -> Value {
+    let timeline_id = &before["activeTimelineId"];
+    let mut changed = 0;
+    let mut unchanged_sample = Vec::new();
+    for id in ids {
+        if target_records(before, timeline_id, id) != target_records(after, timeline_id, id) {
+            changed += 1;
+        } else if unchanged_sample.len() < 40 {
+            unchanged_sample.push(id);
+        }
+    }
+    serde_json::json!({
+        "requested": ids.len(), "changed": changed, "unchanged": ids.len() - changed,
+        "unchangedSample": unchanged_sample,
+        "note": "Changed includes owned Canvas companions. Unchanged can mean ineligible or already matching; no failure reason is inferred."
+    })
+}
+
+fn reported_view(before: &Value, view: concat_host::session::EditorView, ids: &[String]) -> Result<Reply, ApiError> {
+    let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+    result["productionReport"] = production_report(before, &result["project"], ids);
+    Ok(Reply::Document(result))
+}
+
 impl Studio {
     pub(super) fn live_production(&mut self, spec: Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
@@ -21,6 +56,7 @@ impl Studio {
         };
         if fields.keys().any(|key| !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
         let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+        let mut report_targets = Vec::new();
         if action == "c_builder_plan" {
             let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.clone();
             return self.apply_result(Command::SetPlanningProfile { profile }).map(|v| Reply::View(Box::new(v))).map_err(ApiError::failed);
@@ -43,6 +79,7 @@ impl Studio {
                 }
                 targets.push(id.to_owned());
             }
+            report_targets = targets.clone();
             let mode = spec["mode"].as_str().ok_or_else(|| invalid("Missing mode"))?;
             let index = spec["presetIndex"].as_i64().and_then(|n| i32::try_from(n).ok());
             let number = spec["presetNumber"].as_u64().and_then(|n| u32::try_from(n).ok());
@@ -65,7 +102,8 @@ impl Studio {
                 let config = concat_project::canvas_preset::Config::editor_default(number.unwrap_or_default()).ok_or_else(|| invalid("Unknown Canvas preset"))?;
                 if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
                 let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
-                return self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map(|v| Reply::View(Box::new(v))).map_err(ApiError::failed);
+                let view = self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map_err(ApiError::failed)?;
+                return reported_view(&before, view, &report_targets);
             }
             let selection = std::mem::replace(&mut self.selection, targets);
             let transition_selection = self.transition_selected.take();
@@ -92,6 +130,25 @@ impl Studio {
         if before == serde_json::to_value(session.project()).map_err(|e| ApiError::failed(e.to_string()))? {
             return Err(refused("No project change; check native eligibility, existing settings or Concat notification"));
         }
-        Ok(Reply::View(Box::new(session.view())))
+        if report_targets.is_empty() {
+            Ok(Reply::View(Box::new(session.view())))
+        } else {
+            reported_view(&before, session.view(), &report_targets)
+        }
+    }
+}
+
+#[cfg(test)]
+mod production_report_tests {
+    use super::*;
+    #[test]
+    fn counts_companion_changes_without_counting_reordering() {
+        let before = serde_json::json!({"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"a"},{"id":"b"},{"id":"g","canvasOwner":"a","duration":2}]}]});
+        let after = serde_json::json!({"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"b"},{"id":"g","canvasOwner":"a","duration":3},{"id":"a"}]}]});
+        let report = production_report(&before, &after, &["a".into(), "b".into()]);
+        assert_eq!(report["requested"], 2);
+        assert_eq!(report["changed"], 1);
+        assert_eq!(report["unchanged"], 1);
+        assert_eq!(report["unchangedSample"], serde_json::json!(["b"]));
     }
 }
