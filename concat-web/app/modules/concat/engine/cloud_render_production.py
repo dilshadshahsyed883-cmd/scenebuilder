@@ -700,7 +700,7 @@ class ProductionQueue:
                 saved = con.execute("SELECT submitted_at FROM production_jobs WHERE id=?", (row["id"],)).fetchone()
             pending = bool(saved and saved["submitted_at"])
             # Unknown remote state must keep its capacity reservation.
-            state = ("Delivering" if delivery is not None else row["state"] if observe_only
+            state = ("Delivering" if delivery is not None or row["state"] == "Delivering" else row["state"] if observe_only
                      else "Waiting for Worker" if pending else "Ready for GPU")
             self.update(row["id"], state=state, error=str(exc)[:350])
         except (JobError, RuntimeError, HTTPException) as exc:
@@ -1016,58 +1016,117 @@ class ProductionQueue:
         size, sha = status.get("output_size"), status.get("output_sha256")
         if type(size) is not int or not 12 <= size <= 20 * 1024 ** 3 or not SHA256.fullmatch(str(sha)):
             raise JobError("Worker did not return a valid MP4 size and checksum.")
-        path = self.output_part(job)
-        if shutil.disk_usage(path.parent).free < size + 5_000_000_000:
-            raise JobError("Insufficient VPS disk reserve for the rendered MP4.")
-        digest, md5 = hashlib.sha256(), hashlib.md5(usedforsecurity=False)
-        length = 0
-        transfer_started = time.monotonic()
-        marker = self.delivery_marker(job)
-        marker.unlink(missing_ok=True)
+        path, marker = self.output_part(job), self.delivery_marker(job)
+        if path.is_symlink() or marker.is_symlink():
+            raise JobError("Unsafe production delivery staging file.")
+        identity = {"remote_id": remote_id, "total_bytes": size, "sha256": sha}
         try:
-            response = worker.request("GET", "/api/jobs/" + remote_id + "/output", stream=True, missing=True)
-            if response is None:
-                raise WorkerWait("Waiting for the worker to make the MP4 available.")
-            with response:
-                with path.open("wb") as stream:
-                    # Atomic metadata; the staged file size is the actual byte count.
-                    # Monitoring failure must not prevent a valid MP4 transfer.
-                    try:
-                        temporary = marker.with_suffix(".tmp")
-                        temporary.write_text(json.dumps({"remote_id": remote_id, "total_bytes": size}), encoding="utf-8")
-                        os.replace(temporary, marker)
-                    except OSError:
-                        LOG.warning("Could not publish delivery progress for job %s", job)
-                    for chunk in response.iter_content(CHUNK):
-                        if self.stop.is_set():
-                            raise Checkpoint()
-                        length += len(chunk)
-                        if length > size:
-                            raise JobError("Worker MP4 exceeded its declared size.")
-                        digest.update(chunk)
-                        md5.update(chunk)
-                        stream.write(chunk)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-        except requests.RequestException:
-            # A push can start while the worker still reports 'rendered'.
-            raise WorkerWait("Waiting for the worker to make the MP4 available.") from None
-        finally:
-            try:
-                marker.unlink(missing_ok=True)
-            except OSError:
-                LOG.warning("Could not clear delivery progress for job %s", job)
-        if length != size or digest.hexdigest() != sha:
-            raise JobError("Worker MP4 size or SHA256 verification failed.")
+            previous = json.loads(marker.read_text(encoding="utf-8"))
+            if not isinstance(previous, dict):
+                previous = {}
+        except (OSError, ValueError):
+            previous = {}
+        # Only reuse bytes belonging to this exact immutable output.
+        if not all(previous.get(k) == v for k, v in identity.items()) or (
+                path.exists() and (not path.is_file() or path.stat().st_size > size)):
+            path.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+            previous = {}
+        offset = path.stat().st_size if path.exists() else 0
+        if shutil.disk_usage(path.parent).free < size - offset + 5_000_000_000:
+            raise JobError("Insufficient VPS disk reserve for the rendered MP4.")
+        attempt = previous.get("attempt", 0)
+        attempt = attempt + 1 if type(attempt) is int and attempt >= 0 else 1
+        started = previous.get("started_at")
+        if type(started) not in (int, float) or not 0 < started <= time.time():
+            started = time.time()
+        temporary = marker.with_suffix(".tmp")
+        temporary.unlink(missing_ok=True)
+        temporary.write_text(json.dumps({**identity, "attempt": attempt, "started_at": started}), encoding="utf-8")
+        os.replace(temporary, marker)
+        LOG.info("Production delivery job=%s attempt=%s resume_offset=%s total=%s", job, attempt, offset, size)
+        def invalidate(message):
+            path.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+            raise JobError(message)
+        try:
+            while offset < size:
+                if self.stop.is_set():
+                    raise Checkpoint()
+                # Bounded responses avoid restarting a huge stream at the gateway.
+                end = min(size, offset + 32 * 1024 ** 2) - 1
+                response = worker.request("GET", "/api/jobs/" + remote_id + "/output",
+                    stream=True, missing=True,
+                    headers={"Range": f"bytes={offset}-{end}", "Accept-Encoding": "identity"})
+                if response is None:
+                    raise WorkerWait("Waiting for the worker to make the MP4 available.")
+                with response:
+                    code = response.status_code
+                    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                        raise JobError("Worker returned an encoded MP4 response.")
+                    if code == 206:
+                        if response.headers.get("Content-Range") != f"bytes {offset}-{end}/{size}":
+                            raise JobError("Worker returned an invalid MP4 Content-Range.")
+                        position, expected = offset, end + 1
+                    elif code == 200:
+                        # Legacy worker or gateway ignores Range. Compare replayed
+                        # prefix before appending, never truncate on a transient error.
+                        position, expected = 0, size
+                    else:
+                        raise JobError("Worker returned an unexpected MP4 response.")
+                    if "Content-Length" in response.headers and response.headers["Content-Length"] != str(expected - position):
+                        raise JobError("Worker returned an invalid MP4 Content-Length.")
+                    mismatch = False
+                    with path.open("r+b" if path.exists() else "xb") as stream:
+                        stream.seek(position)
+                        for chunk in response.iter_content(CHUNK):
+                            if self.stop.is_set():
+                                raise Checkpoint()
+                            if not chunk:
+                                continue
+                            if position + len(chunk) > expected:
+                                raise JobError("Worker MP4 exceeded its declared response size.")
+                            prefix = min(len(chunk), max(0, offset - position))
+                            if prefix and stream.read(prefix) != chunk[:prefix]:
+                                mismatch = True
+                                break
+                            if prefix < len(chunk):
+                                stream.write(chunk[prefix:])
+                            position += len(chunk)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    if mismatch:
+                        invalidate("Worker MP4 replay differs from saved partial output.")
+                    if position != expected:
+                        raise WorkerWait("Worker MP4 response ended early. Retrying from saved bytes.")
+                    offset = path.stat().st_size
+        except requests.RequestException as exc:
+            LOG.warning("Production delivery interrupted job=%s attempt=%s saved_bytes=%s reason=%s",
+                        job, attempt, path.stat().st_size if path.exists() else 0, type(exc).__name__)
+            raise WorkerWait("Worker MP4 transfer interrupted. Retrying from saved bytes.") from None
+        except WorkerWait as exc:
+            LOG.warning("Production delivery retry job=%s attempt=%s saved_bytes=%s reason=%s",
+                        job, attempt, path.stat().st_size if path.exists() else 0, str(exc))
+            raise
+        # Rehash the complete staged file, including bytes from earlier attempts.
+        digest, md5 = hashlib.sha256(), hashlib.md5(usedforsecurity=False)
         with path.open("rb") as stream:
-            if stream.read(12)[4:8] != b"ftyp":
-                raise JobError("Worker output does not have a valid MP4 signature.")
-        elapsed = max(time.monotonic() - transfer_started, 0.001)
+            signature = stream.read(12)[4:8]
+            stream.seek(0)
+            while chunk := stream.read(CHUNK):
+                digest.update(chunk)
+                md5.update(chunk)
+        if path.stat().st_size != size or digest.hexdigest() != sha:
+            invalidate("Worker MP4 size or SHA256 verification failed.")
+        if signature != b"ftyp":
+            invalidate("Worker output does not have a valid MP4 signature.")
+        elapsed = max(time.time() - started, 0.001)
         self.media.publish_production(remote_id, Path(row["name"]).stem[:135] + ".mp4",
                                       path, size, sha, md5.hexdigest())
+        marker.unlink(missing_ok=True)
         try:
             self.media.metrics.event('delivery', {'source': 'VPS pull', 'delivery_bytes': size,
-                'delivery_seconds': round(elapsed, 3),
+                'delivery_seconds': round(elapsed, 3), 'delivery_attempts': attempt,
                 'delivery_bytes_per_second': round(size / elapsed, 2)}, job=job)
         except Exception:
             LOG.exception("Could not record verified delivery metrics")
@@ -1083,3 +1142,4 @@ class ProductionQueue:
         if state == "Completed":
             self.clean_input(job)
         self.output_part(job).unlink(missing_ok=True)
+        self.delivery_marker(job).unlink(missing_ok=True)
