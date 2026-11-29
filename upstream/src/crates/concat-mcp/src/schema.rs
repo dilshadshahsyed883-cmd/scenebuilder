@@ -548,6 +548,12 @@ mod tests {
             .map(|tool| (tool["name"].to_string(), tool.to_string().len()))
             .collect();
         let total: usize = sizes.iter().map(|(_, size)| size).sum();
+        let largest=sizes.iter().max_by_key(|(_, size)| *size).expect("nonempty discovery");
+        eprintln!("MCP_DISCOVERY={} tools; {} bytes; largest {}: {} bytes",sizes.len(),total,largest.0,largest.1);
+        let listed=toolbox.list();
+        for name in ["c_builder_headless_inspect","c_builder_headless_generate","narration_import","narration_read","narration_status","narration_export","recipe_plan","batch_edit","preset_catalogue"] {
+            assert_eq!(listed.iter().filter(|tool|tool["name"].as_str()==Some(name)).count(),1,"missing or duplicate {name}");
+        }
         assert!(total < 160_000, "{total}: {sizes:?}");
         for (name, size) in &sizes {
             assert!(*size < 64_000, "{name}: {size}");
