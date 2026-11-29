@@ -631,9 +631,20 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
     }
     Ok(json!(rows))
 }
+// Stable per-clip selection for repeatable candidate replay. Avoid adjacent
+// repeats where another eligible native preset exists.
+fn deterministic_pick<T:PartialEq+Copy>(pool:&[T],salt:&str,clip:&str,previous:Option<T>)->Option<T>{
+    if pool.is_empty(){return None;}
+    let hash=salt.bytes().chain([0xff]).chain(clip.bytes()).fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+    let first=(hash%pool.len() as u64) as usize;
+    (0..pool.len()).map(|n|pool[(first+n)%pool.len()]).find(|p|Some(*p)!=previous).or(Some(pool[first]))
+}
+fn starred(prefs:&Value,key:&str,id:&str)->bool{
+    prefs[key].as_array().is_some_and(|items|items.iter().any(|v|v.as_str()==Some(id)))
+}
 pub trait NativeEditor {
     /// Deterministic scoped transform/Canvas commands for saved sessions.
-    fn saved_preset_operation(&mut self,op:&Value)->Result<Reply,ApiError>{
+    fn saved_preset_operation(&mut self,op:&Value,prefs:&Value)->Result<Reply,ApiError>{
         let ids={
             let timeline=self.timeline();
             let editable=timeline.tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
@@ -671,28 +682,62 @@ pub trait NativeEditor {
                 for id in &ids{let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
                     if concat_project::motion_preset::generated_ownership(c).is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone()});}}
             }
-            ("bulk_animation","apply")=>{
+            ("bulk_animation","apply"|"random"|"favorites"|"canvas_random"|"canvas_favorites")=>{
                 if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
-                let index=op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok()).ok_or_else(||invalid("Missing animation index"))?;
-                let canvas=canvas_preset_index(index);
-                let preset=if let Some(n)=canvas{CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)}else{animation_from_index(index)}.ok_or_else(||invalid("Unknown animation"))?;
+                let is_canvas=matches!(mode,"canvas_random"|"canvas_favorites");
+                let favorite=matches!(mode,"favorites"|"canvas_favorites");
+                let pool:Vec<_>=if mode=="apply"{
+                    vec![op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok()).filter(|i|animation_favourite_id(*i).is_some()).ok_or_else(||invalid("Unknown animation index"))?]
+                }else{
+                    if op.get("presetIndex").is_some(){return Err(invalid("Random animation does not take a preset index"));}
+                    (0..=58).filter(|i|canvas_preset_index(*i).is_some()==is_canvas)
+                        .filter(|i|!favorite||animation_favourite_id(*i).is_some_and(|id|starred(prefs,"physicsMotionFavourites",id))).collect()
+                };
+                if pool.is_empty(){return Err(refused("No compatible animation presets; star native presets in Concat first"));}
+                let canvas_family=canvas_preset_index(pool[0]).is_some();
                 let mut settings=concat_project::animation_settings::Settings::default();
-                if let Some(v)=op.get("settings"){settings=animation_override(settings,v,canvas.is_some())?;}
+                if let Some(v)=op.get("settings"){settings=animation_override(settings,v,canvas_family)?;}
                 let frame=1.0/self.timeline().video.rate();
+                let mut previous=None;
+                let salt=format!("{}:{}",mode,serde_json::to_string(&before).map_err(|e|ApiError::failed(e.to_string()))?);
                 for id in &ids{
                     let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
-                    if !animation_allowed(c,preset){continue;}
+                    let eligible:Vec<_>=pool.iter().copied().filter(|i|{
+                        let p=if let Some(n)=canvas_preset_index(*i){CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)}else{animation_from_index(*i)};
+                        p.is_some_and(|p|animation_allowed(c,p))
+                    }).collect();
+                    let Some(index)=deterministic_pick(&eligible,&salt,id,previous) else{continue;};
+                    let preset=if let Some(n)=canvas_preset_index(index){CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)}else{animation_from_index(index)}.ok_or_else(||invalid("Unknown animation"))?;
                     let Some(base)=concat_project::motion_preset::preset_base(c,std::iter::empty()) else{continue;};
-                    let (keys,wire,style)=match preset{
+                    let generated=match preset{
                         MotionKind::Basic(p)=>{let mut a=settings.physics;if settings.canvas.auto_fit{a.duration=1.0;a.speed=1.0;}
-                            (p.keys_with(&base,frame,a.strength,a.duration,a.speed).map_err(|_|refused("Native animation ineligible"))?.0,recipe(frame,a),None)},
+                            p.keys_with(&base,frame,a.strength,a.duration,a.speed).ok().map(|v|(v.0,recipe(frame,a),None))},
                         MotionKind::Physics(p)=>{let mut a=settings.physics;if settings.canvas.auto_fit{a.duration=1.0;}
-                            (p.keys_with(&base,frame,a).map_err(|_|refused("Native animation ineligible"))?.0,recipe(frame,a),None)},
+                            p.keys_with(&base,frame,a).ok().map(|v|(v.0,recipe(frame,a),None))},
                         MotionKind::Canvas(p)=>{let mut a=settings.canvas;a.seed=c.id.bytes().fold(a.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
                             let mask=if settings.corners>0.0{self.project().media_by_id(&c.media_id).and_then(|m|Some((m.width?,m.height?))).and_then(|(w,h)|concat_project::canvas_motion::rounded_mask(w,h,settings.corners))}else{None};
-                            (p.keys(&base,frame,a).map_err(|_|refused("Native Canvas animation ineligible"))?,recipe(frame,a),Some((a.blur,mask)))},
+                            p.keys(&base,frame,a).ok().map(|keys|(keys,recipe(frame,a),Some((a.blur,mask))))},
                     };
-                    commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:motion_id(preset).into(),canvas_style:style,recipe:Some(wire)});
+                    if let Some((keys,wire,style))=generated{
+                        commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:motion_id(preset).into(),canvas_style:style,recipe:Some(wire)});
+                        previous=Some(index);
+                    }
+                }
+            }
+            ("bulk_effects","random")=>{
+                if op.get("presetId").is_some()||op.get("settings").is_some(){return Err(invalid("Random effects do not accept a fixed preset or settings"));}
+                let pool:Vec<_>=["concat.exposure","concat.contrast"].into_iter().filter(|id|gpu_catalogue_has("video_effects",id)).collect();
+                let mut previous=None;
+                for id in &ids{
+                    let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
+                    // Do not overwrite an existing authored effect.
+                    let eligible:Vec<_>=pool.iter().copied().filter(|p|!c.video_effects.iter().any(|e|e.id==*p)).collect();
+                    let Some(preset)=deterministic_pick(&eligible,"effect",id,previous) else{continue;};
+                    let base=gpu_effect_preset(preset).ok_or_else(||invalid("Missing native effect"))?;
+                    if let Some(effects)=effect_chain_edit(&c.video_effects,&base,&Default::default(),false,0){
+                        commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{video_effects:Some(effects),..Default::default()}});
+                        previous=Some(preset);
+                    }
                 }
             }
             ("bulk_effects","apply"|"particle"|"remove_preset")=>{
@@ -720,9 +765,16 @@ pub trait NativeEditor {
                     commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{transition_in:Some(None),random_transition_signature:Some(None),..Default::default()}});
                 }}
             }
-            ("bulk_transition","apply")=>{
+            ("bulk_transition","apply"|"random"|"favorites")=>{
                 if self.timeline().video!=model::VideoSettings::default(){return Err(refused("GPU transition requires default format"));}
-                let id=op["presetId"].as_str().filter(|id|gpu_catalogue_has("transitions",id)).ok_or_else(||invalid("Unknown native transition"))?;
+                let pool:Vec<&str>=if mode=="apply"{
+                    vec![op["presetId"].as_str().filter(|id|gpu_catalogue_has("transitions",id)).ok_or_else(||invalid("Unknown native transition"))?]
+                }else{
+                    if op.get("presetId").is_some(){return Err(invalid("Random transition does not accept a fixed preset"));}
+                    gpu_catalogue_ids("transitions").iter().filter_map(Value::as_str)
+                        .filter(|id|mode!="favorites"||starred(prefs,"favourites",id)).collect()
+                };
+                if pool.is_empty(){return Err(refused("No compatible starred transitions"));}
                 let requested=op["duration"].as_f64().unwrap_or(0.9);
                 if !(0.1..=10.0).contains(&requested){return Err(invalid("Invalid transition duration"));}
                 let mut occupied=Vec::new();
@@ -738,15 +790,19 @@ pub trait NativeEditor {
                     }
                 }
                 let mut pending=Vec::new();
+                let mut previous=None;
                 for (a,b) in pairs{
+                    if mode!="apply"&&b.transition_in.is_some(){continue;}
+                    let Some(id)=deterministic_pick(&pool,mode,&b.id,previous) else{continue;};
                     let duration=((requested*FPS).round().max(3.0)).min((a.duration.min(b.duration)*FPS).floor())/FPS;
                     let span=transition_span(a,b,duration,true);
                     if span.end-span.start<3||occupied.iter().any(|(other,s)|*other!=b.id.as_str()&&span.overlaps(*s))||pending.iter().any(|s|span.overlaps(*s)){continue;}
                     pending.push(span);
+                    previous=Some(id);
                     commands.push(Command::UpdateClip{clip_id:b.id.clone(),patch:ClipPatch{transition_in:Some(Some(model::Transition{id:id.into(),duration,intensity:None,params:Default::default()})),random_transition_signature:Some(None),..Default::default()}});
                 }
             }
-            _=>return Err(refused("Headless recipes require explicit deterministic native preset modes")),
+            _=>return Err(refused("Unsupported native preset mode")),
         }
         // A valid scoped preset may have no eligible changes (e.g. an
         // opening clip has no incoming cut). Return an honest no-op report;
