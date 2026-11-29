@@ -1,10 +1,16 @@
 name: Concat native development build
 
+# Permanent artifact-only policy: no automatic GitHub Release or tag.
+# See docs/REPOSITORY_GUIDE.md. A desktop-only request must not build a GPU image.
+
 on:
   workflow_dispatch:
   push:
     branches: [main, issue-109-editor-consistency]
-    paths: ['.github/release-requests/concat-final-20261108.txt', '.github/release-requests/issue-109-build.txt']
+    paths:
+      - '.github/release-requests/windows-build-only.txt'
+      - '.github/release-requests/concat-final-20261108.txt'
+      - '.github/release-requests/issue-109-build.txt'
 
 permissions:
   contents: read
@@ -262,53 +268,3 @@ jobs:
           path: dist/Concat-0.2.8-GPU-Windows-x64/
           if-no-files-found: error
           retention-days: 3
-
-  publish-main-release:
-    needs: native-editor-windows
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: Concat-Windows-x64-dev
-          path: Concat-0.2.8-GPU-Windows-x64
-      - name: Package verified portable Windows release
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -s Concat-0.2.8-GPU-Windows-x64/concat.exe
-          test -s Concat-0.2.8-GPU-Windows-x64/SHA256SUMS
-          cd Concat-0.2.8-GPU-Windows-x64
-          sha256sum -c SHA256SUMS
-          cd ..
-          zip -r "Concat-Windows-x64-${GITHUB_SHA:0:12}.zip" Concat-0.2.8-GPU-Windows-x64
-          sha256sum "Concat-Windows-x64-${GITHUB_SHA:0:12}.zip" > release-sha256.txt
-      - name: Verify matching published GPU candidate before releasing Windows bundle
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 tools/verify_matching_release.py Concat-0.2.8-GPU-Windows-x64/release-metadata.json
-      - name: Publish commit-matched GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="concat-cuda-${GITHUB_SHA:0:12}"
-          {
-            echo "Portable Windows x64 Concat editor built and smoke-tested from main commit ${GITHUB_SHA}."
-            echo
-            echo "Matching Salad GPU candidate (image startup and contract checks passed):"
-            echo "ghcr.io/${GITHUB_REPOSITORY,,}-gpu-candidate:${GITHUB_SHA}"
-            echo
-            echo "GPU RTX 3060 Ti acceptance is pending a live test; this release does not claim GPU acceptance."
-          } > release-notes.txt
-          gh release create "$tag" "Concat-Windows-x64-${GITHUB_SHA:0:12}.zip" release-sha256.txt matching-release.json \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Concat CUDA Desktop ${GITHUB_SHA:0:12}" --notes-file release-notes.txt
