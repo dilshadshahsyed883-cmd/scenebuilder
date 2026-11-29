@@ -18,6 +18,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import requests
+
+from .fps_job_identity import expected_frames
 from fastapi import HTTPException
 
 LOG = logging.getLogger(__name__)
@@ -358,7 +360,7 @@ class ProductionQueue:
                 output_size INTEGER NOT NULL DEFAULT 0
             )""")
             columns = {row[1] for row in con.execute("PRAGMA table_info(production_jobs)")}
-            for column in ("intake_retries", "intake_retry_at"):
+            for column in ("intake_retries", "intake_retry_at", "fps_expected_frames"):
                 if column not in columns:
                     con.execute(f"ALTER TABLE production_jobs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
             con.execute("INSERT OR IGNORE INTO config VALUES('production_queue', 'stopped')")
@@ -883,7 +885,7 @@ class ProductionQueue:
                     if hashlib.file_digest(stream, "md5").hexdigest() != row["drive_md5"]:
                         raise JobError("Drive ZIP content changed after the scan. Delete the job and scan again.")
             self.update(job, state="Verifying ZIP", name=name)
-            bundle_manifest(part)
+            frame_total = expected_frames(bundle_manifest(part)) or 0
             with part.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if row["digest"] and digest != row["digest"]:
@@ -894,7 +896,7 @@ class ProductionQueue:
             self.update(job, state="Verifying ZIP")
             if not 0 < path.stat().st_size <= MAX_ZIP:
                 raise JobError("Cached Concat ZIP exceeds size limit.")
-            bundle_manifest(path)
+            frame_total = expected_frames(bundle_manifest(path)) or 0
             with path.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if row["digest"] and digest != row["digest"]:
@@ -908,8 +910,8 @@ class ProductionQueue:
                 AND state NOT IN ('Failed','Cancelled')""", (digest, job)).fetchone()
             if same:
                 raise JobError("An identical Concat ZIP is already in Production.")
-            con.execute("UPDATE production_jobs SET state='Ready for GPU',digest=?,error='',intake_retry_at=0 WHERE id=?",
-                        (digest, job))
+            con.execute("UPDATE production_jobs SET state='Ready for GPU',digest=?,error='',intake_retry_at=0,fps_expected_frames=? WHERE id=?",
+                        (digest, frame_total, job))
         self.wake.set()
 
     def checkpoint(self, job, *, submit=False):
@@ -974,7 +976,7 @@ class ProductionQueue:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise JobError("Verified ZIP changed on VPS. Retry after restoring the source.")
         manifest = bundle_manifest(path)
-        self.update(job, state="Waiting for Worker", digest=digest)
+        self.update(job, state="Waiting for Worker", digest=digest, fps_expected_frames=expected_frames(manifest) or 0)
         worker.upload(remote_id, path, path.stat().st_size, digest, manifest,
                       lambda: self.checkpoint(job),
                       lambda: self.update(job, state="Uploading to GPU", endpoint=worker.endpoint),
