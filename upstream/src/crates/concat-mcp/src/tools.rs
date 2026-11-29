@@ -162,7 +162,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "project_list",
             "Recent projects",
-            "The projects this machine opened most recently, newest first: each one's folder `path`, name, frame size and rate. A project is a folder; every other project tool names it by that `path`.",
+            "In live mode, the single currently open project; otherwise the projects this machine opened most recently, newest first: each one's folder `path`, name, frame size and rate. A project is a folder; every other project tool names it by that `path`.",
             "project.list",
             Raw,
         )
@@ -177,7 +177,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "project_open",
             "Open a project",
-            "Opens a project folder so it can be read and edited. Opening one already open returns it as it stands, unsaved edits included. Refused when the Concat window has that project open. Returns the project summary.",
+            "Opens a project folder so it can be read and edited. Opening one already open returns it as it stands, unsaved edits included. In live mode this attaches only to the already open GUI project; in other modes the GUI project remains locked. Returns the project summary.",
             "project.open",
             Summary,
         )
@@ -185,7 +185,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "project_save",
             "Save a project",
-            "Writes an open project's document to its folder; edits are only in memory until this is called. `name` renames the project as it saves.",
+            "Writes an open project's document to its folder; live mode follows the GUI's autosave; other modes keep edits in memory until this is called. `name` renames the project as it saves.",
             "project.save",
             Raw,
         )

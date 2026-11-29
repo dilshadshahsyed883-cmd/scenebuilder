@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: concat [--project <PROJECT_DIRECTORY> | --mcp [auto|window|headless] | --version | --smoke | --whisper-cpu]";
+const USAGE: &str = "usage: concat [--project <PROJECT_DIRECTORY> | --mcp [auto|window|live|headless] | --version | --smoke | --whisper-cpu]";
 
 /// What one run of the binary was asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String>
             Some(word) => Launch::Mcp(Some(
                 word.to_str()
                     .and_then(concat_mcp::Mode::parse)
-                    .ok_or_else(|| format!("--mcp takes auto, window or headless\n{USAGE}"))?,
+                    .ok_or_else(|| format!("--mcp takes auto, window, live or headless\n{USAGE}"))?,
             )),
         }
     } else if option == "--project" {
@@ -126,6 +126,7 @@ mod tests {
             parse_strs(&["--mcp", "auto"]).unwrap(),
             Launch::Mcp(Some(Mode::Auto))
         );
+        assert_eq!(parse_strs(&["--mcp", "live"]).unwrap(), Launch::Mcp(Some(Mode::Live)));
         for args in [
             vec!["--mcp", "sometimes"],
             vec!["--mcp", "headless", "extra"],

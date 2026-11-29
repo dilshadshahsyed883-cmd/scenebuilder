@@ -55,6 +55,8 @@ pub enum Mode {
     Auto,
     /// The window's server, or an error saying how to turn it on.
     Window,
+    /// The explicitly permitted GUI-owned project; never falls back.
+    Live,
     /// This process, whatever else is running.
     Headless,
 }
@@ -65,6 +67,7 @@ impl Mode {
         match word.trim().to_ascii_lowercase().as_str() {
             "" | "auto" => Some(Mode::Auto),
             "window" => Some(Mode::Window),
+            "live" => Some(Mode::Live),
             "headless" => Some(Mode::Headless),
             _ => None,
         }
@@ -78,6 +81,7 @@ pub fn open(mode: Mode) -> Result<Box<dyn Backend>, String> {
     match mode {
         Mode::Headless => Ok(Box::new(Headless::start()?)),
         Mode::Window => Ok(Box::new(Window::find()?)),
+        Mode::Live => Ok(Box::new(Live::find()?)),
         Mode::Auto => match Window::find() {
             Ok(window) => Ok(Box::new(window)),
             Err(why) => {
@@ -163,6 +167,50 @@ impl Backend for Window {
 
     fn describe(&self) -> Value {
         serde_json::json!({ "mode": "window", "address": self.client.address().to_string() })
+    }
+}
+
+/// An explicit live connection. Never retry a possibly committed edit after
+/// losing the reply: the next call can reconnect, but the caller must read
+/// the timeline before deciding whether to repeat a failed operation.
+struct Live {
+    window: Option<Window>,
+}
+
+impl Live {
+    fn find() -> Result<Self, String> {
+        let mut window = Window::find()?;
+        if !window.client.address().ip().is_loopback() {
+            return Err("Live editing requires a local loopback server".into());
+        }
+        let version = window.client.call(&Request::Version).map_err(|e| e.to_string())?;
+        if !version["capabilities"].as_array().is_some_and(|items| items.iter().any(|item| item.as_str() == Some("live-mcp"))) {
+            return Err("Enable Live AI editing in Concat Settings > Automation".into());
+        }
+        Ok(Self { window: Some(window) })
+    }
+}
+
+impl Backend for Live {
+    fn call(&mut self, request: Request) -> Result<Value, ApiError> {
+        if self.window.is_none() {
+            *self = Self::find().map_err(ApiError::failed)?;
+        }
+        let request = match request {
+            Request::Version | Request::CatalogueList { .. } | Request::MediaProbe { .. } | Request::TemplateList => request,
+            other => Request::Live { request: serde_json::to_value(other)
+                .map_err(|e| ApiError::invalid(e.to_string()))? },
+        };
+        let window = self.window.as_mut().ok_or_else(|| ApiError::failed("Live connection unavailable"))?;
+        let result = window.client.call(&request);
+        if result.as_ref().err().is_some_and(|error| error.message.starts_with("the connection to the Concat server")) {
+            self.window = None;
+            return Err(ApiError::failed("Live connection lost; the last edit may have completed. Re-read the timeline before retrying"));
+        }
+        result
+    }
+    fn describe(&self) -> Value {
+        serde_json::json!({"mode":"live","address":self.window.as_ref().map(|w| w.client.address().to_string())})
     }
 }
 

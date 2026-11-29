@@ -243,6 +243,7 @@ pub struct Api {
     book: Arc<job::Book>,
     /// [`VersionInfo::capabilities`], in the order they were added.
     capabilities: Vec<String>,
+    live: Option<Box<dyn Fn(Request) -> Result<Reply, ApiError> + Send + Sync>>,
 }
 
 /// A way to stop the jobs of one [`Api`] from any thread, without waiting
@@ -302,6 +303,7 @@ impl Api {
             jobs: Jobs::default(),
             dirs,
             capabilities: CAPABILITIES.iter().map(|name| (*name).to_owned()).collect(),
+            live: None,
         }
     }
 
@@ -422,6 +424,13 @@ impl Api {
         self.jobs.finish();
     }
 
+    /// The GUI explicitly opts into live requests; headless and ordinary
+    /// socket sessions never acquire the window's project lock.
+    pub fn enable_live(&mut self, handler: impl Fn(Request) -> Result<Reply, ApiError> + Send + Sync + 'static) {
+        self.live = Some(Box::new(handler));
+        self.add_capability("live-mcp");
+    }
+
     /// Runs one request. The response is what the request is worth; a job
     /// it begins reports through the sink from then on.
     pub fn dispatch(&mut self, request: Request) -> Response {
@@ -433,6 +442,16 @@ impl Api {
         let view = |view: EditorView| Ok(Reply::View(Box::new(view)));
         match request {
             Request::Version => Ok(Reply::Version(self.version())),
+            Request::Live { request } => {
+                let handler = self.live.as_ref().ok_or_else(|| ApiError::new(ErrorCode::Refused,
+                    "Live editing is disabled; enable Live AI editing in the Concat Automation settings"))?;
+                let request: Request = serde_json::from_value(request)
+                    .map_err(|error| ApiError::invalid(error.to_string()))?;
+                if matches!(&request, Request::Live { .. }) {
+                    return Err(ApiError::invalid("Nested live calls are not allowed"));
+                }
+                handler(request)
+            },
             Request::ProjectCreate {
                 location,
                 name,
@@ -1251,6 +1270,22 @@ mod tests {
             video: None,
         }));
         scratch.path().join(name).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn live_requests_are_explicit_and_disabled_by_default() {
+        let (mut api, _scratch, _events) = api();
+        let call = || Request::Live { request: json!({"method":"project.list"}) };
+        assert_eq!(err(api.dispatch(call())).code, ErrorCode::Refused);
+        api.enable_live(|request| match request {
+            Request::ProjectList => Ok(Reply::Projects(Vec::new())),
+            _ => Err(ApiError::invalid("unexpected request")),
+        });
+        assert!(matches!(ok(api.dispatch(call())), Reply::Projects(_)));
+        assert!(api.version().capabilities.iter().any(|name| name == "live-mcp"));
+        assert_eq!(err(api.dispatch(Request::Live {
+            request: json!({"method":"live.call","request":{"method":"project.list"}})
+        })).code, ErrorCode::Invalid);
     }
 
     #[test]

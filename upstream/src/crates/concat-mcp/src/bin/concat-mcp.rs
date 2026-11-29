@@ -4,7 +4,7 @@
 //! The MCP server on its own, for development and the end-to-end test.
 //! What ships is the same server inside the app: `concat --mcp`.
 //!
-//! usage: concat-mcp [auto|window|headless]   (or CONCAT_MCP_MODE)
+//! usage: concat-mcp [auto|window|live|headless]   (or CONCAT_MCP_MODE)
 
 use std::process::ExitCode;
 
@@ -14,7 +14,7 @@ fn main() -> ExitCode {
         .or_else(|| std::env::var("CONCAT_MCP_MODE").ok())
         .unwrap_or_default();
     let Some(mode) = concat_mcp::Mode::parse(&word) else {
-        eprintln!("usage: concat-mcp [auto|window|headless]");
+        eprintln!("usage: concat-mcp [auto|window|live|headless]");
         return ExitCode::from(2);
     };
     match concat_mcp::run(mode) {
