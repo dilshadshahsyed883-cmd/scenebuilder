@@ -176,7 +176,7 @@ impl Snapshot {
         let copy=(||->Result<(),String>{
             let (value,hash)=transcript(&self.json_path)?;
             if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
-            let portable=if value["timeBase"].is_null(){
+            let mut portable=if value["timeBase"].is_null(){
                 let rows=value.get("segments").or_else(||value.get("cues")).or_else(||value.is_array().then_some(&value))
                     .and_then(Value::as_array).ok_or("Expected timed narration segments")?;
                 if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
@@ -192,6 +192,15 @@ impl Snapshot {
                 }
                 json!({"version":1,"timeBase":"source-clip-playback-ms","timing":"segment-timestamps","durationMs":duration_ms,"cues":cues})
             }else{value};
+            // Bind the portable sidecar to the exact generated narration clip
+            // and the source audio inspected during planning.
+            if file_stamp(&self.narration)?!=self.audio_stamp{
+                return Err("Narration audio changed during generation".into());
+            }
+            let fields=portable.as_object_mut().ok_or("Expected portable narration object")?;
+            fields.remove("sourceBinding");
+            fields.insert("sourceClipId".into(),json!(format!("c{}",shots.len()+1)));
+            fields.insert("builderAudioStamp".into(),json!({"bytes":self.audio_stamp.0,"modifiedNs":self.audio_stamp.1}));
             let bytes=serde_json::to_vec(&portable).map_err(err)?;
             let destination=project.join(json_name);
             let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&destination).map_err(err)?;
