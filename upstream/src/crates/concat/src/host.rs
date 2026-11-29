@@ -1015,6 +1015,11 @@ mod live_access_tests {
         assert!(check_live_access(255, &read).is_err());
         assert!(check_live_access(LIVE_READ, &read).is_ok());
         assert!(check_live_access(LIVE_READ, &edit).is_err());
+        let inspection = Request::LiveInspect { path: "project".into(), action: "clips_select".into(), args: serde_json::json!({}) };
+        let bulk = Request::LiveBulk { path: "project".into(), spec: serde_json::json!({}) };
+        assert!(check_live_access(LIVE_REVOKED, &inspection).is_err());
+        assert!(check_live_access(LIVE_READ, &inspection).is_ok());
+        assert!(check_live_access(LIVE_READ, &bulk).is_err());
         assert!(check_live_access(LIVE_EDIT, &edit).is_ok());
         assert!(check_live_access(LIVE_EDIT, &Request::MediaProbe { path: "file".into() }).is_err());
         assert!(check_live_access(LIVE_EDIT, &Request::ProjectSave { path: "project".into(), name: Some("renamed".into()) }).is_err());
