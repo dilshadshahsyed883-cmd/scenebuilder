@@ -11,11 +11,20 @@ import sys
 MAX_BYTES = 8 * 1024 * 1024
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON object key")
+        result[key] = value
+    return result
+
+
 def preflight(stream, validator):
     raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
         raise ValueError("Candidate manifest exceeds the 8 MiB preflight limit")
-    document = json.loads(raw)
+    document = json.loads(raw, object_pairs_hook=unique_object)
     if not isinstance(document, dict):
         raise ValueError("Expected the candidate manifest JSON object")
     # Canonicalize only for the receipt, never change the document passed to
@@ -25,6 +34,7 @@ def preflight(stream, validator):
     validator(document)
     return {"manifestAccepted": True,
             "manifestSha256": hashlib.sha256(canonical).hexdigest(),
+            "inputSha256": hashlib.sha256(raw).hexdigest(),
             "imageDigestVerified": False, "renderVerified": False,
             "scope": "installed_worker_manifest_planner"}
 
