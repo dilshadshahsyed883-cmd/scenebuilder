@@ -732,6 +732,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exclusive_home_creation_never_overwrites_existing_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let location = temp.path().to_str().unwrap();
+        let occupied = temp.path().join("Occupied");
+        std::fs::create_dir(&occupied).unwrap();
+        std::fs::write(occupied.join("keep.txt"), b"keep").unwrap();
+        assert!(create_exclusive(location, "Occupied", 1920, 1080, 30, 1).is_err());
+        assert_eq!(std::fs::read(occupied.join("keep.txt")).unwrap(), b"keep");
+        assert!(!is_project(&occupied));
+        let info = create_exclusive(location, "Fresh", 1920, 1080, 30, 1).unwrap();
+        let manifest = manifest_path(Path::new(&info.path));
+        let before = std::fs::read(&manifest).unwrap();
+        assert!(create_exclusive(location, "Fresh", 1080, 1920, 60, 1).is_err());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        assert_eq!(open(&info.path).unwrap().width, 1920);
+    }
+
+    #[test]
     fn home_discovers_and_registers_saved_projects_without_changing_manifests() {
         let temp = tempfile::tempdir().unwrap();
         let config = temp.path().join("config");
