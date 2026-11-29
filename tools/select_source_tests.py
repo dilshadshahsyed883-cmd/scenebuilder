@@ -3,7 +3,6 @@
 import argparse
 import os
 import subprocess
-from pathlib import Path
 
 ROOT = "upstream/src/crates/concat/"
 UI = ROOT + "ui/"
