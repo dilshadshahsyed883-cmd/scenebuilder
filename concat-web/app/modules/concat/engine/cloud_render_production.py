@@ -509,9 +509,16 @@ class ProductionQueue:
     def snapshot(self):
         with self.media.connection() as con:
             items = [dict(row) for row in con.execute(
-                "SELECT id,name,state,error,cancel_requested,intake_retries,intake_retry_at FROM production_jobs ORDER BY id")]
+                """SELECT p.id,p.name,p.state,p.error,p.cancel_requested,p.intake_retries,p.intake_retry_at,
+                          p.remote_id,p.output_sha,p.output_size,
+                          f.state AS media_state,f.size AS media_size,f.received AS media_received
+                   FROM production_jobs p LEFT JOIN files f ON f.id=p.remote_id ORDER BY p.id""")]
             # Deferred legacy retries are queued, not active countdowns.
             for item in items:
+                if item["state"] == "Delivering":
+                    item["delivery_progress"] = self.delivery_progress(item)
+                for field in ("remote_id", "output_sha", "output_size", "media_state", "media_size", "media_received"):
+                    item.pop(field)
                 if item["state"] == "Queued":
                     item["intake_retry_at"] = 0
                     item["error"] = ""
@@ -559,6 +566,7 @@ class ProductionQueue:
             elif action == "delete" and row["state"] in (*TERMINAL, "Queued"):
                 self.clean_input(job)
                 self.output_part(job).unlink(missing_ok=True)
+                self.delivery_marker(job).unlink(missing_ok=True)
                 con.execute("DELETE FROM production_jobs WHERE id=?", (job,))
             else:
                 raise HTTPException(409, "This action is unavailable in the current project state.")
@@ -582,6 +590,30 @@ class ProductionQueue:
 
     def output_part(self, job):
         return self.spool / f"{job}.output.part"
+
+    def delivery_marker(self, job):
+        return self.spool / f"{job}.delivery-progress.json"
+
+    def delivery_progress(self, item):
+        """Read actual VPS bytes only. Push and pull are never added together."""
+        def progress(source, received, total):
+            if type(total) is not int or type(received) is not int or not 0 <= received <= total or total <= 0:
+                return None
+            return {"source": source, "received_bytes": received, "total_bytes": total}
+        if item["output_sha"]:
+            return progress("verified", item["output_size"], item["output_size"])
+        try:
+            marker = json.loads(self.delivery_marker(item["id"]).read_text(encoding="utf-8"))
+            part = self.output_part(item["id"])
+            if marker["remote_id"] == item["remote_id"] and not part.is_symlink():
+                result = progress("pull", part.stat().st_size, marker["total_bytes"])
+                if result is not None:
+                    return result
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if item["media_state"] == "receiving":
+            return progress("push", item["media_received"], item["media_size"])
+        return None
 
     def clean_input(self, job):
         self.archive(job).unlink(missing_ok=True)
@@ -990,12 +1022,22 @@ class ProductionQueue:
         digest, md5 = hashlib.sha256(), hashlib.md5(usedforsecurity=False)
         length = 0
         transfer_started = time.monotonic()
+        marker = self.delivery_marker(job)
+        marker.unlink(missing_ok=True)
         try:
             response = worker.request("GET", "/api/jobs/" + remote_id + "/output", stream=True, missing=True)
             if response is None:
                 raise WorkerWait("Waiting for the worker to make the MP4 available.")
             with response:
                 with path.open("wb") as stream:
+                    # Atomic metadata; the staged file size is the actual byte count.
+                    # Monitoring failure must not prevent a valid MP4 transfer.
+                    try:
+                        temporary = marker.with_suffix(".tmp")
+                        temporary.write_text(json.dumps({"remote_id": remote_id, "total_bytes": size}), encoding="utf-8")
+                        os.replace(temporary, marker)
+                    except OSError:
+                        LOG.warning("Could not publish delivery progress for job %s", job)
                     for chunk in response.iter_content(CHUNK):
                         if self.stop.is_set():
                             raise Checkpoint()
@@ -1010,6 +1052,11 @@ class ProductionQueue:
         except requests.RequestException:
             # A push can start while the worker still reports 'rendered'.
             raise WorkerWait("Waiting for the worker to make the MP4 available.") from None
+        finally:
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("Could not clear delivery progress for job %s", job)
         if length != size or digest.hexdigest() != sha:
             raise JobError("Worker MP4 size or SHA256 verification failed.")
         with path.open("rb") as stream:
