@@ -142,6 +142,28 @@ class GpuManifestValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source start"):
             validate_gpu_manifest(document)
 
+    def test_native_picture_stretch_preserves_axes_and_timeline_span(self):
+        for kind, filename in (("image", "photo.jpg"), ("video", "photo.mp4")):
+            with self.subTest(kind=kind):
+                document = minimal_project()
+                document["media"][0].update(kind=kind, path=filename)
+                clip = document["timelines"][0]["clips"][0]
+                clip.update(kind=kind, stretchX=1.5, stretchY=.6, rotation=30, scale=1.2)
+                validate_gpu_manifest(document)
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "concat.json").write_text(json.dumps(document))
+                    (root / filename).write_bytes(b"fixture")
+                    project = load_project(root, lambda _: None)
+                    t = project.lanes[0][0].transform(0)
+                    self.assertEqual((t.stretch_x, t.stretch_y, t.scale, t.rotation_degrees),
+                                     (1.5, .6, 1.2, 30))
+                    self.assertEqual(project.frames, 30)
+                for bad in (0, .09, 10.1, "1.2"):
+                    clip["stretchX"] = bad
+                    with self.assertRaisesRegex(ValueError, "stretchX"):
+                        validate_gpu_manifest(document)
+
     def test_accepts_png_and_jpeg_before_upload_and_rejects_other_images(self):
         document = minimal_project()
         for filename in ("picture.png", "PICTURE.PNG", "picture.jpg", "picture.jpeg"):
