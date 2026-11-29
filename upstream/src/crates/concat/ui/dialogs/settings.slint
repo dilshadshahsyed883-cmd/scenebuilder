@@ -1415,7 +1415,7 @@ export component SettingsDialog inherits Modal {
                         clicked => { root.chatgpt-link(2); }
                     }
                     Text {
-                        text: "Runtime keys are not saved. Tunnel ready is not ChatGPT authorization: add a Tunnel MCP plugin in ChatGPT using the same ID and test a tool. Disconnect also revokes live editing.";
+                        text: "Runtime keys are not saved. Local readiness and OpenAI polling are separate. After reconnect, test a read-only tool and re-enable editing if needed. Disconnect revokes live editing.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
