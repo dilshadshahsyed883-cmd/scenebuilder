@@ -6,7 +6,7 @@ Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUI
 
 1. Keep documentation, application behavior and CI changes reviewable as separate concerns. Preserve unrelated apps and existing upstream notices.
 2. Run the affected component's existing tests. Record exact commands, results and any untested platform behavior in the pull request.
-3. Windows EXE build requests are artifact-only by default, including main. Never publish a release/tag or trigger a GPU candidate solely for a desktop build. Follow the permanent policy in the repository guide. For a separately approved release, record the full source SHA, artifact SHA256, dependency/model versions and previous verified version. Do not use a branch name as immutable release evidence.
+3. Windows EXE build requests are artifact-only by default, including main. Never publish a release/tag or trigger a GPU candidate solely for a desktop build. Follow the permanent policy in the repository guide: mandatory compilation, packaging, smoke and SHA checks; select detailed regressions from all changes since the previous successful build. Use manual full_verification for full regression; never skip relevant source tests or use a selective development artifact as proof of stable release acceptance. For a separately approved release, record the full source SHA, artifact SHA256, dependency/model versions and previous verified version. Do not use a branch name as immutable release evidence.
 4. Request review through a pull request. Repository rules and required checks determine merge eligibility; this guide does not claim that particular account settings are enabled.
 
 ## Validation entry point
