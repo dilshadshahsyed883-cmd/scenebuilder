@@ -15,6 +15,7 @@ import requests
 
 from .fps_query_policy import reserve_query, record_rate_limit, log_query_bounds
 from .fps_window_evaluator import evaluate
+from .fps_job_identity import match_totals, PLANNER_SHA
 from .salad_idle import SALAD_API
 
 FRAME = re.compile(r"CUDA rendered (\d+)/(\d+) frames")
@@ -46,7 +47,7 @@ def labels_for(path, instance):
                  "container_group_version": str(version)}
 
 
-def parse_batch(body, org, labels, query_bounds, now, render_count, *, single_min=35, dual_min=60):
+def parse_batch(body, org, labels, query_bounds, now, render_count, *, single_min=35, dual_min=60, expected_totals=None):
     if not isinstance(body, dict) or body.get("organization_name") != org:
         return {"decision": "unknown", "reason": "invalid_organization"}
     items = body.get("items")
@@ -76,10 +77,14 @@ def parse_batch(body, org, labels, query_bounds, now, render_count, *, single_mi
         return {"decision": "unknown", "reason": "ambiguous_stream_count"}
     from .fps_query_policy import BRACKET_SECONDS
     start, end = query_bounds[0]+BRACKET_SECONDS, query_bounds[1]-BRACKET_SECONDS
+    matched = match_totals(expected_totals, streams)
+    if expected_totals is not None and not matched:
+        return {"decision": "unknown", "reason": "verified_frame_count_mismatch"}
     result = evaluate(streams, expected_totals=list(streams), start=start, end=end,
                       complete=True, fresh=True, single_min=single_min, dual_min=dual_min)
     result["max_ingestion_delay_seconds"] = max(delays, default=None)
     result["streams"] = len(streams)
+    result["verified_frame_count_match"] = matched
     # The totals are inferred from logs, NOT independently matched to jobs.
     # Never advertise an actionable slow-worker decision from this collector.
     result["diagnostic_decision"] = result.pop("decision")
@@ -104,14 +109,14 @@ class FPSMonitor:
                 or m.get(con, "auto_start") != "1"
                 or m.get(con, "salad_manual_action")):
             return None
-        rows = con.execute("""SELECT id,remote_id,submitted_at,state,cancel_requested
+        rows = con.execute("""SELECT id,remote_id,submitted_at,state,cancel_requested,fps_expected_frames,digest
             FROM production_jobs WHERE state IN
             ('Waiting for Worker','Uploading to GPU','GPU Ready','Rendering','Delivering')
             ORDER BY id""").fetchall()
         if not 1 <= len(rows) <= 2 or any(
                 r["state"] != "Rendering" or not r["submitted_at"] or r["cancel_requested"] for r in rows):
             return None
-        return tuple((r["id"], r["remote_id"], r["submitted_at"]) for r in rows)
+        return tuple((r["id"], r["remote_id"], r["submitted_at"], r["fps_expected_frames"], r["digest"]) for r in rows)
 
     def observe(self, path, key, instance, activity):
         # Explicit read-only staging gate: no additional log calls on existing
@@ -152,6 +157,9 @@ class FPSMonitor:
                 con.commit()
                 if bounds is None:
                     return
+            expected = [r[3] for r in jobs]
+            if (activity.get("source_sha") != PLANNER_SHA or not all(expected)):
+                expected = None
             qbounds = log_query_bounds(bounds)
             query = 'resource.type = "container" and ' + " and ".join(
                 "resource.labels." + k + " = " + json.dumps(v) for k,v in labels.items()
@@ -172,9 +180,10 @@ class FPSMonitor:
             else:
                 m.salad_worker.check_freshness(response, time.time())
                 result = parse_batch(response.json(), org, labels, qbounds, time.time(), len(jobs),
-                                     single_min=single_min, dual_min=dual_min)
+                                     single_min=single_min, dual_min=dual_min, expected_totals=expected)
             with m.lock, m.connection() as con:
-                if self.snapshot(con) != jobs or m.salad_group_path(con) != path:
+                if (self.snapshot(con) != jobs or m.salad_group_path(con) != path
+                        or key != m.get(con, "salad_key")):
                     self.reset()
                     result = {"decision": "unknown", "reason": "render_set_changed"}
                 result.update(instance=labels["instance_id"], rendering_jobs=[r[0] for r in jobs],
