@@ -80,6 +80,28 @@ struct LocalNarration {
 
 fn denied(message:&str)->ApiError { ApiError::new(ErrorCode::Refused,message) }
 
+// A locally exported transcript carries a source binding without exporting
+// an absolute media path. Explicit imports from other projects remain portable.
+fn source_binding(fingerprint:&Value)->Value {
+    let mut binding=fingerprint.clone();
+    if let Some(fields)=binding.as_object_mut(){fields.remove("path");}
+    binding
+}
+
+fn validate_local_binding(value:&Value,source:&str,fingerprint:&Value,automatic:bool)->Result<(),ApiError>{
+    if let Some(id)=value.get("sourceClipId") {
+        let id=id.as_str().ok_or_else(||ApiError::invalid("Invalid narration source ID"))?;
+        if automatic && id!=source {
+            return Err(denied("Default narration export belongs to a different clip; select the matching sidecar"));
+        }
+        if id==source && value.get("sourceBinding").is_some_and(|binding|binding!=&source_binding(fingerprint)){
+            return Err(denied("Narration media or trim changed; import a fresh matching transcript"));
+        }
+    }
+    Ok(())
+}
+
+
 impl SharedBuilder {
     fn allowed_path(&self,path:&std::path::Path)->Result<PathBuf,ApiError>{
         let path=path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
@@ -165,6 +187,13 @@ impl SharedBuilder {
                 .map_err(|e|ApiError::failed(e.to_string()))?;
             if bytes.len() as u64>MAX{return Err(denied("Narration JSON exceeds 32 MiB"));}
             let value:Value=serde_json::from_slice(&bytes).map_err(|e|ApiError::invalid(e.to_string()))?;
+            if !shared {
+                validate_local_binding(&value,source,&fingerprint,args.get("filename").is_none())?;
+            }
+            // Refuse a transcript if the audio was replaced during the read.
+            if self.narration_source(&dir,&view,source)?.0!=fingerprint {
+                return Err(denied("Narration changed during import; retry with the current audio"));
+            }
             let transcript=if value["timeBase"].is_null() {
                 // The builder copies the original sidecar into the project.
                 // Phrase timing refers to the entire original normal-speed audio.
@@ -196,7 +225,7 @@ impl SharedBuilder {
         if action!="narration_export"||args["confirmExport"]!=true{return Err(denied("Confirm local narration export"));}
         if default_name.len()>240{return Err(ApiError::invalid("Export filename too long"));}
         let document=json!({"version":1,"projectName":name,"sourceClipId":source,"timelineStartMs":start,
-            "durationMs":duration,"timeBase":"source-clip-playback-ms","model":"imported-json","timing":n.transcript["timing"],"cues":n.transcript["cues"]});
+            "durationMs":duration,"timeBase":"source-clip-playback-ms","model":"imported-json","sourceBinding":source_binding(&fingerprint),"timing":n.transcript["timing"],"cues":n.transcript["cues"]});
         let bytes=serde_json::to_vec_pretty(&document).map_err(|e|ApiError::failed(e.to_string()))?;
         if bytes.len()>32*1024*1024{return Err(denied("Narration JSON exceeds 32 MiB"));}
         let output=dir.join(&default_name);
@@ -238,6 +267,19 @@ fn shared_segments(value:&Value,duration:u64)->Result<Value,String>{
 #[cfg(test)]
 mod local_narration_tests{
     use super::*;
+    #[test]
+    fn local_export_binding_detects_stale_audio_and_wrong_default_clip(){
+        let fingerprint=json!({"path":"private/audio.mp3","bytes":100,"mtimeSec":5,"duration":2.0});
+        let value=json!({"sourceClipId":"voice","sourceBinding":source_binding(&fingerprint)});
+        assert!(value["sourceBinding"].get("path").is_none());
+        assert!(validate_local_binding(&value,"voice",&fingerprint,true).is_ok());
+        assert!(validate_local_binding(&value,"other",&fingerprint,true).is_err());
+        assert!(validate_local_binding(&value,"other",&fingerprint,false).is_ok());
+        let mut changed=fingerprint.clone();changed["mtimeSec"]=json!(6);
+        assert!(validate_local_binding(&value,"voice",&changed,true).is_err());
+        assert!(validate_local_binding(&json!({"sourceClipId":"voice"}),"voice",&fingerprint,true).is_ok());
+    }
+
     #[test]
     fn shared_phrase_timing_is_bounded_and_never_invents_words(){
         let v=json!({"segments":[{"start":0.0,"end":0.75,"text":"Opening"}]});
