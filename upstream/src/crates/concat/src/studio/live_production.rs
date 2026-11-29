@@ -148,6 +148,66 @@ fn reported_view(before: &Value, mut result: Value, ids: &[String], transaction:
     compact_reply(&result)
 }
 
+// Resolve the mutation scope directly against native clips. No second
+// full-project serialization or per-target linear search is needed.
+fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], editable: &std::collections::HashSet<&str>, spec: &Value) -> Result<Vec<String>, ApiError> {
+    use std::collections::{HashMap, HashSet};
+    let eligible = |clip: &model::Clip| {
+        matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video)
+            && !clip.extra.contains_key("canvasOwner") && editable.contains(clip.track_id.as_str())
+    };
+    match (spec.get("clipIds"), spec.get("target")) {
+        (Some(ids), None) => {
+            let ids = ids.as_array().filter(|a| !a.is_empty() && a.len() <= 1024)
+                .ok_or_else(|| invalid("Supply 1 to 1024 eligible original image/video clip IDs"))?;
+            let mut by_id = HashMap::with_capacity(timeline.clips.len());
+            for clip in &timeline.clips {
+                if by_id.insert(clip.id.as_str(), clip.as_ref()).is_some() {
+                    return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing"));
+                }
+            }
+            let mut seen = HashSet::with_capacity(ids.len());
+            let mut targets = Vec::with_capacity(ids.len());
+            for id in ids {
+                let id = id.as_str().ok_or_else(|| invalid("Clip IDs must be strings"))?;
+                if !seen.insert(id) { return Err(invalid("Duplicate clip ID")); }
+                let clip = by_id.get(id).ok_or_else(|| refused("A target no longer exists; read clips_select again"))?;
+                if !eligible(clip) { return Err(refused("Targets must be original images/videos on unlocked visible tracks")); }
+                targets.push(id.to_owned());
+            }
+            Ok(targets)
+        }
+        (None, Some(target)) => {
+            let args = concat_mcp::production::target_args(target)?;
+            let kind = args["kind"].as_str().unwrap_or("both");
+            let start = args["start"].as_f64().unwrap_or(0.0);
+            let end = args["end"].as_f64().unwrap_or(f64::MAX);
+            if end <= start { return Err(invalid("Invalid time range")); }
+            let selected = (args["selectedOnly"].as_bool() == Some(true))
+                .then(|| selection.iter().map(String::as_str).collect::<HashSet<_>>());
+            let track = args["trackId"].as_str();
+            let mut matches = Vec::new();
+            let mut seen = HashSet::with_capacity(timeline.clips.len());
+            for clip in &timeline.clips {
+                if !seen.insert(clip.id.as_str()) { return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing")); }
+                if eligible(clip)
+                    && (kind == "both" || (kind == "image" && clip.kind == model::ClipKind::Image)
+                        || (kind == "video" && clip.kind == model::ClipKind::Video))
+                    && track.is_none_or(|id| clip.track_id == id)
+                    && selected.as_ref().is_none_or(|ids| ids.contains(clip.id.as_str()))
+                    && clip.start < end && clip.start + clip.duration > start {
+                    matches.push(clip);
+                    if matches.len() > 1024 { return Err(refused("Target exceeds 1024 eligible clips; narrow the scope")); }
+                }
+            }
+            if matches.is_empty() { return Err(invalid("Supply 1 to 1024 eligible original image/video clip IDs")); }
+            matches.sort_by(|a,b| a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
+            Ok(matches.into_iter().map(|clip| clip.id.clone()).collect())
+        }
+        _ => Err(invalid("Supply exactly one of clipIds or target")),
+    }
+}
+
 impl Studio {
     pub(super) fn live_inspect(&self, action: &str, args: &Value) -> Result<Reply, ApiError> {
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
@@ -277,32 +337,12 @@ impl Studio {
             self.apply_caption_preset(preset, true);
             self.selection = selection.into_iter().filter(|id| self.clip(id).is_some()).collect();
         } else {
-            let resolved = match (spec.get("clipIds"), spec.get("target")) {
-                (Some(ids), None) => ids.clone(),
-                (None, Some(target)) => {
-                    let args = concat_mcp::production::target_args(target)?;
-                    let Reply::Document(selected) = self.live_inspect("clips_select", &args)? else {
-                        return Err(invalid("Unexpected selection result"));
-                    };
-                    if selected["total"].as_u64().is_none_or(|n| n > 1024) {
-                        return Err(refused("Target exceeds 1024 eligible clips; narrow the scope"));
-                    }
-                    selected["clipIds"].clone()
-                }
-                _ => return Err(invalid("Supply exactly one of clipIds or target")),
+            let targets = {
+                let timeline = self.timeline();
+                let editable = timeline.tracks.iter().filter(|t| t.visible && !self.locked(&t.id))
+                    .map(|t| t.id.as_str()).collect::<std::collections::HashSet<_>>();
+                resolve_native_targets(timeline, &self.selection, &editable, &spec)?
             };
-            let ids = resolved.as_array().filter(|a| !a.is_empty() && a.len() <= 1024).ok_or_else(|| invalid("Supply 1 to 1024 eligible original image/video clip IDs"))?;
-            let mut targets = Vec::with_capacity(ids.len());
-            let mut seen = std::collections::HashSet::new();
-            for id in ids {
-                let id = id.as_str().ok_or_else(|| invalid("Clip IDs must be strings"))?;
-                if !seen.insert(id) { return Err(invalid("Duplicate clip ID")); }
-                let clip = self.clip(id).ok_or_else(|| refused("A target no longer exists; read clips_select again"))?;
-                if !matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video) || clip.extra.contains_key("canvasOwner") || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t| !t.visible) {
-                    return Err(refused("Targets must be original images/videos on unlocked visible tracks"));
-                }
-                targets.push(id.to_owned());
-            }
             report_targets = targets.clone();
             let mode = spec["mode"].as_str().ok_or_else(|| invalid("Missing mode"))?;
             validate_mode_fields(action, mode, &spec)?;
@@ -426,6 +466,33 @@ impl Studio {
 #[cfg(test)]
 mod production_report_tests {
     use super::*;
+    #[test]
+    fn native_scope_matches_timeline_order_and_protects_nonoriginals() {
+        let mut timeline = model::Project::new().active().clone();
+        for (id, track, kind, start) in [
+            ("b", "T1", model::ClipKind::Video, 4.0),
+            ("a", "T1", model::ClipKind::Image, 0.0),
+            ("g", "T1", model::ClipKind::Image, 1.0),
+            ("hidden", "T2", model::ClipKind::Image, 0.0),
+            ("audio", "T1", model::ClipKind::Audio, 0.0),
+        ] {
+            let mut clip = model::Clip::blank(id.to_owned(), track, kind, id, start, 2.0);
+            if id == "g" { clip.extra.insert("canvasOwner".into(), serde_json::json!("a")); }
+            timeline.clips.push(std::sync::Arc::new(clip));
+        }
+        let editable = ["T1"].into_iter().collect();
+        let selection = vec!["b".to_owned(), "g".to_owned()];
+        let get = |spec| resolve_native_targets(&timeline, &selection, &editable, &spec);
+        assert_eq!(get(serde_json::json!({"target":{"kind":"both"}})).unwrap(), vec!["a","b"]);
+        assert_eq!(get(serde_json::json!({"target":{"selectedOnly":true}})).unwrap(), vec!["b"]);
+        assert_eq!(get(serde_json::json!({"target":{"kind":"both","start":2,"end":5}})).unwrap(), vec!["b"]);
+        assert_eq!(get(serde_json::json!({"clipIds":["b","a"]})).unwrap(), vec!["b","a"]);
+        for spec in [serde_json::json!({"clipIds":["g"]}),serde_json::json!({"clipIds":["hidden"]}),
+            serde_json::json!({"clipIds":["a","a"]}),serde_json::json!({"target":{"selectedOnly":false}})] {
+            assert!(get(spec).is_err());
+        }
+    }
+
     #[test]
     fn incompatible_mode_fields_fail_closed() {
         for (action, mode, spec) in [
