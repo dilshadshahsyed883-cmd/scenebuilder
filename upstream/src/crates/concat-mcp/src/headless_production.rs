@@ -10,14 +10,28 @@ fn checked(name:&str,args:&Value)->Result<(),ApiError>{
     let contract=production::schema(name);
     crate::schema::check(&contract,args,&contract,name).map_err(ApiError::invalid)
 }
+// Read only the persisted favorite lists. No GUI preference writes; changed
+// favorites between dry-run and commit are caught by candidate revision.
+fn favorite_preferences(api:&Api)->Value{
+    use std::io::Read;
+    let path=api.dirs().config.join("settings.json");
+    let Ok(file)=std::fs::File::open(path) else{return json!({});};
+    let mut bytes=Vec::new();
+    if file.take(1024*1024+1).read_to_end(&mut bytes).is_err()||bytes.len()>1024*1024{return json!({});}
+    let Ok(value)=serde_json::from_slice::<Value>(&bytes) else{return json!({});};
+    json!({"favourites":value["favourites"],"physicsMotionFavourites":value["physicsMotionFavourites"]})
+}
 #[derive(Default)]
 pub struct State;
 impl State{
     pub fn inspect(&mut self,api:&mut Api,path:&str,action:&str,args:&Value)->Result<Value,ApiError>{
         checked(action,args)?;
-        let view=api.production_snapshot(path)?;
+        let mut view=api.production_snapshot(path)?;
+        view["headless"]=json!(true);
         if action=="preset_catalogue"{
-            let entries=native_production::saved_catalogue(args["family"].as_str().ok_or_else(||invalid("Missing family"))?,args["includeSettings"]==true)?;
+            let mut entries=native_production::saved_catalogue(args["family"].as_str().ok_or_else(||invalid("Missing family"))?,args["includeSettings"]==true)?;
+            let prefs=favorite_preferences(api);
+            if let Some(rows)=entries.as_array_mut(){for row in rows{let key=if args["family"]=="animation"{"physicsMotionFavourites"}else{"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let query=args["query"].as_str().unwrap_or("").to_lowercase();
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
@@ -26,7 +40,7 @@ impl State{
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
-        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use explicit deterministic native presets. Headless has no GUI selection or favorites; caption configuration and adaptive Canvas remain unavailable. Local GPU preflight is not deployed render verification.");}
+        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; caption configuration and adaptive Canvas remain unavailable. Local GPU preflight is not deployed render verification.");}
         Ok(out)
     }
 
@@ -65,6 +79,7 @@ impl State{
             work=work.saturating_add(cost);
         }
         if work>production::MAX_BATCH_NATIVE_COMMANDS{return Err(invalid("Headless batch exceeds bounded native workload"));}
+        let prefs=favorite_preferences(api);
         let out=api.production_transaction(path,dry,|session|{
             let mut editor=SavedEditor{session,editable};
             let mut reports=Vec::new();
@@ -74,7 +89,7 @@ impl State{
                     Some("visual_pacing")=>editor.live_visual_pacing(op),
                     Some("text_add"|"text_edit"|"text_remove")=>editor.live_text_operation(op),
                     Some("bulk_color")=>editor.live_color_operation(op),
-                    _=>editor.saved_preset_operation(op),
+                    _=>editor.saved_preset_operation(op,&prefs),
                 }?;
                 let Reply::Document(value)=reply else{return Err(invalid("Missing production report"));};
                 let report=&value["productionReport"];
