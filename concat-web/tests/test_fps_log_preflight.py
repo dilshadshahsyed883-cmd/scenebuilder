@@ -8,7 +8,7 @@ spec = importlib.util.spec_from_file_location(
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 
-LABELS = {"project_name": "default", "container_group_name": "concat",
+LABELS = {"organization_name": "example", "project_name": "default", "container_group_name": "concat",
           "instance_id": "instance", "machine_id": "machine", "container_group_version": "38"}
 START = probe.timestamp("2026-11-29T04:00:00Z")
 
@@ -35,6 +35,12 @@ class FpsLogPreflightTest(unittest.TestCase):
     def test_other_instance_ignored(self):
         result = self.summary([row(10, 300), row(20, 900, labels={**LABELS, "instance_id": "other"})])
         self.assertIsNone(result["streams"][0]["interval_fps"])
+
+    def test_other_organization_ignored(self):
+        result = self.summary([row(10,300), row(20,600,labels={**LABELS,"organization_name":"other"})])
+        self.assertIsNone(result["streams"][0]["interval_fps"])
+        missing = {k:v for k,v in LABELS.items() if k != "organization_name"}
+        self.assertEqual(self.summary([row(10,300,labels=missing)])["streams"], [])
 
     def test_regressing_counter_unavailable(self):
         result = self.summary([row(10, 600), row(20, 300)])
