@@ -2653,6 +2653,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let msg = match action.as_str() {
             "gpu" => CaptionsMsg::Open,
             "import-gpu" => CaptionsMsg::ImportGpuJson,
+            "import-narration" => CaptionsMsg::ImportNarrationJson,
+            "export-narration" => CaptionsMsg::ExportNarrationJson,
             "import-srt" => CaptionsMsg::ImportSrt,
             "export-srt" => CaptionsMsg::ExportSrt,
             _ => return,

@@ -2,6 +2,8 @@
 use super::*;
 use concat_api::{ApiError, ErrorCode, Reply};
 use serde_json::Value;
+#[path="gpu_preflight.rs"]
+mod gpu_preflight;
 
 fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
 
@@ -472,7 +474,7 @@ impl Studio {
     /// save, preview, or history step is published.
     fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision")) {
+        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision" | "requireGpuPreflight")) {
             return Err(invalid("Unknown batch field"));
         }
         let operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
@@ -494,7 +496,14 @@ impl Studio {
             None => None,
             Some(v) => Some(v.as_str().ok_or_else(|| invalid("expectedCandidateRevision must be a string"))?),
         };
-        let candidate_bound = dry_run || expected_candidate.is_some();
+        let require_gpu=match spec.get("requireGpuPreflight") {
+            None=>false,
+            Some(v)=>v.as_bool().ok_or_else(||invalid("requireGpuPreflight must be boolean"))?,
+        };
+        if require_gpu && !dry_run && (expected_candidate.is_none() || spec["expectedRevision"].as_str().is_none()) {
+            return Err(refused("GPU-gated commit requires the original and dry-run candidate revisions"));
+        }
+        let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
         let mut native_work=0usize;
         for op in operations {
             if op["action"]=="native_commands" {
@@ -532,7 +541,7 @@ impl Studio {
         let effects = self.bulk_effects.clone();
         let transitions = self.bulk_transitions.clone();
         self.production_transaction = true;
-        let staged = (|| -> Result<(Vec<Value>, String, Option<Value>), ApiError> {
+        let staged = (|| -> Result<(Vec<Value>, String, Option<Value>, Option<Value>), ApiError> {
             let mut reports = Vec::with_capacity(operations.len());
             for (index, operation) in operations.iter().enumerate() {
                 let reply = if operation["action"]=="native_commands" {
@@ -558,7 +567,12 @@ impl Studio {
             if include_candidate && serde_json::to_vec(&candidate).map_err(|e| ApiError::failed(e.to_string()))?.len() > 8 * 1024 * 1024 {
                 return Err(refused("Candidate manifest exceeds the 8 MiB response limit"));
             }
-            Ok((reports,candidate_revision,include_candidate.then_some(candidate)))
+            // Validate once on commit, before publishing the checkpoint.
+            // Dry-run is fast and returns the candidate revision for replay.
+            let gpu_receipt=if require_gpu && !dry_run {
+                Some(gpu_preflight::validate(&candidate).map_err(|error|refused(&error))?)
+            }else{None};
+            Ok((reports,candidate_revision,include_candidate.then_some(candidate),gpu_receipt))
         })();
         self.production_transaction = false;
         // No asynchronous callbacks run between staging and this point.
@@ -578,12 +592,12 @@ impl Studio {
             self.bulk_transitions = transitions;
             if dry_run {
                 return match staged {
-                    Ok((reports,candidate_revision,candidate)) => {
+                    Ok((reports,candidate_revision,candidate,_)) => {
                         let view = self.session.as_ref().expect("live bulk retains the session").view();
                         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
                         result["batchReport"] = json!({"operationCount":reports.len(),"operations":reports,
                             "dryRun":true,"committed":false,"singleUndo":false,"autosaveScheduled":false,
-                            "gpuVerified":false,"candidateRevision":candidate_revision,"note":"Native staged changes rolled back. No rendering was performed."});
+                            "gpuVerified":false,"gpuPreflightRequired":require_gpu,"candidateRevision":candidate_revision,"note":"Native staged changes rolled back. GPU gate runs on commit; no rendering was performed."});
                         if let Some(candidate) = candidate { result["batchReport"]["candidateManifest"] = candidate; }
                         compact_reply(&result)
                     }
@@ -597,10 +611,11 @@ impl Studio {
         }
         self.after_change();
         self.notify("Production batch committed as one undo step.", false);
-        let (reports,candidate_revision,_) = staged.expect("committed only on success");
+        let (reports,candidate_revision,_,gpu_receipt) = staged.expect("committed only on success");
         let view = self.session.as_ref().expect("live bulk retains the session").view();
         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision});
+        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision,"gpuVerified":false,"gpuPreflightRequired":require_gpu});
+        if let Some(receipt)=gpu_receipt {result["batchReport"]["gpuPreflight"]=receipt;}
         compact_reply(&result)
     }
 

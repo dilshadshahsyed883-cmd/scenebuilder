@@ -3039,6 +3039,11 @@ export component MediaPane inherits Rectangle {
                     }
                     HorizontalLayout {
                         spacing: 6px;
+                        Button { label: "Import JSON"; enabled: !root.groq-running; clicked => { root.caption-action("import-narration"); } }
+                        Button { label: "Export JSON"; enabled: !root.groq-running; clicked => { root.caption-action("export-narration"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
                         Button { label: "Import SRT"; enabled: !root.groq-running; clicked => { root.caption-action("import-srt"); } }
                         Button { label: "Export SRT"; clicked => { root.caption-action("export-srt"); } }
                     }

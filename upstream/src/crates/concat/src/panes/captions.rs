@@ -46,6 +46,9 @@ pub const CHARS_PER_SECOND: f32 = 14.0;
 #[derive(Clone, Debug)]
 pub enum CaptionsMsg {
     GroqGenerate(Option<String>),
+    ImportNarrationJson,
+    ImportNarrationJsonFrom { path: PathBuf, project: String, source: String },
+    ExportNarrationJson,
     GroqFinished { request: concat_speech::groq::Request, result: Result<serde_json::Value, String> },
 
     /// The tray's Captions tool: the selected clip's voice when it has
@@ -374,6 +377,44 @@ impl CaptionsPane {
             }
             // Asked with the studio unborrowed, on a turn of its own; see
             // `host::after_dialog`.
+            CaptionsMsg::ImportNarrationJson => {
+                if self.groq_running || self.running || studio.host.transcriber.is_busy() {
+                    studio.notify("Finish the active transcription first",true);
+                    return;
+                }
+                let Some(project)=studio.session.as_ref().map(|s|s.path().to_owned()) else {
+                    studio.notify("Open a project first",true);return;
+                };
+                let selected=studio.sole_selection().and_then(|id|studio.clip(&id)).filter(|c|studio.clip_has_sound(c));
+                let mut audio=studio.timeline().clips.iter().filter(|c|c.kind==ClipKind::Audio && studio.clip_has_sound(c));
+                let Some(source)=selected.or_else(||{let first=audio.next()?;if audio.next().is_none(){Some(first)}else{None}}).map(|c|c.id.clone()) else {
+                    studio.notify("Select one narration audio clip before importing JSON",true);return;
+                };
+                crate::host::pick_files_then("Import Narration JSON".into(),Some(("Caption JSON".into(), &["json"])),
+                    move |studio,_,_,paths| {
+                        if let Some(path)=paths.into_iter().next(){
+                            studio.handle(Msg::Captions(CaptionsMsg::ImportNarrationJsonFrom{path,project,source}));
+                        }
+                    });
+            }
+            CaptionsMsg::ImportNarrationJsonFrom {path,project,source} => {
+                if !studio.session.as_ref().is_some_and(|s|s.path()==project.as_str()){
+                    studio.notify("Project changed; import cancelled",true);return;
+                }
+                match self.narration_import_path(studio,&source,&path) {
+                    Ok(_)=>studio.notify("Narration JSON imported for intelligent editing",false),
+                    Err(error)=>studio.notify(&error,true),
+                }
+            }
+            CaptionsMsg::ExportNarrationJson => {
+                let Some(source)=self.groq_state.request.as_ref().map(|r|r.source_id.clone()) else {
+                    studio.notify("Generate or import narration first",true);return;
+                };
+                match self.narration_export(studio,&source) {
+                    Ok(result)=>studio.notify(&format!("Narration exported: {}",result["filename"].as_str().unwrap_or("JSON")),false),
+                    Err(error)=>studio.notify(&error,true),
+                }
+            }
             CaptionsMsg::ImportSrt => crate::host::pick_files_then(
                 t("captions.importSrt"),
                 Some((t("captions.subRipSubtitles"), &["srt"])),
@@ -710,9 +751,27 @@ impl CaptionsPane {
             || filename.starts_with('.') {
             return Err("Choose a .captions.json filename in the open project folder".into());
         }
+        let path=Path::new(session.path()).join(filename);
+        self.narration_import_path(studio,source,&path)
+    }
+
+    // GUI file picker grants access to the selected file. MCP calls use
+    // the stricter project-local filename wrapper above.
+    fn narration_import_path(&mut self,studio:&Studio,source:&str,path:&Path)->Result<serde_json::Value,String>{
+        if self.groq_running||self.running||studio.host.transcriber.is_busy(){
+            return Err("Finish the active transcription first".into());
+        }
+        let session=studio.session.as_ref().ok_or("No project is open")?;
+        let clip=studio.clip(source).filter(|c|studio.clip_has_sound(c)).ok_or("Choose a narration clip with audio")?;
+        if clip.speed_curve.is_some()||!clip.duration.is_finite()||clip.duration<=0.0||clip.duration>14400.0{
+            return Err("Unsupported narration playback duration or speed curve".into());
+        }
+        let filename=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid JSON filename")?;
+        if !filename.to_ascii_lowercase().ends_with(".captions.json") {
+            return Err("Choose a .captions.json file".into());
+        }
         let dir=PathBuf::from(session.path());
-        let path=dir.join(filename);
-        let meta=std::fs::symlink_metadata(&path).map_err(|e|format!("Cannot read caption JSON: {e}"))?;
+        let meta=std::fs::symlink_metadata(path).map_err(|e|format!("Cannot read caption JSON: {e}"))?;
         const MAX:u64=32*1024*1024;
         if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>MAX{
             return Err("Caption JSON must be a regular file up to 32 MiB".into());
