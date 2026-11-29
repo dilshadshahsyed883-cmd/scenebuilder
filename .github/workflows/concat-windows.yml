@@ -226,7 +226,9 @@ jobs:
           key: windows-concat-quick-v028
           cache-on-failure: true
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
-      - name: Compile modified original Concat GUI from source
+      # Mandatory full native type verification is performed by this actual
+      # EXE compilation. Do not duplicate it with a separate cargo check.
+      - name: Compile and typecheck modified original Concat GUI from source
         env:
           # ffmpeg-sys-the-third's libclang binding generator repeatedly
           # terminated with Windows 0xc0000005 under unconstrained parallel
@@ -403,6 +405,8 @@ jobs:
           $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
           cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
           if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
+          cargo test --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "MCP production/schema tests failed" }
       - name: Test ChatGPT tunnel configuration and loopback readiness
         if: matrix.group == 'tunnel'
         timeout-minutes: 95
@@ -419,6 +423,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Runtime key redaction test failed" }
           cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc live_access_tests::
           if ($LASTEXITCODE -ne 0) { throw "Live access permission tests failed" }
+          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::live_production::production_report_tests
+          if ($LASTEXITCODE -ne 0) { throw "Native production reporting tests failed" }
       - name: Test Recent Projects rename, forget and manifest safety
         if: matrix.group == 'host'
         timeout-minutes: 95

@@ -150,7 +150,7 @@ fn generated_motion_command(clip: &Clip, generated: &GeneratedMotion,
 
 /// Legacy session signatures supplement persisted per-clip ownership.
 /// Authoritative ownership and undo history now live in the project snapshots.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct BulkMotion(HashMap<(String, String), Vec<GeneratedMotion>>);
 
 impl BulkMotion {
@@ -174,7 +174,7 @@ struct GeneratedEffect {
 
 /// This is only session state, not a project-format change. If an authored
 /// edit changes the entry, it stops being owned by the bulk operation.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct BulkEffects(HashMap<(String, String), GeneratedEffect>);
 
 impl BulkEffects {
@@ -183,7 +183,7 @@ impl BulkEffects {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct BulkTransitions(HashMap<(String, String), Transition>);
 
 impl BulkTransitions {

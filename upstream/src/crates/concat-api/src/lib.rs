@@ -475,7 +475,7 @@ impl Api {
                 view(self.session_mut(&path)?.set_video(video).map_err(refused)?)
             }
             Request::EditApply { path, command } => view(self.apply(&path, *command)?),
-            Request::LiveBulk { .. } => Err(ApiError::new(ErrorCode::Refused, "Production editing requires live GUI mode")),
+            Request::LiveBulk { .. } | Request::LiveInspect { .. } => Err(ApiError::new(ErrorCode::Refused, "Production operation requires live GUI mode")),
             Request::EditUndo { path } => view(self.session_mut(&path)?.undo()),
             Request::EditRedo { path } => view(self.session_mut(&path)?.redo()),
             Request::MediaProbe { path } => {

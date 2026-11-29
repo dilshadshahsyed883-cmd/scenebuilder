@@ -35,6 +35,11 @@ on:
       - 'upstream/src/crates/concat/ui/editor.slint'
       - '.github/workflows/c-builder-source-check.yml'
   workflow_dispatch:
+    inputs:
+      full_native_check:
+        description: Optional full native Rust/Slint typecheck and GUI regression tests (normally deferred to final EXE build)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -110,7 +115,7 @@ jobs:
 
   rust-and-slint-typecheck:
     needs: syntax-and-contract
-    if: needs.syntax-and-contract.outputs.ui_only != 'true'
+    if: github.event_name == 'workflow_dispatch' && inputs.full_native_check == true
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -167,6 +172,13 @@ jobs:
       - name: Check Concat application/library + Slint bindings (no EXE artifact)
         working-directory: upstream/src
         run: cargo check -p concat --lib --locked -j 2
+      - name: Run MCP production and transaction regressions (manual full native check)
+        working-directory: upstream/src
+        run: |
+          cargo test --locked -j 2 -p concat-project --lib transaction_tests
+          cargo test --locked -j 2 -p concat-mcp --lib
+          cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
+          cargo test --locked -j 2 -p concat --lib host::live_access_tests
       - name: Run native C Builder mixed-media and bulk editor regression tests
         working-directory: upstream/src
         run: |

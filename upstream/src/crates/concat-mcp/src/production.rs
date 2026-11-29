@@ -4,23 +4,50 @@ use serde_json::{Value,json};
 use std::collections::{BTreeMap,HashSet};
 use crate::backend::Backend;
 
+pub fn revision(project: &Value) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    project.to_string().hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
 fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate")}
 pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});}
+        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
+        "batch_edit"=>{
+            let choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas"].into_iter().map(|action|{
+                let mut item=schema(action);
+                if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
+                if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
+                item
+            }).collect();
+            props["operations"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"oneOf":choices}});
+            props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
+            required.push("operations");
+        }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
         "c_builder_plan"=>{props["profile"]=json!({"type":"object"});required.push("profile");}
         n if !read_only(n)=>{
             props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":1024,"items":{"type":"string"}});
+            props["target"]=json!({"type":"object","properties":{
+                "kind":{"type":"string","enum":["image","video","both"]},
+                "trackId":{"type":"string"},
+                "start":{"type":"number","minimum":0},
+                "end":{"type":"number","minimum":0},
+                "selectedOnly":{"type":"boolean","enum":[true]}
+            },"additionalProperties":false,"minProperties":1,"description":"Scope instead of clipIds."});
             let modes=match n{"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["random","remove"]),_=>json!(["apply","random","favorites","remove"])};
-            props["mode"]=json!({"type":"string","enum":modes});required.extend(["clipIds","mode"]);
+            props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
             match n{"bulk_animation"=>props["presetIndex"]=json!({"type":"integer"}),"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});},"bulk_canvas"=>props["presetNumber"]=json!({"type":"integer","minimum":1}),_=>{}}
         }
         _=>{}
     }
-    json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
+    if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Revision from inspection; reject stale edits."});}
+    let mut result=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+    if result["properties"].get("target").is_some(){result["oneOf"]=json!([{"required":["clipIds"]},{"required":["target"]}]);}
+    result
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     let fields=args.as_object_mut().ok_or_else(||ApiError::invalid("Arguments must be an object"))?;
@@ -55,27 +82,99 @@ fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let start=args["start"].as_f64().unwrap_or(0.0);let end=args["end"].as_f64().unwrap_or(f64::MAX);
     if start<0.0||end<=start{return Err(ApiError::invalid("Invalid time range"));}
     let offset=args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["limit"].as_u64().unwrap_or(500).clamp(1,1024) as usize;
-    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|original(c)&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
+    let selection = if args["selectedOnly"].as_bool()==Some(true) {
+        Some(view["guiSelection"].as_array().ok_or_else(||ApiError::invalid("selectedOnly requires live GUI inspection"))?.iter().filter_map(Value::as_str).collect::<HashSet<_>>())
+    } else { None };
+    let editable = if args["editableOnly"].as_bool()==Some(true) {
+        Some(view["editableTrackIds"].as_array().ok_or_else(||ApiError::invalid("editableOnly requires live GUI inspection"))?.iter().filter_map(Value::as_str).collect::<HashSet<_>>())
+    } else { None };
+    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|original(c)&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
     clips.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
     let total=clips.len();let ids:Vec<_>=clips.into_iter().skip(offset).take(limit).map(|c|c["id"].clone()).collect();let next=offset.saturating_add(ids.len());
     Ok(json!({"timelineId":t["id"],"total":total,"offset":offset,"clipIds":ids,"nextOffset":(next<total).then_some(next)}))
+}
+/// A mutation selector must fail closed: never treat malformed filters as all clips.
+pub fn target_args(target: &Value) -> Result<Value, ApiError> {
+    let fields=target.as_object().filter(|m|!m.is_empty()).ok_or_else(||ApiError::invalid("Supply an explicit target filter"))?;
+    for (key,value) in fields {
+        let valid=match key.as_str(){
+            "kind"=>matches!(value.as_str(),Some("image"|"video"|"both")),
+            "trackId"=>value.as_str().is_some_and(|s|!s.is_empty()),
+            "start"|"end"=>value.as_f64().is_some_and(|n|n.is_finite()&&n>=0.0),
+            "selectedOnly"=>value.as_bool()==Some(true),
+            _=>false,
+        };
+        if !valid{return Err(ApiError::invalid("Invalid bulk target filter"));}
+    }
+    let mut args=target.clone();
+    args["editableOnly"]=json!(true);
+    args["limit"]=json!(1024);
+    Ok(args)
 }
 fn validate(view:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let empty=Vec::new();let clips=t["clips"].as_array().unwrap_or(&empty);
     let media:HashSet<_>=view["project"]["media"].as_array().into_iter().flatten().filter_map(|m|m["id"].as_str()).collect();
     let missing:Vec<_>=clips.iter().filter(|c|c["mediaId"].as_str().is_some_and(|id|!id.is_empty()&&!media.contains(id))).map(|c|c["id"].clone()).collect();
+    let mut seen_ids=HashSet::new();
+    let mut duplicate_ids=Vec::new();
+    let mut duplicate_count=0;
+    let mut invalid_timing=Vec::new();
+    let mut invalid_timing_count=0;
+    let mut owners=HashSet::new();
+    let track_ids:HashSet<_>=t["tracks"].as_array().into_iter().flatten().filter_map(|track|track["id"].as_str()).collect();
+    let mut missing_track_count=0;
+    for c in clips {
+        if let Some(id)=c["id"].as_str(){
+            if !seen_ids.insert(id){duplicate_count+=1;if duplicate_ids.len()<40{duplicate_ids.push(id);}}
+            if original(c){owners.insert(id);}
+        }
+        if c["trackId"].as_str().is_none_or(|id|!track_ids.contains(id)){missing_track_count+=1;}
+        if c["start"].as_f64().is_none_or(|n|!n.is_finite()||n<0.0)
+            || c["duration"].as_f64().is_none_or(|n|!n.is_finite()||n<=0.0){
+            invalid_timing_count+=1;if invalid_timing.len()<40{invalid_timing.push(c["id"].clone());}
+        }
+    }
+    let mut orphan_count=0;
+    let mut orphan_sample=Vec::new();
+    for c in clips.iter().filter(|c|c.get("canvasOwner").is_some()){
+        if c["canvasOwner"].as_str().is_none_or(|id|!owners.contains(id)){
+            orphan_count+=1;if orphan_sample.len()<40{orphan_sample.push(c["id"].clone());}
+        }
+    }
     let mut lanes:BTreeMap<&str,Vec<&Value>>=BTreeMap::new();for c in clips.iter().filter(|c|original(c)){lanes.entry(c["trackId"].as_str().unwrap_or("")).or_default().push(c);}
     let(mut gaps,mut overlaps)=(Vec::new(),Vec::new());let(mut gap_count,mut overlap_count)=(0,0);
     let rate=view["settings"]["rateNum"].as_f64().unwrap_or(30.0)/view["settings"]["rateDen"].as_f64().unwrap_or(1.0).max(1.0);let tolerance=0.5/rate.max(1.0);
     for(track,mut lane)in lanes{lane.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")));let mut end=0.0_f64;for c in lane{let start=num(c,"start");if start>end+tolerance{gap_count+=1;if gaps.len()<40{gaps.push(json!({"trackId":track,"start":end,"end":start}));}}else if start<end-tolerance{overlap_count+=1;if overlaps.len()<40{overlaps.push(json!({"trackId":track,"clipId":c["id"],"start":start,"previousEnd":end}));}}end=end.max(clip_end(c));}}
     let picture_end=clips.iter().filter(|c|original(c)).map(clip_end).fold(0.0,f64::max);let audio_end=clips.iter().filter(|c|c["kind"]=="audio").map(clip_end).fold(0.0,f64::max);
-    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing.len(),"missingMediaReferenceSample":missing.into_iter().take(40).collect::<Vec<_>>(),"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
+    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"orphanCanvasCount":orphan_count,"orphanCanvasSample":orphan_sample,"duplicateClipIdCount":duplicate_count,"duplicateClipIdSample":duplicate_ids,"invalidTimingCount":invalid_timing_count,"invalidTimingSample":invalid_timing,"missingTrackReferenceCount":missing_track_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing.len(),"missingMediaReferenceSample":missing.into_iter().take(40).collect::<Vec<_>>(),"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
+}
+/// Read-only production inspection. Live callers run this on the GUI host,
+/// returning only the compact result across the automation socket.
+pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError> {
+    let mut out = match name {
+        "clips_select" => select(view,args)?,
+        "timeline_validate" => validate(view)?,
+        "project_summary" => compact(view)?,
+        _ => return Err(ApiError::invalid("Unknown production inspection")),
+    };
+    out["revision"] = json!(revision(&view["project"]));
+    Ok(out)
 }
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
+    if read_only(name) {
+        if backend.describe()["mode"]=="live" {
+            if let Request::ProjectGet{path}=request {
+                return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
+            }
+            return Err(ApiError::invalid("Invalid inspection request"));
+        }
+        let view=backend.call(request)?;
+        return inspect(name,&view,&args);
+    }
     let view=backend.call(request)?;
-    match name{"clips_select"=>select(&view,&args),"timeline_validate"=>validate(&view),"project_summary"=>compact(&view),_=>{let mut out=compact(&view)?;out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");Ok(out)}}
+    match name{_=>{let mut out=compact(&view)?;out["revision"]=json!(revision(&view["project"]));if let Some(report)=view.get("batchReport"){out["batchReport"]=report.clone();}else if let Some(report)=view.get("productionReport"){out["productionReport"]=report.clone();}else{out["note"]=json!("Native operation returned; read relevant clips to verify changes and skips.");}Ok(out)}}
 }
 #[cfg(test)]
 mod tests{
@@ -86,5 +185,66 @@ mod tests{
         let summary=compact(&view).unwrap();assert_eq!(summary["totalClips"],3);assert_eq!(summary["generatedCanvasClips"],1);
         let page=select(&view,&json!({"limit":1})).unwrap();assert_eq!(page["total"],2);assert_eq!(page["clipIds"],json!(["a"]));assert_eq!(page["nextOffset"],1);
         assert_eq!(validate(&view).unwrap()["gapCount"],1);
+        assert_eq!(validate(&view).unwrap()["orphanCanvasCount"],0);
+    }
+    #[test]
+    fn live_selection_and_editable_filters_intersect(){
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"a","kind":"image","trackId":"v","start":0,"duration":2},{"id":"b","kind":"video","trackId":"locked","start":2,"duration":2},{"id":"g","kind":"video","canvasOwner":"a","trackId":"v","start":0,"duration":2}]}]},"guiSelection":["a","b","g"],"editableTrackIds":["v"]});
+        let out=inspect("clips_select",&view,&json!({"selectedOnly":true,"editableOnly":true})).unwrap();
+        assert_eq!(out["clipIds"],json!(["a"]));
+        assert_eq!(out["revision"],json!(revision(&view["project"])));
+        let mut changed=view["project"].clone();
+        changed["activeTimelineId"]=json!("other");
+        assert_ne!(revision(&view["project"]),revision(&changed));
+        assert!(select(&json!({"project":view["project"]}),&json!({"selectedOnly":true})).is_err());
+    }
+    #[test]
+    fn large_production_selection_excludes_generated_and_nonvisual_clips(){
+        let mut clips=Vec::new();
+        for i in 0..306 {
+            clips.push(json!({"id":format!("c{i}"),"kind":if i<217 {"image"} else {"video"},"trackId":"v","start":i as f64*3.0,"duration":3}));
+        }
+        for i in 0..178 {
+            clips.push(json!({"id":format!("g{i}"),"kind":"video","canvasOwner":format!("c{i}"),"trackId":"canvas","start":i as f64*3.0,"duration":3}));
+        }
+        clips.push(json!({"id":"audio","kind":"audio","trackId":"a","start":0,"duration":918}));
+        clips.push(json!({"id":"layer","kind":"layer","trackId":"fx","start":0,"duration":918}));
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":clips}]},"editableTrackIds":["v","canvas"]});
+        let args=target_args(&json!({"kind":"both"})).unwrap();
+        let out=inspect("clips_select",&view,&args).unwrap();
+        assert_eq!(out["total"],306);
+        assert_eq!(out["clipIds"].as_array().unwrap().len(),306);
+        assert_eq!(out["nextOffset"],Value::Null);
+        assert_eq!(compact(&view).unwrap()["totalClips"],486);
+        assert_eq!(compact(&view).unwrap()["generatedCanvasClips"],178);
+    }
+    #[test]
+    fn batch_schema_accepts_scoped_visual_ops_and_rejects_nested_or_ambiguous_ops(){
+        let schema=schema("batch_edit");
+        let check=|value: Value|crate::schema::check(&schema,&value,&schema,"batch");
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"random"},{"action":"bulk_transition","clipIds":["a"],"mode":"remove"}]})).is_ok());
+        assert!(check(json!({"path":"/p","operations":[{"action":"batch_edit","operations":[]}]})).is_err());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"clipIds":["a"],"mode":"random"}]})).is_err());
+        assert!(check(json!({"path":"/p","operations":[{"action":"caption_configure","presetId":"cuda-caption.classic"}]})).is_err());
+    }
+    #[test]
+    fn bulk_target_filters_fail_closed(){
+        assert!(target_args(&json!({})).is_err());
+        assert!(target_args(&json!({"selectedOnly":false})).is_err());
+        assert!(target_args(&json!({"kind":"typo"})).is_err());
+        assert!(target_args(&json!({"start":"0"})).is_err());
+        assert!(target_args(&json!({"limit":1})).is_err());
+        let args=target_args(&json!({"kind":"both"})).unwrap();
+        assert_eq!(args["editableOnly"],true);
+        assert_eq!(args["limit"],1024);
+    }
+    #[test]
+    fn validation_detects_orphan_canvas_and_broken_structure(){
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","tracks":[{"id":"v"}],"clips":[{"id":"a","kind":"image","trackId":"v","start":0,"duration":2},{"id":"a","kind":"video","trackId":"missing","start":-1,"duration":2},{"id":"g","kind":"video","canvasOwner":"absent","trackId":"v","start":0,"duration":2}]}]},"settings":{"rateNum":30,"rateDen":1}});
+        let result=validate(&view).unwrap();
+        assert_eq!(result["orphanCanvasCount"],1);
+        assert_eq!(result["duplicateClipIdCount"],1);
+        assert_eq!(result["invalidTimingCount"],1);
+        assert_eq!(result["missingTrackReferenceCount"],1);
     }
 }

@@ -32,6 +32,7 @@ use crate::model::{Clip, Project};
 const UNDO_DEPTH: usize = 200;
 
 /// The state before one recorded step, and the gesture it belonged to.
+#[derive(Clone)]
 struct Snapshot {
     before: Project,
     /// Set while the gesture that produced this step may still continue;
@@ -42,6 +43,7 @@ struct Snapshot {
 /// One editing session: the project, the id mint that keeps its ids unique,
 /// and the undo/redo stacks. This is the object a host holds per open
 /// project; everything else in the crate is reachable through it.
+#[derive(Clone)]
 pub struct Editor {
     project: Project,
     mint: IdMint,
@@ -376,6 +378,21 @@ impl Editor {
         }
     }
 
+    /// Collapse successful staged edits into one undo step, or restore the
+    /// entire pre-transaction editor (including redo and ID mint) on rollback.
+    /// The caller must exclusively own this editor throughout staging.
+    pub fn finish_transaction(&mut self, mut checkpoint: Self, commit: bool) -> bool {
+        if !commit || self.project == checkpoint.project {
+            *self = checkpoint;
+            return false;
+        }
+        checkpoint.undo.push_back(Snapshot { before: checkpoint.project, gesture: None });
+        if checkpoint.undo.len() > UNDO_DEPTH { checkpoint.undo.pop_front(); }
+        self.undo = checkpoint.undo;
+        self.redo.clear();
+        true
+    }
+
     /// Ends the gesture in progress, if any: the next command naming it
     /// starts a new step rather than folding into the last one. Called when
     /// the pointer goes up, or when enough time has passed that a second
@@ -610,5 +627,57 @@ mod mask_upgrade_tests {
             (mask.feather - 0.8).abs() < 1e-9,
             "a fifth of 200 is 40, of 50"
         );
+    }
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+
+    #[test]
+    fn transaction_combines_multiple_native_commands_into_one_undo() {
+        let mut editor=Editor::new();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        let before=editor.project().clone();
+        let checkpoint=editor.clone();
+        editor.apply(Command::AddTrack { bottom: true }).unwrap();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        let after=editor.project().clone();
+        assert!(editor.finish_transaction(checkpoint,true));
+        assert!(editor.undo());
+        assert_eq!(editor.project(),&before);
+        assert!(editor.redo());
+        assert_eq!(editor.project(),&after);
+        assert!(editor.undo());
+        assert!(editor.undo());
+        assert!(!editor.can_undo());
+    }
+
+    #[test]
+    fn transaction_rollback_restores_redo_and_mint() {
+        let mut editor=Editor::new();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        assert!(editor.undo());
+        let before=editor.project().clone();
+        let checkpoint=editor.clone();
+        let mut control=checkpoint.clone();
+        let expected_id=control.apply(Command::AddTrack { bottom: true }).unwrap().created_id;
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        editor.apply(Command::AddTrack { bottom: false }).unwrap();
+        assert!(!editor.finish_transaction(checkpoint,false));
+        assert_eq!(editor.project(),&before);
+        assert!(!editor.can_undo());
+        assert!(editor.can_redo());
+        let actual_id=editor.apply(Command::AddTrack { bottom: true }).unwrap().created_id;
+        assert_eq!(actual_id,expected_id);
+    }
+
+    #[test]
+    fn transaction_with_no_net_change_keeps_history() {
+        let mut editor=Editor::new();
+        let checkpoint=editor.clone();
+        assert!(!editor.finish_transaction(checkpoint,true));
+        assert!(!editor.can_undo());
+        assert!(!editor.can_redo());
     }
 }

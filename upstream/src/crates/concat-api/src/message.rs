@@ -133,6 +133,9 @@ pub enum Request {
         /// request carries; the JSON is the command as it is.
         command: Box<Command>,
     },
+    /// Compact read-only inspection of the current live GUI project.
+    #[serde(rename = "project.liveInspect")]
+    LiveInspect { path: String, action: String, args: Value },
     /// Native scoped production operation, available only on the live GUI.
     #[serde(rename = "edit.liveBulk")]
     LiveBulk { path: String, spec: Value },

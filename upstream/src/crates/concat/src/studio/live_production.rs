@@ -6,21 +6,164 @@ use serde_json::Value;
 fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
 fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
 
+// Compare the actual native edit on the GUI thread, not two remote reads.
+fn target_index<'a>(project: &'a Value, timeline_id: &Value) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
+    let mut index = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
+    for clip in project["timelines"].as_array().into_iter().flatten()
+        .filter(|t| &t["id"] == timeline_id)
+        .flat_map(|t| t["clips"].as_array().into_iter().flatten()) {
+        if let Some(owner) = clip["canvasOwner"].as_str().or_else(|| clip["id"].as_str()) {
+            index.entry(owner).or_default().push(clip);
+        }
+    }
+    for records in index.values_mut() {
+        records.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    }
+    index
+}
+
+fn production_report(before: &Value, after: &Value, ids: &[String]) -> Value {
+    let timeline_id = &before["activeTimelineId"];
+    let before_index = target_index(before, timeline_id);
+    let after_index = target_index(after, timeline_id);
+    let mut changed = 0;
+    let mut unchanged_sample = Vec::new();
+    for id in ids {
+        if before_index.get(id.as_str()) != after_index.get(id.as_str()) {
+            changed += 1;
+        } else if unchanged_sample.len() < 40 {
+            unchanged_sample.push(id);
+        }
+    }
+    serde_json::json!({
+        "requested": ids.len(), "changed": changed, "unchanged": ids.len() - changed,
+        "unchangedSample": unchanged_sample,
+        "note": "Changed includes owned Canvas companions. Unchanged can mean ineligible or already matching; no failure reason is inferred."
+    })
+}
+
+fn reported_view(before: &Value, view: concat_host::session::EditorView, ids: &[String]) -> Result<Reply, ApiError> {
+    let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+    result["productionReport"] = production_report(before, &result["project"], ids);
+    Ok(Reply::Document(result))
+}
+
 impl Studio {
+    pub(super) fn live_inspect(&self, action: &str, args: &Value) -> Result<Reply, ApiError> {
+        let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
+        let mut view = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
+        view["guiSelection"] = serde_json::json!(&self.selection);
+        let editable: Vec<_> = self.timeline().tracks.iter().filter(|t| t.visible && !self.locked(&t.id)).map(|t| &t.id).collect();
+        view["editableTrackIds"] = serde_json::json!(editable);
+        concat_mcp::production::inspect(action, &view, args).map(Reply::Document)
+    }
+
+    /// A bounded transaction of the native scoped visual tools. The GUI
+    /// event loop owns the session for the entire call; no intermediate
+    /// save, preview, or history step is published.
+    fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
+        let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
+        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll")) {
+            return Err(invalid("Unknown batch field"));
+        }
+        let operations = spec["operations"].as_array().filter(|ops| (1..=8).contains(&ops.len()))
+            .ok_or_else(|| invalid("Supply 1 to 8 scoped bulk operations"))?;
+        let require_all = match spec.get("requireAll") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
+        };
+        for op in operations {
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas"))
+                || op.get("expectedRevision").is_some() {
+                return Err(invalid("Only native visual bulk operations are allowed; put expectedRevision on the batch"));
+            }
+        }
+        if self.production_transaction { return Err(refused("Nested production transaction")); }
+        let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+        if let Some(expected) = spec.get("expectedRevision") {
+            if expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))? != concat_mcp::production::revision(&before) {
+                return Err(refused("Project revision changed; inspect and plan again"));
+            }
+        }
+        let checkpoint = self.session.as_ref().ok_or_else(|| refused("Project closed"))?.transaction_checkpoint();
+        let revision = self.revision;
+        let selection = self.selection.clone();
+        let transition_selection = self.transition_selected.clone();
+        let duration = self.transition_draft_duration;
+        let last_commit = self.last_commit.clone();
+        let toast = (self.toast.token, self.toast.message.clone(), self.toast.failed);
+        let motion = self.bulk_motion.clone();
+        let effects = self.bulk_effects.clone();
+        let transitions = self.bulk_transitions.clone();
+        self.production_transaction = true;
+        let staged = (|| -> Result<Vec<Value>, ApiError> {
+            let mut reports = Vec::with_capacity(operations.len());
+            for (index, operation) in operations.iter().enumerate() {
+                let reply = self.live_production(operation.clone())
+                    .map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
+                let Reply::Document(view) = reply else { return Err(invalid("Missing bulk operation report")); };
+                let report = &view["productionReport"];
+                let changed = report["changed"].as_u64().unwrap_or(0);
+                let requested = report["requested"].as_u64().unwrap_or(0);
+                if changed == 0 || (require_all && changed != requested) {
+                    return Err(refused(&format!("Batch operation {} did not change the required targets", index + 1)));
+                }
+                reports.push(serde_json::json!({"action":operation["action"],"report":report}));
+            }
+            Ok(reports)
+        })();
+        self.production_transaction = false;
+        // No asynchronous callbacks run between staging and this point.
+        let committed = self.session.as_mut().expect("live bulk retains the session")
+            .finish_transaction(checkpoint, staged.is_ok());
+        self.revision = revision;
+        self.transition_draft_duration = duration;
+        if !committed {
+            self.selection = selection;
+            self.transition_selected = transition_selection;
+            self.last_commit = last_commit;
+            self.toast.token = toast.0;
+            self.toast.message = toast.1;
+            self.toast.failed = toast.2;
+            self.bulk_motion = motion;
+            self.bulk_effects = effects;
+            self.bulk_transitions = transitions;
+            return Err(match staged {
+                Err(e) => refused(&format!("Batch rolled back: {}", e.message)),
+                Ok(_) => refused("Batch made no net change; rolled back"),
+            });
+        }
+        self.after_change();
+        self.notify("Production batch committed as one undo step.", false);
+        let reports = staged.expect("committed only on success");
+        let view = self.session.as_ref().expect("live bulk retains the session").view();
+        let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true});
+        Ok(Reply::Document(result))
+    }
+
     pub(super) fn live_production(&mut self, spec: Value) -> Result<Reply, ApiError> {
+        if spec["action"].as_str() == Some("batch_edit") {
+            return self.live_batch(&spec);
+        }
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
         let allowed: &[&str] = match action {
-            "bulk_animation" => &["action", "clipIds", "mode", "presetIndex"],
-            "bulk_transition" => &["action", "clipIds", "mode", "presetId", "duration"],
-            "bulk_effects" => &["action", "clipIds", "mode"],
-            "bulk_canvas" => &["action", "clipIds", "mode", "presetNumber"],
+            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex"],
+            "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],
+            "bulk_effects" => &["action", "clipIds", "target", "mode"],
+            "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber"],
             "caption_configure" => &["action", "presetId"],
             "c_builder_plan" => &["action", "profile"],
             _ => return Err(invalid("Unknown production action")),
         };
-        if fields.keys().any(|key| !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
+        if fields.keys().any(|key| key != "expectedRevision" && !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
         let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
+        if let Some(expected) = spec.get("expectedRevision") {
+            let expected = expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))?;
+            if expected != concat_mcp::production::revision(&before) { return Err(refused("Project revision changed; inspect and plan again")); }
+        }
+        let mut report_targets = Vec::new();
         if action == "c_builder_plan" {
             let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.clone();
             return self.apply_result(Command::SetPlanningProfile { profile }).map(|v| Reply::View(Box::new(v))).map_err(ApiError::failed);
@@ -31,7 +174,21 @@ impl Studio {
             self.apply_caption_preset(preset, true);
             self.selection = selection.into_iter().filter(|id| self.clip(id).is_some()).collect();
         } else {
-            let ids = spec["clipIds"].as_array().filter(|a| !a.is_empty() && a.len() <= 1024).ok_or_else(|| invalid("Supply 1 to 1024 original image/video clip IDs"))?;
+            let resolved = match (spec.get("clipIds"), spec.get("target")) {
+                (Some(ids), None) => ids.clone(),
+                (None, Some(target)) => {
+                    let args = concat_mcp::production::target_args(target)?;
+                    let Reply::Document(selected) = self.live_inspect("clips_select", &args)? else {
+                        return Err(invalid("Unexpected selection result"));
+                    };
+                    if selected["total"].as_u64().is_none_or(|n| n > 1024) {
+                        return Err(refused("Target exceeds 1024 eligible clips; narrow the scope"));
+                    }
+                    selected["clipIds"].clone()
+                }
+                _ => return Err(invalid("Supply exactly one of clipIds or target")),
+            };
+            let ids = resolved.as_array().filter(|a| !a.is_empty() && a.len() <= 1024).ok_or_else(|| invalid("Supply 1 to 1024 eligible original image/video clip IDs"))?;
             let mut targets = Vec::with_capacity(ids.len());
             let mut seen = std::collections::HashSet::new();
             for id in ids {
@@ -43,6 +200,7 @@ impl Studio {
                 }
                 targets.push(id.to_owned());
             }
+            report_targets = targets.clone();
             let mode = spec["mode"].as_str().ok_or_else(|| invalid("Missing mode"))?;
             let index = spec["presetIndex"].as_i64().and_then(|n| i32::try_from(n).ok());
             let number = spec["presetNumber"].as_u64().and_then(|n| u32::try_from(n).ok());
@@ -65,7 +223,8 @@ impl Studio {
                 let config = concat_project::canvas_preset::Config::editor_default(number.unwrap_or_default()).ok_or_else(|| invalid("Unknown Canvas preset"))?;
                 if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
                 let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
-                return self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map(|v| Reply::View(Box::new(v))).map_err(ApiError::failed);
+                let view = self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map_err(ApiError::failed)?;
+                return reported_view(&before, view, &report_targets);
             }
             let selection = std::mem::replace(&mut self.selection, targets);
             let transition_selection = self.transition_selected.take();
@@ -92,6 +251,25 @@ impl Studio {
         if before == serde_json::to_value(session.project()).map_err(|e| ApiError::failed(e.to_string()))? {
             return Err(refused("No project change; check native eligibility, existing settings or Concat notification"));
         }
-        Ok(Reply::View(Box::new(session.view())))
+        if report_targets.is_empty() {
+            Ok(Reply::View(Box::new(session.view())))
+        } else {
+            reported_view(&before, session.view(), &report_targets)
+        }
+    }
+}
+
+#[cfg(test)]
+mod production_report_tests {
+    use super::*;
+    #[test]
+    fn counts_companion_changes_without_counting_reordering() {
+        let before = serde_json::json!({"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"a"},{"id":"b"},{"id":"g","canvasOwner":"a","duration":2}]}]});
+        let after = serde_json::json!({"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"b"},{"id":"g","canvasOwner":"a","duration":3},{"id":"a"}]}]});
+        let report = production_report(&before, &after, &["a".into(), "b".into()]);
+        assert_eq!(report["requested"], 2);
+        assert_eq!(report["changed"], 1);
+        assert_eq!(report["unchanged"], 1);
+        assert_eq!(report["unchangedSample"], serde_json::json!(["b"]));
     }
 }
