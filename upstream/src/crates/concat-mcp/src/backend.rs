@@ -295,9 +295,10 @@ impl Headless {
         let operations = args["operations"].as_array().ok_or_else(|| ApiError::invalid("Missing operations"))?;
         let mut work = 0usize;
         for op in operations {
-            if op["action"] != "native_commands" {
-                return Err(refused("Headless batch currently supports explicit native_commands only; use live mode for native presets"));
+            if !production::headless_operation(op) {
+                return Err(refused("Unsupported headless operation; inspect editing_capabilities"));
             }
+            if op["action"] != "native_commands" { continue; }
             production::native_command_targets(&op["commands"])?;
             for cmd in op["commands"].as_array().expect("validated command group") {
                 work = work.saturating_add(cmd["moves"].as_array().map_or(1,Vec::len));
@@ -310,6 +311,7 @@ impl Headless {
                 return Err(refused("Project revision changed; inspect again"));
             }
             let mut reports = Vec::new();
+            let mut adjusted_work=work;
             for op in operations {
                 let mut view = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
                 production::headless_scope(&mut view)?;
@@ -318,7 +320,21 @@ impl Headless {
                 let editable = view["editableTrackIds"].as_array().ok_or_else(|| ApiError::invalid("No editable tracks"))?;
                 let locked: Vec<_> = timeline["tracks"].as_array().ok_or_else(|| ApiError::invalid("Missing tracks"))?
                     .iter().filter(|t| !editable.contains(&t["id"])).map(|t| t["id"].clone()).collect();
-                let ids = production::native_command_targets(&op["commands"])?;
+                // Resolve each explicit or scoped operation with the shared
+                // recipe planner against the actual staged state.
+                let resolved;
+                let op=if op["action"]=="native_commands" {op} else {
+                    let plan=production::inspect("recipe_plan",&view,&json!({"path":path,
+                        "recipe":{"version":1,"name":"Headless batch scope","seed":"explicit","operations":[op]}}))?;
+                    resolved=plan["batch"]["operations"][0].clone();
+                    &resolved
+                };
+                let ids:Vec<String>=if op["action"]=="native_commands" {
+                    production::native_command_targets(&op["commands"])?
+                }else{
+                    op["clipIds"].as_array().ok_or_else(||ApiError::invalid("Missing resolved IDs"))?
+                        .iter().map(|v|v.as_str().map(str::to_owned).ok_or_else(||ApiError::invalid("Invalid clip ID"))).collect::<Result<_,_>>()?
+                };
                 let clips = timeline["clips"].as_array().ok_or_else(|| ApiError::invalid("Missing clips"))?;
                 for id in &ids {
                     let c = clips.iter().find(|c| c["id"].as_str()==Some(id.as_str())).ok_or_else(||refused("Unknown target"))?;
@@ -327,7 +343,12 @@ impl Headless {
                     }
                 }
                 let mut moves = std::collections::BTreeMap::new();
-                for cmd in op["commands"].as_array().expect("validated") {
+                let commands=if op["action"]=="native_commands"{op["commands"].clone()}else{production::headless_adjustment_commands(op,clips,&ids)?};
+                if op["action"]!="native_commands" {
+                    adjusted_work=adjusted_work.saturating_add(commands.as_array().expect("validated").len());
+                    if adjusted_work>production::MAX_BATCH_NATIVE_COMMANDS{return Err(ApiError::invalid("Native command workload exceeds limit"));}
+                }
+                for cmd in commands.as_array().expect("validated") {
                     if cmd["op"] == "moveClips" {
                         for m in cmd["moves"].as_array().expect("validated") {
                             if !editable.contains(&m["trackId"]) { return Err(refused("Move destination is hidden or protected")); }
@@ -339,7 +360,7 @@ impl Headless {
                     }
                 }
                 let command = serde_json::from_value(json!({"op":"protectTrackLocks","timelineId":timeline_id,
-                    "lockedTracks":locked,"command":{"op":"batch","commands":op["commands"]}}))
+                    "lockedTracks":locked,"command":{"op":"batch","commands":commands}}))
                     .map_err(|e|ApiError::invalid(format!("Invalid native command: {e}")))?;
                 let after = serde_json::to_value(session.apply(command).map_err(ApiError::failed)?)
                     .map_err(|e| ApiError::failed(e.to_string()))?;
@@ -355,7 +376,7 @@ impl Headless {
                     clips.iter().find(find_id)!=after_clips.iter().find(find_id)
                 }).count();
                 if changed==0 || (args["requireAll"]==true && changed!=ids.len()) {return Err(refused("Required targets did not change"));}
-                reports.push(json!({"action":"native_commands","report":{"requested":ids.len(),"changed":changed}}));
+                reports.push(json!({"action":op["action"],"report":{"requested":ids.len(),"changed":changed}}));
             }
             let candidate=serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if candidate==before["project"] {return Err(refused("Batch made no net change"));}
