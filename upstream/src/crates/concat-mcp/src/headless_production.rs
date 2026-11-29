@@ -79,10 +79,15 @@ impl State{
                 let Reply::Document(value)=reply else{return Err(invalid("Missing production report"));};
                 let report=&value["productionReport"];
                 let changed=report["changed"].as_u64().unwrap_or(0);
-                if changed==0||(args["requireAll"]==true&&report["requested"].as_u64()!=Some(changed)){
+                // Only an explicitly best-effort preset scope may skip a
+                // validated no-op. Invalid commands, locked tracks, and
+                // actual native errors still abort the complete transaction.
+                let optional_preset=args["requireAll"]==false && matches!(op["action"].as_str(),
+                    Some("bulk_canvas"|"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_adjustment"));
+                if (changed==0&&!optional_preset)||(args["requireAll"]==true&&report["requested"].as_u64()!=Some(changed)){
                     return Err(refused("Batch did not change all required targets"));
                 }
-                reports.push(json!({"action":op["action"],"report":report}));
+                reports.push(json!({"action":op["action"],"report":report,"skipped":changed==0}));
             }
             let project=serde_json::to_value(editor.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if project==view["project"]{return Err(refused("Batch made no net change"));}
