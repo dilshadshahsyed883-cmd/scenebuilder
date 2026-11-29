@@ -10,7 +10,7 @@ pub fn revision(project: &Value) -> String {
     project.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
-fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export")}
+fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import")}
 fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read")}
 #[path="narration_page.rs"]
 mod narration_page;
@@ -58,7 +58,7 @@ pub fn schema(name:&str)->Value{
     if narration_action(name) {
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
         let mut required=vec!["path"];
-        if matches!(name,"narration_transcribe"|"narration_read"|"narration_export") {
+        if matches!(name,"narration_transcribe"|"narration_read"|"narration_export"|"narration_import") {
             props["sourceClipId"]=json!({"type":"string","minLength":1,"maxLength":128});
             required.push("sourceClipId");
         }
@@ -67,6 +67,11 @@ pub fn schema(name:&str)->Value{
             props["applyCaptions"]=json!({"type":"boolean","description":"Default false: only prepare narration for analysis; true also inserts editable captions."});
             props["expectedRevision"]=json!({"type":"string"});
             required.push("confirmUpload");
+        }
+        if name=="narration_import" {
+            props["confirmImport"]=json!({"type":"boolean","enum":[true]});
+            props["filename"]=json!({"type":"string","minLength":1,"maxLength":240,"description":"Optional .captions.json filename in the open project directory."});
+            required.push("confirmImport");
         }
         if name=="narration_export" {
             props["confirmExport"]=json!({"type":"boolean","enum":[true]});
@@ -547,6 +552,10 @@ mod tests{
         assert!(check(json!({"path":"/p","sourceClipId":"voice"})).is_err());
         assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":false})).is_err());
         assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":true,"apiKey":"forbidden"})).is_err());
+        let import=schema("narration_import");
+        assert!(crate::schema::check(&import,&json!({"path":"/p","sourceClipId":"voice","confirmImport":true}),&import,"import").is_ok());
+        assert!(crate::schema::check(&import,&json!({"path":"/p","sourceClipId":"voice"}),&import,"import").is_err());
+        assert!(crate::schema::check(&import,&json!({"path":"/p","sourceClipId":"voice","confirmImport":true,"apiKey":"forbidden"}),&import,"import").is_err());
         let export=schema("narration_export");
         assert!(crate::schema::check(&export,&json!({"path":"/p","sourceClipId":"voice","confirmExport":true}),&export,"export").is_ok());
         assert!(crate::schema::check(&export,&json!({"path":"/p","sourceClipId":"voice","confirmExport":false}),&export,"export").is_err());
