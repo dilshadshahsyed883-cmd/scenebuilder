@@ -416,7 +416,10 @@ impl Studio {
             let offset=match args.get("offset"){Some(v)=>v.as_u64().filter(|n|*n<=20_000).ok_or_else(||invalid("Invalid offset"))? as usize,None=>0};
             let limit=match args.get("limit"){Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or_else(||invalid("Invalid limit"))? as usize,None=>50};
             let words=match args.get("includeWords"){Some(v)=>v.as_bool().ok_or_else(||invalid("Invalid includeWords"))?,None=>false};
-            return self.captions.narration_read(self,source,offset,limit,words).map(Reply::Document).map_err(ApiError::failed);
+            let mut page=self.captions.narration_read(self,source,offset,limit,words).map_err(ApiError::failed)?;
+            let project=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            page["revision"]=serde_json::json!(concat_mcp::production::revision(&project));
+            return Ok(Reply::Document(page));
         }
         if action == "preset_catalogue" { return self.live_preset_catalogue(args); }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;

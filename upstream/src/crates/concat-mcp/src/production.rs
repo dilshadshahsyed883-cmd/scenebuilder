@@ -172,6 +172,7 @@ pub fn schema(name:&str)->Value{
         "editing_capabilities"=>{},
         "editing_quality"=>{},
         "recipe_plan"=>{
+            props["expectedRevision"]=json!({"type":"string","description":"Optional revision from narration_read or project_summary; reject stale analysis."});
             props["recipe"]=json!({"type":"object","properties":{"version":{"type":"integer","enum":[1]},"name":{"type":"string","minLength":1,"maxLength":128},"operations":{"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"type":"object"},"description":"Operations use the batch_edit schema; validated before planning."},"samplePercent":{"type":"integer","minimum":1,"maximum":100},"seed":{"type":"string","minLength":1,"maxLength":128}},"required":["version","name","operations","seed"],"additionalProperties":false});
             required.push("recipe");
         }
@@ -344,6 +345,11 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
     let contract = schema("recipe_plan");
     crate::schema::check(&contract, args, &contract, "recipe_plan")
         .map_err(|_| ApiError::invalid("Invalid versioned recipe or native operation schema"))?;
+    if let Some(expected)=args.get("expectedRevision") {
+        if expected.as_str()!=Some(revision(&view["project"]).as_str()) {
+            return Err(ApiError::new(ErrorCode::Refused,"Project changed since analysis; reread narration and timeline"));
+        }
+    }
     let batch_contract=schema("batch_edit");
     let validation_batch=json!({"path":args["path"],"operations":recipe["operations"]});
     crate::schema::check(&batch_contract,&validation_batch,&batch_contract,"recipe operations")
@@ -589,6 +595,11 @@ mod tests{
         let args=json!({"path":"/p","recipe":{"version":1,"name":"Test","seed":"s","samplePercent":50,"operations":[
             {"action":"bulk_adjustment","mode":"set","target":{"kind":"image","trackId":"v"},"settings":{"scale":1.2}}]}});
         let before=view.clone();
+        let mut stale=args.clone();
+        stale["expectedRevision"]=json!("stale");
+        assert!(plan_recipe(&view,&stale).is_err());
+        stale["expectedRevision"]=json!(revision(&view["project"]));
+        assert!(plan_recipe(&view,&stale).is_ok());
         let a=plan_recipe(&view,&args).unwrap();
         assert_eq!(a,plan_recipe(&view,&args).unwrap());
         assert_eq!(a["batch"]["expectedRevision"],revision(&view["project"]));
