@@ -48,6 +48,8 @@ pub fn schema(name:&str)->Value{
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
             props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
+            props["includeCandidate"]=json!({"type":"boolean","description":"Dry-run only, explicitly return staged project manifest (up to 8 MiB; contains project data) for worker preflight."});
+            props["expectedCandidateRevision"]=json!({"type":"string","description":"Reject if staged project does not match the candidate revision from dry-run."});
             required.push("operations");
         }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
@@ -252,7 +254,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
         .map_err(|_| ApiError::invalid("Resolved recipe does not satisfy native batch schema"))?;
     Ok(json!({"recipeVersion":1,"name":recipe["name"],"seed":seed,"samplePercent":percent,
         "batch":batch,"operations":report,"validation":"schema_scope_revision_only","gpuVerified":false,
-        "note":"Read-only plan. Submit batch unchanged for native dry-run; explicitly set dryRun false only to apply after successful validation. GPU rendering remains unverified."}))
+        "note":"Read-only plan. Submit batch unchanged for native dry-run; explicitly set dryRun false and pass the reported expectedCandidateRevision only to apply after successful validation. GPU rendering remains unverified."}))
 }
 
 fn quality_report(view: &Value) -> Result<Value, ApiError> {
@@ -472,6 +474,8 @@ mod tests{
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{"kind":"image"},"mode":"apply","presetId":"concat.exposure","settings":{"stops":0.5}},{"action":"bulk_effects","target":{"kind":"video"},"mode":"remove_preset","presetId":"concat.contrast"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{"kind":"both"},"mode":"particle","presetId":"concat.particles-snow"},{"action":"bulk_effects","target":{"kind":"image"},"mode":"remove_particles"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[]})).is_err());
+        assert!(check(json!({"path":"/p","dryRun":true,"includeCandidate":true,"expectedCandidateRevision":"abc","operations":[{"action":"bulk_adjustment","clipIds":["a"],"mode":"set","settings":{"scale":1.2}}]})).is_ok());
+        assert!(check(json!({"path":"/p","dryRun":"true","operations":[{"action":"bulk_adjustment","clipIds":["a"],"mode":"set","settings":{"scale":1.2}}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{},"mode":"random"}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_canvas","target":{"kind":"image"},"mode":"apply","presetNumber":1,"settings":{"bleedEdge":"left"}}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"batch_edit","operations":[]}]})).is_err());
