@@ -55,10 +55,15 @@ def main():
         names = {tool["name"] for tool in replies[2]["result"]["tools"]}
         assert {"timeline_read", "edit_apply", "edit_undo", "project_save",
                 "project_summary", "clips_select", "timeline_validate", "preset_catalogue",
+                "editing_capabilities", "editing_quality", "recipe_plan",
                 "batch_edit", "bulk_animation", "bulk_transition", "bulk_effects",
                 "bulk_canvas", "bulk_adjustment", "caption_configure",
                 "c_builder_plan", "c_builder_status", "c_builder_execute", "c_builder_cancel"} <= names, names
         tools = {tool["name"]: tool for tool in replies[2]["result"]["tools"]}
+        batch_fields = tools["batch_edit"]["inputSchema"]["properties"]
+        assert {"dryRun", "includeCandidate", "expectedCandidateRevision"} <= set(batch_fields)
+        recipe_fields = tools["recipe_plan"]["inputSchema"]["properties"]["recipe"]
+        assert {"version", "name", "operations", "seed"} <= set(recipe_fields["required"])
         modes = tools["bulk_effects"]["inputSchema"]["properties"]["mode"]["enum"]
         assert {"apply", "remove_preset", "particle"} <= set(modes), modes
         assert tools["c_builder_execute"]["inputSchema"]["properties"]["confirmArchiveUsed"]["enum"] == [True]
