@@ -1,7 +1,6 @@
 import json
 import unittest
 from app.modules.concat.engine.fps_job_identity import expected_frames, match_totals
-from app.modules.concat.engine.fps_monitor import parse_batch
 
 VIDEO = {"width":1920,"height":1080,"rateNum":30,"rateDen":1}
 
@@ -18,6 +17,10 @@ class FPSJobIdentityTest(unittest.TestCase):
             {"id":"inactive","clips":[{"start":0,"duration":1000}]},
             {"id":"active","clips":[{"start":0,"duration":4.5}]}
         ],activeTimelineId="active")),135)
+
+    def test_native_v2_keeps_clip_span(self):
+        self.assertEqual(expected_frames(project(version=2,timelines=[{"clips":[{"start":1,"duration":4}]}])),150)
+        self.assertEqual(expected_frames(project(gpuCaptionRequest={"enabled":False})),375)
 
     def test_unknown_project_variants(self):
         self.assertIsNone(expected_frames(project(version=2)))
