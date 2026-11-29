@@ -176,13 +176,32 @@ impl Snapshot {
         let copy=(||->Result<(),String>{
             let (value,hash)=transcript(&self.json_path)?;
             if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
-            let bytes=serde_json::to_vec(&value).map_err(err)?;
-            let mut file=fs::OpenOptions::new().create_new(true).write(true).open(project.join(json_name)).map_err(err)?;
+            let portable=if value["timeBase"].is_null(){
+                let rows=value.get("segments").or_else(||value.get("cues")).or_else(||value.is_array().then_some(&value))
+                    .and_then(Value::as_array).ok_or("Expected timed narration segments")?;
+                if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
+                let duration_ms=(self.duration*1000.0).round() as u64;
+                let mut cues=Vec::with_capacity(rows.len());let mut previous=0;
+                for row in rows{
+                    let time=|s:&str,ms:&str|row[ms].as_u64().or_else(||row[s].as_f64().filter(|v|v.is_finite()&&*v>=0.0&&*v*1000.0<=duration_ms as f64+0.5).map(|v|(v*1000.0).round() as u64));
+                    let start=time("start","startMs").ok_or("Missing segment start")?;
+                    let end=time("end","endMs").ok_or("Missing segment end")?;
+                    let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
+                    if start<previous||end<=start||end>duration_ms{return Err("Invalid segment timings".into());}
+                    previous=end;cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
+                }
+                json!({"version":1,"timeBase":"source-clip-playback-ms","timing":"segment-timestamps","durationMs":duration_ms,"cues":cues})
+            }else{value};
+            let bytes=serde_json::to_vec(&portable).map_err(err)?;
+            let destination=project.join(json_name);
+            let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&destination).map_err(err)?;
             use std::io::Write;
-            file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(err)
+            if let Err(e)=file.write_all(&bytes).and_then(|_|file.sync_all()){
+                drop(file);let _=fs::remove_file(&destination);return Err(err(e));
+            }
+            Ok(())
         })();
         let ready=copy.is_ok();
-        if !ready {let _=fs::remove_file(project.join(json_name));}
         Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":format!("c{}",shots.len()+1),
             "narrationJson":if ready{Some(json_name)}else{None},"narrationJsonError":copy.err(),
             "introSeconds":p.video_intro_seconds,
