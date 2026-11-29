@@ -246,6 +246,9 @@ impl Headless {
 
 impl Backend for Headless {
     fn call(&mut self, request: Request) -> Result<Value, ApiError> {
+        if let Request::LiveBulk { path, spec } = &request {
+            if spec["action"] == "batch_edit" { return self.headless_batch(path, spec); }
+        }
         match self.api.dispatch(request) {
             Response::Result(reply) => serde_json::to_value(&reply)
                 .map_err(|error| ApiError::failed(format!("the reply did not encode: {error}"))),
@@ -266,5 +269,112 @@ impl Backend for Headless {
     fn finish(&mut self) {
         self.stopper.cancel_all();
         self.api.finish();
+    }
+}
+
+
+// Headless owns its project lock, and uses the same native command engine and
+// API save/rollback transaction. GUI-only preset operations fail closed.
+impl Headless {
+    fn headless_batch(&mut self, path: &str, spec: &Value) -> Result<Value, ApiError> {
+        use serde_json::json;
+        use crate::production::{self, revision};
+        let refused = |msg: &str| ApiError::new(concat_api::ErrorCode::Refused,msg);
+        let mut args = spec.clone();
+        let fields = args.as_object_mut().ok_or_else(|| ApiError::invalid("Invalid batch"))?;
+        fields.remove("action");
+        fields.insert("path".into(), json!(path));
+        let contract = production::schema("batch_edit");
+        crate::schema::check(&contract,&args,&contract,"batch_edit").map_err(ApiError::invalid)?;
+        if args["requireGpuPreflight"] == true {
+            return Err(refused("Pinned GPU preflight is not implemented in headless mode"));
+        }
+        let dry = args["dryRun"].as_bool().unwrap_or(false);
+        let include = args["includeCandidate"].as_bool().unwrap_or(false);
+        if include && !dry { return Err(ApiError::invalid("Candidate manifest requires dryRun")); }
+        let operations = args["operations"].as_array().ok_or_else(|| ApiError::invalid("Missing operations"))?;
+        let mut work = 0usize;
+        for op in operations {
+            if op["action"] != "native_commands" {
+                return Err(refused("Headless batch currently supports explicit native_commands only; use live mode for native presets"));
+            }
+            production::native_command_targets(&op["commands"])?;
+            for cmd in op["commands"].as_array().expect("validated command group") {
+                work = work.saturating_add(cmd["moves"].as_array().map_or(1,Vec::len));
+            }
+        }
+        if work > production::MAX_BATCH_NATIVE_COMMANDS { return Err(ApiError::invalid("Native command workload exceeds limit")); }
+        let mut result = self.api.production_transaction(path,dry,|session| {
+            let before = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
+            if args.get("expectedRevision").is_some_and(|v| v.as_str() != Some(revision(&before["project"]).as_str())) {
+                return Err(refused("Project revision changed; inspect again"));
+            }
+            let mut reports = Vec::new();
+            for op in operations {
+                let mut view = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
+                production::headless_scope(&mut view)?;
+                let timeline = production::active(&view)?;
+                let timeline_id = timeline["id"].clone();
+                let editable = view["editableTrackIds"].as_array().ok_or_else(|| ApiError::invalid("No editable tracks"))?;
+                let locked: Vec<_> = timeline["tracks"].as_array().ok_or_else(|| ApiError::invalid("Missing tracks"))?
+                    .iter().filter(|t| !editable.contains(&t["id"])).map(|t| t["id"].clone()).collect();
+                let ids = production::native_command_targets(&op["commands"])?;
+                let clips = timeline["clips"].as_array().ok_or_else(|| ApiError::invalid("Missing clips"))?;
+                for id in &ids {
+                    let c = clips.iter().find(|c| c["id"].as_str()==Some(id.as_str())).ok_or_else(||refused("Unknown target"))?;
+                    if !production::original(c) || !editable.contains(&c["trackId"]) {
+                        return Err(refused("Target is not an editable original picture"));
+                    }
+                }
+                let mut moves = std::collections::BTreeMap::new();
+                for cmd in op["commands"].as_array().expect("validated") {
+                    if cmd["op"] == "moveClips" {
+                        for m in cmd["moves"].as_array().expect("validated") {
+                            if !editable.contains(&m["trackId"]) { return Err(refused("Move destination is hidden or protected")); }
+                            let id=m["clipId"].as_str().expect("validated").to_owned();
+                            if moves.insert(id,(m["trackId"].clone(),m["start"].as_f64().expect("validated"))).is_some() {
+                                return Err(ApiError::invalid("Duplicate move destination"));
+                            }
+                        }
+                    }
+                }
+                let command = serde_json::from_value(json!({"op":"protectTrackLocks","timelineId":timeline_id,
+                    "lockedTracks":locked,"command":{"op":"batch","commands":op["commands"]}}))
+                    .map_err(|e|ApiError::invalid(format!("Invalid native command: {e}")))?;
+                let after = serde_json::to_value(session.apply(command).map_err(ApiError::failed)?)
+                    .map_err(|e| ApiError::failed(e.to_string()))?;
+                let after_clips = production::active(&after)?["clips"].as_array().ok_or_else(||ApiError::invalid("Missing clips"))?;
+                for (id,(track,start)) in moves {
+                    let clip=after_clips.iter().find(|c|c["id"].as_str()==Some(id.as_str())).ok_or_else(||refused("Moved clip disappeared"))?;
+                    if clip["trackId"]!=track || (clip["start"].as_f64().unwrap_or(-1.0)-start).abs()>0.000001 {
+                        return Err(refused("Exact move not accepted"));
+                    }
+                }
+                let changed=ids.iter().filter(|id| {
+                    let find_id=|c: &&Value| c["id"].as_str()==Some(id.as_str());
+                    clips.iter().find(find_id)!=after_clips.iter().find(find_id)
+                }).count();
+                if changed==0 || (args["requireAll"]==true && changed!=ids.len()) {return Err(refused("Required targets did not change"));}
+                reports.push(json!({"action":"native_commands","report":{"requested":ids.len(),"changed":changed}}));
+            }
+            let candidate=serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if candidate==before["project"] {return Err(refused("Batch made no net change"));}
+            let candidate_revision=revision(&candidate);
+            if args.get("expectedCandidateRevision").is_some_and(|v|v.as_str()!=Some(candidate_revision.as_str())) {
+                return Err(refused("Candidate revision changed; dry-run again"));
+            }
+            let mut report=json!({"operationCount":reports.len(),"operations":reports,"dryRun":dry,
+                "committed":!dry,"singleUndo":!dry,"candidateRevision":candidate_revision,"gpuVerified":false});
+            if include {
+                if serde_json::to_vec(&candidate).map_err(|e|ApiError::failed(e.to_string()))?.len()>8*1024*1024 {
+                    return Err(refused("Candidate exceeds 8 MiB"));
+                }
+                report["candidateManifest"]=candidate;
+            }
+            Ok(report)
+        })?;
+        let mut view=self.call(Request::ProjectGet{path:path.to_owned()})?;
+        view["batchReport"]=std::mem::take(&mut result);
+        Ok(json!({"productionCompact":production::compact_edit(&view)?}))
     }
 }
