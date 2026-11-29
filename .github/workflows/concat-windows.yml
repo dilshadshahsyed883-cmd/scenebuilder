@@ -2,16 +2,6 @@ name: Concat native development build
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'upstream/src/crates/concat-api/**'
-      - 'upstream/src/crates/concat-mcp/**'
-      - 'upstream/src/crates/concat/src/host.rs'
-      - 'upstream/src/crates/concat/src/panes/settings.rs'
-      - 'upstream/src/crates/concat/ui/dialogs/settings.slint'
-      - 'tools/test_concat_mcp_exe.py'
-      - '.github/workflows/concat-windows.yml'
   push:
     branches: [main, issue-109-editor-consistency]
     paths: ['.github/release-requests/concat-final-20261108.txt', '.github/release-requests/issue-109-build.txt']
