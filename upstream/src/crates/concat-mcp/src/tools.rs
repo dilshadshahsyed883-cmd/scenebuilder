@@ -1004,8 +1004,6 @@ mod tests {
             ("project_home_list", json!({})),
             ("project_home_open", json!({"path":"/tmp/Cut","confirm":true})),
             ("project_home_create", json!({"location":"/tmp","name":"Cut","confirm":true})),
-        Tool { name: "c_builder_headless_inspect", title: "Inspect shared C Builder folders", description: "Headless only (concat --mcp headless). Discover Desktop/Alexa Media, match MP3/JSON, read opening narration and paged video-only intro inventory. Choose relevant IDs and contextual intro seconds.", read_only: true, destructive: false, idempotent: true, action: Action::Production("c_builder_headless_inspect") },
-        Tool { name: "c_builder_headless_generate", title: "Generate shared C Builder project", description: "Headless only. Use inspected revision, selected intro video IDs and contextual intro seconds (0 or empty IDs disables intro). Reuse native planner and save collision-safe Desktop/Concat project without moving media.", read_only: false, destructive: false, idempotent: false, action: Action::Production("c_builder_headless_generate") },
             ("c_builder_headless_inspect", json!({})),
             ("c_builder_headless_generate", json!({"expectedRevision":"r","introSeconds":5,"introVideoIds":[0],"confirm":true})),
             ("c_builder_status", json!({})),
