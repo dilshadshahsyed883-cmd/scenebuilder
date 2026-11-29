@@ -55,6 +55,8 @@ pub enum Action {
     Version,
     /// `project.get`, summarised.
     TimelineRead,
+    /// Production read or native scoped live operation.
+    Production(&'static str),
     /// Titles at the given times, as one batch.
     Captions,
     /// `export.status` until the job ends or the time is up.
@@ -207,6 +209,15 @@ pub fn catalogue() -> Vec<Tool> {
             idempotent: true,
             action: Action::TimelineRead,
         },
+        Tool { name: "project_summary", title: "Project overview", description: "Read compact counts, duration, tracks, original versus generated Canvas objects, and existing feature counts. Start here for large projects.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_summary") },
+        Tool { name: "clips_select", title: "Select production clips", description: "Read a bounded filtered page of original image/video clip IDs by kind, track and time range; generated companions excluded. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("clips_select") },
+        Tool { name: "timeline_validate", title: "Validate timeline structure", description: "Report original-picture lane gaps and overlaps, missing media references and audio versus visual endpoint difference, not perceptual sync.", read_only: true, destructive: false, idempotent: true, action: Action::Production("timeline_validate") },
+        Tool { name: "bulk_animation", title: "Bulk animation", description: "Live only. Apply Basic/Physics preset by presetIndex (0-8,30-44), random, favorites or remove owned motion; explicit original clip IDs; manual keys protected.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
+        Tool { name: "bulk_transition", title: "Bulk transitions", description: "Live only. Apply catalogue transition presetId and duration, random, favorites or remove on explicit original incoming clip IDs; native cut rules apply.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_transition") },
+        Tool { name: "bulk_effects", title: "Bulk effects", description: "Live only. Random native GPU-compatible effects or explicitly remove all visual effects on original clip IDs. Native random preserves unrelated effects.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
+        Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live only. Apply native presetNumber with default configuration or remove owned presets on explicit clip IDs; authored conflicts and adaptive remain GUI-only.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
+        Tool { name: "caption_configure", title: "Configure GPU captions", description: "Live only. Apply a native cuda-caption presetId to identified captions and GPU caption configuration. Does not start GPU rendering.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_configure") },
+        Tool { name: "c_builder_plan", title: "Configure C Builder", description: "Live only. Save a complete validated native C Builder profile. Read it from project_get first; this does not generate a project.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_plan") },
         method(
             "project_get",
             "Get the whole project",
@@ -583,6 +594,7 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
         Action::Command { op } => schemas.command(op),
         Action::Version => schemas.method("version"),
         Action::TimelineRead => schemas.method("project.get"),
+        Action::Production(name) => Some(crate::production::schema(name)),
         Action::ExportWait => {
             let mut schema = schemas.method("export.status")?;
             schema["properties"]["timeoutSeconds"] = json!({
@@ -698,6 +710,7 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
             let result = backend.call(request("project.get", arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
         }
+        Action::Production(name) => Ok(Outcome::json(crate::production::run(name, arguments, backend)?)),
         Action::Captions => {
             let result = backend.call(captions(arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
@@ -940,6 +953,15 @@ mod tests {
             ("project_save", json!({ "path": "/tmp/Cut" })),
             ("project_close", json!({ "path": "/tmp/Cut", "save": true })),
             ("timeline_read", json!({ "path": "/tmp/Cut" })),
+            ("project_summary", json!({"path":"/tmp/Cut"})),
+            ("clips_select", json!({"path":"/tmp/Cut"})),
+            ("timeline_validate", json!({"path":"/tmp/Cut"})),
+            ("bulk_animation", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
+            ("bulk_transition", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
+            ("bulk_effects", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
+            ("bulk_canvas", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
+            ("caption_configure", json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"})),
+            ("c_builder_plan", json!({"path":"/tmp/Cut","profile":{}})),
             ("project_get", json!({ "path": "/tmp/Cut" })),
             (
                 "project_set_video",
@@ -1095,6 +1117,7 @@ mod tests {
                 Action::Command { op } => edit(op, sample.clone()),
                 Action::Version => request("version", sample.clone()),
                 Action::TimelineRead => request("project.get", sample.clone()),
+                Action::Production(name) => crate::production::build_request(name, sample.clone()),
                 Action::Captions => captions(sample.clone()),
                 Action::ExportWait => {
                     let mut sample = sample.clone();
