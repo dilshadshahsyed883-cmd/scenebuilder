@@ -11,6 +11,7 @@ import uuid
 import requests
 
 from .salad_idle import SALAD_API
+from .fps_monitor import FPSMonitor
 
 RETENTION = 7 * 86400
 MAX_SAMPLES = 20000
@@ -67,6 +68,7 @@ class Telemetry:
         self.last_dispatch_reason = None
         self.last_dispatch_sample = 0
         self.worker_ready_at = 0
+        self.fps_monitor = FPSMonitor(manager, self.event)
         with manager.connection() as con:
             con.execute('''CREATE TABLE IF NOT EXISTS metric_samples(
                 id INTEGER PRIMARY KEY, ts REAL NOT NULL, kind TEXT NOT NULL,
@@ -335,6 +337,7 @@ class Telemetry:
                         if isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{7,64}', sha):
                             actual['source_sha'] = sha
                         self.event('worker_activity', {**context, **actual})
+                    self.fps_monitor.observe(path, key, instance, activity)
                     if activity.get('hardware_metrics_version') == 1:
                         with m.connection() as con:
                             if not self.resource_poll_allowed(con, True):
