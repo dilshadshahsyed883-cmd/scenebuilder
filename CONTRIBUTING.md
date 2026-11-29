@@ -8,7 +8,7 @@ Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUI
 2. Maintain only one active development branch at a time for the approved development cycle. Do not create a branch or PR per agent or per small change.
 3. Complete all approved items on that shared branch, in one integration PR. Keep commits scoped and reviewable.
 4. Assign each agent distinct files or modules. Coordinate shared files, interfaces and dependencies; serialize overlapping edits and synchronize before pushing. Never force-push over another agent's work.
-5. Do not run full CI for every small change or repeat identical successful checks unnecessarily.
+5. Do not run full CI for every small change or repeat identical successful checks unnecessarily. Keep the integration PR in draft during development: automatic MCP, planned-feature and Linux worker source jobs are deferred on draft PR events. Use explicit workflow dispatch for necessary targeted source checks; mark the PR ready for review only after the approved work is complete. Ready-for-review and subsequent non-draft PR updates run the relevant checks; skipped draft checks are not verification.
 6. During development run only tests relevant to changed behavior and affected shared contracts. Batch related changes before testing when safe; diagnose failures and rerun failed jobs rather than successful jobs.
 7. When all approved work is complete, run one consolidated integration verification for the combined diff, including affected cross-component contracts and all applicable mandatory safety checks.
 8. Merge into `main` once, after successful required verification and review. Never bypass branch protection or required checks. Resolve integration failures before merging.

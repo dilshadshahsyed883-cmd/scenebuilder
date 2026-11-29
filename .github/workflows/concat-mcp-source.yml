@@ -1,6 +1,7 @@
 name: Concat MCP focused source tests (no editor EXE)
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - 'upstream/src/crates/concat-mcp/**'
       - 'upstream/src/crates/concat-project/**'
@@ -16,6 +17,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   scope:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
