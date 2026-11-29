@@ -1,0 +1,3 @@
+Windows x64 artifact-only development build requested 2026-11-29.
+Source integration: PR #229 merge 0d69aab9e9bd0cc0ad09c8bea8bead47ffdaab67.
+No GPU image build, tag, or GitHub Release. Use existing targeted regression selection.
