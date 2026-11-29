@@ -8,7 +8,27 @@ on:
 permissions:
   contents: read
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mcp_only: ${{ steps.route.outputs.mcp_only }}
+      routing_only: ${{ steps.route.outputs.routing_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify exact PR diff (fail closed)
+        id: route
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/select_mcp_checks.py
   source-tests:
+    needs: scope
+    if: needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:

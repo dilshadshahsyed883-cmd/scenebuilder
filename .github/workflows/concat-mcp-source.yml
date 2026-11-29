@@ -7,6 +7,7 @@ on:
       - 'upstream/src/crates/concat/src/chatgpt_tunnel.rs'
       - 'upstream/src/crates/concat/src/tunnel_health.rs'
       - '.github/workflows/concat-mcp-source.yml'
+      - 'tools/select_mcp_checks.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +15,27 @@ concurrency:
   group: concat-mcp-source-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mcp_only: ${{ steps.route.outputs.mcp_only }}
+      routing_only: ${{ steps.route.outputs.routing_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify exact PR diff (fail closed)
+        id: route
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/select_mcp_checks.py
   tunnel-health-and-canvas:
+    needs: scope
+    if: needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -31,6 +52,8 @@ jobs:
         working-directory: upstream/src
         run: cargo test --locked -p concat-project --lib canvas_preset
   mcp-schema-and-contracts:
+    needs: scope
+    if: needs.scope.outputs.routing_only != 'true'
     runs-on: windows-2022
     timeout-minutes: 95
     env:
