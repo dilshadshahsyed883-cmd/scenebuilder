@@ -7,22 +7,29 @@ fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
 fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
 
 // Compare the actual native edit on the GUI thread, not two remote reads.
-fn target_records<'a>(project: &'a Value, timeline_id: &Value, target: &str) -> Vec<&'a Value> {
-    let mut records: Vec<_> = project["timelines"].as_array().into_iter().flatten()
+fn target_index<'a>(project: &'a Value, timeline_id: &Value) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
+    let mut index = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
+    for clip in project["timelines"].as_array().into_iter().flatten()
         .filter(|t| &t["id"] == timeline_id)
-        .flat_map(|t| t["clips"].as_array().into_iter().flatten())
-        .filter(|c| c["id"].as_str() == Some(target) || c["canvasOwner"].as_str() == Some(target))
-        .collect();
-    records.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    records
+        .flat_map(|t| t["clips"].as_array().into_iter().flatten()) {
+        if let Some(owner) = clip["canvasOwner"].as_str().or_else(|| clip["id"].as_str()) {
+            index.entry(owner).or_default().push(clip);
+        }
+    }
+    for records in index.values_mut() {
+        records.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    }
+    index
 }
 
 fn production_report(before: &Value, after: &Value, ids: &[String]) -> Value {
     let timeline_id = &before["activeTimelineId"];
+    let before_index = target_index(before, timeline_id);
+    let after_index = target_index(after, timeline_id);
     let mut changed = 0;
     let mut unchanged_sample = Vec::new();
     for id in ids {
-        if target_records(before, timeline_id, id) != target_records(after, timeline_id, id) {
+        if before_index.get(id.as_str()) != after_index.get(id.as_str()) {
             changed += 1;
         } else if unchanged_sample.len() < 40 {
             unchanged_sample.push(id);
