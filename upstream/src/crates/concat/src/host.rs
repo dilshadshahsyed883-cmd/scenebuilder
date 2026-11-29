@@ -354,11 +354,24 @@ pub fn on_ui_in_project(
 /// finding 6). Here `ask` runs on its own turn of the loop before anything
 /// is borrowed, and nothing is published for an answer of `None`: a
 /// cancelled dialog changed nothing.
+static NATIVE_DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) fn native_dialog_active() -> bool {
+    NATIVE_DIALOGS.load(std::sync::atomic::Ordering::Acquire) != 0
+}
+struct NativeDialogGuard;
+impl Drop for NativeDialogGuard {
+    fn drop(&mut self) {
+        NATIVE_DIALOGS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 pub fn after_dialog<T: Send + 'static>(
     ask: impl FnOnce() -> Option<T> + Send + 'static,
     then: impl FnOnce(&mut Studio, &App, &Models, T) + Send + 'static,
 ) {
     let _ = slint::invoke_from_event_loop(move || {
+        NATIVE_DIALOGS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _dialog = NativeDialogGuard;
         let Some(answer) = ask() else {
             return;
         };
@@ -1020,6 +1033,15 @@ mod live_access_tests {
         assert!(check_live_access(LIVE_REVOKED, &inspection).is_err());
         assert!(check_live_access(LIVE_READ, &inspection).is_ok());
         assert!(check_live_access(LIVE_READ, &bulk).is_err());
+        let home_list = Request::LiveInspect { path: "project-home".into(), action: "project_home_list".into(), args: serde_json::json!({}) };
+        for action in ["project_home_open", "project_home_create"] {
+            let mutation = Request::LiveBulk { path: "project-home".into(), spec: serde_json::json!({"action":action}) };
+            assert!(check_live_access(LIVE_REVOKED, &mutation).is_err());
+            assert!(check_live_access(LIVE_READ, &mutation).is_err());
+            assert!(check_live_access(LIVE_EDIT, &mutation).is_ok());
+        }
+        assert!(check_live_access(LIVE_REVOKED, &home_list).is_err());
+        assert!(check_live_access(LIVE_READ, &home_list).is_ok());
         assert!(check_live_access(LIVE_EDIT, &edit).is_ok());
         assert!(check_live_access(LIVE_EDIT, &Request::MediaProbe { path: "file".into() }).is_err());
         assert!(check_live_access(LIVE_EDIT, &Request::ProjectSave { path: "project".into(), name: Some("renamed".into()) }).is_err());
