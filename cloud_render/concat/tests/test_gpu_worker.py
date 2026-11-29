@@ -254,6 +254,24 @@ class WorkerTests(unittest.TestCase):
             response = conn.getresponse()
             self.assertEqual(response.status, 200)
             self.assertEqual(response.read(), MP4)
+            conn.request("GET", "/api/jobs/job-1/output",
+                         headers={"Authorization": "Bearer " + TOKEN, "Range": "bytes=4-7"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.getheader("Content-Range"), f"bytes 4-7/{len(MP4)}")
+            self.assertEqual(response.getheader("Accept-Ranges"), "bytes")
+            self.assertEqual(response.read(), MP4[4:8])
+            conn.request("GET", "/api/jobs/job-1/output",
+                         headers={"Authorization": "Bearer " + TOKEN, "Range": "bytes=8-"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.read(), MP4[8:])
+            conn.request("GET", "/api/jobs/job-1/output",
+                         headers={"Authorization": "Bearer " + TOKEN, "Range": f"bytes={len(MP4)}-"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 416)
+            self.assertEqual(response.getheader("Content-Range"), f"bytes */{len(MP4)}")
+            self.assertEqual(response.read(), b"")
         finally:
             conn.close()
             server.shutdown()
