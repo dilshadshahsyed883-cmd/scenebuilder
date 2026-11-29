@@ -135,7 +135,7 @@
         <div class="cr-field"><label for="cr-fps-budget">Maximum log queries / UTC day</label><input id="cr-fps-budget" type="number" min="0" max="250" step="1" required></div>
       </div>
       <p class="cr-note">Warm-up: 60 seconds · evaluation: 3 consecutive 30-second windows · extra boundary and ingestion allowance: 55 seconds.</p>
-      <p class="cr-note">Diagnostics only: the collector reports measured bounds in the performance TXT. Automatic FPS-based worker replacement is not active. Existing image-download automation is unchanged.</p>
+      <p class="cr-note">The collector reports measured bounds in the performance TXT. When safe replacement is enabled on the server, new dispatch waits for active jobs and verified delivery to finish before replacing a slow worker. Running jobs are never interrupted. Existing image-download automation is unchanged.</p>
       <p id="cr-fps-message" role="status" aria-live="polite"></p>
       <div class="cr-actions"><button class="cr-btn secondary" id="cr-fps-reset" type="button">Reset defaults</button><button class="cr-btn primary" id="cr-fps-save" type="submit">Save FPS Settings</button></div>
     </form>
@@ -150,5 +150,5 @@
     </form>
   </dialog>
 </section>
-<script defer src="/concat/assets/cloud_render.js?v=20261129-fps-diagnostics"></script>
+<script defer src="/concat/assets/cloud_render.js?v=20261129-fps-safe-recycle"></script>
 {% endblock %}
