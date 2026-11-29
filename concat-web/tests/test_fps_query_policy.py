@@ -1,20 +1,22 @@
 import unittest
 from datetime import datetime, timezone
-from app.modules.concat.engine.fps_query_policy import reserve_query, record_rate_limit
+from app.modules.concat.engine.fps_query_policy import reserve_query, record_rate_limit, log_query_bounds
 
 NOW = datetime(2026, 11, 29, 12, tzinfo=timezone.utc).timestamp()
 
 class FPSQueryPolicyTests(unittest.TestCase):
     def reserve(self, journal=None, **kwargs):
-        args = dict(now=NOW, active_since=NOW-200, rendering=2, enabled=True)
+        args = dict(now=NOW, active_since=NOW-250, rendering=2, enabled=True)
         args.update(kwargs)
         return reserve_query(journal or {}, **args)
 
     def test_warmup_and_three_windows(self):
-        self.assertEqual(self.reserve(active_since=NOW-164)[1], "warming_up")
-        state, reason, bounds = self.reserve(active_since=NOW-165)
+        self.assertEqual(self.reserve(active_since=NOW-204)[1], "warming_up")
+        state, reason, bounds = self.reserve(active_since=NOW-205)
         self.assertEqual(reason, "reserved")
-        self.assertEqual(bounds, (NOW-105, NOW-15))
+        self.assertEqual(bounds, (NOW-145, NOW-55)
+        )
+        self.assertEqual(log_query_bounds(bounds), (NOW-185, NOW-15))
         self.assertEqual(state["count"], 1)
 
     def test_skip_inactive(self):
@@ -23,7 +25,7 @@ class FPSQueryPolicyTests(unittest.TestCase):
 
     def test_no_extra_queries_before_interval_even_after_new_job(self):
         state, _, _ = self.reserve()
-        self.assertEqual(self.reserve(state, now=NOW+200, active_since=NOW+1)[1], "poll_not_due")
+        self.assertEqual(self.reserve(state, now=NOW+250, active_since=NOW+1)[1], "poll_not_due")
         self.assertEqual(self.reserve(state, now=NOW+300)[0]["count"], 2)
 
     def test_budget_counts_reservation(self):
