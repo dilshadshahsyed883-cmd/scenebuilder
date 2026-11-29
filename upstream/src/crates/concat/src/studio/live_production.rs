@@ -6,6 +6,34 @@ use serde_json::Value;
 fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
 fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
 
+// Merge only recognized native control fields, without changing preferences.
+fn animation_override(
+    mut settings: concat_project::animation_settings::Settings,
+    overrides: &Value,
+    canvas: bool,
+) -> Result<concat_project::animation_settings::Settings, ApiError> {
+    let fields = overrides.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("settings must be a nonempty object"))?;
+    let mut controls = if canvas { serde_json::to_value(settings.canvas) } else { serde_json::to_value(settings.physics) }
+        .map_err(|e| ApiError::failed(e.to_string()))?;
+    for (key, value) in fields {
+        if canvas && key == "corners" {
+            settings.corners = value.as_f64().ok_or_else(|| invalid("corners must be numeric"))?;
+        } else if !canvas && key == "auto_fit" {
+            settings.canvas.auto_fit = value.as_bool().ok_or_else(|| invalid("auto_fit must be boolean"))?;
+        } else {
+            let entry = controls.get_mut(key).ok_or_else(|| invalid("Unknown or incompatible animation setting"))?;
+            *entry = value.clone();
+        }
+    }
+    if canvas {
+        settings.canvas = serde_json::from_value(controls).map_err(|e| invalid(&format!("Invalid Canvas Motion setting: {e}")))?;
+    } else {
+        settings.physics = serde_json::from_value(controls).map_err(|e| invalid(&format!("Invalid Basic/Physics setting: {e}")))?;
+    }
+    if !settings.valid() { return Err(invalid("Animation settings out of native range")); }
+    Ok(settings)
+}
+
 // Compare the actual native edit on the GUI thread, not two remote reads.
 fn target_index<'a>(project: &'a Value, timeline_id: &Value) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
     let mut index = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
@@ -149,7 +177,7 @@ impl Studio {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
         let allowed: &[&str] = match action {
-            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex"],
+            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings"],
             "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],
             "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId"],
             "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber"],
@@ -222,6 +250,16 @@ impl Studio {
                 "bulk_canvas" if mode == "apply" && number.is_some_and(|n| concat_project::canvas_preset::ACTIVE_PRESETS.contains(&n)) => {},
                 _ => return Err(invalid("Unsupported mode or preset")),
             }
+            // Validate all overrides before changing GUI selection or project state.
+            let configured_animation = if let Some(overrides) = spec.get("settings") {
+                if action != "bulk_animation" || !matches!(mode, "apply" | "random" | "favorites" | "canvas_random") {
+                    return Err(invalid("settings supported for apply, random, favorites or canvas_random"));
+                }
+                let canvas = mode == "canvas_random" || (mode == "apply" && index.and_then(super::bulk_presets::canvas_preset_index).is_some());
+                let defaults = if mode == "apply" { self.animation_settings(index.expect("validated animation index")) }
+                    else { concat_project::animation_settings::Settings::default() };
+                Some(animation_override(defaults, overrides, canvas)?)
+            } else { None };
             if action == "bulk_canvas" && mode == "apply" {
                 let config = concat_project::canvas_preset::Config::editor_default(number.unwrap_or_default()).ok_or_else(|| invalid("Unknown Canvas preset"))?;
                 if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
@@ -237,22 +275,30 @@ impl Studio {
                 ("bulk_animation", "apply") => {
                     let index = index.expect("validated animation index");
                     if let Some(canvas_index) = super::bulk_presets::canvas_preset_index(index) {
-                        let settings = self.animation_settings(index);
+                        let settings = configured_animation.clone().unwrap_or_else(|| self.animation_settings(index));
                         self.apply_canvas_motion_controls(canvas_index, 0, true, true, true, settings.canvas, settings.corners);
+                    } else if let Some(settings) = configured_animation.as_ref() {
+                        self.apply_physics_controls(index, 0, true, true, true, settings.physics, settings.canvas.auto_fit);
                     } else {
                         self.apply_bulk_gpu_motion_with_preset(0, index, true, true, true);
                     }
                 },
                 ("bulk_animation", "canvas_random") => {
-                    let settings = concat_project::animation_settings::Settings::default();
+                    let settings = configured_animation.clone().unwrap_or_default();
                     self.apply_canvas_motion_controls(0, 2, true, true, true, settings.canvas, settings.corners);
                 },
                 ("bulk_animation", "canvas_favorites") => {
                     let pool = (9..=29).chain(45..=58).collect();
                     self.apply_animation_favourites(pool, true, true, true);
                 },
-                ("bulk_animation", "random") => self.apply_bulk_gpu_motion_with_preset(1, 0, true, true, true),
-                ("bulk_animation", "favorites") => self.apply_bulk_gpu_motion_with_preset(2, 0, true, true, true),
+                ("bulk_animation", "random") | ("bulk_animation", "favorites") => {
+                    let favorites = mode == "favorites";
+                    if let Some(settings) = configured_animation.as_ref() {
+                        self.apply_physics_controls(0, if favorites { 3 } else { 2 }, true, true, true, settings.physics, settings.canvas.auto_fit);
+                    } else {
+                        self.apply_bulk_gpu_motion_with_preset(if favorites { 2 } else { 1 }, 0, true, true, true);
+                    }
+                },
                 ("bulk_transition", "remove") => self.clear_transitions_scoped(true, true, true),
                 ("bulk_transition", "apply") => { self.transition_draft_duration = duration; self.apply_transition_scoped(preset.unwrap_or_default(), true, true, true); },
                 ("bulk_transition", "random") => { if spec.get("duration").is_some() { self.transition_draft_duration = duration; } self.apply_random_gpu_transitions(true, true, true, false); },
@@ -283,6 +329,26 @@ impl Studio {
 #[cfg(test)]
 mod production_report_tests {
     use super::*;
+    #[test]
+    fn advanced_settings_preserve_unset_values_and_reject_wrong_family() {
+        let defaults = concat_project::animation_settings::Settings::default();
+        let basic = animation_override(defaults.clone(), &serde_json::json!({"strength":1.5,"duration":0.4,"auto_fit":false}), false).unwrap();
+        assert_eq!(basic.physics.duration, 0.4);
+        assert_eq!(basic.physics.speed, defaults.physics.speed);
+        assert!(!basic.canvas.auto_fit);
+        let canvas = animation_override(defaults.clone(), &serde_json::json!({"duration_seconds":4.0,"auto_fit":false,"corners":0.1,"start_anchor":[-0.3,0.3]}), true).unwrap();
+        assert_eq!(canvas.canvas.duration_seconds, 4.0);
+        assert_eq!(canvas.corners, 0.1);
+        assert_eq!(canvas.canvas.start_anchor, Some([-0.3,0.3]));
+        for (overrides, family) in [
+            (serde_json::json!({"duration":4.0}), false),
+            (serde_json::json!({"duration":0.5}), true),
+            (serde_json::json!({"corners":0.5}), true),
+            (serde_json::json!({"auto_fit":"false"}), false),
+            (serde_json::json!({"unknown":1}), true),
+        ] { assert!(animation_override(defaults.clone(), &overrides, family).is_err()); }
+    }
+
     #[test]
     fn counts_companion_changes_without_counting_reordering() {
         let before = serde_json::json!({"activeTimelineId":"t","timelines":[{"id":"t","clips":[{"id":"a"},{"id":"b"},{"id":"g","canvasOwner":"a","duration":2}]}]});
