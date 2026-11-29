@@ -191,3 +191,6 @@ Build the portable Windows x64 EXE and matching Salad candidate from this exact 
 
 MATCHED CANDIDATE REQUEST — 2026-11-29 PR #229
 Build portable Windows x64 development EXE and Salad CUDA candidate from this exact same main GITHUB_SHA. Includes PR #229 headless universal native editing, Groq and C Builder changes, and native GPU renderer updates. Mandatory matching-artifacts gate requires selected Windows regressions, package/MCP smoke, GPU worker startup and authenticated capabilities, immutable digest, exact SHA and render-contract match. Preserve prior working artifacts; no GitHub release/tag or live deployment. Hardware render acceptance remains separate.
+
+REBUILD REQUEST — 2026-11-30 matched EXE and GPU candidate
+User-authorized build only: build one Windows portable x64 EXE and one Salad CUDA candidate image from the identical main SHA created by this request. Require existing exact-SHA EXE/GPU compatibility and selected regression checks. Preserve rollback artifacts; no live deployment or production changes.
