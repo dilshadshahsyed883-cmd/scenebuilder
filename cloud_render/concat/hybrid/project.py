@@ -154,8 +154,12 @@ def _validated_timeline(document):
                 raise ValueError(f"Unsupported GPU feature {field} on clip {ident}")
         if clip.get("blend", "normal") not in ("", "normal"):
             raise ValueError(f"Unsupported GPU blend mode on clip {ident}")
-        if any(clip.get(field, 1) != 1 for field in ("stretchX", "stretchY")):
-            raise ValueError(f"Unsupported GPU stretch on clip {ident}")
+        for field in ("stretchX", "stretchY"):
+            value = number(clip.get(field, 1), f"{field} on {ident}")
+            if not .1 <= value <= 10:
+                raise ValueError(f"Invalid GPU {field} on clip {ident}: expected 0.1–10")
+            if value != 1 and kind not in ("image", "video"):
+                raise ValueError(f"Unsupported GPU {field} for {kind} on clip {ident}")
         if clip.get("filters"):
             raise ValueError(f"Unsupported GPU audio/legacy filters on clip {ident}")
         owner = clip.get("generatedMotionV1")
@@ -684,6 +688,8 @@ def _plan_project(document, timeline, resolve_media):
             continue
         defaults = Transform()
         constants = {name: number(clip.get(key, getattr(defaults, name)), key) for key, name in KEYS.items()}
+        constants["stretch_x"] = number(clip.get("stretchX", 1), "stretchX")
+        constants["stretch_y"] = number(clip.get("stretchY", 1), "stretchY")
         keys = {}
         for key in clip.get("keys") or ():
             name = KEYS.get(key.get("property"))
