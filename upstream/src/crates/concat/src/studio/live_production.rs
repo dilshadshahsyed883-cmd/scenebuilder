@@ -34,6 +34,55 @@ fn animation_override(
     Ok(settings)
 }
 
+// Partial per-edit Canvas overrides reuse the native config and its validation.
+fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_project::canvas_preset::Config, ApiError> {
+    use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
+    if !ACTIVE_PRESETS.contains(&number) { return Err(invalid("Unknown or retired Canvas preset")); }
+    let mut config = Config::editor_default(number).ok_or_else(|| invalid("Unknown Canvas preset"))?;
+    if let Some(settings) = settings {
+        let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Canvas settings must be a nonempty object"))?;
+        let mut value = serde_json::to_value(&config).map_err(|e| ApiError::failed(e.to_string()))?;
+        let mut picture_size = None;
+        for (key, field) in fields {
+            match key.as_str() {
+                "pictureSize" => picture_size = Some(field.as_f64().ok_or_else(|| invalid("pictureSize must be numeric"))?),
+                "foreground" => {
+                    let rect = field.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("foreground must be a nonempty object"))?;
+                    for (name, coordinate) in rect {
+                        let slot = value["foreground"].get_mut(name).ok_or_else(|| invalid("Unknown foreground coordinate"))?;
+                        *slot = coordinate.clone();
+                    }
+                },
+                "radius" | "borderColor" | "borderWidth" | "background" | "patternIntensity"
+                | "patternDensity" | "patternSize" | "lightingSpread" | "patternOpacity"
+                | "blur" | "backgroundColor" | "backgroundTint" | "tintOpacity" | "shadowOpacity"
+                | "shadowOffset" | "shadowColor" | "matBottom" | "matColor" | "rotation"
+                | "derivativeOpacity" | "bleedEdge" => {
+                    let slot = value.get_mut(key).ok_or_else(|| invalid("Unknown Canvas control"))?;
+                    *slot = field.clone();
+                },
+                _ => return Err(invalid("Unknown or protected Canvas setting")),
+            }
+        }
+        config = Config::from_json(&value.to_string()).map_err(|e| invalid(&e))?;
+        if let Some(edge) = fields.get("bleedEdge") {
+            if number != 20 { return Err(invalid("bleedEdge is only valid for Edge Bleed")); }
+            config.set_bleed_edge(edge.as_str().ok_or_else(|| invalid("bleedEdge must be a string"))?);
+        }
+        if let Some(size) = picture_size {
+            config.set_picture_size(size).map_err(|e| invalid(&e))?;
+        }
+        // Scaling around the center must not detach an explicitly chosen edge.
+        if fields.contains_key("bleedEdge") {
+            let edge = config.bleed_edge.clone();
+            config.set_bleed_edge(&edge);
+        }
+        config.validate().map_err(|e| invalid(&e))?;
+    }
+    if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
+    Ok(config)
+}
+
 // Compare the actual native edit on the GUI thread, not two remote reads.
 fn target_index<'a>(project: &'a Value, timeline_id: &Value) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
     let mut index = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
@@ -180,7 +229,7 @@ impl Studio {
             "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings"],
             "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],
             "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId"],
-            "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber"],
+            "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber", "settings"],
             "bulk_adjustment" => &["action", "clipIds", "target", "mode", "settings"],
             "caption_configure" => &["action", "presetId"],
             "c_builder_plan" => &["action", "profile"],
@@ -247,7 +296,7 @@ impl Studio {
                 "bulk_transition" if mode == "apply" && preset.is_some_and(|id| !id.is_empty()) && (0.1..=10.0).contains(&duration) => {},
                 "bulk_effects" if matches!(mode, "random" | "remove" | "remove_particles") && preset.is_none() => {},
                 "bulk_effects" if mode == "particle" && preset.and_then(super::particle_bulk::particle_preset_index).is_some() => {},
-                "bulk_canvas" if mode == "remove" => {},
+                "bulk_canvas" if mode == "remove" && spec.get("settings").is_none() => {},
                 "bulk_adjustment" if matches!(mode, "set" | "canvas" | "fit" | "fill") => {},
                 "bulk_canvas" if mode == "apply" && number.is_some_and(|n| concat_project::canvas_preset::ACTIVE_PRESETS.contains(&n)) => {},
                 _ => return Err(invalid("Unsupported mode or preset")),
@@ -277,8 +326,7 @@ impl Studio {
                 }
             } else { None };
             if action == "bulk_canvas" && mode == "apply" {
-                let config = concat_project::canvas_preset::Config::editor_default(number.unwrap_or_default()).ok_or_else(|| invalid("Unknown Canvas preset"))?;
-                if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
+                let config = canvas_override(number.unwrap_or_default(), spec.get("settings"))?;
                 let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
                 let view = self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map_err(ApiError::failed)?;
                 return reported_view(&before, view, &report_targets);
@@ -365,6 +413,27 @@ mod production_report_tests {
             (serde_json::json!({"auto_fit":"false"}), false),
             (serde_json::json!({"unknown":1}), true),
         ] { assert!(animation_override(defaults.clone(), &overrides, family).is_err()); }
+    }
+
+    #[test]
+    fn custom_canvas_settings_are_scoped_and_validated() {
+        use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
+        let number = ACTIVE_PRESETS[0];
+        let base = Config::editor_default(number).unwrap();
+        let custom = canvas_override(number, Some(&serde_json::json!({"background":"color","backgroundColor":"#123456","radius":0.02,"borderWidth":0.01}))).unwrap();
+        assert_eq!(custom.background_color, "#123456");
+        assert_eq!(custom.radius, 0.02);
+        assert_eq!(custom.foreground, base.foreground);
+        assert_eq!(Config::editor_default(number).unwrap(), base);
+        for settings in [
+            serde_json::json!({"radius":0.9}),
+            serde_json::json!({"foreground":{"width":2.0}}),
+            serde_json::json!({"backgroundColor":"bad"}),
+            serde_json::json!({"preset":20}),
+            serde_json::json!({"adaptivePalette":["#000000","#ffffff"]}),
+            serde_json::json!({"pictureSize":200}),
+            serde_json::json!({"background":"adaptive"}),
+        ] { assert!(canvas_override(number, Some(&settings)).is_err()); }
     }
 
     #[test]
