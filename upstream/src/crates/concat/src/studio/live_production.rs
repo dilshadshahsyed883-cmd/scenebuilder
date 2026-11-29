@@ -6,6 +6,22 @@ use serde_json::Value;
 fn invalid(message: &str) -> ApiError { ApiError::invalid(message) }
 fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, message) }
 
+// Do not silently ignore a supplied preset or duration in an incompatible mode.
+fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), ApiError> {
+    let incompatible = match action {
+        "bulk_animation" => (mode != "apply" && spec.get("presetIndex").is_some())
+            || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random") && spec.get("settings").is_some()),
+        "bulk_transition" => (mode != "apply" && spec.get("presetId").is_some())
+            || (mode == "remove" && spec.get("duration").is_some()),
+        "bulk_effects" => mode != "particle" && spec.get("presetId").is_some(),
+        "bulk_canvas" => mode != "apply" && (spec.get("presetNumber").is_some() || spec.get("settings").is_some()),
+        "bulk_adjustment" => !matches!(mode, "set" | "canvas") && spec.get("settings").is_some(),
+        _ => false,
+    };
+    if incompatible { return Err(invalid("Supplied fields are incompatible with the requested mode")); }
+    Ok(())
+}
+
 // Merge only recognized native control fields, without changing preferences.
 fn animation_override(
     mut settings: concat_project::animation_settings::Settings,
@@ -289,6 +305,7 @@ impl Studio {
             }
             report_targets = targets.clone();
             let mode = spec["mode"].as_str().ok_or_else(|| invalid("Missing mode"))?;
+            validate_mode_fields(action, mode, &spec)?;
             let index = spec["presetIndex"].as_i64().and_then(|n| i32::try_from(n).ok());
             let number = spec["presetNumber"].as_u64().and_then(|n| u32::try_from(n).ok());
             let preset = spec["presetId"].as_str();
@@ -339,6 +356,9 @@ impl Studio {
                 let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
                 let view = self.apply_result(Command::ApplyCanvasPreset { config, targets, locked_tracks }).map_err(ApiError::failed)?;
                 let result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
+                if before == result["project"] {
+                    return Err(refused("No Canvas project change; inspect eligibility and existing settings"));
+                }
                 return reported_view(&before, result, &report_targets, self.production_transaction);
             }
             let selection = std::mem::replace(&mut self.selection, targets);
@@ -406,6 +426,23 @@ impl Studio {
 #[cfg(test)]
 mod production_report_tests {
     use super::*;
+    #[test]
+    fn incompatible_mode_fields_fail_closed() {
+        for (action, mode, spec) in [
+            ("bulk_animation", "random", serde_json::json!({"presetIndex":9})),
+            ("bulk_animation", "remove", serde_json::json!({"settings":{"strength":1.0}})),
+            ("bulk_transition", "favorites", serde_json::json!({"presetId":"cross-fade"})),
+            ("bulk_transition", "remove", serde_json::json!({"duration":0.9})),
+            ("bulk_effects", "random", serde_json::json!({"presetId":null})),
+            ("bulk_canvas", "remove", serde_json::json!({"presetNumber":1})),
+            ("bulk_adjustment", "fit", serde_json::json!({"settings":{"scale":2}})),
+        ] {
+            assert!(validate_mode_fields(action, mode, &spec).is_err());
+        }
+        assert!(validate_mode_fields("bulk_transition","random",&serde_json::json!({"duration":1.2})).is_ok());
+        assert!(validate_mode_fields("bulk_canvas","apply",&serde_json::json!({"presetNumber":1,"settings":{"radius":0.02}})).is_ok());
+    }
+
     #[test]
     fn advanced_settings_preserve_unset_values_and_reject_wrong_family() {
         let defaults = concat_project::animation_settings::Settings::default();
