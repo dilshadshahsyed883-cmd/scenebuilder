@@ -46,7 +46,7 @@ def labels_for(path, instance):
                  "container_group_version": str(version)}
 
 
-def parse_batch(body, org, labels, query_bounds, now, render_count):
+def parse_batch(body, org, labels, query_bounds, now, render_count, *, single_min=35, dual_min=60):
     if not isinstance(body, dict) or body.get("organization_name") != org:
         return {"decision": "unknown", "reason": "invalid_organization"}
     items = body.get("items")
@@ -77,7 +77,7 @@ def parse_batch(body, org, labels, query_bounds, now, render_count):
     from .fps_query_policy import BRACKET_SECONDS
     start, end = query_bounds[0]+BRACKET_SECONDS, query_bounds[1]-BRACKET_SECONDS
     result = evaluate(streams, expected_totals=list(streams), start=start, end=end,
-                      complete=True, fresh=True)
+                      complete=True, fresh=True, single_min=single_min, dual_min=dual_min)
     result["max_ingestion_delay_seconds"] = max(delays, default=None)
     result["streams"] = len(streams)
     # The totals are inferred from logs, NOT independently matched to jobs.
@@ -99,7 +99,8 @@ class FPSMonitor:
 
     def snapshot(self, con):
         m = self.manager
-        if (m.get(con, "production_queue") != "running"
+        if (m.get(con, "fps_health_enabled") == "0"
+                or m.get(con, "production_queue") != "running"
                 or m.get(con, "auto_start") != "1"
                 or m.get(con, "salad_manual_action")):
             return None
@@ -139,8 +140,13 @@ class FPSMonitor:
                 # by job or instance. Reserve before sending even on errors.
                 journal_key = "fps_log_budget:" + org
                 journal = json.loads(m.get(con, journal_key) or "{}")
+                single_min = int(m.get(con, "fps_single_min") or "35")
+                dual_min = int(m.get(con, "fps_dual_min") or "60")
+                poll_seconds = int(m.get(con, "fps_poll_seconds") or "300")
+                daily_cap = int(m.get(con, "fps_daily_cap") or "250")
                 new, reason, bounds = reserve_query(journal, now=now, active_since=self.active_since,
-                                                    rendering=len(jobs), enabled=True)
+                                                    rendering=len(jobs), enabled=True,
+                                                    poll_seconds=poll_seconds, daily_cap=daily_cap)
                 if new != journal:
                     m.put(con, journal_key, json.dumps(new))
                 con.commit()
@@ -165,7 +171,8 @@ class FPSMonitor:
                           "http_status": response.status_code}
             else:
                 m.salad_worker.check_freshness(response, time.time())
-                result = parse_batch(response.json(), org, labels, qbounds, time.time(), len(jobs))
+                result = parse_batch(response.json(), org, labels, qbounds, time.time(), len(jobs),
+                                     single_min=single_min, dual_min=dual_min)
             with m.lock, m.connection() as con:
                 if self.snapshot(con) != jobs or m.salad_group_path(con) != path:
                     self.reset()
