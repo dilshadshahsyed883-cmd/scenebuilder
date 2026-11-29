@@ -47,6 +47,7 @@ pub fn schema(name:&str)->Value{
             }).collect();
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
+            props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
             required.push("operations");
         }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
@@ -245,13 +246,13 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
         fields.insert("clipIds".to_owned(),json!(ids));
         operations.push(resolved);
     }
-    let batch = json!({"path":args["path"],"expectedRevision":revision(&view["project"]),"requireAll":true,"operations":operations});
+    let batch = json!({"path":args["path"],"expectedRevision":revision(&view["project"]),"requireAll":true,"dryRun":true,"operations":operations});
     let batch_schema = schema("batch_edit");
     crate::schema::check(&batch_schema,&batch,&batch_schema,"batch_edit")
         .map_err(|_| ApiError::invalid("Resolved recipe does not satisfy native batch schema"))?;
     Ok(json!({"recipeVersion":1,"name":recipe["name"],"seed":seed,"samplePercent":percent,
         "batch":batch,"operations":report,"validation":"schema_scope_revision_only","gpuVerified":false,
-        "note":"Read-only plan. Native preset IDs, parameters, authored conflicts and render compatibility require native execution/preflight; do not submit as GPU-verified."}))
+        "note":"Read-only plan. Submit batch unchanged for native dry-run; explicitly set dryRun false only to apply after successful validation. GPU rendering remains unverified."}))
 }
 
 fn quality_report(view: &Value) -> Result<Value, ApiError> {
@@ -325,7 +326,7 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"C Builder Home requires live GUI mode"));}
         return backend.call(request);
     }
-    if matches!(name,"preset_catalogue"|"recipe_plan") && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Native preset discovery requires live GUI mode"));}
+    if matches!(name,"preset_catalogue"|"recipe_plan") && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Native preset discovery and recipe planning require live GUI mode"));}
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
     if read_only(name) {
         if backend.describe()["mode"]=="live" {
@@ -363,6 +364,7 @@ mod tests{
         assert_eq!(a["batch"]["expectedRevision"],revision(&view["project"]));
         assert_eq!(a["batch"]["operations"][0]["clipIds"].as_array().unwrap().len(),1);
         assert_eq!(a["batch"]["requireAll"],true);
+        assert_eq!(a["batch"]["dryRun"],true);
         assert_eq!(a["gpuVerified"],false);
         assert_eq!(view,before);
         let mut invalid=args.clone();
