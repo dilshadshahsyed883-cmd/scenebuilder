@@ -41,6 +41,15 @@ pub(super) fn animation_favourite_id(index: i32) -> Option<&'static str> {
         _ => None,
     }
 }
+/// Translate the global Animations-tab row to its native Canvas Motion index.
+pub(super) fn canvas_preset_index(index: i32) -> Option<i32> {
+    match index {
+        9..=29 => Some(index - 9),
+        45..=58 => Some(index - 24),
+        _ => None,
+    }
+}
+
 fn animation_from_index(index: i32) -> Option<MotionKind> {
     match index {
         0..=5 => PhysicsPreset::from_index(index).map(MotionKind::Physics),
@@ -355,6 +364,51 @@ fn visual_effect_clear_patch(clip: &Clip, images: bool, videos: bool) -> Option<
 
 /// Return at most one transform edit per clip. A manually animated property
 /// is skipped independently; applying scale never overwrites animated X/Y.
+/// Per-edit values. Omitted fields never overwrite the clip.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScopedAdjustment {
+    pub scale: Option<f64>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub rotation: Option<f64>,
+    pub opacity: Option<f64>,
+    pub flip_h: Option<bool>,
+    pub flip_v: Option<bool>,
+}
+impl ScopedAdjustment {
+    pub(super) fn valid(&self, canvas: bool) -> bool {
+        let bounded = |v: Option<f64>, lo: f64, hi: f64| v.is_none_or(|x| x.is_finite() && (lo..=hi).contains(&x));
+        let transform = self.scale.is_some() || self.x.is_some() || self.y.is_some();
+        let other = self.rotation.is_some() || self.opacity.is_some() || self.flip_h.is_some() || self.flip_v.is_some();
+        (transform || other) && (!canvas || !other)
+            && bounded(self.scale, 0.05, 8.0)
+            && bounded(self.x, -1.0, 1.0) && bounded(self.y, -1.0, 1.0)
+            && bounded(self.rotation, -180.0, 180.0) && bounded(self.opacity, 0.0, 1.0)
+    }
+    fn commands(&self, clip: &Clip, canvas: bool) -> Vec<Command> {
+        if canvas && (clip.kind != ClipKind::Video || concat_project::canvas_viewport::Viewport::of(clip).is_none()) {
+            return Vec::new();
+        }
+        let changed = |v: Option<f64>, old: f64, key: KeyProperty| v.filter(|n| !clip.is_keyed(key) && (*n - old).abs() > 1e-9);
+        let scale = changed(self.scale, clip.scale, KeyProperty::Scale);
+        let offset_x = changed(self.x, clip.offset_x, KeyProperty::OffsetX);
+        let offset_y = changed(self.y, clip.offset_y, KeyProperty::OffsetY);
+        let rotation = changed(self.rotation, clip.rotation, KeyProperty::Rotation);
+        let mut commands = Vec::new();
+        if scale.is_some() || offset_x.is_some() || offset_y.is_some() || rotation.is_some() {
+            commands.push(Command::SetClipTransform {clip_id:clip.id.clone(),scale,offset_x,offset_y,rotation,stretch_x:None,stretch_y:None});
+        }
+        let opacity = changed(self.opacity, clip.opacity, KeyProperty::Opacity);
+        let flip_h = self.flip_h.filter(|v| *v != clip.flip_h);
+        let flip_v = self.flip_v.filter(|v| *v != clip.flip_v);
+        if opacity.is_some() || flip_h.is_some() || flip_v.is_some() {
+            commands.push(Command::UpdateClip {clip_id:clip.id.clone(),patch:ClipPatch {opacity,flip_h,flip_v,..Default::default()}});
+        }
+        commands
+    }
+}
+
 fn bulk_transform_command(
     clip: &Clip, mode: i32, scale: f64, x: f64, y: f64, rotation: f64,
 ) -> Option<Command> {
@@ -436,7 +490,7 @@ fn motion_choices_with_controls(
 }
 
 
-fn gpu_effect_preset(id: &str) -> Option<AppliedFilter> {
+pub(super) fn gpu_effect_preset(id: &str) -> Option<AppliedFilter> {
     // Never advertise an effect unless both the catalogue and the worker
     // support it. Values are deliberately non-neutral and within the worker's
     // validated parameter bounds (Exposure +/-4 EV; Contrast +/-100).
@@ -1088,6 +1142,18 @@ impl Studio {
         selected_only: bool, strength: f32, duration: f32, speed: f32, intensity: f32,
         auto_fit: bool,
     ) {
+        let controls = PhysicsControls {
+            strength: strength as f64, duration: duration as f64,
+            speed: speed as f64, intensity: intensity as f64,
+        };
+        self.apply_physics_controls(index, mode, images, videos, selected_only, controls, auto_fit);
+    }
+
+    /// Shared native Basic/Physics execution, accepting validated native controls.
+    pub(super) fn apply_physics_controls(
+        &mut self, index: i32, mode: i32, images: bool, videos: bool,
+        selected_only: bool, controls: PhysicsControls, auto_fit: bool,
+    ) {
         if !images && !videos {
             self.notify("Select Images or Video Clips before applying animations.", true);
             return;
@@ -1116,12 +1182,6 @@ impl Studio {
             self.notify("Select at least one timeline clip first.", true);
             return;
         }
-        let controls = PhysicsControls {
-            strength: strength as f64,
-            duration: duration as f64,
-            speed: speed as f64,
-            intensity: intensity as f64,
-        };
         let timeline = self.timeline();
         let frame = self.frame_seconds();
         let media = self.gpu_picture_media();
@@ -1204,7 +1264,14 @@ impl Studio {
     pub fn apply_canvas_motion_bulk(&mut self, index: i32, mode: i32, images: bool,
         videos: bool, selected_only: bool, settings: crate::ui::CanvasMotionData) {
         let controls = canvas_controls(&settings);
-        if !settings.corner_radius.is_finite() || !(0.0..=0.2).contains(&settings.corner_radius) {self.notify("Invalid foreground corner radius.",true);return;}
+        let corners = concat_project::animation_settings::ui_endpoint(settings.corner_radius, 0.0, 0.2);
+        self.apply_canvas_motion_controls(index, mode, images, videos, selected_only, controls, corners);
+    }
+
+    /// Shared native execution path for GUI and live MCP (no UI round-trip).
+    pub(super) fn apply_canvas_motion_controls(&mut self, index: i32, mode: i32,
+        images: bool, videos: bool, selected_only: bool, controls: CanvasMotionControls, corners: f64) {
+        if !corners.is_finite() || !(0.0..=0.2).contains(&corners) {self.notify("Invalid foreground corner radius.",true);return;}
         if !images && !videos { self.notify("Select Images or Video Clips first.", true); return; }
         if !controls.valid() || !matches!(mode, 0 | 2 | 3) { self.notify("Invalid Canvas Motion settings.", true); return; }
         if !self.gpu_bulk_ready() { return; }
@@ -1245,9 +1312,9 @@ impl Studio {
         let mut commands = Vec::new(); let mut updates = Vec::new();
         for ((clip, target, choices, _old), chosen) in plans.into_iter().zip(picks) {
             let generated = choices[chosen].clone();
-            let mask = if settings.corner_radius > 0.0 {
+            let mask = if corners > 0.0 {
                 self.project().media_by_id(&clip.media_id).and_then(|m| Some((m.width?, m.height?)))
-                    .and_then(|(w,h)| concat_project::canvas_motion::rounded_mask(w,h,f64::from(settings.corner_radius).min(0.2)))
+                    .and_then(|(w,h)| concat_project::canvas_motion::rounded_mask(w,h,corners))
             } else { None };
             // Style-only changes are real updates even when movement keys match.
             commands.push(generated_motion_command(clip, &generated, Some((controls.blur, mask))));
@@ -1407,6 +1474,21 @@ impl Studio {
     /// Bulk transform uses exactly the same native command and GPU units as
     /// the single-clip inspector: scale=1 is 100%, X/Y=1 is 100% of canvas.
     /// Explicit transform/orientation replacement with the shared target semantics.
+    /// Native partial adjustment, preserving unspecified and authored keyed channels.
+    pub(super) fn apply_scoped_adjustment(&mut self, settings: &ScopedAdjustment, canvas: bool) {
+        if !settings.valid(canvas) { self.notify("Invalid adjustment settings.", true); return; }
+        self.flush_commit();
+        let selected: HashSet<_> = self.selection.iter().cloned().collect();
+        let commands: Vec<_> = self.timeline().clips.iter()
+            .filter(|clip| selected.contains(&clip.id) && chosen_media_type(clip,true,true)
+                && !clip.extra.contains_key("canvasOwner") && !self.locked(&clip.track_id)
+                && self.timeline().track(&clip.track_id).is_some_and(|t|t.visible)
+                && self.project().media_by_id(&clip.media_id).is_some_and(|m|!m.placeholder))
+            .flat_map(|clip| settings.commands(clip,canvas)).collect();
+        if commands.is_empty() { self.notify("No eligible changes; check targets and authored keyframes.", false); return; }
+        self.apply(Command::Batch {commands});
+    }
+
     pub fn apply_adjustment_bulk(&mut self, page:i32, images:bool, videos:bool, selected_only:bool,
         scale:f32,x:f32,y:f32,rotation:f32,opacity:f32,flip_h:bool,flip_v:bool) {
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
@@ -1753,5 +1835,39 @@ mod tests {
         incoming.start = 1.0;
         incoming.duration = 1.0 / 30.0;
         assert!(transition_length(&previous, &incoming).is_none());
+    }
+}
+
+#[cfg(test)]
+mod mcp_canvas_index_tests {
+    use super::*;
+    #[test]
+    fn maps_every_canvas_gui_row_to_one_native_preset() {
+        let rows: Vec<i32> = (9..=29).chain(45..=58).collect();
+        let mapped: Vec<_> = rows.iter().map(|&row| canvas_preset_index(row).unwrap()).collect();
+        assert_eq!(mapped, (0..35).collect::<Vec<_>>());
+        for row in rows {
+            assert_eq!(animation_favourite_id(row), CanvasMotionPreset::from_index(canvas_preset_index(row).unwrap()).map(CanvasMotionPreset::id));
+        }
+        for row in [-1, 0, 8, 30, 44, 59] { assert_eq!(canvas_preset_index(row), None); }
+    }
+}
+
+#[cfg(test)]
+mod mcp_adjustment_tests {
+    use super::*;
+    #[test]
+    fn partial_adjustments_do_not_reset_other_channels() {
+        let clip = Clip::blank("a","T1",ClipKind::Image,"m",0.0,3.0);
+        let settings: ScopedAdjustment = serde_json::from_value(serde_json::json!({"scale":1.5,"flip_h":true})).unwrap();
+        assert!(settings.valid(false));
+        assert!(!settings.valid(true));
+        let commands = settings.commands(&clip,false);
+        assert!(matches!(&commands[0], Command::SetClipTransform { scale:Some(v),offset_x:None,offset_y:None,rotation:None,.. } if *v==1.5));
+        assert!(matches!(&commands[1], Command::UpdateClip { patch,.. } if patch.flip_h==Some(true) && patch.flip_v.is_none() && patch.opacity.is_none()));
+        assert!(settings.commands(&clip,true).is_empty());
+        assert!(!ScopedAdjustment {scale:Some(9.0),..Default::default()}.valid(false));
+        assert!(!ScopedAdjustment::default().valid(false));
+        assert!(serde_json::from_value::<ScopedAdjustment>(serde_json::json!({"unknown":1})).is_err());
     }
 }

@@ -43,13 +43,28 @@ def main():
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
                 "name": "concat_version", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+                "name": "preset_catalogue", "arguments": {"path": root, "family": "animation"}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+                "name": "c_builder_status", "arguments": {}}},
         ])
         assert result.returncode == 0, result.stderr
         replies = {item["id"]: item for item in map(json.loads, result.stdout.splitlines())
                    if "id" in item}
         assert replies[1]["result"]["serverInfo"]["name"] == "concat", replies[1]
         names = {tool["name"] for tool in replies[2]["result"]["tools"]}
-        assert {"timeline_read", "edit_apply", "edit_undo", "project_save"} <= names, names
+        assert {"timeline_read", "edit_apply", "edit_undo", "project_save",
+                "project_summary", "clips_select", "timeline_validate", "preset_catalogue",
+                "batch_edit", "bulk_animation", "bulk_transition", "bulk_effects",
+                "bulk_canvas", "bulk_adjustment", "caption_configure",
+                "c_builder_plan", "c_builder_status", "c_builder_execute", "c_builder_cancel"} <= names, names
+        tools = {tool["name"]: tool for tool in replies[2]["result"]["tools"]}
+        modes = tools["bulk_effects"]["inputSchema"]["properties"]["mode"]["enum"]
+        assert {"apply", "remove_preset", "particle"} <= set(modes), modes
+        assert tools["c_builder_execute"]["inputSchema"]["properties"]["confirmArchiveUsed"]["enum"] == [True]
+        for request_id in (4, 5):
+            reply = replies[request_id]
+            assert "error" in reply or reply.get("result", {}).get("isError") is True, reply
         assert replies[3]["result"]["structuredContent"]["mcp"]["mode"] == "headless", replies[3]
         # Explicit live mode must fail closed without a running opted-in GUI,
         # not silently run a headless engine or claim a project lock.

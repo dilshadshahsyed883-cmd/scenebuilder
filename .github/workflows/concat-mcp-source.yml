@@ -1,0 +1,102 @@
+name: Concat MCP focused source tests (no editor EXE)
+on:
+  pull_request:
+    paths:
+      - 'upstream/src/crates/concat-mcp/**'
+      - 'upstream/src/crates/concat-project/**'
+      - 'upstream/src/crates/concat/src/chatgpt_tunnel.rs'
+      - 'upstream/src/crates/concat/src/tunnel_health.rs'
+      - '.github/workflows/concat-mcp-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: concat-mcp-source-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  tunnel-health-and-canvas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+      - name: Actual desktop tunnel health module (loopback)
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-project --test tunnel_health
+      - name: Canvas ownership, lock protection and undo
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-project --lib canvas_preset
+  mcp-schema-and-contracts:
+    runs-on: windows-2022
+    timeout-minutes: 95
+    env:
+      ORT_VERSION: 1.28.0
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      CONCAT_GPU: software
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Exact Rust 1.93 toolchain
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+          targets: x86_64-pc-windows-msvc
+      - name: Windows pinned LLVM + FFmpeg development runtime
+        working-directory: upstream
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bash = "$env:ProgramFiles\Git\bin\bash.exe"
+          & $bash scripts/ci/fetch.sh llvm-win64 llvm.exe
+          if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM fetch failed" }
+          Start-Process -Wait -FilePath .\llvm.exe -ArgumentList "/S", "/D=C:\llvm"
+          if (-not (Test-Path "C:\llvm\bin\libclang.dll")) { throw "LLVM install missing libclang" }
+          "C:\llvm\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "LIBCLANG_PATH=C:\llvm\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          & $bash scripts/ci/fetch.sh ffmpeg-win64 ffmpeg-win.zip
+          if ($LASTEXITCODE -ne 0) { throw "Pinned FFmpeg fetch failed" }
+          Expand-Archive ffmpeg-win.zip -DestinationPath ffdl
+          $dir=(Get-ChildItem ffdl -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path "$dir\bin")) { throw "FFmpeg dev binary path missing" }
+          "FFMPEG_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Windows pinned ONNX shared runtime
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir="$PWD\onnxruntime-win-x64-$env:ORT_VERSION"
+          & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh onnxruntime-win-x64 onnxruntime.zip
+          if ($LASTEXITCODE -eq 0) {
+            Expand-Archive onnxruntime.zip -DestinationPath .
+          } else {
+            Write-Host "Pinned release ZIP unavailable; using same-version SHA-256-pinned official Microsoft NuGet native SDK"
+            & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh onnxruntime-nuget-1.28.0 onnxruntime.nupkg
+            if ($LASTEXITCODE -ne 0) { throw "Pinned ONNX NuGet download failed" }
+            python ../tools/prepare_ort_nuget.py onnxruntime.nupkg $dir
+            if ($LASTEXITCODE -ne 0) { throw "ONNX native SDK validation failed" }
+          }
+          if (-not (Test-Path "$dir\lib\onnxruntime.lib")) { throw "Missing ONNX import library" }
+          "ORT_LIB_LOCATION=$dir\lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir\lib" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: upstream/src
+          key: windows-regression-v028-mcp
+          cache-on-failure: true
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
+      - name: MCP native operation and schema regression tests (library only)
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc

@@ -1283,71 +1283,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_cb_preview_mute(on_window!(|studio|{studio.builder_preview_mute();}));
     editor.on_cb_preview_close(on_window!(|studio|{studio.builder_preview_close();}));
     editor.on_cb_generate_project(on_window!(
-        |studio, name: SharedString, images: SharedString, videos: SharedString, coverage: i32, profile_json: SharedString| {
-            if studio.c_builder.scanning { return; }
-            if studio.cb_pending_used.is_some(){studio.notify("Retry the blocked used-media step before generating another timeline",true);return;}
-            let Some(duration) = studio.c_builder.duration else {
-                studio.notify("Select narration first", true);
-                return;
-            };
-            let output=std::path::PathBuf::from(studio.cb_output_folder.clone());
-            if output.as_os_str().is_empty(){studio.notify("Choose an output folder",true);return;}
-            let audio = std::path::PathBuf::from(studio.c_builder.narration.clone());
-            let assets = studio.c_builder.assets.clone();
-            if !name.trim().is_empty() && name.as_str()!=studio.c_builder.project_name {studio.c_builder.edit_project_name(&name);}
-            let project_name = studio.c_builder.effective_name();
-            let image_weights = images.to_string();
-            let video_weights = videos.to_string();
-            let _ = coverage; // retained callback parameter for older UI integrations
-            let mut profile = match concat_project::planning::Profile::from_json(&profile_json) {
-                Ok(p) => p, Err(e) => { studio.notify(&e, true); return; }
-            };
-            c_builder::simplify_planning(&mut profile);
-            profile.video_intro_seconds=profile.video_intro_seconds.min((duration/3.0).floor() as u32);
-            profile.media_selection.get_or_insert_with(Default::default).normalize();
-            profile.overall_video_percent=Some(if profile.media_selection.as_ref().is_some_and(|s|s.videos_enabled){studio.prefs.c_builder_video_ratio.unwrap_or(30).min(100)}else{0});
-            let cache_path = studio.host.dirs.data.join("c-builder-media-cache.json");
-            let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
-            let intro_library=std::path::PathBuf::from(&studio.c_builder.intro_folder);
-            let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
-            let intro_cache=studio.host.dirs.data.join("c-builder-intro-cache.json");
-            if profile.video_intro_seconds>0{if let Err(e)=check_cb_libraries(&library,&intro_library){studio.notify(&e,true);return;}}
-            let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));studio.cb_generation_cancel=Some(cancel.clone());
-            let key=c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&studio.c_builder.narration,&image_weights,&video_weights,&profile);
-            let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()).then(||studio.c_builder.preview_shots.clone());
-            // Reuse the reviewed plan if its exact planning inputs still match.
-            studio.c_builder.preview_plan_key.clear();
-            studio.c_builder.preview.clear();
-            studio.c_builder.preview_shots.clear();
-            studio.c_builder.scanning = true;
-            studio.c_builder.status = "Planning and verifying native Concat timeline...".into();
-            host::spawn(
-                move || {
-                    if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
-                    std::fs::create_dir_all(&output).map_err(|e|format!("Could not create output folder: {e}"))?;
-                    let shots=match cached{Some(shots)=>shots,None=>c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&image_weights,&video_weights,&profile)?.0};
-                    let folder = c_builder::write_native_with_profile(&shots, &audio, duration, &output,
-                        &project_name, Some(&profile))?;
-                    std::fs::write(folder.join("planning-profile.json"),
-                        serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?)
-                        .map_err(|e| format!("Project created but profile snapshot failed: {e}"))?;
-                    let used: Vec<String> = shots.iter().map(|s| s.asset.path.clone())
-                        .collect::<std::collections::HashSet<_>>().into_iter().collect();
-                    let intro_paths:std::collections::HashSet<_>=intro_assets.iter().flatten().map(|a|a.path.as_str()).collect();
-                    let (intro_used,normal_used):(Vec<_>,Vec<_>)=used.into_iter().partition(|p|profile.video_intro_seconds>0&&intro_paths.contains(p.as_str()));
-                    let sources=normal_used.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
-                    let intro=(!intro_used.is_empty()).then(||(intro_library,intro_used.into_iter().map(std::path::PathBuf::from).collect(),intro_cache));
-                    let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro};
-                    let finish=c_builder_used::finish_libraries(&pending.library,&pending.project,&pending.sources,&pending.cache,pending.intro.as_ref(),&cancel);
-                    Ok::<_, String>((pending,finish))
-                },
-                |studio, _, _, result| {
-                    match result {
-                        Ok((pending,finish))=>studio.builder_archive_finished(pending,finish),
-                        Err(error)=>{studio.c_builder.scanning=false;studio.cb_generation_cancel=None;studio.c_builder.status=format!("Generation failed: {error}");studio.notify(&error,true);}
-                    }
-                },
-            );
+        |studio, name: SharedString, images: SharedString, videos: SharedString, _coverage: i32, profile_json: SharedString| {
+            c_builder_generate(&mut studio, &name, &images, &videos, &profile_json);
         }
     ));
 
@@ -3589,6 +3526,76 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
             if !studio.c_builder.intro_folder.is_empty(){let folder=std::path::PathBuf::from(&studio.c_builder.intro_folder);c_builder_intro_scan(studio,folder);}
         },
     );
+}
+
+/// Start the exact native generation and used-media transaction from either UI or live MCP.
+pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, videos: &str, profile_json: &str) -> bool {
+    if studio.c_builder.scanning || studio.c_builder.intro_scanning { return false; }
+    if studio.cb_pending_used.is_some(){studio.notify("Retry the blocked used-media step before generating another timeline",true);return false;}
+    let Some(duration) = studio.c_builder.duration else {
+        studio.notify("Select narration first", true);
+        return false;
+    };
+    let output=std::path::PathBuf::from(studio.cb_output_folder.clone());
+    if output.as_os_str().is_empty(){studio.notify("Choose an output folder",true);return false;}
+    let audio = std::path::PathBuf::from(studio.c_builder.narration.clone());
+    let assets = studio.c_builder.assets.clone();
+    if !name.trim().is_empty() && name!=studio.c_builder.project_name {studio.c_builder.edit_project_name(name);}
+    let project_name = studio.c_builder.effective_name();
+    let image_weights = images.to_string();
+    let video_weights = videos.to_string();
+    let mut profile = match concat_project::planning::Profile::from_json(profile_json) {
+        Ok(p) => p, Err(e) => { studio.notify(&e, true); return false; }
+    };
+    c_builder::simplify_planning(&mut profile);
+    profile.video_intro_seconds=profile.video_intro_seconds.min((duration/3.0).floor() as u32);
+    profile.media_selection.get_or_insert_with(Default::default).normalize();
+    profile.overall_video_percent=Some(if profile.media_selection.as_ref().is_some_and(|s|s.videos_enabled){studio.prefs.c_builder_video_ratio.unwrap_or(30).min(100)}else{0});
+    let cache_path = studio.host.dirs.data.join("c-builder-media-cache.json");
+    let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
+    let intro_library=std::path::PathBuf::from(&studio.c_builder.intro_folder);
+    let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
+    let intro_cache=studio.host.dirs.data.join("c-builder-intro-cache.json");
+    if profile.video_intro_seconds>0{if let Err(e)=check_cb_libraries(&library,&intro_library){studio.notify(&e,true);return false;}}
+    let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));studio.cb_generation_cancel=Some(cancel.clone());
+    let key=c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&studio.c_builder.narration,&image_weights,&video_weights,&profile);
+    let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()).then(||studio.c_builder.preview_shots.clone());
+    // Reuse the reviewed plan if its exact planning inputs still match.
+    studio.c_builder.preview_plan_key.clear();
+    studio.c_builder.preview.clear();
+    studio.c_builder.preview_shots.clear();
+    studio.cb_generated_project.clear();
+    studio.c_builder.scanning = true;
+    studio.c_builder.status = "Planning and verifying native Concat timeline...".into();
+    host::spawn(
+        move || {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
+            std::fs::create_dir_all(&output).map_err(|e|format!("Could not create output folder: {e}"))?;
+            let shots=match cached{Some(shots)=>shots,None=>c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&image_weights,&video_weights,&profile)?.0};
+            if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
+            let folder = c_builder::write_native_with_profile(&shots, &audio, duration, &output,
+                &project_name, Some(&profile))?;
+            std::fs::write(folder.join("planning-profile.json"),
+                serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("Native project retained at {}; profile snapshot failed before used-media archival: {e}",folder.display()))?;
+            let used: Vec<String> = shots.iter().map(|s| s.asset.path.clone())
+                .collect::<std::collections::HashSet<_>>().into_iter().collect();
+            let intro_paths:std::collections::HashSet<_>=intro_assets.iter().flatten().map(|a|a.path.as_str()).collect();
+            let (intro_used,normal_used):(Vec<_>,Vec<_>)=used.into_iter().partition(|p|profile.video_intro_seconds>0&&intro_paths.contains(p.as_str()));
+            let sources=normal_used.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+            let intro=(!intro_used.is_empty()).then(||(intro_library,intro_used.into_iter().map(std::path::PathBuf::from).collect(),intro_cache));
+            let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro};
+            let finish=c_builder_used::finish_libraries(&pending.library,&pending.project,&pending.sources,&pending.cache,pending.intro.as_ref(),&cancel);
+            Ok::<_, String>((pending,finish))
+        },
+        |studio, _, _, result| {
+            match result {
+                Ok((pending,finish))=>studio.builder_archive_finished(pending,finish),
+                Err(error)=>{studio.c_builder.scanning=false;studio.cb_generation_cancel=None;studio.c_builder.status=format!("Generation failed: {error}");studio.notify(&error,true);}
+            }
+        },
+    );
+    true
 }
 
 fn check_cb_libraries(normal:&std::path::Path,intro:&std::path::Path)->Result<(),String>{

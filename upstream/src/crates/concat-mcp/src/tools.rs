@@ -209,15 +209,20 @@ pub fn catalogue() -> Vec<Tool> {
             idempotent: true,
             action: Action::TimelineRead,
         },
+        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Live read-only. Find native animation, canvas, transition, effect, particle or caption presets and exact IDs, favorites, supported modes and optional settings or parameter metadata. Use family, query and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
         Tool { name: "project_summary", title: "Project overview", description: "Read compact counts, duration, tracks, original versus generated Canvas objects, and existing feature counts. Start here for large projects.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_summary") },
         Tool { name: "clips_select", title: "Select production clips", description: "Read a bounded filtered page of original image/video clip IDs by kind, track and time range; generated companions excluded. Live GUI supports selectedOnly and editableOnly. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("clips_select") },
         Tool { name: "timeline_validate", title: "Validate timeline structure", description: "Report original-picture lane gaps and overlaps, missing media references and audio versus visual endpoint difference, not perceptual sync.", read_only: true, destructive: false, idempotent: true, action: Action::Production("timeline_validate") },
-        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live only. Execute 1–8 scoped animation, transition, effects or Canvas bulk operations as one transaction and one undo step. Any refused or no-change operation rolls back. requireAll also refuses unchanged targets.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
-        Tool { name: "bulk_animation", title: "Bulk animation", description: "Live only. Apply Basic/Physics preset by presetIndex (0-8,30-44), random, favorites or remove owned motion; explicit original clip IDs; manual keys protected.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
+        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live only. Execute 1–8 scoped animation, transition, effects, Canvas or adjustment operations as one transaction and one undo step. Any refused or no-change operation rolls back. requireAll also refuses unchanged targets.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
+        Tool { name: "bulk_animation", title: "Bulk animation", description: "Live: apply presetIndex 0–58, random, favorites, canvas_random, canvas_favorites, or remove owned motion. Protect manual keys.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
         Tool { name: "bulk_transition", title: "Bulk transitions", description: "Live only. Apply catalogue transition presetId and duration, random, favorites or remove on explicit original incoming clip IDs; native cut rules apply.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_transition") },
-        Tool { name: "bulk_effects", title: "Bulk effects", description: "Live only. Random native GPU-compatible effects or explicitly remove all visual effects on original clip IDs. Native random preserves unrelated effects.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
-        Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live only. Apply native presetNumber with default configuration or remove owned presets on explicit clip IDs; authored conflicts and adaptive remain GUI-only.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
+        Tool { name: "bulk_effects", title: "Bulk effects", description: "Live only. Apply or remove_preset by presetId, particle, random, remove, or remove_particles. Apply/particle accept validated scalar settings. Explicit edits preserve unrelated effects and authored parameter keys. Discover IDs in preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
+        Tool { name: "bulk_adjustment", title: "Bulk adjustments", description: "Live: set partial transform/opacity/flips, canvas viewport adjustment, fit or fill. Protect keyed fields.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_adjustment") },
+        Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live only. Apply native presetNumber with optional camelCase settings (layout, pictureSize, colors, blur, border, shadow, patterns), or remove owned presets. Authored conflicts and adaptive remain GUI-only.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
         Tool { name: "caption_configure", title: "Configure GPU captions", description: "Live only. Apply a native cuda-caption presetId to identified captions and GPU caption configuration. Does not start GPU rendering.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_configure") },
+        Tool { name: "c_builder_status", title: "C Builder Home status", description: "Live only, C Builder Home must be open without an editor project. Read configured inventory, profile, narration, revision and generation status.", read_only: true, destructive: false, idempotent: true, action: Action::Production("c_builder_status") },
+        Tool { name: "c_builder_execute", title: "Generate C Builder project", description: "Live C Builder Home only. Generate native project with supplied planning profile using GUI-configured inputs. Requires revision and explicit approval to archive used source media into used/. Returns status, not completion.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_execute") },
+        Tool { name: "c_builder_cancel", title: "Cancel C Builder generation", description: "Live C Builder Home only. Request cancellation of active native generation or archival retry using current builder revision; saved output may remain.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_cancel") },
         Tool { name: "c_builder_plan", title: "Configure C Builder", description: "Live only. Save a complete validated native C Builder profile. Read it from project_get first; this does not generate a project.", read_only: false, destructive: true, idempotent: false, action: Action::Production("c_builder_plan") },
         method(
             "project_get",
@@ -541,11 +546,19 @@ impl Toolbox {
         self.tools
             .iter()
             .map(|(tool, schema)| {
+                // Keep the full internal schema for request validation.
+                // Production tools already have deliberately concise schemas;
+                // compact the generated legacy schemas only for discovery.
+                let discovery_schema = if matches!(&tool.action, Action::Production(_)) {
+                    schema.clone()
+                } else {
+                    crate::schema::compact(schema.clone())
+                };
                 json!({
                     "name": tool.name,
                     "title": tool.title,
                     "description": tool.description,
-                    "inputSchema": schema,
+                    "inputSchema": discovery_schema,
                     "annotations": {
                         "title": tool.title,
                         "readOnlyHint": tool.read_only,
@@ -954,6 +967,7 @@ mod tests {
             ("project_save", json!({ "path": "/tmp/Cut" })),
             ("project_close", json!({ "path": "/tmp/Cut", "save": true })),
             ("timeline_read", json!({ "path": "/tmp/Cut" })),
+            ("preset_catalogue", json!({"path":"/tmp/Cut","family":"animation","limit":10})),
             ("project_summary", json!({"path":"/tmp/Cut"})),
             ("clips_select", json!({"path":"/tmp/Cut"})),
             ("timeline_validate", json!({"path":"/tmp/Cut"})),
@@ -962,7 +976,11 @@ mod tests {
             ("bulk_transition", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
             ("bulk_effects", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
             ("bulk_canvas", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
+            ("bulk_adjustment", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}})),
             ("caption_configure", json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"})),
+            ("c_builder_status", json!({})),
+            ("c_builder_execute", json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})),
+            ("c_builder_cancel", json!({"expectedRevision":"r"})),
             ("c_builder_plan", json!({"path":"/tmp/Cut","profile":{}})),
             ("project_get", json!({ "path": "/tmp/Cut" })),
             (

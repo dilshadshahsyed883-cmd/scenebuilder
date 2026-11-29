@@ -2958,6 +2958,19 @@ impl Studio {
                 rate_num: settings.rate_num, rate_den: settings.rate_den, opened_at,
             }]));
         }
+        // Home-only builder actions do not resolve arbitrary paths or open a project.
+        match &request {
+            Request::LiveInspect { path, action, args } if path == "c-builder-home" && action == "c_builder_status" => {
+                if !args.as_object().is_some_and(|fields| fields.is_empty()) {
+                    return Err(ApiError::invalid("Builder status takes no arguments"));
+                }
+                return self.live_builder_status();
+            }
+            Request::LiveBulk { path, spec } if path == "c-builder-home" && matches!(spec["action"].as_str(), Some("c_builder_execute" | "c_builder_cancel")) => {
+                return self.live_builder_mutate(spec);
+            }
+            _ => {}
+        }
         let path = match &request {
             Request::ProjectOpen { path } | Request::ProjectGet { path } | Request::LiveInspect { path, .. } |
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |

@@ -154,7 +154,9 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
 
     def test_generation_does_not_publish_detailed_plan_preview(self):
         preview = self.lib.split("editor.on_cb_plan_profile(", 1)[1].split("editor.on_cb_generate_project(", 1)[0]
-        generate = self.lib.split("editor.on_cb_generate_project(", 1)[1].split("// ── the bin", 1)[0]
+        callback = self.lib.split("editor.on_cb_generate_project(", 1)[1].split("// ── the bin", 1)[0]
+        self.assertIn("c_builder_generate(&mut studio,", callback)
+        generate = self.lib.split("pub(crate) fn c_builder_generate(", 1)[1].split("fn check_cb_libraries(", 1)[0]
         self.assertIn("studio.c_builder.preview=summary", preview)
         self.assertIn("studio.c_builder.preview_shots=shots", preview)
         self.assertLess(generate.index("studio.c_builder.preview.clear()"), generate.index("host::spawn("))

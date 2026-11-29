@@ -425,6 +425,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Live access permission tests failed" }
           cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::live_production::production_report_tests
           if ($LASTEXITCODE -ne 0) { throw "Native production reporting tests failed" }
+          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::particle_bulk::tests
+          if ($LASTEXITCODE -ne 0) { throw "Native particle parity tests failed" }
       - name: Test Recent Projects rename, forget and manifest safety
         if: matrix.group == 'host'
         timeout-minutes: 95

@@ -17,6 +17,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(60);
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(120);
 const STABLE_READY: Duration = Duration::from_secs(60);
 const MAX_RESTARTS: u8 = 3;
+#[path = "tunnel_health.rs"]
+mod health;
+use health::{PollHealth, poll_health_at};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -116,7 +119,13 @@ impl Drop for Tunnel {
 
 fn set(status: &Mutex<Status>, active: bool, ready: bool, message: &str) {
     if let Ok(mut state) = status.lock() {
-        *state = Status { active, ready, message: message.into() };
+        let next = Status { active, ready, message: message.into() };
+        if *state != next {
+            // All messages are fixed local strings. Never log the runtime key,
+            // tunnel ID, raw health JSON, command arguments or tool payloads.
+            log::info!("ChatGPT tunnel: {}", next.message);
+            *state = next;
+        }
     }
 }
 
@@ -248,14 +257,24 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
                 Err(_) => { let _ = child.kill(); let _ = child.wait(); break; }
                 Ok(None) => {}
             }
-            let ready = std::fs::read_to_string(&health_file).ok()
-                .and_then(|url| health_addr(&url)).is_some_and(ready_at);
+            let address = std::fs::read_to_string(&health_file).ok()
+                .and_then(|url| health_addr(&url));
+            let ready = address.is_some_and(ready_at);
             if ready {
                 ever_ready = true;
-                let since = ready_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= STABLE_READY { failures = 0; }
                 not_ready_since = Instant::now();
-                set(&status, true, true, "Tunnel ready — authorize and test in ChatGPT");
+                // Local startup readiness is not proof of successful cloud polling.
+                // The official runtime owns network retry/backoff; a degraded poll
+                // alone must not kill an active MCP operation or replay its request.
+                let polling = address.map(poll_health_at).unwrap_or(PollHealth::Unknown);
+                if polling == PollHealth::Healthy {
+                    let since = ready_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= STABLE_READY { failures = 0; }
+                } else {
+                    ready_since = None;
+                }
+                let (confirmed, message) = polling.display();
+                set(&status, true, confirmed, message);
             } else {
                 ready_since = None;
                 let limit = if ever_ready { RECOVERY_TIMEOUT } else { START_TIMEOUT };
@@ -274,6 +293,10 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
         // Closing the job kills remaining descendants before retry.
         #[cfg(windows)]
         drop(job);
+        // A replacement stdio process must not inherit write authority for
+        // requests queued under the previous transport. Read access remains;
+        // the user can explicitly enable editing again after recovery.
+        crate::host::downgrade_live_access(&settings.grant);
         failures += 1;
         if failures >= MAX_RESTARTS {
             set(&status, false, false, "Tunnel stopped after repeated exits; check official client, key and tunnel permissions");
