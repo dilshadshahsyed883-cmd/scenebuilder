@@ -395,6 +395,21 @@ mod local_narration_tests{
     }
 
     #[test]
+    fn headless_groq_rejects_unapproved_upload_and_caption_mutation(){
+        struct Stub;
+        impl Backend for Stub{
+            fn call(&mut self,_:Request)->Result<Value,ApiError>{panic!("must not call backend")}
+            fn describe(&self)->Value{json!({"mode":"headless"})}
+        }
+        let mut builder=SharedBuilder::new(Box::new(Stub));
+        let fingerprint=json!({});
+        let path=PathBuf::from("unused");
+        assert!(builder.start_groq(path.clone(),"voice",fingerprint.clone(),&json!({}),"r").is_err());
+        assert!(builder.start_groq(path.clone(),"voice",fingerprint.clone(),&json!({"confirmUpload":true,"applyCaptions":true}),"r").is_err());
+        assert!(builder.start_groq(path,"voice",fingerprint,&json!({"confirmUpload":true,"expectedRevision":"stale"}),"r").is_err());
+        assert!(builder.groq.is_none());
+    }
+    #[test]
     fn shared_phrase_timing_is_bounded_and_never_invents_words(){
         let v=json!({"segments":[{"start":0.0,"end":0.75,"text":"Opening"}]});
         let t=shared_segments(&v,1000).unwrap();
