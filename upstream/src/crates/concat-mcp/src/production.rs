@@ -655,33 +655,13 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"C Builder Home requires live GUI mode"));}
         return backend.call(request);
     }
-    if name=="preset_catalogue" && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Native preset discovery requires live GUI mode"));}
     if backend.describe()["mode"]=="headless" {
         let contract=schema(name);
         crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
-        if name=="batch_edit" {
-            let result=backend.call(request)?;
-            return result.get("productionCompact").cloned().ok_or_else(||ApiError::failed("Missing native batch result"));
+        if let Request::ProjectGet{path}=request {
+            return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
         }
-        if read_only(name) {
-            let mut view=backend.call(request)?;
-            headless_scope(&mut view)?;
-            if name=="recipe_plan" && (args["recipe"]["operations"].as_array().is_none_or(|ops|ops.iter().any(|op|!headless_operation(op)))) {
-                return Err(ApiError::new(ErrorCode::Refused,"Headless recipe supports explicit native_commands and bulk_adjustment set"));
-            }
-            let mut result=inspect(name,&view,&args)?;
-            if name=="editing_capabilities" {
-                result["headless"]=json!(true);
-                result["supportedBatchActions"]=json!(["native_commands","bulk_adjustment"]);
-                result["discover"]=Value::Null;
-                result["visualPacing"]=Value::Null;
-                result["textOperations"]=json!([]);
-                result["colorOperation"]=Value::Null;
-                result["gpuPreflightMode"]=Value::Null;
-                result["note"]=json!("Headless uses native command groups and scoped transform/opacity/mirror adjustments; GUI selection, presets, title/color operations and GPU gate require live mode.");
-            }
-            return Ok(result);
-        }
+        return backend.call(request);
     }
     if name=="recipe_plan" && backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Recipe planning requires live or headless mode"));}
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}

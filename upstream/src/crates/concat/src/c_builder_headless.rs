@@ -170,7 +170,22 @@ impl Snapshot {
         match fs::create_dir(&output){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
         let output=direct_dir(&self.desktop,"Concat")?;
         let project=c_builder::write_native_with_profile(&shots,&self.narration,self.duration,&output,&self.story,Some(&p))?;
-        Ok(json!({"projectPath":project,"story":self.story,"introSeconds":p.video_intro_seconds,
+        // Keep the existing JSON alongside the generated project; import it
+        // explicitly for the selected narration clip. Never modify the source.
+        let json_name="narration.captions.json";
+        let copy=(||->Result<(),String>{
+            let (value,hash)=transcript(&self.json_path)?;
+            if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
+            let bytes=serde_json::to_vec(&value).map_err(err)?;
+            let mut file=fs::OpenOptions::new().create_new(true).write(true).open(project.join(json_name)).map_err(err)?;
+            use std::io::Write;
+            file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(err)
+        })();
+        let ready=copy.is_ok();
+        if !ready {let _=fs::remove_file(project.join(json_name));}
+        Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":format!("c{}",shots.len()+1),
+            "narrationJson":if ready{Some(json_name)}else{None},"narrationJsonError":copy.err(),
+            "introSeconds":p.video_intro_seconds,
             "introFallback":seconds>0&&p.video_intro_seconds==0,"durationSeconds":self.duration,
             "shotCount":shots.len(),"summary":summary,"verified":true,"sourcesMoved":false}))
     }

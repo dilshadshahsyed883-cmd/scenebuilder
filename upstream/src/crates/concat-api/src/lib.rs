@@ -29,6 +29,8 @@
 //! with, from that thread, which is why the sink must be `Send + Sync`.
 
 mod job;
+pub mod native_production;
+pub mod gpu_preflight;
 pub mod message;
 pub mod rpc;
 
@@ -653,6 +655,17 @@ impl Api {
             return Err(ApiError::new(ErrorCode::Refused,"Saved project changed outside this session; close without saving and reopen"));
         }
         Ok(())
+    }
+
+    /// Read the current exclusive saved session and verify its disk revision.
+    pub fn production_snapshot(&self,path:&str)->Result<serde_json::Value,ApiError>{
+        self.verify_disk_revision(path)?;
+        let session=self.session(path)?;
+        let mut view=serde_json::to_value(session.view()).map_err(|e|ApiError::failed(e.to_string()))?;
+        view["editableTrackIds"]=serde_json::json!(session.project().active().tracks.iter()
+            .filter(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))
+            .map(|t|t.id.as_str()).collect::<Vec<_>>());
+        Ok(view)
     }
 
     /// An exclusive native production transaction. The caller validates and

@@ -358,9 +358,13 @@ pub fn write_native_with_profile(shots:&[Shot],narration:&Path,duration:f64,pare
         if doc::from_document(&document).is_none() {
             return Err("Generated project failed Concat round-trip verification".into());
         }
-        fs::write(root.join("concat.json"),
-            serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        let pending=root.join("concat.json.pending");
+        let bytes=serde_json::to_vec_pretty(&document).map_err(|e|e.to_string())?;
+        use std::io::Write;
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&pending).map_err(|e|e.to_string())?;
+        file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
+        drop(file);
+        fs::rename(&pending,root.join("concat.json")).map_err(|e|e.to_string())?;
         Ok(())
     })();
     if outcome.is_err() { let _ = fs::remove_dir_all(&root); }

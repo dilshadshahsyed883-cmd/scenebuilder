@@ -41,163 +41,12 @@ fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), Ap
 }
 
 // Use manifest bounds and discrete values, rather than accepting arbitrary renderer parameters.
-fn effect_overrides(id: &str, settings: Option<&Value>) -> Result<std::collections::BTreeMap<String,f64>, ApiError> {
-    let package = Studio::effect_package(id).filter(|p| p.id()==id && gpu_catalogue_has("video_effects",id))
-        .ok_or_else(|| invalid("Unknown or unsupported GPU effect preset"))?;
-    let mut overrides = std::collections::BTreeMap::new();
-    if let Some(settings) = settings {
-        let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Effect settings must be a nonempty object"))?;
-        for (key, value) in fields {
-            let param = package.manifest.params.iter().find(|p| p.key==*key)
-                .ok_or_else(|| invalid("Unknown effect parameter"))?;
-            let v = value.as_f64().filter(|v| v.is_finite() && *v>=param.min && *v<=param.max)
-                .ok_or_else(|| invalid("Effect parameter must be numeric and within native bounds"))?;
-            let valid = match param.kind {
-                ParamType::Float => true,
-                ParamType::Int => v.fract()==0.0,
-                ParamType::Bool => v==0.0 || v==1.0,
-                ParamType::Enum => param.values.contains(&v),
-                _ => false,
-            };
-            if !valid { return Err(invalid("Unsupported compound/color control or invalid discrete parameter")); }
-            overrides.insert(key.clone(),v);
-        }
-    }
-    Ok(overrides)
-}
-
-fn effect_chain_edit(chain: &[AppliedFilter], base: &AppliedFilter, overrides: &std::collections::BTreeMap<String,f64>,
-    remove: bool, seed: u64) -> Option<Vec<AppliedFilter>> {
-    let id = base.id.as_str();
-    let particle = id.starts_with("concat.particles-");
-    let same = |e: &AppliedFilter| e.id==id;
-    let mut next = chain.to_vec();
-    if remove {
-        // Explicit removal is limited to this ID and protects authored effect keys.
-        if chain.iter().filter(|e| same(e)).any(|e| !e.keys.is_empty()) {return None;}
-        next.retain(|e| !same(e));
-    } else {
-        // Never collapse authored duplicate tracks or replace a keyed particle with another preset.
-        if chain.iter().filter(|e| same(e)).count()>1 {return None;}
-        if particle && chain.iter().any(|e| e.id.starts_with("concat.particles-") && !same(e) && !e.keys.is_empty()) {return None;}
-        let mut entry = chain.iter().find(|e| same(e)).cloned().unwrap_or_else(|| base.clone());
-        if overrides.keys().any(|key| entry.keys.get(key).is_some_and(|keys| !keys.is_empty())) {return None;}
-        entry.params.extend(overrides.iter().map(|(k,v)|(k.clone(),*v)));
-        if particle && !entry.params.contains_key("seed") {entry.params.insert("seed".into(),(seed%65536) as f64);}
-        if !concat_project::particle_validation::valid(&entry) {return None;}
-        model::upsert_effect(&mut next,entry);
-    }
-    (next!=chain).then_some(next)
-}
-
-// Merge only recognized native control fields, without changing preferences.
-fn animation_override(
-    mut settings: concat_project::animation_settings::Settings,
-    overrides: &Value,
-    canvas: bool,
-) -> Result<concat_project::animation_settings::Settings, ApiError> {
-    let fields = overrides.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("settings must be a nonempty object"))?;
-    let mut controls = if canvas { serde_json::to_value(settings.canvas) } else { serde_json::to_value(settings.physics) }
-        .map_err(|e| ApiError::failed(e.to_string()))?;
-    for (key, value) in fields {
-        if canvas && key == "corners" {
-            settings.corners = value.as_f64().ok_or_else(|| invalid("corners must be numeric"))?;
-        } else if !canvas && key == "auto_fit" {
-            settings.canvas.auto_fit = value.as_bool().ok_or_else(|| invalid("auto_fit must be boolean"))?;
-        } else {
-            let entry = controls.get_mut(key).ok_or_else(|| invalid("Unknown or incompatible animation setting"))?;
-            *entry = value.clone();
-        }
-    }
-    if canvas {
-        settings.canvas = serde_json::from_value(controls).map_err(|e| invalid(&format!("Invalid Canvas Motion setting: {e}")))?;
-    } else {
-        settings.physics = serde_json::from_value(controls).map_err(|e| invalid(&format!("Invalid Basic/Physics setting: {e}")))?;
-    }
-    if !settings.valid() { return Err(invalid("Animation settings out of native range")); }
-    Ok(settings)
-}
-
+use concat_api::native_production::{effect_overrides,effect_chain_edit,animation_override};
 // Partial per-edit Canvas overrides reuse the native config and its validation.
-fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_project::canvas_preset::Config, ApiError> {
-    use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
-    if !ACTIVE_PRESETS.contains(&number) { return Err(invalid("Unknown or retired Canvas preset")); }
-    let mut config = Config::editor_default(number).ok_or_else(|| invalid("Unknown Canvas preset"))?;
-    if let Some(settings) = settings {
-        let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Canvas settings must be a nonempty object"))?;
-        let mut value = serde_json::to_value(&config).map_err(|e| ApiError::failed(e.to_string()))?;
-        let mut picture_size = None;
-        if fields.contains_key("pictureSize") && fields.contains_key("foreground") {
-            return Err(invalid("Use pictureSize or explicit foreground coordinates, not both"));
-        }
-        for (key, field) in fields {
-            match key.as_str() {
-                "pictureSize" => picture_size = Some(field.as_f64().ok_or_else(|| invalid("pictureSize must be numeric"))?),
-                "foreground" => {
-                    let rect = field.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("foreground must be a nonempty object"))?;
-                    for (name, coordinate) in rect {
-                        let slot = value["foreground"].get_mut(name).ok_or_else(|| invalid("Unknown foreground coordinate"))?;
-                        *slot = coordinate.clone();
-                    }
-                },
-                "radius" | "borderColor" | "borderWidth" | "background" | "patternIntensity"
-                | "patternDensity" | "patternSize" | "lightingSpread" | "patternOpacity"
-                | "blur" | "backgroundColor" | "backgroundTint" | "tintOpacity" | "shadowOpacity"
-                | "shadowOffset" | "shadowColor" | "matBottom" | "matColor" | "rotation"
-                | "derivativeOpacity" => {
-                    let slot = value.get_mut(key).ok_or_else(|| invalid("Unknown Canvas control"))?;
-                    *slot = field.clone();
-                },
-                _ => return Err(invalid("Unknown or protected Canvas setting")),
-            }
-        }
-        config = Config::from_json(&value.to_string()).map_err(|e| invalid(&e))?;
-        if let Some(size) = picture_size {
-            config.set_picture_size(size).map_err(|e| invalid(&e))?;
-        }
-        config.validate().map_err(|e| invalid(&e))?;
-    }
-    if config.background == "adaptive" { return Err(refused("Adaptive Canvas requires source color extraction in the GUI")); }
-    Ok(config)
-}
+use concat_api::native_production::canvas_override;
 
 // Compare the actual native edit on the GUI thread, not two remote reads.
-fn target_index<'a>(project: &'a Value, timeline_id: &Value, targets: &std::collections::HashSet<&str>) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
-    let mut index = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
-    for clip in project["timelines"].as_array().into_iter().flatten()
-        .filter(|t| &t["id"] == timeline_id)
-        .flat_map(|t| t["clips"].as_array().into_iter().flatten()) {
-        if let Some(owner) = clip["canvasOwner"].as_str().or_else(|| clip["id"].as_str()) {
-            if targets.contains(owner) { index.entry(owner).or_default().push(clip); }
-        }
-    }
-    for records in index.values_mut() {
-        records.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    }
-    index
-}
-
-fn production_report(before: &Value, after: &Value, ids: &[String]) -> Value {
-    let timeline_id = &before["activeTimelineId"];
-    let targets = ids.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
-    let before_index = target_index(before, timeline_id, &targets);
-    let after_index = target_index(after, timeline_id, &targets);
-    let mut changed = 0;
-    let mut unchanged_sample = Vec::new();
-    for id in ids {
-        if before_index.get(id.as_str()) != after_index.get(id.as_str()) {
-            changed += 1;
-        } else if unchanged_sample.len() < 40 {
-            unchanged_sample.push(id);
-        }
-    }
-    serde_json::json!({
-        "requested": ids.len(), "changed": changed, "unchanged": ids.len() - changed,
-        "unchangedSample": unchanged_sample,
-        "note": "Changed includes owned Canvas companions. Unchanged can mean ineligible or already matching; no failure reason is inferred."
-    })
-}
-
+use concat_api::native_production::{production_report,resolve_native_targets};
 fn compact_reply(view: &Value) -> Result<Reply, ApiError> {
     Ok(Reply::Document(serde_json::json!({"productionCompact":concat_mcp::production::compact_edit(view)?})))
 }
@@ -213,64 +62,6 @@ fn reported_view(before: &Value, mut result: Value, ids: &[String], transaction:
 
 // Resolve the mutation scope directly against native clips. No second
 // full-project serialization or per-target linear search is needed.
-fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], editable: &std::collections::HashSet<&str>, spec: &Value) -> Result<Vec<String>, ApiError> {
-    use std::collections::{HashMap, HashSet};
-    let eligible = |clip: &model::Clip| {
-        matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video)
-            && !clip.extra.contains_key("canvasOwner") && editable.contains(clip.track_id.as_str())
-    };
-    match (spec.get("clipIds"), spec.get("target")) {
-        (Some(ids), None) => {
-            let ids = ids.as_array().filter(|a| !a.is_empty() && a.len() <= 1024)
-                .ok_or_else(|| invalid("Supply 1 to 1024 eligible original image/video clip IDs"))?;
-            let mut by_id = HashMap::with_capacity(timeline.clips.len());
-            for clip in &timeline.clips {
-                if by_id.insert(clip.id.as_str(), clip.as_ref()).is_some() {
-                    return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing"));
-                }
-            }
-            let mut seen = HashSet::with_capacity(ids.len());
-            let mut targets = Vec::with_capacity(ids.len());
-            for id in ids {
-                let id = id.as_str().ok_or_else(|| invalid("Clip IDs must be strings"))?;
-                if !seen.insert(id) { return Err(invalid("Duplicate clip ID")); }
-                let clip = by_id.get(id).ok_or_else(|| refused("A target no longer exists; read clips_select again"))?;
-                if !eligible(clip) { return Err(refused("Targets must be original images/videos on unlocked visible tracks")); }
-                targets.push(id.to_owned());
-            }
-            Ok(targets)
-        }
-        (None, Some(target)) => {
-            let args = concat_mcp::production::target_args(target)?;
-            let kind = args["kind"].as_str().unwrap_or("both");
-            let start = args["start"].as_f64().unwrap_or(0.0);
-            let end = args["end"].as_f64().unwrap_or(f64::MAX);
-            if end <= start { return Err(invalid("Invalid time range")); }
-            let selected = (args["selectedOnly"].as_bool() == Some(true))
-                .then(|| selection.iter().map(String::as_str).collect::<HashSet<_>>());
-            let track = args["trackId"].as_str();
-            let mut matches = Vec::new();
-            let mut seen = HashSet::with_capacity(timeline.clips.len());
-            for clip in &timeline.clips {
-                if !seen.insert(clip.id.as_str()) { return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing")); }
-                if eligible(clip)
-                    && (kind == "both" || (kind == "image" && clip.kind == model::ClipKind::Image)
-                        || (kind == "video" && clip.kind == model::ClipKind::Video))
-                    && track.is_none_or(|id| clip.track_id == id)
-                    && selected.as_ref().is_none_or(|ids| ids.contains(clip.id.as_str()))
-                    && clip.start < end && clip.start + clip.duration > start {
-                    matches.push(clip);
-                    if matches.len() > 1024 { return Err(refused("Target exceeds 1024 eligible clips; narrow the scope")); }
-                }
-            }
-            if matches.is_empty() { return Err(invalid("Supply 1 to 1024 eligible original image/video clip IDs")); }
-            matches.sort_by(|a,b| a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
-            Ok(matches.into_iter().map(|clip| clip.id.clone()).collect())
-        }
-        _ => Err(invalid("Supply exactly one of clipIds or target")),
-    }
-}
-
 fn readable_preset_name(id: &str) -> String {
     id.rsplit('.').next().unwrap_or(id).split('-').map(|word| {
         let mut chars = word.chars();
@@ -432,170 +223,15 @@ impl Studio {
 
     /// Execute only explicitly allowlisted legacy native commands inside the
     /// existing production checkpoint. No new command engine or nested transaction.
-    fn live_visual_pacing(&mut self, spec:&Value)->Result<Reply,ApiError>{
+    fn live_visual_pacing(&mut self,spec:&Value)->Result<Reply,ApiError>{
         if !self.production_transaction{return Err(refused("Pacing requires the production transaction"));}
         concat_mcp::production::validate_pacing(spec)?;
-        const EPS:f64=1e-6;
-        let source_id=spec["sourceClipId"].as_str().ok_or_else(||invalid("Missing narration ID"))?;
-        let track_id=spec["trackId"].as_str().ok_or_else(||invalid("Missing visual track"))?;
-        let spans=spec["spans"].as_array().ok_or_else(||invalid("Missing visual spans"))?;
-        let source=self.clip(source_id).filter(|c|self.clip_has_sound(c))
-            .ok_or_else(||refused("Choose the existing narration audio clip"))?.clone();
-        if source.track_id==track_id||!source.start.is_finite()||source.start<0.0
-            ||!source.duration.is_finite()||source.duration<=0.0||source.start+source.duration>14400.0{
-            return Err(refused("Narration must occupy a separate track and valid timeline span"));
-        }
-        let track=self.timeline().tracks.iter().find(|t|t.id==track_id&&t.visible&&!self.locked(&t.id))
-            .ok_or_else(||refused("Pacing requires an unlocked visible picture track"))?;
-        let mut lane:Vec<Clip>=self.timeline().clips.iter().filter(|c|c.track_id==track_id)
-            .map(|c|c.as_ref().clone()).collect();
-        lane.sort_by(|a,b|a.start.total_cmp(&b.start).then_with(||a.id.cmp(&b.id)));
-        if lane.len()!=spans.len(){
-            return Err(refused("Supply every original picture on the specified track, in current sequence"));
-        }
-        let targets:std::collections::HashSet<String>=lane.iter().map(|c|c.id.clone()).collect();
-        let owned_canvas=|c:&Clip|matches!(c.kind,model::ClipKind::Image|model::ClipKind::Video|model::ClipKind::Shape|model::ClipKind::Layer)
-            &&c.extra.get("canvasOwner").and_then(Value::as_str).is_some_and(|id|targets.contains(id))
-            &&!self.clip_has_sound(c);
-        let protected:Vec<Clip>=self.timeline().clips.iter()
-            .filter(|c|!targets.contains(&c.id)&&!owned_canvas(c)).map(|c|c.as_ref().clone()).collect();
-        // Linked audio/captions cannot be silently shifted by picture pacing.
-        if protected.iter().any(|c|c.detached_from.as_ref().is_some_and(|id|targets.contains(id))
-            ||c.extra.get("gpuCaptionSource").and_then(Value::as_str).is_some_and(|id|targets.contains(id))){
-            return Err(refused("Pacing cannot modify pictures with linked audio or captions"));
-        }
-        let mut cursor=source.start;
-        let mut expected=Vec::with_capacity(lane.len());
-        let mut shrink=Vec::new();let mut grow=Vec::new();let mut moves=Vec::new();
-        let mut changed=0usize;
-        for (c,row) in lane.iter().zip(spans){
-            if row["clipId"]!=c.id.as_str()||!matches!(c.kind,model::ClipKind::Image|model::ClipKind::Video)
-                ||c.extra.contains_key("canvasOwner")||c.detached_from.is_some()||c.speed_curve.is_some(){
-                return Err(refused("Pacing preserves the original picture sequence; linked, generated and speed-curve targets are excluded"));
-            }
-            if self.clip_has_sound(c)&&!track.muted&&c.muted!=Some(true){
-                return Err(refused("Pacing cannot retime audible video; mute or detach audio explicitly first"));
-            }
-            let duration=row["duration"].as_f64().filter(|d|d.is_finite()&&*d>=1.0/60.0&&*d<=14400.0)
-                .ok_or_else(||invalid("Invalid visual duration"))?;
-            if c.kind==model::ClipKind::Video{
-                let media=self.project().media_by_id(&c.media_id).ok_or_else(||refused("Video source missing"))?;
-                if !c.source_start.is_finite()||c.source_start<0.0||!c.speed.is_finite()||c.speed<=0.0{
-                    return Err(refused("Invalid video source window"));
-                }
-                if let Some(available)=media.duration{
-                    if !available.is_finite()||c.source_start+duration*c.speed>available+EPS{
-                        return Err(refused("Requested visual duration exceeds available video footage"));
-                    }
-                }else if duration>c.duration+EPS{
-                    return Err(refused("Cannot extend video with unknown source duration"));
-                }
-            }
-            let delta=duration-c.duration;
-            if delta.abs()>EPS|| (cursor-c.start).abs()>EPS {changed+=1;}
-            if delta < -EPS {shrink.push(Command::TrimClip{clip_id:c.id.clone(),edge:TrimEdge::End,delta,ripple:false});}
-            if delta > EPS {grow.push(Command::TrimClip{clip_id:c.id.clone(),edge:TrimEdge::End,delta,ripple:false});}
-            moves.push(ClipMove{clip_id:c.id.clone(),track_id:track_id.to_owned(),start:cursor});
-            expected.push((c.id.clone(),cursor,duration));
-            cursor+=duration;
-        }
-        if (cursor-source.start-source.duration).abs()>EPS{
-            return Err(refused("Visual durations must sum to the exact narration duration"));
-        }
-        if changed==0{return Err(refused("Visual pacing would make no change"));}
-        // Shrink before moving the complete lane; extend only once the
-        // intended slots are free. All steps use the existing native engine.
-        let mut commands=shrink;
-        if lane.iter().zip(&expected).any(|(c,(_,start,_))|(c.start-*start).abs()>EPS){
-            commands.push(Command::MoveClips{moves});
-        }
-        commands.extend(grow);
-        self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
-        // Native moves and trims can snap or clamp. Fail closed on any
-        // mismatch; the outer production checkpoint rolls everything back.
-        for (old,(id,start,duration)) in lane.iter().zip(&expected){
-            let c=self.clip(id).ok_or_else(||refused("Paced clip disappeared"))?;
-            if c.track_id!=track_id|| (c.start-*start).abs()>EPS|| (c.duration-*duration).abs()>EPS
-                ||c.media_id!=old.media_id||c.source_start!=old.source_start||c.speed!=old.speed{
-                return Err(refused("Native pacing could not honor exact visual boundaries"));
-            }
-            if c.transition_in!=old.transition_in{
-                return Err(refused("Existing transitions would change; pace before applying transitions"));
-            }
-        }
-        for old in &protected {
-            if self.clip(&old.id)!=Some(old){
-                return Err(refused("Pacing would modify a protected clip, including narration"));
-            }
-        }
-        if self.clip(source_id)!=Some(&source){
-            return Err(refused("Narration changed during pacing"));
-        }
-        // Do not allow a newly introduced non-Canvas clip or a foreign
-        // picture on the paced track.
-        let protected_ids:std::collections::HashSet<&str>=protected.iter().map(|c|c.id.as_str()).collect();
-        for c in &self.timeline().clips{
-            if !targets.contains(&c.id)&&!protected_ids.contains(c.id.as_str()) {
-                if !matches!(c.kind,model::ClipKind::Image|model::ClipKind::Video|model::ClipKind::Shape|model::ClipKind::Layer)
-                    ||!c.extra.get("canvasOwner").and_then(Value::as_str).is_some_and(|id|targets.contains(id))
-                    ||self.clip_has_sound(c){
-                    return Err(refused("Unexpected clip created during pacing"));
-                }
-            }
-            if c.track_id==track_id&&!targets.contains(&c.id){
-                return Err(refused("Unexpected clip on paced picture track"));
-            }
-        }
-        Ok(Reply::Document(serde_json::json!({"productionReport":{
-            "requested":changed,"changed":changed,"verifiedClipCount":expected.len(),
-            "sourceClipId":source_id,"trackId":track_id,"narrationUnchanged":true,
-            "visualStart":source.start,"visualEnd":cursor,"gapCount":0,"overlapCount":0
-        }})))
+        concat_api::native_production::NativeEditor::live_visual_pacing(self,spec)
     }
-
-    fn live_native_commands(&mut self, spec:&Value) -> Result<Reply,ApiError> {
-        if !self.production_transaction {return Err(refused("Native command groups require a production batch"));}
-        if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"))) {
-            return Err(invalid("Unknown native command group field"));
-        }
-        let ids=concat_mcp::production::native_command_targets(&spec["commands"])?;
-        let mut destinations=std::collections::BTreeMap::<String,(String,f64)>::new();
-        let mut commands=Vec::new();
-        {
-            let timeline=self.timeline();
-            let editable=timeline.tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
-            resolve_native_targets(timeline,&self.selection,&editable,&json!({"clipIds":ids}))?;
-            for raw in spec["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
-                if raw["op"]=="moveClips" {
-                    for movement in raw["moves"].as_array().ok_or_else(||invalid("Expected moves"))? {
-                        let id=movement["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?;
-                        let track=movement["trackId"].as_str().ok_or_else(||invalid("Missing destination track"))?;
-                        let start=movement["start"].as_f64().filter(|n|n.is_finite()&&*n>=0.0).ok_or_else(||invalid("Invalid destination time"))?;
-                        if !editable.contains(track) {return Err(refused("Destination track is hidden or locked"));}
-                        if destinations.insert(id.to_owned(),(track.to_owned(),start)).is_some() {
-                            return Err(invalid("Use one move destination per clip in a command group"));
-                        }
-                    }
-                }
-                let command:Command=serde_json::from_value(raw.clone()).map_err(|e|invalid(&format!("Invalid native command: {e}")))?;
-                if !matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}) {
-                    return Err(invalid("Unsupported native command"));
-                }
-                commands.push(command);
-            }
-        }
-        let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
-        // The legacy mover can snap to a nearby gap. Refuse a silent
-        // relocation; the outer transaction restores every staged edit.
-        for (id,(track,start)) in &destinations {
-            let clip=self.clip(id).ok_or_else(||refused("Moved clip disappeared"))?;
-            if clip.track_id!=*track || (clip.start-*start).abs()>0.000_001 {
-                return Err(refused("Requested exact move was not accepted; split the plan or choose an available gap"));
-            }
-        }
-        let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
-        reported_view(&before,result,&ids,true)
+    fn live_native_commands(&mut self,spec:&Value)->Result<Reply,ApiError>{
+        if !self.production_transaction{return Err(refused("Native command groups require a production batch"));}
+        concat_mcp::production::native_command_targets(&spec["commands"])?;
+        concat_api::native_production::NativeEditor::live_native_commands(self,spec)
     }
 
     /// A bounded transaction of the native scoped visual tools. The GUI
@@ -1152,4 +788,11 @@ mod production_report_tests {
         assert_eq!(report["unchanged"], 1);
         assert_eq!(report["unchangedSample"], serde_json::json!(["b"]));
     }
+}
+
+impl concat_api::native_production::NativeEditor for Studio {
+    fn project(&self)->&Project{Studio::project(self)}
+    fn locked(&self,track:&str)->bool{Studio::locked(self,track)}
+    fn selection(&self)->&[String]{&self.selection}
+    fn apply_result(&mut self,command:Command)->Result<concat_host::session::EditorView,String>{Studio::apply_result(self,command)}
 }
