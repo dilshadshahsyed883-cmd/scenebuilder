@@ -146,5 +146,6 @@ if(process.env.FULL_VERIFICATION!=="true"){
   }catch(err){reason="Baseline unavailable; all groups selected";console.log(reason);selected=groups;}
 }
 console.log("Regression groups: "+(selected.join(", ")||"none"));
-fs.appendFileSync(process.env.GITHUB_OUTPUT,groups.map(g=>g+"="+selected.includes(g)).join("\n")+"\n");
+const post=selected.filter(g=>["project","mcp","tunnel","host"].includes(g));
+fs.appendFileSync(process.env.GITHUB_OUTPUT,groups.map(g=>g+"="+selected.includes(g)).join("\n")+"\npost_tests="+(post.length>0)+"\npost_matrix="+JSON.stringify(post.length?post:["none"])+"\n");
 fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"### Windows test selection\n"+reason+"\n\nSelected groups: "+(selected.join(", ")||"none (mandatory packaging and smoke only)")+"\n");
