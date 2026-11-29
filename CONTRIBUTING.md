@@ -17,6 +17,10 @@ Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUI
 
 **Application:** This policy governs future development cycles. Complete or safely consolidate already-active work without discarding unmerged changes. Independent emergency fixes may use a separate branch only with explicit owner approval. Documentation-only policy updates and existing approved small-fix exceptions must respect repository protections. Source-only checks are not proof of packaged EXE or real-GPU acceptance; record deferred verification honestly. No automatic build, release, deployment, branch deletion or bypass of mandatory checks is authorized by this policy.
 
+## Permanent product rule — video first
+
+The deliverable is a playable video, not a diagnostic log. Prefer supported native editing choices and verified renderer-compatible alternatives. When the user permits best-effort optional styling, retain successful edits and skip only validated ineligible or already-matching optional presets, reporting the omissions briefly. Preserve source media, narration timing, authored edits, project locks, explicit approval boundaries and atomic save/rollback. Never silently substitute a materially different edit or claim a successful render from source checks, a manifest receipt or an incomplete output. A genuine blocking failure must preserve the last safe project and surface a concise actionable reason; keep detailed diagnostics available separately. Actual export and output verification remain mandatory for video delivery.
+
 ## Change and review
 
 1. Keep documentation, application behavior and CI changes reviewable as separate concerns. Preserve unrelated apps and existing upstream notices.
