@@ -3,7 +3,8 @@ on:
   push:
     branches: [integration/planned-features-source-20261117]
   pull_request:
-    paths: ['upstream/src/crates/**', 'cloud_render/concat/**', 'tools/**', '.github/workflows/concat-planned-source.yml']
+    paths: ['upstream/src/crates/**', 'upstream/src/Cargo.*', 'cloud_render/concat/**', 'tools/**', '.github/workflows/concat-planned-source.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -18,36 +19,50 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Select source checks from changed paths
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
           toolchain: '1.93.0'
           components: rustfmt
       - name: Install FFmpeg for real-media ZIP and caption audio fixtures
+        if: steps.scope.outputs.ui_only != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg libvulkan1 mesa-vulkan-drivers
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r cloud_render/concat/hybrid/requirements-captions.txt numpy==2.2.6
+      - if: steps.scope.outputs.ui_only != 'true'
+        run: python -m pip install -r cloud_render/concat/hybrid/requirements-captions.txt numpy==2.2.6
       - name: Rust project, compatibility and undo tests
+        if: steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
         run: cargo test --locked -p concat-project --features schema --lib
       - name: Fixed Canvas viewport native GPU/reference parity
+        if: steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
         env:
           CONCAT_REQUIRE_GPU: '1'
         run: cargo test --locked -p concat-render --lib fixed_
       - name: Native glyph rendering and complete effect catalogue fixtures
+        if: steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
         run: |
           cargo test --locked -p concat-text --lib
           cargo test --locked -p concat-effects --lib --test creative_pack
       - name: Real C Builder cached planner and document-writing tests (probe IO unavailable)
+        if: steps.scope.outputs.ui_only != 'true'
         run: cargo test --locked --manifest-path tools/cbuilder-source-check/Cargo.toml
       - name: Compile complete Slint tree without linking the application
         run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
       - name: Rust syntax and new module formatting
+        if: steps.scope.outputs.ui_only != 'true'
         run: |
           rustfmt --edition 2024 --check upstream/src/crates/concat-project/src/planning.rs upstream/src/crates/concat-project/src/commands/editing.rs
           for module in upstream/src/crates/concat/src/{c_builder,lib,studio}.rs; do
@@ -55,15 +70,28 @@ jobs:
           done
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio/caption_preview.rs > /dev/null
       - name: Build shared animation generator for CUDA manifest parity
+        if: steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
         run: cargo build --locked -p concat-project --bin concat-motion-expand
-      - name: Worker and desktop source regressions
+      - name: Worker source regressions
+        if: steps.scope.outputs.ui_only != 'true'
         env:
           CONCAT_MOTION_EXPAND: ${{ github.workspace }}/upstream/src/target/debug/concat-motion-expand
         run: |
           python -m compileall -q cloud_render/concat
           python -m unittest discover -v -s cloud_render/concat/tests
-          python upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
-          python upstream/src/crates/concat/tests/test_ui_shared_layout_contract.py
-          python upstream/src/crates/concat/tests/test_caption_preset_ui_71.py
-          python upstream/src/crates/concat/tests/test_home_project_layout.py
+      - name: animation UI contract
+        if: steps.scope.outputs.animation == 'true'
+        run: python upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
+      - name: layout UI contract
+        if: steps.scope.outputs.layout == 'true'
+        run: python upstream/src/crates/concat/tests/test_ui_shared_layout_contract.py
+      - name: caption UI contract
+        if: steps.scope.outputs.caption == 'true'
+        run: python upstream/src/crates/concat/tests/test_caption_preset_ui_71.py
+      - name: home UI contract
+        if: steps.scope.outputs.home == 'true'
+        run: python upstream/src/crates/concat/tests/test_home_project_layout.py
+      - name: builder UI contract
+        if: steps.scope.outputs.builder == 'true'
+        run: python upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
