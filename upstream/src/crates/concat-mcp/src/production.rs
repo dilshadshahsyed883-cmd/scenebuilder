@@ -11,7 +11,22 @@ pub fn revision(project: &Value) -> String {
     format!("{:016x}", hash.finish())
 }
 fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate")}
+fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
 pub fn schema(name:&str)->Value{
+    if builder_home_action(name) {
+        let mut props=json!({});
+        let mut required=Vec::<&str>::new();
+        if name!="c_builder_status" {
+            props["expectedRevision"]=json!({"type":"string","description":"builderRevision from c_builder_status."});
+            required.push("expectedRevision");
+        }
+        if name=="c_builder_execute" {
+            props["profile"]=json!({"type":"object","description":"Complete native planning profile including keyword selection."});
+            props["confirmArchiveUsed"]=json!({"type":"boolean","enum":[true],"description":"Explicitly approve archiving used sources into used/."});
+            required.extend(["profile","confirmArchiveUsed"]);
+        }
+        return json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+    }
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
@@ -51,6 +66,14 @@ pub fn schema(name:&str)->Value{
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     let fields=args.as_object_mut().ok_or_else(||ApiError::invalid("Arguments must be an object"))?;
+    if builder_home_action(name) {
+        let path="c-builder-home".to_owned();
+        if name=="c_builder_status" {
+            return Ok(Request::LiveInspect{path,action:name.to_owned(),args});
+        }
+        fields.insert("action".into(),json!(name));
+        return Ok(Request::LiveBulk{path,spec:args});
+    }
     let path=fields.remove("path").and_then(|p|p.as_str().map(str::to_owned)).filter(|p|!p.is_empty()).ok_or_else(||ApiError::invalid("Missing project path"))?;
     if read_only(name){return Ok(Request::ProjectGet{path});}
     fields.insert("action".into(),json!(name));Ok(Request::LiveBulk{path,spec:args})
@@ -162,6 +185,10 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
 }
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
+    if builder_home_action(name) {
+        if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"C Builder Home requires live GUI mode"));}
+        return backend.call(request);
+    }
     if !read_only(name)&&backend.describe()["mode"]!="live"{return Err(ApiError::new(ErrorCode::Refused,"Production editing requires live GUI mode"));}
     if read_only(name) {
         if backend.describe()["mode"]=="live" {
@@ -179,6 +206,17 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn builder_home_has_no_remote_path_and_requires_archive_approval() {
+        let schema=schema("c_builder_execute");
+        let check=|value:Value|crate::schema::check(&schema,&value,&schema,"builder");
+        assert!(check(json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})).is_ok());
+        assert!(check(json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":false})).is_err());
+        assert!(check(json!({"expectedRevision":"r","profile":{}})).is_err());
+        assert!(check(json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true,"path":"/tmp"})).is_err());
+        assert!(matches!(build_request("c_builder_status",json!({})).unwrap(),Request::LiveInspect{path,action,..} if path=="c-builder-home" && action=="c_builder_status"));
+        assert!(matches!(build_request("c_builder_execute",json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})).unwrap(),Request::LiveBulk{path,spec} if path=="c-builder-home" && spec["action"]=="c_builder_execute"));
+    }
     #[test]
     fn production_reads_exclude_companions_and_bound_results(){
         let view=json!({"project":{"activeTimelineId":"t","media":[{"id":"m"}],"timelines":[{"id":"t","tracks":[{"id":"v"}],"clips":[{"id":"a","kind":"image","trackId":"v","start":0,"duration":2,"mediaId":"m"},{"id":"b","kind":"video","trackId":"v","start":3,"duration":2,"mediaId":"m"},{"id":"g","kind":"video","canvasOwner":"a","trackId":"v","start":0,"duration":2}]}]},"settings":{"rateNum":30,"rateDen":1}});
