@@ -117,7 +117,14 @@ fn custom_text(c:&Value)->bool{
     && c["text"]["karaokeWords"].as_array().is_none_or(|a|a.is_empty())
 }
 
+fn shared_builder_action(name:&str)->bool{matches!(name,"c_builder_headless_inspect"|"c_builder_headless_generate")}
 pub fn schema(name:&str)->Value{
+    if shared_builder_action(name) {
+        if name=="c_builder_headless_inspect" {
+            return json!({"type":"object","properties":{"story":{"type":"string","description":"Exact MP3/JSON filename stem; omit if only one pair."},"offset":{"type":"integer","minimum":0}},"additionalProperties":false});
+        }
+        return json!({"type":"object","properties":{"expectedRevision":{"type":"string"},"introSeconds":{"type":"integer","minimum":0},"introVideoIds":{"type":"array","maxItems":100,"items":{"type":"integer","minimum":0}},"confirm":{"type":"boolean","enum":[true]},"profile":{"type":"object","description":"Optional complete native profile; intro fields are replaced by this plan."}},"required":["expectedRevision","introSeconds","introVideoIds","confirm"],"additionalProperties":false});
+    }
     if narration_action(name) {
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
         let mut required=vec!["path"];
@@ -240,6 +247,12 @@ pub fn schema(name:&str)->Value{
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     let fields=args.as_object_mut().ok_or_else(||ApiError::invalid("Arguments must be an object"))?;
+    if shared_builder_action(name) {
+        let path="c-builder-shared".to_owned();
+        if name=="c_builder_headless_inspect"{return Ok(Request::LiveInspect{path,action:name.to_owned(),args});}
+        fields.insert("action".into(),json!(name));
+        return Ok(Request::LiveBulk{path,spec:args});
+    }
     if project_home_action(name) {
         let path="project-home".to_owned();
         if name=="project_home_list" {
@@ -567,6 +580,12 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
+    if shared_builder_action(name) {
+        if backend.describe()["mode"]!="headless"{return Err(ApiError::new(ErrorCode::Refused,"Start concat --mcp headless for shared-folder generation"));}
+        let schema=schema(name);
+        crate::schema::check(&schema,&args,&schema,name).map_err(ApiError::invalid)?;
+        return backend.call(request);
+    }
     if narration_action(name) {
         if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"Narration requires the live GUI project"));}
         if let Request::ProjectGet {path}=request {

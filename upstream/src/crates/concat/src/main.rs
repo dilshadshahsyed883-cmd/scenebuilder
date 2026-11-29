@@ -53,7 +53,7 @@ fn main() -> Result<(), slint::PlatformError> {
             })
             .unwrap_or_default();
         let _ = concat_host::logs::open_console(None);
-        return concat_mcp::run(mode).map_err(|error| {
+        return concat::run_mcp(mode).map_err(|error| {
             log::error!("mcp: {error}");
             slint::PlatformError::Other(error)
         });
