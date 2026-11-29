@@ -89,7 +89,7 @@ class GpuManifestValidationTests(unittest.TestCase):
                 load_project(root, lambda _: None)
 
     def test_rejects_unsupported_keyframes_and_effects(self):
-        for field, value in (("crop", {"left": 1}),
+        for field, value in (("cutout", {"kind": "unknown"}),
                              ("speedCurve", [1, 2]),
                              ("keys", [{"property": "volume", "at": 0, "value": 2}]),
                              ("transitionIn", {"id": "unknown"})):
