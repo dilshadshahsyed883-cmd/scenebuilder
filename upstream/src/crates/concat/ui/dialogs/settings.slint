@@ -5,7 +5,7 @@ import { I18n } from "../i18n.slint";
 import { Theme } from "../theme/theme.slint";
 import { NumberField } from "../primitives/number-field.slint";
 import { Glyph, Icon } from "../icons.slint";
-import { Button, DialogSection, Field, Modal, Progress } from "../primitives/modal.slint";
+import { Button, DialogRow, DialogSection, Field, Modal, Progress } from "../primitives/modal.slint";
 import { IconButton } from "../primitives/panel.slint";
 import { SegmentedControl } from "../primitives/segmented-control.slint";
 import { ColorPicker } from "../primitives/color-picker.slint";
@@ -64,6 +64,10 @@ export struct SettingsData {
     /// 0 General, 1 Appearance, 2 Transcriber, 3 Speech, 4 Remote, 5 About,
     /// 6 Version, 7 Shortcuts
     tab: int,
+    groq-configured: bool,
+    groq-testing: bool,
+    groq-status: string,
+    groq-auto-language: bool,
     language: int,
     /// what the log records: 0 errors only, 1 warnings, 2 normal, 3
     /// debug, 4 everything
@@ -631,6 +635,10 @@ export component SettingsDialog inherits Modal {
     callback server-live-changed(on: bool);
     callback server-live-edit-changed(on: bool);
     callback chatgpt-connect(binary: string, id: string, key: string);
+    callback groq-save(key: string);
+    callback groq-test();
+    callback groq-language(auto: bool);
+    property <string> groq-key;
     callback chatgpt-disconnect();
     callback chatgpt-link(action: int);
 
@@ -638,6 +646,7 @@ export component SettingsDialog inherits Modal {
     property <string> tunnel-id;
     property <string> tunnel-key;
     changed data => {
+        if (!root.data.open || root.data.tab != 2) { root.groq-key = ""; }
         if (!root.data.open || root.data.tab != 4) {
             root.tunnel-key = "";
         }
@@ -1195,42 +1204,58 @@ export component SettingsDialog inherits Modal {
                 DialogSection {
                     ruled: false;
                     first: true;
-                    title: I18n.t("settings.models");
-
-                    for model in root.transcribers: ModelRow {
-                        compact: root.compact;
-                        model: model;
-                        activated => { root.model-activated(model.id); }
-                        download => { root.model-download(model.id); }
-                        cancel => { root.model-cancel(model.id); }
-                        remove => { root.model-remove(model.id); }
+                    title: "Groq Transcriber";
+                    DialogRow {
+                        label: "Model";
+                        Text { text: "Whisper Large V3 Turbo"; color: Theme.fg; font-size: Theme.fs; }
                     }
-
+                    DialogRow {
+                        label: "API Key";
+                        Rectangle {
+                            min-height: 28px;
+                            max-height: 28px;
+                            border-radius: Theme.r;
+                            background: Theme.field;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                y: (parent.height - self.height) / 2;
+                                height: self.preferred-height;
+                                text <=> root.groq-key;
+                                input-type: InputType.password;
+                                single-line: true;
+                                color: Theme.fg;
+                                font-family: Theme.font-technical;
+                                font-size: Theme.fs;
+                            }
+                        }
+                    }
+                    DialogRow {
+                        label: "Language";
+                        Select {
+                            options: ["English", "Auto detect"];
+                            current: root.data.groq-auto-language ? 1 : 0;
+                            changed(index) => { root.groq-language(index == 1); }
+                        }
+                    }
                     HorizontalLayout {
-                        padding-top: 2px;
-                        spacing: 6px;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.data.disk;
-                            color: Theme.fg-muted;
-                            font-family: Theme.font-technical;
-                            font-size: Theme.fs-sm;
-                            vertical-alignment: center;
+                        spacing: 8px;
+                        Button {
+                            label: "Test Connection";
+                            enabled: root.data.groq-configured && !root.data.groq-testing;
+                            clicked => { root.groq-test(); }
                         }
-
-                        VerticalLayout {
-                            alignment: center;
-                            Icon { glyph: Glyph.check; size: 12px; tint: Theme.green; }
-                        }
-
-                        Text {
-                            text: I18n.t("settings.runsLocally");
-                            color: Theme.green;
-                            font-size: Theme.fs-sm;
-                            vertical-alignment: center;
+                        Button {
+                            label: "Save";
+                            enabled: root.groq-key != "" && !root.data.groq-testing;
+                            clicked => { root.groq-save(root.groq-key); root.groq-key = ""; }
                         }
                     }
+                    Text {
+                        text: root.data.groq-status != "" ? root.data.groq-status : root.data.groq-configured ? "API key configured" : "API key not configured";
+                        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+                    }
+                    Text { text: "Word timestamps · Automatic transcript cache · Cloud processing"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                 }
             }
 

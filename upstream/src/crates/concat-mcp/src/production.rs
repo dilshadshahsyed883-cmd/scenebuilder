@@ -10,10 +10,34 @@ pub fn revision(project: &Value) -> String {
     project.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
-fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities")}
+fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel")}
+fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read")}
+#[path="narration_page.rs"]
+mod narration_page;
+pub use narration_page::page as narration_page;
 fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
 fn project_home_action(name:&str)->bool{matches!(name,"project_home_list"|"project_home_open"|"project_home_create")}
 pub fn schema(name:&str)->Value{
+    if narration_action(name) {
+        let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
+        let mut required=vec!["path"];
+        if name=="narration_transcribe" || name=="narration_read" {
+            props["sourceClipId"]=json!({"type":"string","minLength":1,"maxLength":128});
+            required.push("sourceClipId");
+        }
+        if name=="narration_transcribe" {
+            props["confirmUpload"]=json!({"type":"boolean","enum":[true],"description":"Authorize sending narration audio to Groq if an exact cache is unavailable."});
+            props["applyCaptions"]=json!({"type":"boolean","description":"Default false: only prepare narration for analysis; true also inserts editable captions."});
+            props["expectedRevision"]=json!({"type":"string"});
+            required.push("confirmUpload");
+        }
+        if name=="narration_read" {
+            props["offset"]=json!({"type":"integer","minimum":0,"maximum":20000});
+            props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});
+            props["includeWords"]=json!({"type":"boolean","description":"Default false: return timed phrases; true includes word intervals."});
+        }
+        return json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+    }
     if project_home_action(name) {
         let mut props=json!({});
         let mut required=Vec::<&str>::new();
@@ -358,6 +382,14 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
+    if narration_action(name) {
+        if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"Narration requires the live GUI project"));}
+        if let Request::ProjectGet {path}=request {
+            return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
+        } else {
+            return backend.call(request);
+        }
+    }
     if project_home_action(name) {
         if backend.describe()["mode"]!="live" {return Err(ApiError::new(ErrorCode::Refused,"Home projects require live GUI mode"));}
         return backend.call(request);
@@ -428,6 +460,19 @@ mod tests{
         assert_eq!(out["adjacentIdenticalImageMotionRecords"],1);
         assert_eq!(out["imagesWithoutRecordedMotion"],1);
         assert_eq!(out["visualQualityVerified"],false);
+    }
+    #[test]
+    fn narration_actions_require_explicit_upload_approval_and_bounded_pages() {
+        let start=schema("narration_transcribe");
+        let check=|v:Value|crate::schema::check(&start,&v,&start,"narration");
+        assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":true})).is_ok());
+        assert!(check(json!({"path":"/p","sourceClipId":"voice"})).is_err());
+        assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":false})).is_err());
+        assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":true,"apiKey":"forbidden"})).is_err());
+        let read=schema("narration_read");
+        assert!(crate::schema::check(&read,&json!({"path":"/p","sourceClipId":"voice","limit":101}),&read,"read").is_err());
+        assert!(matches!(build_request("narration_transcribe",json!({"path":"/p","sourceClipId":"voice","confirmUpload":true})).unwrap(),Request::LiveBulk{path,spec} if path=="/p" && spec["action"]=="narration_transcribe"));
+        assert!(matches!(build_request("narration_read",json!({"path":"/p","sourceClipId":"voice"})).unwrap(),Request::ProjectGet{path} if path=="/p"));
     }
     #[test]
     fn preset_catalogue_is_read_only_and_bounded(){

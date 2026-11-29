@@ -1,6 +1,21 @@
 # Contributing to Concat desktop and GPU worker
 
-Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUIDE.md). Choose one application or component and create a focused branch from its canonical source branch. Describe the user problem and acceptance criteria before changing behavior.
+Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUIDE.md). Describe the user problem and acceptance criteria before changing behavior. Follow the permanent single-development-branch policy below.
+
+## Permanent development policy — single integration branch (owner instruction, 2026-11-29)
+
+1. Keep `main` stable. Base the active development branch on the reviewed main revision.
+2. Maintain only one active development branch at a time for the approved development cycle. Do not create a branch or PR per agent or per small change.
+3. Complete all approved items on that shared branch, in one integration PR. Keep commits scoped and reviewable.
+4. Assign each agent distinct files or modules. Coordinate shared files, interfaces and dependencies; serialize overlapping edits and synchronize before pushing. Never force-push over another agent's work.
+5. Do not run full CI for every small change or repeat identical successful checks unnecessarily.
+6. During development run only tests relevant to changed behavior and affected shared contracts. Batch related changes before testing when safe; diagnose failures and rerun failed jobs rather than successful jobs.
+7. When all approved work is complete, run one consolidated integration verification for the combined diff, including affected cross-component contracts and all applicable mandatory safety checks.
+8. Merge into `main` once, after successful required verification and review. Never bypass branch protection or required checks. Resolve integration failures before merging.
+9. When an EXE build is required or explicitly approved, perform one final consolidated Windows EXE build using the existing artifact-only, packaging, smoke, checksum and selected regression rules in the repository guide. Do not rebuild for each intermediate change.
+10. Rebuild the GPU image only when renderer-level changes or required worker runtime/dependency changes make it necessary, with separate approval and compatibility verification. Reuse the pinned verified GPU image for compatible editing-only changes.
+
+**Application:** This policy governs future development cycles. Complete or safely consolidate already-active work without discarding unmerged changes. Independent emergency fixes may use a separate branch only with explicit owner approval. Documentation-only policy updates and existing approved small-fix exceptions must respect repository protections. Source-only checks are not proof of packaged EXE or real-GPU acceptance; record deferred verification honestly. No automatic build, release, deployment, branch deletion or bypass of mandatory checks is authorized by this policy.
 
 ## Change and review
 
