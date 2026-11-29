@@ -7226,7 +7226,8 @@ impl Studio {
             | Gesture::StageRotate { clip, .. }
             | Gesture::StageStretch { clip, .. }
             | Gesture::StageMask { clip, .. }
-            | Gesture::TextWidth { clip, .. } => vec![clip],
+            | Gesture::TextWidth { clip, .. }
+            | Gesture::TextHeight { clip, .. } => vec![clip],
             Gesture::Paint {
                 clip,
                 tool,
