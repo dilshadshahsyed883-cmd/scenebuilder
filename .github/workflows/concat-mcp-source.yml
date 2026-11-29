@@ -122,6 +122,9 @@ jobs:
           key: windows-regression-v028-mcp
           cache-on-failure: true
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
+      - name: MCP production library compilation (no EXE)
+        working-directory: upstream/src
+        run: cargo check --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
       - name: MCP native operation and schema regression tests (library only)
         working-directory: upstream/src
         run: cargo test --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc

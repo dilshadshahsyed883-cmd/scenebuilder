@@ -324,9 +324,7 @@ fn inline(
 
 /// A small JSON Schema checker: enough of the 2020-12 vocabulary that
 /// schemars writes - types, properties, required, items, enums and
-/// constants, the three combinators, local references - to test that what
-/// a tool's schema accepts is what its Rust type reads, and back.
-#[cfg(test)]
+/// constants, the three combinators, local references - to validate runtime tool arguments and test agreement with Rust types.
 pub(crate) fn check(schema: &Value, value: &Value, root: &Value, at: &str) -> Result<(), String> {
     let fail = |why: String| Err(format!("{at}: {why}"));
     let Some(object) = schema.as_object() else {
