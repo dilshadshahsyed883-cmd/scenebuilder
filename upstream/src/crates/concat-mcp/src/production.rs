@@ -579,55 +579,6 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
     Ok(out)
 }
 
-// Track locks are GUI-session state and the native API exclusively claims the
-// project folder. Honor hidden and any persisted protected lanes; no GUI selection.
-
-pub(crate) fn headless_operation(op:&Value)->bool{
-    op["action"]=="native_commands" || (op["action"]=="bulk_adjustment"&&op["mode"]=="set")
-}
-
-/// Build existing native transform/update commands, protecting authored keys.
-/// All supplied fields must be valid and applicable, rather than silently
-/// replacing authored keyframes or interpreting a malformed adjustment.
-pub(crate) fn headless_adjustment_commands(op:&Value,clips:&[Value],ids:&[String])->Result<Value,ApiError>{
-    let settings=op["settings"].as_object().filter(|m|!m.is_empty()).ok_or_else(||ApiError::invalid("Supply adjustment settings"))?;
-    for (key,value) in settings {
-        let valid=match key.as_str(){
-            "scale"=>value.as_f64().is_some_and(|n|(0.05..=8.0).contains(&n)),
-            "x"|"y"=>value.as_f64().is_some_and(|n|(-1.0..=1.0).contains(&n)),
-            "rotation"=>value.as_f64().is_some_and(|n|(-180.0..=180.0).contains(&n)),
-            "opacity"=>value.as_f64().is_some_and(|n|(0.0..=1.0).contains(&n)),
-            "flip_h"|"flip_v"=>value.is_boolean(),
-            _=>false,
-        };
-        if !valid {return Err(ApiError::invalid("Unsupported or out-of-range adjustment field"));}
-    }
-    let mut commands=Vec::new();
-    for id in ids {
-        let clip=clips.iter().find(|c|c["id"].as_str()==Some(id.as_str())).ok_or_else(||ApiError::invalid("Missing target"))?;
-        let mut transform=json!({"op":"setClipTransform","clipId":id});
-        let mut patch=json!({});
-        for (key,value) in settings {
-            let field=match key.as_str(){"x"=>"offsetX","y"=>"offsetY","flip_h"=>"flipH","flip_v"=>"flipV",other=>other};
-            if clip["keys"].as_array().is_some_and(|keys|keys.iter().any(|k|k["property"].as_str()==Some(field))){
-                return Err(ApiError::new(ErrorCode::Refused,"Adjustment would replace an authored keyframed channel"));
-            }
-            if matches!(field,"opacity"|"flipH"|"flipV"){patch[field]=value.clone();}
-            else{transform[field]=value.clone();}
-        }
-        if transform.as_object().is_some_and(|m|m.len()>2){commands.push(transform);}
-        if patch.as_object().is_some_and(|m|!m.is_empty()){commands.push(json!({"op":"updateClip","clipId":id,"patch":patch}));}
-    }
-    Ok(json!(commands))
-}
-
-pub(crate) fn headless_scope(view:&mut Value)->Result<(),ApiError>{
-    let editable:Vec<_>=active(view)?["tracks"].as_array().ok_or_else(||ApiError::invalid("Missing tracks"))?
-        .iter().filter(|t|t["visible"]!=false&&t["locked"]!=true).map(|t|t["id"].clone()).collect();
-    view["editableTrackIds"]=json!(editable);
-    Ok(())
-}
-
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
     if shared_builder_action(name) {
