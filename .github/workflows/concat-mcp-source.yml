@@ -1,0 +1,40 @@
+name: Concat MCP focused source tests (no editor EXE)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'upstream/src/crates/concat-mcp/**'
+      - 'upstream/src/crates/concat-project/**'
+      - 'upstream/src/crates/concat/src/chatgpt_tunnel.rs'
+      - 'upstream/src/crates/concat/src/tunnel_health.rs'
+      - '.github/workflows/concat-mcp-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: concat-mcp-source-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mcp-and-canvas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: upstream/src
+          key: mcp-source
+      - name: MCP schema and native operation contracts
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-mcp --lib
+      - name: Actual tunnel health probe over loopback
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-mcp --test tunnel_health
+      - name: Native Canvas ownership, locks and undo
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-project --lib canvas_preset::
