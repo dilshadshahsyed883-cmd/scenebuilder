@@ -32,6 +32,7 @@ use crate::model::{Clip, Project};
 const UNDO_DEPTH: usize = 200;
 
 /// The state before one recorded step, and the gesture it belonged to.
+#[derive(Clone)]
 struct Snapshot {
     before: Project,
     /// Set while the gesture that produced this step may still continue;
@@ -42,6 +43,7 @@ struct Snapshot {
 /// One editing session: the project, the id mint that keeps its ids unique,
 /// and the undo/redo stacks. This is the object a host holds per open
 /// project; everything else in the crate is reachable through it.
+#[derive(Clone)]
 pub struct Editor {
     project: Project,
     mint: IdMint,
@@ -374,6 +376,21 @@ impl Editor {
                 Arc::make_mut(timeline).video.color_space = crate::model::ColorSpace::Hlg;
             }
         }
+    }
+
+    /// Collapse successful staged edits into one undo step, or restore the
+    /// entire pre-transaction editor (including redo and ID mint) on rollback.
+    /// The caller must exclusively own this editor throughout staging.
+    pub fn finish_transaction(&mut self, mut checkpoint: Self, commit: bool) -> bool {
+        if !commit || self.project == checkpoint.project {
+            *self = checkpoint;
+            return false;
+        }
+        checkpoint.undo.push_back(Snapshot { before: checkpoint.project, gesture: None });
+        if checkpoint.undo.len() > UNDO_DEPTH { checkpoint.undo.pop_front(); }
+        self.undo = checkpoint.undo;
+        self.redo.clear();
+        true
     }
 
     /// Ends the gesture in progress, if any: the next command naming it
