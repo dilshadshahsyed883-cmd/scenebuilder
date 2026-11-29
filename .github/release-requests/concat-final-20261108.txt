@@ -194,3 +194,6 @@ Build portable Windows x64 development EXE and Salad CUDA candidate from this ex
 
 REBUILD REQUEST — 2026-11-30 matched EXE and GPU candidate
 User-authorized build only: build one Windows portable x64 EXE and one Salad CUDA candidate image from the identical main SHA created by this request. Require existing exact-SHA EXE/GPU compatibility and selected regression checks. Preserve rollback artifacts; no live deployment or production changes.
+
+REBUILD REQUEST — 2026-11-30 Windows missing JSON macro fix
+Rebuild one Windows portable EXE and one Salad GPU candidate from this identical main source SHA after qualifying the missing serde_json::json macro in live_production.rs. Preserve mandatory matching-artifact verification and rollback assets. No live deployment.

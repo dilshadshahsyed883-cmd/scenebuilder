@@ -376,7 +376,7 @@ impl Studio {
                     Ok((reports,candidate_revision,candidate,_)) => {
                         let view = self.session.as_ref().expect("live bulk retains the session").view();
                         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-                        result["batchReport"] = json!({"operationCount":reports.len(),"operations":reports,
+                        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,
                             "dryRun":true,"committed":false,"singleUndo":false,"autosaveScheduled":false,
                             "gpuVerified":false,"gpuPreflightRequired":require_gpu,"candidateRevision":candidate_revision,"note":"Native staged changes rolled back. GPU gate runs on commit; no rendering was performed."});
                         if let Some(candidate) = candidate { result["batchReport"]["candidateManifest"] = candidate; }
