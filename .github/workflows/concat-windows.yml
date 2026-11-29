@@ -239,6 +239,18 @@ jobs:
           $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
           cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
           if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
+      - name: Test ChatGPT tunnel configuration and loopback readiness
+        working-directory: upstream/src
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: '1'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
+          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc chatgpt_tunnel::
+          if ($LASTEXITCODE -ne 0) { throw "ChatGPT tunnel tests failed" }
+          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc runtime_key_is_redacted_in_debug
+          if ($LASTEXITCODE -ne 0) { throw "Runtime key redaction test failed" }
       - name: Test Recent Projects rename, forget and manifest safety
         working-directory: upstream/src
         run: cargo test --locked -p concat-host --target x86_64-pc-windows-msvc

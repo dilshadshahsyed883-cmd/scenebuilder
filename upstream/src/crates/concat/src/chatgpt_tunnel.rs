@@ -123,11 +123,12 @@ fn valid_id(id: &str) -> bool {
 fn mcp_command(exe: &Path) -> Result<String, String> {
     let path = exe.to_str().ok_or("Concat path is not valid Unicode")?;
     // The tunnel client parses a command string into argv, not a shell.
-    // Forward slashes avoid backslash escapes in its command parser.
+    // The official parser consumes a backslash escape inside double
+    // quotes. Escape every backslash to preserve Windows and UNC paths.
     if path.contains(['"', '\r', '\n', '\0', '$', '\x60']) {
         return Err("Concat path contains unsupported command characters".into());
     }
-    Ok(format!("\"{}\" --mcp live", path.replace('\\', "/")))
+    Ok(format!("\"{}\" --mcp live", path.replace('\\', "\\\\")))
 }
 
 struct Launch {
@@ -263,11 +264,28 @@ mod tests {
         }
     }
     #[test]
+    fn readiness_requires_http_200() {
+        for (code, expected) in [(200, true), (503, false)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+                let mut request = String::new();
+                BufReader::new(&mut socket).read_line(&mut request).unwrap();
+                assert!(request.starts_with("GET /readyz "));
+                write!(socket, "HTTP/1.1 {code} Test\r\nContent-Length: 0\r\n\r\n").unwrap();
+            });
+            assert_eq!(ready_at(address), expected);
+            server.join().unwrap();
+        }
+    }
+    #[test]
     fn validates_tunnel_id_and_quotes_windows_path() {
         assert!(valid_id("tunnel_0123ab"));
         assert!(!valid_id("tunnel_"));
         assert!(!valid_id("tunnel_test --other"));
         assert_eq!(mcp_command(Path::new(r"C:\Program Files\Concat\concat.exe")).unwrap(),
-            "\"C:/Program Files/Concat/concat.exe\" --mcp live");
+            "\"C:\\\\Program Files\\\\Concat\\\\concat.exe\" --mcp live");
     }
 }

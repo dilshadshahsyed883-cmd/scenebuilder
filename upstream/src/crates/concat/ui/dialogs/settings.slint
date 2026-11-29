@@ -1356,12 +1356,29 @@ export component SettingsDialog inherits Modal {
                             technical: true;
                             edited(text) => { root.tunnel-id = text; }
                         }
-                        Field {
-                            value: root.tunnel-key;
-                            placeholder: "Runtime API key (or existing environment)";
-                            technical: true;
-                            secret: true;
-                            edited(text) => { root.tunnel-key = text; }
+                        Text {
+                            text: "Runtime API key (leave blank to use existing environment)";
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            min-height: 28px;
+                            max-height: 28px;
+                            border-radius: Theme.r;
+                            background: Theme.field;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                y: (parent.height - self.height) / 2;
+                                height: self.preferred-height;
+                                text <=> root.tunnel-key;
+                                input-type: InputType.password;
+                                single-line: true;
+                                color: Theme.fg;
+                                font-family: Theme.font-technical;
+                                font-size: Theme.fs;
+                            }
                         }
                         Button {
                             label: "Connect ChatGPT";

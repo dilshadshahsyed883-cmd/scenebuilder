@@ -186,6 +186,12 @@ pub fn installed(models: &[ModelState]) -> Vec<&ModelState> {
 #[derive(Clone)]
 pub struct RuntimeKey(pub String);
 
+#[cfg(test)]
+#[test]
+fn runtime_key_is_redacted_in_debug() {
+    assert_eq!(format!("{:?}", RuntimeKey("test-secret".into())), "[redacted]");
+}
+
 impl std::fmt::Debug for RuntimeKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("[redacted]")
@@ -910,6 +916,7 @@ impl SettingsPane {
 
     /// The sheet as Slint shows it.
     pub fn data(&self, studio: &Studio) -> SettingsData {
+        let tunnel = studio.host.chatgpt_tunnel.status();
         SettingsData {
             open: self.open,
             tab: self.tab,
@@ -947,10 +954,10 @@ impl SettingsPane {
             server_live: self.live_enabled && studio.host.server.is_some(),
             tunnel_supported: cfg!(windows),
             tunnel_binary: crate::chatgpt_tunnel::Tunnel::suggested_binary().into(),
-            tunnel_active: studio.host.chatgpt_tunnel.status().active,
-            tunnel_ready: studio.host.chatgpt_tunnel.status().ready,
+            tunnel_active: tunnel.active,
+            tunnel_ready: tunnel.ready,
             tunnel_status: if self.tunnel_error.is_empty() {
-                let message = studio.host.chatgpt_tunnel.status().message;
+                let message = tunnel.message;
                 if message.is_empty() { "Disconnected".into() } else { message.into() }
             } else { self.tunnel_error.as_str().into() },
             server_host: split_listen(&studio.prefs.server.listen).0.into(),
