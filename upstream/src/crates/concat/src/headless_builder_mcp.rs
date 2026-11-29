@@ -141,21 +141,42 @@ impl SharedBuilder {
                 filename.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|')){
                 return Err(ApiError::invalid("Choose a project-local .captions.json filename"));
             }
-            let file=dir.join(filename);
+            let local=dir.join(filename);
+            // When no project-local export exists and no filename was
+            // explicitly supplied, use only the exact shared MP3 sidecar.
+            let (file,expected_parent,shared)=if args.get("filename").is_none() &&
+                matches!(std::fs::symlink_metadata(&local),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+                if fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
+                    return Err(denied("Shared narration JSON requires untrimmed normal-speed narration"));
+                }
+                let root=self.allowed_path(&self.desktop()?.join("Alexa Media").join("Narration"))?;
+                let media=PathBuf::from(fingerprint["path"].as_str().ok_or_else(||denied("Missing audio path"))?);
+                if media.parent()!=Some(root.as_path())||!media.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("mp3")){
+                    return Err(denied("No project-local export or matching shared MP3 narration"));
+                }
+                (media.with_extension("json"),root,true)
+            }else{(local,dir.clone(),false)};
             let meta=std::fs::symlink_metadata(&file).map_err(|e|ApiError::failed(e.to_string()))?;
             const MAX:u64=32*1024*1024;
             if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>MAX{return Err(denied("Invalid local narration file"));}
-            if self.allowed_path(&file)?.parent()!=Some(dir.as_path()){return Err(denied("Narration file escapes project"));}
+            if self.allowed_path(&file)?.parent()!=Some(expected_parent.as_path()){return Err(denied("Narration file escapes project"));}
             let mut bytes=Vec::new();
             std::fs::File::open(&file).map_err(|e|ApiError::failed(e.to_string()))?.take(MAX+1).read_to_end(&mut bytes)
                 .map_err(|e|ApiError::failed(e.to_string()))?;
             if bytes.len() as u64>MAX{return Err(denied("Narration JSON exceeds 32 MiB"));}
             let value:Value=serde_json::from_slice(&bytes).map_err(|e|ApiError::invalid(e.to_string()))?;
-            let transcript=concat_speech::groq::import_transcript(&value,duration).map_err(ApiError::invalid)?;
+            let transcript=if shared && value["timeBase"].is_null(){
+                shared_segments(&value,duration).map_err(ApiError::invalid)?
+            }else if value["timing"]=="segment-timestamps"{
+                if value["timeBase"]!="source-clip-playback-ms"||value["durationMs"].as_u64()!=Some(duration){
+                    return Err(ApiError::invalid("Segment JSON does not match narration duration"));
+                }
+                shared_segments(&value,duration).map_err(ApiError::invalid)?
+            }else{concat_speech::groq::import_transcript(&value,duration).map_err(ApiError::invalid)?};
             let count=transcript["cues"].as_array().map_or(0,Vec::len);
             self.narration=Some(LocalNarration{dir,source:source.to_owned(),fingerprint,transcript});
             return Ok(json!({"imported":true,"transcriptReady":true,"cueCount":count,"sourceClipId":source,
-                "apiCalled":false,"gpuCacheWritten":false,"revision":revision}));
+                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"revision":revision}));
         }
         let n=self.narration.as_ref().filter(|n|n.dir==dir&&n.source==source&&n.fingerprint==fingerprint)
             .ok_or_else(||denied("Import narration JSON again; no matching local transcript"))?;
@@ -164,12 +185,13 @@ impl SharedBuilder {
                 args["limit"].as_u64().unwrap_or(50) as usize,args["includeWords"].as_bool().unwrap_or(false)).map_err(ApiError::invalid)?;
             page["sourceClipId"]=json!(source);page["timelineStartMs"]=json!(start);
             page["durationMs"]=json!(duration);page["revision"]=json!(revision);
+            page["wordTimingAvailable"]=json!(n.transcript["timing"]!="segment-timestamps");
             return Ok(page);
         }
         if action!="narration_export"||args["confirmExport"]!=true{return Err(denied("Confirm local narration export"));}
         if default_name.len()>240{return Err(ApiError::invalid("Export filename too long"));}
         let document=json!({"version":1,"projectName":name,"sourceClipId":source,"timelineStartMs":start,
-            "durationMs":duration,"timeBase":"source-clip-playback-ms","model":"imported-json","cues":n.transcript["cues"]});
+            "durationMs":duration,"timeBase":"source-clip-playback-ms","model":"imported-json","timing":n.transcript["timing"],"cues":n.transcript["cues"]});
         let bytes=serde_json::to_vec_pretty(&document).map_err(|e|ApiError::failed(e.to_string()))?;
         if bytes.len()>32*1024*1024{return Err(denied("Narration JSON exceeds 32 MiB"));}
         let output=dir.join(&default_name);
@@ -179,5 +201,45 @@ impl SharedBuilder {
             drop(file);let _=std::fs::remove_file(&output);return Err(ApiError::failed(e.to_string()));
         }
         Ok(json!({"exported":true,"filename":default_name,"path":output,"bytes":bytes.len(),"uploaded":false}))
+    }
+}
+
+
+/// Timed phrases from a shared narration sidecar; never invent word timing.
+/// A phrase-only transcript is analysis-only, not a trusted Groq/GPU cache.
+fn shared_segments(value:&Value,duration:u64)->Result<Value,String>{
+    let rows=value.get("segments").and_then(Value::as_array)
+        .or_else(||value.get("cues").and_then(Value::as_array))
+        .or_else(||value.as_array()).ok_or("No timed narration segments")?;
+    if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
+    let mut cues=Vec::new();
+    let mut prev=0;
+    for row in rows {
+        let ms=|seconds:&str,millis:&str|->Option<u64>{
+            if let Some(ms)=row.get(millis){return ms.as_u64();}
+            let s=row.get(seconds)?.as_f64()?;
+            (s.is_finite()&&s>=0.0&&s*1000.0<=duration as f64+0.5).then(||(s*1000.0).round() as u64)
+        };
+        let start=ms("start","startMs").ok_or("Missing segment start")?;
+        let end=ms("end","endMs").ok_or("Missing segment end")?;
+        let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
+        if start<prev||end<=start||end>duration{return Err("Invalid, overlapping or out-of-range segments".into());}
+        prev=end;
+        cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
+    }
+    Ok(json!({"version":1,"timing":"segment-timestamps","cues":cues}))
+}
+
+#[cfg(test)]
+mod local_narration_tests{
+    use super::*;
+    #[test]
+    fn shared_phrase_timing_is_bounded_and_never_invents_words(){
+        let v=json!({"segments":[{"start":0.0,"end":0.75,"text":"Opening"}]});
+        let t=shared_segments(&v,1000).unwrap();
+        assert_eq!(t["cues"][0]["endMs"],750);
+        assert_eq!(t["cues"][0]["words"],json!([]));
+        assert!(shared_segments(&v,500).is_err());
+        assert!(shared_segments(&json!({"segments":[{"start":0,"end":0.7,"text":"one"},{"start":0.6,"end":0.9,"text":"two"}]}),1000).is_err());
     }
 }
