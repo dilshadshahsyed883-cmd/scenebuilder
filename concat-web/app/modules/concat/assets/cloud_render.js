@@ -131,6 +131,32 @@
     }
   };
   let previousQueue = "";
+  const deliverySamples = new Map();
+  function deliveryDisplay(item, now) {
+    const p = item.delivery_progress;
+    if (!p || !Number.isSafeInteger(p.total_bytes) || p.total_bytes <= 0 ||
+        !Number.isSafeInteger(p.received_bytes) || p.received_bytes < 0 || p.received_bytes > p.total_bytes) {
+      deliverySamples.delete(item.id);
+      return null;
+    }
+    const previous = deliverySamples.get(item.id);
+    deliverySamples.set(item.id, {source:p.source, total:p.total_bytes, bytes:p.received_bytes, now});
+    const elapsed = previous ? (now - previous.now) / 1000 : 0;
+    const same = previous && previous.source === p.source && previous.total === p.total_bytes &&
+      p.received_bytes >= previous.bytes && elapsed > 0 && elapsed <= 20;
+    const rate = same ? (p.received_bytes - previous.bytes) / elapsed : 0;
+    const percent = Math.floor(100 * p.received_bytes / p.total_bytes);
+    let detail = "Measuring transfer speed";
+    if (p.source === "verified") detail = "MP4 verified";
+    else if (p.received_bytes === p.total_bytes) detail = "Verifying MP4";
+    else if (same && rate <= 0) detail = "Waiting for more transfer data";
+    else if (rate > 0) {
+      const seconds = Math.ceil((p.total_bytes - p.received_bytes) / rate);
+      detail = (rate / 1e6).toFixed(2) + " MB/s · ETA " +
+        (seconds >= 60 ? Math.floor(seconds / 60) + "m " + (seconds % 60) + "s" : seconds + "s");
+    }
+    return {percent, label:fmt(p.received_bytes) + " / " + fmt(p.total_bytes) + " · " + percent + "%", detail};
+  }
   $('cr-report-hours').addEventListener('change', () => {
     const hours = $('cr-report-hours').value;
     if (['1','24','168'].includes(hours)) $('cr-download-report').href = '/api/cloud-render/metrics/report?hours=' + hours;
@@ -155,7 +181,11 @@
     for (const [action, state] of [["start","stopped"],["pause","running"],["resume","paused"]]) {
       $("cr-"+action+"-queue").disabled = data.state !== state;
     }
-    const key = JSON.stringify(data.items) + (data.items.some(item => item.state === "Retrying Drive")
+    const now = performance.now();
+    const delivering = new Set(data.items.filter(item => item.state === "Delivering").map(item => item.id));
+    for (const id of deliverySamples.keys()) if (!delivering.has(id)) deliverySamples.delete(id);
+    const progress = new Map(data.items.filter(item => item.state === "Delivering").map(item => [item.id, deliveryDisplay(item, now)]));
+    const key = JSON.stringify(data.items) + JSON.stringify([...progress]) + (data.items.some(item => item.state === "Retrying Drive")
       ? Math.floor(Date.now() / 1000) : "");
     if (key === previousQueue) return;
     previousQueue = key;
@@ -180,6 +210,24 @@
         status.textContent = "Drive retry " + item.intake_retries + "/5 · next attempt in " + seconds + "s";
       }
       head.append(name, status);
+      if (item.state === "Delivering") {
+        const info = progress.get(item.id);
+        const detail = document.createElement("small");
+        if (info) {
+          const bar = document.createElement("progress");
+          bar.className = "cr-delivery-progress";
+          bar.max = 100;
+          bar.value = info.percent;
+          bar.setAttribute("aria-label", "GPU to VPS delivery progress");
+          const stats = document.createElement("small");
+          stats.textContent = info.label;
+          detail.textContent = info.detail;
+          head.append(bar, stats, detail);
+        } else {
+          detail.textContent = "Waiting for GPU → VPS transfer data";
+          head.append(detail);
+        }
+      }
       card.append(head);
       if (item.error) {
         const error = document.createElement("p");
