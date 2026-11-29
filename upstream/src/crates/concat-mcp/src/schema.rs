@@ -360,6 +360,20 @@ pub(crate) fn check(schema: &Value, value: &Value, root: &Value, at: &str) -> Re
             return fail(format!("{number} is over {maximum}"));
         }
     }
+    let cardinality = match value {
+        Value::Object(fields) => Some((fields.len(),"minProperties","maxProperties")),
+        Value::Array(items) => Some((items.len(),"minItems","maxItems")),
+        Value::String(s) => Some((s.chars().count(),"minLength","maxLength")),
+        _ => None,
+    };
+    if let Some((count,min_key,max_key))=cardinality {
+        if object.get(min_key).and_then(Value::as_u64).is_some_and(|min|(count as u64)<min) {
+            return fail(format!("{count} is under {min_key}"));
+        }
+        if object.get(max_key).and_then(Value::as_u64).is_some_and(|max|(count as u64)>max) {
+            return fail(format!("{count} is over {max_key}"));
+        }
+    }
     if let Value::Object(fields) = value {
         let properties = object.get("properties").and_then(Value::as_object);
         if let Some(Value::Array(required)) = object.get("required") {
