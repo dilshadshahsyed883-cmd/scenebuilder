@@ -490,7 +490,7 @@ fn motion_choices_with_controls(
 }
 
 
-fn gpu_effect_preset(id: &str) -> Option<AppliedFilter> {
+pub(super) fn gpu_effect_preset(id: &str) -> Option<AppliedFilter> {
     // Never advertise an effect unless both the catalogue and the worker
     // support it. Values are deliberately non-neutral and within the worker's
     // validated parameter bounds (Exposure +/-4 EV; Contrast +/-100).
