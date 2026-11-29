@@ -420,6 +420,53 @@ impl Studio {
         concat_mcp::production::inspect(action, &view, args).map(Reply::Document)
     }
 
+    /// Execute only explicitly allowlisted legacy native commands inside the
+    /// existing production checkpoint. No new command engine or nested transaction.
+    fn live_native_commands(&mut self, spec:&Value) -> Result<Reply,ApiError> {
+        if !self.production_transaction {return Err(refused("Native command groups require a production batch"));}
+        if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"))) {
+            return Err(invalid("Unknown native command group field"));
+        }
+        let ids=concat_mcp::production::native_command_targets(&spec["commands"])?;
+        let mut destinations=std::collections::BTreeMap::<String,(String,f64)>::new();
+        let mut commands=Vec::new();
+        {
+            let timeline=self.timeline();
+            let editable=timeline.tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
+            resolve_native_targets(timeline,&self.selection,&editable,&json!({"clipIds":ids}))?;
+            for raw in spec["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
+                if raw["op"]=="moveClips" {
+                    for movement in raw["moves"].as_array().ok_or_else(||invalid("Expected moves"))? {
+                        let id=movement["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?;
+                        let track=movement["trackId"].as_str().ok_or_else(||invalid("Missing destination track"))?;
+                        let start=movement["start"].as_f64().filter(|n|n.is_finite()&&*n>=0.0).ok_or_else(||invalid("Invalid destination time"))?;
+                        if !editable.contains(track) {return Err(refused("Destination track is hidden or locked"));}
+                        if destinations.insert(id.to_owned(),(track.to_owned(),start)).is_some() {
+                            return Err(invalid("Use one move destination per clip in a command group"));
+                        }
+                    }
+                }
+                let command:Command=serde_json::from_value(raw.clone()).map_err(|e|invalid(&format!("Invalid native command: {e}")))?;
+                if !matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}) {
+                    return Err(invalid("Unsupported native command"));
+                }
+                commands.push(command);
+            }
+        }
+        let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        // The legacy mover can snap to a nearby gap. Refuse a silent
+        // relocation; the outer transaction restores every staged edit.
+        for (id,(track,start)) in &destinations {
+            let clip=self.clip(id).ok_or_else(||refused("Moved clip disappeared"))?;
+            if clip.track_id!=*track || (clip.start-*start).abs()>0.000_001 {
+                return Err(refused("Requested exact move was not accepted; split the plan or choose an available gap"));
+            }
+        }
+        let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
+        reported_view(&before,result,&ids,true)
+    }
+
     /// A bounded transaction of the native scoped visual tools. The GUI
     /// event loop owns the session for the entire call; no intermediate
     /// save, preview, or history step is published.
@@ -428,8 +475,8 @@ impl Studio {
         if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision")) {
             return Err(invalid("Unknown batch field"));
         }
-        let operations = spec["operations"].as_array().filter(|ops| (1..=8).contains(&ops.len()))
-            .ok_or_else(|| invalid("Supply 1 to 8 scoped bulk operations"))?;
+        let operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
+            .ok_or_else(|| invalid("Supply 1 to 128 scoped operations"))?;
         let require_all = match spec.get("requireAll") {
             None => false,
             Some(v) => v.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
@@ -448,13 +495,23 @@ impl Studio {
             Some(v) => Some(v.as_str().ok_or_else(|| invalid("expectedCandidateRevision must be a string"))?),
         };
         let candidate_bound = dry_run || expected_candidate.is_some();
+        let mut native_work=0usize;
         for op in operations {
+            if op["action"]=="native_commands" {
+                concat_mcp::production::native_command_targets(&op["commands"])?;
+                for command in op["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
+                    native_work=native_work.saturating_add(command["moves"].as_array().map_or(1,Vec::len));
+                }
+                if native_work>concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
+                    return Err(invalid("Native command workload exceeds 2048; split the plan"));
+                }
+            }
             if candidate_bound && !candidate_replay_mode(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands"))
                 || op.get("expectedRevision").is_some() {
-                return Err(invalid("Only native visual bulk operations are allowed; put expectedRevision on the batch"));
+                return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
         }
         if self.production_transaction { return Err(refused("Nested production transaction")); }
@@ -478,8 +535,11 @@ impl Studio {
         let staged = (|| -> Result<(Vec<Value>, String, Option<Value>), ApiError> {
             let mut reports = Vec::with_capacity(operations.len());
             for (index, operation) in operations.iter().enumerate() {
-                let reply = self.live_production_operation(operation.clone(), candidate_bound)
-                    .map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
+                let reply = if operation["action"]=="native_commands" {
+                    self.live_native_commands(operation)
+                } else {
+                    self.live_production_operation(operation.clone(), candidate_bound)
+                }.map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
                 let Reply::Document(view) = reply else { return Err(invalid("Missing bulk operation report")); };
                 let report = &view["productionReport"];
                 let changed = report["changed"].as_u64().unwrap_or(0);
@@ -554,6 +614,14 @@ impl Studio {
     fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        if action=="narration_export" {
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmExport")) {
+                return Err(invalid("Unknown narration export field"));
+            }
+            if spec["confirmExport"].as_bool()!=Some(true){return Err(refused("Explicit local transcript export approval required"));}
+            let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify sourceClipId"))?;
+            return self.captions.narration_export(self,source).map(Reply::Document).map_err(ApiError::failed);
+        }
         if matches!(action,"narration_transcribe"|"narration_cancel") {
             let allowed:&[&str]=if action=="narration_transcribe" {&["action","sourceClipId","confirmUpload","applyCaptions","expectedRevision"]} else {&["action"]};
             if fields.keys().any(|k|!allowed.contains(&k.as_str())){return Err(invalid("Unknown narration operation field"));}

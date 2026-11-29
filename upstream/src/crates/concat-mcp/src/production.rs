@@ -10,18 +10,55 @@ pub fn revision(project: &Value) -> String {
     project.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
-fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel")}
+fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export")}
 fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read")}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
 fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
 fn project_home_action(name:&str)->bool{matches!(name,"project_home_list"|"project_home_open"|"project_home_create")}
+pub const MAX_BATCH_OPERATIONS: usize = 128;
+pub const MAX_NATIVE_COMMANDS: usize = 512;
+pub const MAX_BATCH_NATIVE_COMMANDS: usize = 2048;
+
+/// Narrow allowlist, rather than arbitrary legacy edit_apply.
+fn native_commands_schema() -> Value {
+    let property=json!({"type":"string","enum":["scale","offsetX","offsetY","rotation","opacity"]});
+    let at=json!({"type":"number","minimum":0,"maximum":1});
+    let clip=json!({"type":"string","minLength":1,"maxLength":128});
+    json!({"type":"array","minItems":1,"maxItems":MAX_NATIVE_COMMANDS,"items":{"oneOf":[
+        {"type":"object","properties":{"op":{"const":"setClipKey"},"clipId":clip,"property":property,"at":at,"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}},"required":["op","clipId","property","at","value"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"clearClipKey"},"clipId":clip,"property":property,"at":at},"required":["op","clipId","property","at"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"moveClips"},"moves":{"type":"array","minItems":1,"maxItems":1024,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}}},"required":["op","moves"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"trimClip"},"clipId":clip,"edge":{"type":"string","enum":["start","end"]},"delta":{"type":"number"},"ripple":{"const":false}},"required":["op","clipId","edge","delta"],"additionalProperties":false}
+    ]}})
+}
+pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
+    let contract=native_commands_schema();
+    crate::schema::check(&contract,commands,&contract,"commands")
+        .map_err(|_|ApiError::invalid("Invalid or unsupported native command"))?;
+    let mut ids=std::collections::BTreeSet::new();
+    for command in commands.as_array().ok_or_else(||ApiError::invalid("Expected commands"))? {
+        if command["op"]=="moveClips" {
+            let mut seen=HashSet::new();
+            for item in command["moves"].as_array().ok_or_else(||ApiError::invalid("Expected moves"))? {
+                let id=item["clipId"].as_str().ok_or_else(||ApiError::invalid("Invalid clip ID"))?;
+                if !seen.insert(id) {return Err(ApiError::invalid("Duplicate move target"));}
+                ids.insert(id.to_owned());
+            }
+        } else {
+            ids.insert(command["clipId"].as_str().ok_or_else(||ApiError::invalid("Invalid clip ID"))?.to_owned());
+        }
+    }
+    if ids.len()>1024 {return Err(ApiError::invalid("Native command group exceeds 1024 targets"));}
+    Ok(ids.into_iter().collect())
+}
+
 pub fn schema(name:&str)->Value{
     if narration_action(name) {
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
         let mut required=vec!["path"];
-        if name=="narration_transcribe" || name=="narration_read" {
+        if matches!(name,"narration_transcribe"|"narration_read"|"narration_export") {
             props["sourceClipId"]=json!({"type":"string","minLength":1,"maxLength":128});
             required.push("sourceClipId");
         }
@@ -30,6 +67,10 @@ pub fn schema(name:&str)->Value{
             props["applyCaptions"]=json!({"type":"boolean","description":"Default false: only prepare narration for analysis; true also inserts editable captions."});
             props["expectedRevision"]=json!({"type":"string"});
             required.push("confirmUpload");
+        }
+        if name=="narration_export" {
+            props["confirmExport"]=json!({"type":"boolean","enum":[true]});
+            required.push("confirmExport");
         }
         if name=="narration_read" {
             props["offset"]=json!({"type":"integer","minimum":0,"maximum":20000});
@@ -85,17 +126,18 @@ pub fn schema(name:&str)->Value{
         "editing_capabilities"=>{},
         "editing_quality"=>{},
         "recipe_plan"=>{
-            props["recipe"]=json!({"type":"object","properties":{"version":{"type":"integer","enum":[1]},"name":{"type":"string","minLength":1,"maxLength":128},"operations":schema("batch_edit")["properties"]["operations"].clone(),"samplePercent":{"type":"integer","minimum":1,"maximum":100},"seed":{"type":"string","minLength":1,"maxLength":128}},"required":["version","name","operations","seed"],"additionalProperties":false});
+            props["recipe"]=json!({"type":"object","properties":{"version":{"type":"integer","enum":[1]},"name":{"type":"string","minLength":1,"maxLength":128},"operations":{"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"type":"object"},"description":"Operations use the batch_edit schema; validated before planning."},"samplePercent":{"type":"integer","minimum":1,"maximum":100},"seed":{"type":"string","minLength":1,"maxLength":128}},"required":["version","name","operations","seed"],"additionalProperties":false});
             required.push("recipe");
         }
         "batch_edit"=>{
-            let choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment"].into_iter().map(|action|{
+            let mut choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment"].into_iter().map(|action|{
                 let mut item=schema(action);
                 if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
                 if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
                 item
             }).collect();
-            props["operations"]=json!({"type":"array","minItems":1,"maxItems":8,"items":{"oneOf":choices}});
+            choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema()},"required":["action","commands"],"additionalProperties":false}));
+            props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
             props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
             props["includeCandidate"]=json!({"type":"boolean","description":"Dry-run only, explicitly return staged project manifest (up to 8 MiB; contains project data) for worker preflight."});
@@ -254,6 +296,10 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
     let contract = schema("recipe_plan");
     crate::schema::check(&contract, args, &contract, "recipe_plan")
         .map_err(|_| ApiError::invalid("Invalid versioned recipe or native operation schema"))?;
+    let batch_contract=schema("batch_edit");
+    let validation_batch=json!({"path":args["path"],"operations":recipe["operations"]});
+    crate::schema::check(&batch_contract,&validation_batch,&batch_contract,"recipe operations")
+        .map_err(|_|ApiError::invalid("Recipe operation does not satisfy batch_edit schema"))?;
     let seed = recipe["seed"].as_str().ok_or_else(|| ApiError::invalid("Missing seed"))?;
     let percent = recipe["samplePercent"].as_u64().unwrap_or(100) as usize;
     let editable: HashSet<_> = view["editableTrackIds"].as_array()
@@ -269,6 +315,28 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
     let mut operations = Vec::new();
     let mut report = Vec::new();
     for (index, op) in recipe["operations"].as_array().ok_or_else(|| ApiError::invalid("Missing operations"))?.iter().enumerate() {
+        if op["action"]=="native_commands" {
+            if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
+            let ids=native_command_targets(&op["commands"])?;
+            for id in &ids {
+                let c=by_id.get(id.as_str()).ok_or_else(||ApiError::invalid("Native command target must be an existing original picture"))?;
+                if c["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {
+                    return Err(ApiError::invalid("Native command targets a locked or non-editable track"));
+                }
+            }
+            for command in op["commands"].as_array().expect("validated commands") {
+                if command["op"]=="moveClips" {
+                    for movement in command["moves"].as_array().expect("validated moves") {
+                        if movement["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {
+                            return Err(ApiError::invalid("Move destination is locked or non-editable"));
+                        }
+                    }
+                }
+            }
+            report.push(json!({"operation":index,"action":op["action"],"requested":ids.len(),"selected":ids.len()}));
+            operations.push(op.clone());
+            continue;
+        }
         let mode = op["mode"].as_str().unwrap_or("");
         if matches!(mode,"random"|"favorites"|"canvas_random"|"canvas_favorites") {
             return Err(ApiError::invalid("Recipe requires explicit deterministic native preset modes"));
@@ -364,7 +432,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         "project_summary" => compact(view)?,
         "editing_quality" => quality_report(view)?,
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"keyframe_set","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
@@ -420,6 +488,16 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
 mod tests{
     use super::*;
     #[test]
+    fn native_commands_allowlist_and_bounds() {
+        assert_eq!(native_command_targets(&json!([{"op":"setClipKey","clipId":"a","property":"scale","at":0,"value":1.1},{"op":"moveClips","moves":[{"clipId":"a","trackId":"v","start":2}]}])).unwrap(),vec!["a".to_owned()]);
+        for bad in [
+            json!([{"op":"deleteClip","clipId":"a"}]),
+            json!([{"op":"trimClip","clipId":"a","edge":"end","delta":1,"ripple":true}]),
+            json!([{"op":"setClipKey","clipId":"a","property":"scale","at":2,"value":1}]),
+            json!([{"op":"moveClips","moves":[{"clipId":"a","trackId":"v","start":0},{"clipId":"a","trackId":"v","start":1}]}])
+        ] {assert!(native_command_targets(&bad).is_err());}
+    }
+    #[test]
     fn recipe_plan_is_seeded_scoped_revision_bound_and_read_only() {
         let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[
             {"id":"a","kind":"image","trackId":"v","start":0,"duration":2},
@@ -469,6 +547,9 @@ mod tests{
         assert!(check(json!({"path":"/p","sourceClipId":"voice"})).is_err());
         assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":false})).is_err());
         assert!(check(json!({"path":"/p","sourceClipId":"voice","confirmUpload":true,"apiKey":"forbidden"})).is_err());
+        let export=schema("narration_export");
+        assert!(crate::schema::check(&export,&json!({"path":"/p","sourceClipId":"voice","confirmExport":true}),&export,"export").is_ok());
+        assert!(crate::schema::check(&export,&json!({"path":"/p","sourceClipId":"voice","confirmExport":false}),&export,"export").is_err());
         let read=schema("narration_read");
         assert!(crate::schema::check(&read,&json!({"path":"/p","sourceClipId":"voice","limit":101}),&read,"read").is_err());
         assert!(matches!(build_request("narration_transcribe",json!({"path":"/p","sourceClipId":"voice","confirmUpload":true})).unwrap(),Request::LiveBulk{path,spec} if path=="/p" && spec["action"]=="narration_transcribe"));

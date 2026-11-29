@@ -655,6 +655,42 @@ impl CaptionsPane {
         Ok(page)
     }
 
+    /// Manual, local export only. Do not overwrite an earlier export or
+    /// transmit this document. The cached source must still match the editor.
+    pub(crate) fn narration_export(&self,studio:&Studio,source:&str)->Result<serde_json::Value,String> {
+        if self.groq_running{return Err("Narration job is still running".into());}
+        let request=self.groq_state.request.as_ref().filter(|r|r.source_id==source)
+            .ok_or("Prepare the requested narration first")?;
+        if !self.groq_source_matches(studio,request){return Err("Narration changed; prepare it again".into());}
+        let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
+        let cues=transcript["cues"].as_array().filter(|c|!c.is_empty()&&c.len()<=20_000)
+            .ok_or("Invalid narration cues")?;
+        let session=studio.session.as_ref().ok_or("No project is open")?;
+        let clip=studio.clip(source).ok_or("Narration clip removed")?;
+        let name=session.settings().name;
+        let filename=format!("{}.captions.json",file_stem(studio));
+        let path=Path::new(session.path()).join(&filename);
+        let document=serde_json::json!({
+            "version":1,"projectName":name,"sourceClipId":source,
+            "timelineStartMs":(clip.start*1000.0).round() as u64,
+            "durationMs":(request.duration*1000.0).round() as u64,
+            "timeBase":"source-clip-playback-ms","model":concat_speech::groq::MODEL,
+            "cues":cues
+        });
+        let bytes=serde_json::to_vec_pretty(&document).map_err(|e|e.to_string())?;
+        if bytes.len()>32*1024*1024 {return Err("Narration JSON exceeds 32 MiB".into());}
+        use std::io::Write;
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+            .map_err(|e|format!("Cannot create {filename}: {e}. Existing exports are never overwritten."))?;
+        if let Err(error)=file.write_all(&bytes).and_then(|_|file.sync_all()) {
+            drop(file);
+            let _=std::fs::remove_file(&path);
+            return Err(format!("Caption JSON export failed: {error}"));
+        }
+        Ok(serde_json::json!({"exported":true,"filename":filename,"path":path,
+            "cueCount":cues.len(),"bytes":bytes.len(),"uploaded":false}))
+    }
+
     pub(crate) fn start_groq(&mut self, studio: &mut Studio, explicit: Option<String>, apply_captions:bool) -> Result<(),String> {
         if self.groq_running || self.running || studio.host.transcriber.is_busy() {
             return Err("Another transcription is running".into());
