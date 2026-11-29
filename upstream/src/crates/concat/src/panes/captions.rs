@@ -45,6 +45,9 @@ pub const CHARS_PER_SECOND: f32 = 14.0;
 /// Everything that can happen to the captions sheet.
 #[derive(Clone, Debug)]
 pub enum CaptionsMsg {
+    GroqGenerate(Option<String>),
+    GroqFinished { request: concat_speech::groq::Request, result: Result<serde_json::Value, String> },
+
     /// The tray's Captions tool: the selected clip's voice when it has
     /// sound, the script otherwise.
     Open,
@@ -135,6 +138,7 @@ pub struct CaptionsPane {
     /// 0 small, 1 medium, 2 large.
     pub size: usize,
     pub running: bool,
+    pub groq_running: bool,
     /// How far the running transcription looks.
     pub pace: Pace,
     /// Why the last run failed, when it did.
@@ -150,12 +154,50 @@ impl CaptionsPane {
     /// this runs the studio's copy of the pane is a blank it must not read.
     pub fn update(&mut self, msg: CaptionsMsg, studio: &mut Studio) {
         match msg {
+            CaptionsMsg::GroqGenerate(explicit) => {
+                if self.groq_running {
+                    studio.host.transcriber.cancel();
+                    studio.notify("Cancelling Groq transcription…", false);
+                } else {
+                    self.run_groq(studio, explicit);
+                }
+            }
+            CaptionsMsg::GroqFinished { request, result } => {
+                self.groq_running = false;
+                match result {
+                    Ok(transcript) => {
+                        let Some(clip) = studio.clip(&request.source_id) else {
+                            studio.notify("Narration was removed; captions were not changed", true); return;
+                        };
+                        let same = clip.speed_curve.is_none()
+                            && clip.source_start == request.source_start && clip.duration == request.duration
+                            && clip.speed == request.speed && clip.audio_stream == request.audio_stream
+                            && studio.project().media_by_id(&clip.media_id).is_some_and(|m| {
+                                source_path(&request.project_dir, &m.path) == request.path
+                            });
+                        if !same { studio.notify("Narration changed; generate captions again", true); return; }
+                        let start = (clip.start * 1000.0).round() as u64;
+                        let preset = studio.project().extra.get("captionPreset")
+                            .and_then(|p| p.get("presetId")).and_then(|p| p.as_str())
+                            .unwrap_or("cuda-caption.classic-subtitle");
+                        let artifact = serde_json::json!({"version":1,"sourceClipId":request.source_id,
+                            "timelineStartMs":start,"preset":preset,"cues":transcript["cues"]});
+                        // Reuse the existing import command, including ownership,
+                        // track locks, preset restoration and one-step undo.
+                        if studio.apply(Command::ImportGpuCaptions { artifact }).is_some() {
+                            studio.notify("Groq captions generated and cached", false);
+                        }
+                    }
+                    Err(error) => studio.notify(&error, !error.contains("cancelled")),
+                }
+            }
             // A run in progress is shown as it is, however the panel is
             // asked for again: closing it never stopped the run.
+            CaptionsMsg::Open | CaptionsMsg::OpenOnClip(_) if self.groq_running => studio.notify("Finish Groq transcription first", false),
             CaptionsMsg::Open | CaptionsMsg::OpenOnClip(_) if self.running => self.open = true,
             CaptionsMsg::Open => {
                 let selected = studio.sole_selection();
-                self.open_on(studio, selected, false);
+                self.open_on(studio, selected, true);
             }
             CaptionsMsg::OpenOnClip(id) => self.open_on(studio, Some(id), true),
             CaptionsMsg::Close => self.open = false,
@@ -468,6 +510,7 @@ impl CaptionsPane {
         *self = CaptionsPane {
             open: true,
             from_voice,
+            gpu: true,
             clip,
             chosen_with: studio.sole_selection(),
             model,
@@ -527,6 +570,45 @@ impl CaptionsPane {
 
     /// The sheet's clip through the transcriber on a worker, reporting into
     /// the sheet as it goes.
+    fn run_groq(&mut self, studio: &mut Studio, explicit: Option<String>) {
+        if self.running || studio.host.transcriber.is_busy() {
+            studio.notify("Another transcription is running", true); return;
+        }
+        let Some(session) = studio.session.as_ref() else { return; };
+        let dir = PathBuf::from(session.path());
+        let selected = explicit.or_else(|| studio.sole_selection())
+            .and_then(|id| studio.clip(&id)).filter(|c| studio.clip_has_sound(c));
+        let mut narration = studio.timeline().clips.iter().filter(|c| c.kind == ClipKind::Audio);
+        let clip = selected.or_else(|| {
+            let first = narration.next()?;
+            if narration.next().is_none() { Some(first) } else { None }
+        });
+        let Some(clip) = clip else {
+            studio.notify("Select one narration audio clip before generating captions", true); return;
+        };
+        if clip.speed_curve.is_some() {
+            studio.notify("Variable-speed narration is unsupported for timed captions", true); return;
+        }
+        let Some(media) = studio.project().media_by_id(&clip.media_id) else {
+            studio.notify("Narration media is missing", true); return;
+        };
+        let request = concat_speech::groq::Request {
+            path: source_path(&dir, &media.path),
+            project_dir: dir, source_id: clip.id.clone(), source_start: clip.source_start,
+            duration: clip.duration, speed: clip.speed, audio_stream: clip.audio_stream,
+            language: if studio.prefs.groq_auto_language { None } else { Some("en".into()) },
+        };
+        let worker_request = request.clone();
+        let transcriber = Arc::clone(&studio.host.transcriber);
+        self.groq_running = true;
+        self.open = false;
+        studio.notify("Generating narration captions with Groq…", false);
+        spawn_in_project(
+            move || transcriber.groq_transcribe(&worker_request, |_| {}),
+            move |studio, _, _, result| studio.handle(Msg::Captions(CaptionsMsg::GroqFinished { request, result })),
+        );
+    }
+
     fn run_sound(&mut self, studio: &mut Studio) {
         // The clip the panel shows, and no other: see `subject_clip`.
         let Some(clip) = self
@@ -817,6 +899,11 @@ fn sources(studio: &Studio) -> Vec<Source> {
 
 /// A clip as the list names it: its file and where it starts on the
 /// timeline, so two clips of one file are told apart.
+fn source_path(dir: &Path, value: &str) -> String {
+    let path=Path::new(value);
+    if path.is_absolute() { value.to_owned() } else { dir.join(path).to_string_lossy().into_owned() }
+}
+
 fn source_label(name: &str, start: f64) -> String {
     let seconds = start.max(0.0).floor() as u64;
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);

@@ -91,7 +91,7 @@ export component CaptionsDialog inherits Modal {
     property <bool> from-voice: root.data.from-voice;
 
     open: root.data.open;
-    title: I18n.t("captions.captions");
+    title: "Prepare GPU Captions";
     glyph: Glyph.text-mark;
     surface-width: 480px;
     dismissable: !root.data.running;
@@ -112,85 +112,6 @@ export component CaptionsDialog inherits Modal {
     init => { root.draft = root.data.text; }
 
     VerticalLayout {
-        if !root.data.running && !root.from-voice: DialogSection {
-            first: true;
-            title: I18n.t("common.script");
-
-            Rectangle {
-                height: 104px;
-                border-radius: Theme.r;
-                background: Theme.well;
-                border-width: 1px;
-                border-color: script.has-focus ? Theme.accent : Theme.line;
-                clip: true;
-
-                script := TextInput {
-                    x: 10px;
-                    y: 8px;
-                    width: parent.width - 20px;
-                    height: parent.height - 16px;
-                    text <=> root.draft;
-                    color: Theme.fg;
-                    font-size: Theme.fs-lg;
-                    single-line: false;
-                    wrap: word-wrap;
-                    selection-background-color: Theme.accent;
-                    selection-foreground-color: Theme.on-accent;
-                    changed has-focus => { root.typing = self.has-focus; }
-                    edited => { root.text-edited(self.text); }
-                    // Home and End are unbound in Slint on macOS and would
-                    // walk up to the window's playhead shortcuts.
-                    key-pressed(event) => {
-                        if (event.text == Key.Home) {
-                            self.set-selection-offsets(0, 0);
-                            return accept;
-                        }
-                        if (event.text == Key.End) {
-                            self.set-selection-offsets(1000000000, 1000000000);
-                            return accept;
-                        }
-                        return reject;
-                    }
-                }
-
-                if root.draft == "" && !script.has-focus: Text {
-                    x: 10px;
-                    y: 8px;
-                    text: I18n.t("captions.typeWordsPutScreen");
-                    color: Theme.fg-dim;
-                    font-size: Theme.fs-lg;
-                }
-            }
-        }
-
-        // The switch, under the script it stands in for: off, the words
-        // are typed above it; on, they come from a clip's voice, chosen
-        // under it. A row of its own rather than a DialogRow, whose label
-        // column is too narrow for the words.
-        if !root.data.running: HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 14px;
-            padding-top: 14px;
-            spacing: 10px;
-
-            Text {
-                horizontal-stretch: 1;
-                text: I18n.t("captions.transcribeClipVoice");
-                color: Theme.fg;
-                font-size: Theme.fs;
-                vertical-alignment: center;
-                wrap: word-wrap;
-            }
-
-            VerticalLayout {
-                alignment: center;
-                Switch {
-                    checked: root.from-voice;
-                    toggled(on) => { root.voice-toggled(on); }
-                }
-            }
-        }
-
         if !root.data.running && root.from-voice: DialogSection {
             first: true;
             title: I18n.t("common.transcriber");
@@ -206,10 +127,6 @@ export component CaptionsDialog inherits Modal {
                 }
             }
 
-            DialogRow {
-                label: "Generate on GPU";
-                Switch { checked: root.data.gpu; toggled(on) => { root.gpu-toggled(on); } }
-            }
             if root.data.gpu: DialogRow {
                 label: "Caption Preset";
                 Select { options: ["Preset 1 — Purple Word Highlight", "Preset 2 — Yellow Caption Bar"];
@@ -221,68 +138,6 @@ export component CaptionsDialog inherits Modal {
             }
             if root.data.gpu: Text { text: "Uses the existing GPU project package and manual queue. Accurate editable words return as JSON; no local model is required.";
                 color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-            if !root.data.gpu: DialogRow {
-                label: I18n.t("common.model");
-                Select {
-                    options: root.models;
-                    current: root.data.model;
-                    placeholder: I18n.t("common.noneInstalled");
-                    enabled: root.models.length > 0;
-                    changed(index) => { root.model-changed(index); }
-                }
-            }
-
-            if !root.data.gpu: DialogRow {
-                label: "Voice-synced Karaoke (word by word)";
-                Switch {
-                    checked: root.data.karaoke;
-                    toggled(on) => { root.karaoke-toggled(on); }
-                }
-            }
-            if root.data.karaoke: Text {
-                text: "Uses Whisper experimental word timestamps. Each word becomes a timed caption; normal captions stay unchanged when off.";
-                color: Theme.fg-muted;
-                font-size: Theme.fs-sm;
-                wrap: word-wrap;
-            }
-
-            if !root.data.ready: Text {
-                text: I18n.t("captions.downloadTranscriberModelFirst");
-                color: Theme.fg-muted;
-                font-size: Theme.fs-sm;
-                wrap: word-wrap;
-            }
-        }
-
-        if !root.data.running: DialogSection {
-            title: I18n.t("captions.captions");
-
-            DialogRow {
-                label: I18n.t("captions.placement");
-                SegmentedControl {
-                    options: [I18n.t("common.bottom"), I18n.t("captions.centre"), I18n.t("common.top")];
-                    current: root.data.placement;
-                    changed(index) => { root.placement-changed(index); }
-                }
-            }
-
-            DialogRow {
-                label: I18n.t("common.size");
-                SegmentedControl {
-                    options: [I18n.t("common.small"), I18n.t("common.medium"), I18n.t("common.large")];
-                    current: root.data.size;
-                    changed(index) => { root.size-changed(index); }
-                }
-            }
-
-            Text {
-                text: root.from-voice
-                    ? I18n.t("captions.oneTitlePerPhrase")
-                    : I18n.t("captions.oneTitlePerSentence");
-                color: Theme.fg-dim;
-                font-size: Theme.fs-sm;
-                wrap: word-wrap;
-            }
         }
 
         Rectangle {
@@ -379,8 +234,8 @@ export component CaptionsDialog inherits Modal {
                 primary: true;
                 large: true;
                 glyph: Glyph.text-mark;
-                label: root.data.gpu && root.from-voice ? "Prepare GPU Caption Task" : root.from-voice ? I18n.t("captions.generateCaptions") : I18n.t("captions.addCaptions");
-                enabled: root.from-voice ? root.data.ready && root.data.source >= 0 : root.draft != "";
+                label: "Prepare GPU Caption Task";
+                enabled: root.data.source >= 0;
                 clicked => { root.begin(); }
             }
 

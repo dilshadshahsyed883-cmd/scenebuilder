@@ -9278,6 +9278,8 @@ impl Studio {
         self.art_failed.clear();
         self.art_stamp = None;
         self.proxied.clear();
+        if self.captions.groq_running { self.host.transcriber.cancel(); }
+        self.captions.groq_running = false;
         self.captions.running = false;
         self.captions.pace = Default::default();
         self.speech.running = false;
@@ -12102,6 +12104,7 @@ impl Studio {
         app.set_voiceover(self.voiceover.data(self));
         editor.set_recording(self.voiceover.recording());
         editor.set_captions_open(self.captions.open);
+        editor.set_groq_running(self.captions.groq_running);
         editor.set_speech_open(self.speech.open);
         editor.set_voiceover_open(self.voiceover.is_open());
 

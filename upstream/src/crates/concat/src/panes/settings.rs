@@ -68,6 +68,10 @@ pub enum SettingsMsg {
     ServerLiveChanged(bool),
     ServerLiveEditChanged(bool),
     ChatGptConnect { binary: String, id: String, key: RuntimeKey },
+    GroqSave(RuntimeKey),
+    GroqTest,
+    GroqTestFinished(Result<(), String>),
+    GroqLanguage(bool),
     ChatGptDisconnect,
     ChatGptLink(i32),
     /// The address half of where the server listens; the port is its own
@@ -226,6 +230,9 @@ pub struct SettingsPane {
     tunnel_error: String,
     /// The transcriber models, installed or not.
     pub transcribers: Vec<ModelState>,
+    groq_configured: bool,
+    groq_testing: bool,
+    groq_status: String,
     /// The voice models, installed or not.
     pub voices: Vec<ModelState>,
     /// The Version page's list: the stable releases from 0.2.5 on, newest
@@ -424,6 +431,29 @@ impl SettingsPane {
                 if let Err(error) = result {
                     self.tunnel_error = error;
                 }
+            }
+            SettingsMsg::GroqSave(key) => {
+                if self.groq_testing { return; }
+                match concat_speech::groq::save_key(key.0.trim()) {
+                    Ok(()) => { self.groq_configured = true; self.groq_status = "API key saved securely. Test connection before use.".into(); }
+                    Err(error) => { self.groq_status = error; }
+                }
+            }
+            SettingsMsg::GroqTest => {
+                if self.groq_testing { return; }
+                self.groq_testing = true;
+                self.groq_status = "Checking Groq connection…".into();
+                spawn(concat_speech::groq::test_connection, |studio, _, _, result| {
+                    studio.handle(Msg::Settings(SettingsMsg::GroqTestFinished(result)));
+                });
+            }
+            SettingsMsg::GroqTestFinished(result) => {
+                self.groq_testing = false;
+                self.groq_status = match result { Ok(()) => "Groq connected — Whisper Large V3 Turbo available".into(), Err(error) => error };
+            }
+            SettingsMsg::GroqLanguage(auto) => {
+                studio.prefs.groq_auto_language = auto;
+                studio.prefs.save(&studio.host.dirs);
             }
             SettingsMsg::ChatGptDisconnect => {
                 // Revoke the live grant before stopping the tunnel; a stale
@@ -810,35 +840,10 @@ impl SettingsPane {
             .filter(|model| model.fetched.is_some())
             .map(|model| (model.id.clone(), (model.fetched, model.unpacking)))
             .collect();
-        let chosen_transcriber = studio.prefs.transcriber_model.clone();
+        // Desktop transcription is cloud-only. Speech/TTS model handling stays intact.
+        self.transcribers.clear();
+        self.groq_configured = concat_speech::groq::configured();
         let chosen_voice = studio.prefs.tts_model.clone();
-        if let Ok(status) = concat_speech::Transcriber::status(dirs) {
-            self.transcribers = status
-                .models
-                .iter()
-                .map(|model| {
-                    let (fetched, unpacking) =
-                        downloading.get(&model.id).copied().unwrap_or((None, false));
-                    ModelState {
-                        id: model.id.clone(),
-                        name: model.label.clone(),
-                        note: model.blurb.clone(),
-                        megabytes: model.size_bytes as f32 / 1_000_000.0,
-                        accuracy: if model.id.starts_with("tiny") {
-                            2
-                        } else if model.id.starts_with("base") {
-                            3
-                        } else {
-                            4
-                        },
-                        installed: model.downloaded,
-                        active: chosen_transcriber.as_deref() == Some(model.id.as_str()),
-                        fetched,
-                        unpacking,
-                    }
-                })
-                .collect();
-        }
         if let Ok(status) = concat_speech::Speech::status(dirs) {
             studio.speech.speakers = status.voices.clone();
             self.voices = status
@@ -937,6 +942,10 @@ impl SettingsPane {
         SettingsData {
             open: self.open,
             tab: self.tab,
+            groq_configured: self.groq_configured,
+            groq_testing: self.groq_testing,
+            groq_status: self.groq_status.as_str().into(),
+            groq_auto_language: studio.prefs.groq_auto_language,
             // The keymap's rows as the page draws them: the chord each
             // action is on now, and whether that moved from the one it
             // ships on — which is the row's cue to offer its reset.

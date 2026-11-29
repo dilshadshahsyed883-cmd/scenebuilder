@@ -2175,7 +2175,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 state.flush_commit();
                 state.transition_selected = None;
                 state.selection = vec![id.clone()];
-                state.handle(Msg::Captions(CaptionsMsg::OpenOnClip(id)));
+                state.handle(Msg::Captions(CaptionsMsg::GroqGenerate(Some(id))));
                 return;
             }
             state.clip_action(&id, action.as_str());
@@ -2587,6 +2587,15 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             key: crate::panes::settings::RuntimeKey(key.to_string()),
         }));
     }));
+    app.on_settings_groq_save(on_window!(|state, key: SharedString| {
+        state.handle(Msg::Settings(SettingsMsg::GroqSave(crate::panes::settings::RuntimeKey(key.to_string()))));
+    }));
+    app.on_settings_groq_test(on_window!(|state| {
+        state.handle(Msg::Settings(SettingsMsg::GroqTest));
+    }));
+    app.on_settings_groq_language(on_window!(|state, auto: bool| {
+        state.handle(Msg::Settings(SettingsMsg::GroqLanguage(auto)));
+    }));
     app.on_settings_chatgpt_disconnect(on_window!(|state| {
         state.handle(Msg::Settings(SettingsMsg::ChatGptDisconnect));
     }));
@@ -2638,10 +2647,15 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     // The tray's panel buttons are toggles: a press opens the panel, or
     // puts it away when it is up.
     editor.on_captions(on_window!(|state| {
-        let msg = if state.captions.open {
-            CaptionsMsg::Close
-        } else {
-            CaptionsMsg::Open
+        state.handle(Msg::Captions(CaptionsMsg::GroqGenerate(None)));
+    }));
+    editor.on_caption_action(on_window!(|state, action: SharedString| {
+        let msg = match action.as_str() {
+            "gpu" => CaptionsMsg::Open,
+            "import-gpu" => CaptionsMsg::ImportGpuJson,
+            "import-srt" => CaptionsMsg::ImportSrt,
+            "export-srt" => CaptionsMsg::ExportSrt,
+            _ => return,
         };
         state.handle(Msg::Captions(msg));
     }));
