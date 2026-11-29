@@ -414,6 +414,8 @@
   "settings.accent": "強調色",
   "settings.address": "位址",
   "settings.addressHint": "指令碼與應用程式的連線位置：一個位址和一個連接埠。127.0.0.1 僅限本機。",
+  "settings.liveAiEditing": "AI 即時編輯",
+  "settings.liveAiEditingHint": "允許使用 --mcp live 啟動的可信任本機 MCP 用戶端編輯已開啟的時間軸。變更使用相同的復原記錄與自動儲存。重新啟動後關閉。",
   "settings.agentsConnectWithMcp": "Claude 等 AI 代理透過 MCP 連線：讓代理以 --mcp 啟動本應用程式。此項開啟時，它們經由這個伺服器工作，不會動到螢幕上開啟的專案。",
   "settings.aheadOfReleases": "此建置 {0} 比任何已發布版本都新。",
   "settings.amber": "琥珀",
