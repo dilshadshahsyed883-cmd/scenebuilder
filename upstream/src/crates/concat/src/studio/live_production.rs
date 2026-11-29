@@ -110,6 +110,9 @@ fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_proje
         let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Canvas settings must be a nonempty object"))?;
         let mut value = serde_json::to_value(&config).map_err(|e| ApiError::failed(e.to_string()))?;
         let mut picture_size = None;
+        if fields.contains_key("pictureSize") && fields.contains_key("foreground") {
+            return Err(invalid("Use pictureSize or explicit foreground coordinates, not both"));
+        }
         for (key, field) in fields {
             match key.as_str() {
                 "pictureSize" => picture_size = Some(field.as_f64().ok_or_else(|| invalid("pictureSize must be numeric"))?),
@@ -124,7 +127,7 @@ fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_proje
                 | "patternDensity" | "patternSize" | "lightingSpread" | "patternOpacity"
                 | "blur" | "backgroundColor" | "backgroundTint" | "tintOpacity" | "shadowOpacity"
                 | "shadowOffset" | "shadowColor" | "matBottom" | "matColor" | "rotation"
-                | "derivativeOpacity" | "bleedEdge" => {
+                | "derivativeOpacity" => {
                     let slot = value.get_mut(key).ok_or_else(|| invalid("Unknown Canvas control"))?;
                     *slot = field.clone();
                 },
@@ -132,17 +135,8 @@ fn canvas_override(number: u32, settings: Option<&Value>) -> Result<concat_proje
             }
         }
         config = Config::from_json(&value.to_string()).map_err(|e| invalid(&e))?;
-        if let Some(edge) = fields.get("bleedEdge") {
-            if number != 20 { return Err(invalid("bleedEdge is only valid for Edge Bleed")); }
-            config.set_bleed_edge(edge.as_str().ok_or_else(|| invalid("bleedEdge must be a string"))?);
-        }
         if let Some(size) = picture_size {
             config.set_picture_size(size).map_err(|e| invalid(&e))?;
-        }
-        // Scaling around the center must not detach an explicitly chosen edge.
-        if fields.contains_key("bleedEdge") {
-            let edge = config.bleed_edge.clone();
-            config.set_bleed_edge(&edge);
         }
         config.validate().map_err(|e| invalid(&e))?;
     }
@@ -336,14 +330,14 @@ impl Studio {
                     let id = format!("canvas:{number}");
                     let mut entry = json!({"id":id,"name":name,"presetNumber":number,"tool":"bulk_canvas","mode":"apply",
                         "favorite":self.prefs.canvas_preset_favourites.contains(&id),
-                        "adaptiveRequiresGui":config.background=="adaptive"});
+                        "adaptiveRequiresGui":config.background=="adaptive",
+                        "defaultApplySupported":config.background!="adaptive"});
                     if settings {
                         let value = serde_json::to_value(config).map_err(|e| ApiError::failed(e.to_string()))?;
                         let schema = concat_mcp::production::schema("bulk_canvas");
                         let mut controls = serde_json::Map::new();
                         if let Some(keys) = schema.pointer("/properties/settings/properties").and_then(Value::as_object) {
                             for key in keys.keys() {
-                                if key == "bleedEdge" { continue; } // retired Edge Bleed is not active
                                 if let Some(v) = value.get(key) { controls.insert(key.clone(),v.clone()); }
                             }
                         }
@@ -795,6 +789,8 @@ mod production_report_tests {
             serde_json::json!({"preset":20}),
             serde_json::json!({"adaptivePalette":["#000000","#ffffff"]}),
             serde_json::json!({"pictureSize":200}),
+            serde_json::json!({"pictureSize":90,"foreground":{"x":0.1}}),
+            serde_json::json!({"bleedEdge":"left"}),
             serde_json::json!({"background":"adaptive"}),
         ] { assert!(canvas_override(number, Some(&settings)).is_err()); }
     }
