@@ -468,7 +468,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             continue;
         }
         let mode = op["mode"].as_str().unwrap_or("");
-        if matches!(mode,"random"|"favorites"|"canvas_random"|"canvas_favorites") {
+        if view["headless"]!=true && matches!(mode,"random"|"favorites"|"canvas_random"|"canvas_favorites") {
             return Err(ApiError::invalid("Recipe requires explicit deterministic native preset modes"));
         }
         let mut ids: Vec<String> = if let Some(explicit) = op["clipIds"].as_array() {
