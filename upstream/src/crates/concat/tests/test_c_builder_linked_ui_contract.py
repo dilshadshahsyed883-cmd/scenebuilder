@@ -102,6 +102,27 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('c-builder-intro-cache.json', self.lib)
         self.assertIn('profile.intro_selection.get_or_insert_with', self.studio)
 
+    def test_library_rows_and_intro_progress_are_independent(self):
+        page = self.pane.split("if root.page == 0:", 1)[1].split("if root.page == 2:", 1)[0]
+        self.assertIn("GridLayout {", page)
+        for row in range(9):
+            for col in (0, 2):
+                self.assertIn(f"row:{row}; col:{col};", page)
+        self.assertIn("rowspan:9", page)
+        self.assertIn("root.intro-scan-done", page)
+        self.assertIn("root.intro-status", page)
+        self.assertIn("Editor.cb-intro-scan-done", self.home)
+        self.assertIn("set_cb_intro_scan_done", self.studio)
+        intro = self.lib.split("fn c_builder_intro_scan(", 1)[1]
+        self.assertIn("studio.c_builder.intro_scan_done=done", intro)
+        self.assertNotIn("studio.c_builder.scan_done=done", intro)
+        self.assertIn("studio.c_builder.apply_intro_report(report)", intro)
+        self.assertIn("self.c_builder.apply_intro_report(scan)", self.builder_home)
+        engine = (SRC / "c_builder.rs").read_text(encoding="utf-8")
+        summary = engine.split("pub fn apply_intro_report(", 1)[1].split("pub fn remembered_keyword_weight", 1)[0]
+        self.assertIn('format!("{k}: {v} videos")', summary)
+        self.assertNotIn("images,", summary)
+
     def test_playback_preview_buttons_and_shared_plan(self):
         labels=['label: "Preview Plan"','label: "Preview Intro"','label: "Preview Video"','label: "Reroll"']
         self.assertEqual(sorted(self.pane.index(label) for label in labels),[self.pane.index(label) for label in labels])

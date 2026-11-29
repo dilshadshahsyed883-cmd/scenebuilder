@@ -56,7 +56,7 @@ impl Studio {
             Err(error) => self.notify(&format!("Project saved; recent history update failed: {error}"), true),
         }
         self.refresh_home_projects();
-        if let Some(scan)=finish.intro_refresh {self.c_builder.intro_folder=scan.root.to_string_lossy().into_owned();self.c_builder.intro_summary=scan.keywords();self.c_builder.intro_probed=scan.probed;self.c_builder.intro_reused=scan.reused;self.c_builder.intro_assets=scan.assets;}
+        if let Some(scan)=finish.intro_refresh {self.c_builder.apply_intro_report(scan);}
         match finish.result {
             Ok(report)=>{
                 let used:std::collections::HashSet<_>=pending.sources.iter().map(|p|p.to_string_lossy().into_owned()).collect();
@@ -64,6 +64,7 @@ impl Studio {
                 if let Some((_,sources,_))=&pending.intro{let used:std::collections::HashSet<_>=sources.iter().map(|p|p.to_string_lossy().into_owned()).collect();self.c_builder.intro_assets.retain(|a|!used.contains(&a.path));}
                 if let Some(scan)=finish.refresh {
                     self.c_builder.folder=scan.root.to_string_lossy().into_owned();self.c_builder.keyword_summary=scan.keywords();
+                    self.c_builder.scan_done=scan.assets.len()+scan.failures.len();self.c_builder.scan_total=self.c_builder.scan_done;
                     self.c_builder.assets=scan.assets;self.c_builder.probed=scan.probed;self.c_builder.reused=scan.reused;self.c_builder.removed=scan.removed;
                 }
                 self.cb_pending_used=None;

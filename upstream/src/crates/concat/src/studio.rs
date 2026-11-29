@@ -9672,6 +9672,10 @@ impl Studio {
         editor.set_cb_intro_folder(self.c_builder.intro_folder.clone().into());
         editor.set_cb_intro_count(self.c_builder.intro_assets.len().min(i32::MAX as usize) as i32);
         editor.set_cb_intro_summary(self.c_builder.intro_summary.clone().into());
+        editor.set_cb_intro_status(self.c_builder.intro_status.clone().into());
+        editor.set_cb_intro_scan_done(self.c_builder.intro_scan_done.min(i32::MAX as usize) as i32);
+        editor.set_cb_intro_scan_total(self.c_builder.intro_scan_total.min(i32::MAX as usize) as i32);
+        editor.set_cb_intro_scanning(self.c_builder.intro_scanning);
         editor.set_cb_intro_probed(self.c_builder.intro_probed.min(i32::MAX as usize) as i32);
         editor.set_cb_intro_reused(self.c_builder.intro_reused.min(i32::MAX as usize) as i32);
         editor.set_cb_narration(self.c_builder.narration.clone().into());
