@@ -642,7 +642,7 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
         "animation"=>for i in 0..=58{
             if let Some(id)=animation_favourite_id(i){
                 let canvas=canvas_preset_index(i).is_some();
-                let mut row=json!({"id":id,"presetIndex":i,"tool":"bulk_animation","mode":"apply","family":if canvas{"canvas-motion"}else{"basic/physics"}});
+                let mut row=json!({"id":id,"presetIndex":i,"tool":"bulk_animation","mode":"apply","family":if canvas{"canvas-motion"}else if id.starts_with("motion."){"basic"}else{"physics"},"durationUnit":"seconds","durationField":"durationSeconds","legacyDurationUnit":if canvas{"seconds"}else{"clip fraction"},"supportedModes":["apply","in_out"],"slotDurationField":"durationSeconds"});
                 if settings{
                     let native=concat_project::animation_settings::Settings::default();
                     let mut controls=if canvas{serde_json::to_value(native.canvas)}else{serde_json::to_value(native.physics)}.map_err(|e|ApiError::failed(e.to_string()))?;
@@ -725,7 +725,12 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
     let preset=slot_preset(slot.preset_index).ok_or_else(||invalid("Unknown IN/OUT animation preset"))?;
     if !animation_allowed(base,preset){return Err(refused("Canvas Motion conflicts with an existing Canvas preset"));}
     let mut settings=concat_project::animation_settings::Settings::default();
-    if let Some(value)=&slot.settings{settings=animation_override(settings,value,matches!(preset,MotionKind::Canvas(_)))?;}
+    if let Some(value)=&slot.settings{
+        if ["duration","duration_seconds","auto_fit","blur","corners"].iter().any(|key|value.get(*key).is_some()){
+            return Err(invalid("IN/OUT uses slot durationSeconds; blur and corners are single-apply Canvas styling controls"));
+        }
+        settings=animation_override(settings,value,matches!(preset,MotionKind::Canvas(_)))?;
+    }
     let mut local=base.clone();
     local.duration=(frames+1.0)*frame;
     local.keys.clear();
@@ -734,7 +739,19 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
     let generated=match preset{
         MotionKind::Basic(p)=>p.keys_with(&local,frame,settings.physics.strength,1.0,settings.physics.speed).map(|v|v.0),
         MotionKind::Physics(p)=>{let mut a=settings.physics;a.duration=1.0;p.keys_with(&local,frame,a).map(|v|v.0)},
-        MotionKind::Canvas(p)=>{let mut a=settings.canvas;a.auto_fit=true;p.keys(&local,frame,a)},
+        MotionKind::Canvas(p)=>{
+            let mut a=settings.canvas;
+            a.auto_fit=false;
+            a.duration_seconds=frames*frame;
+            // Keep explicit inner timing controls within the phase window.
+            if a.delay_seconds>0.0 {
+                if a.delay_seconds>=a.duration_seconds-2.0*frame{return Err(invalid("Canvas delay leaves fewer than three motion frames"));}
+                a.duration_seconds-=a.delay_seconds;
+            }
+            if slot.settings.as_ref().is_none_or(|v|v.get("entry_seconds").is_none()){a.entry_seconds=(a.duration_seconds*0.25).max(frame);}
+            if slot.settings.as_ref().is_none_or(|v|v.get("exit_seconds").is_none()){a.exit_seconds=(a.duration_seconds*0.25).max(frame);}
+            p.keys(&local,frame,a)
+        },
     }.map_err(|_|refused("IN/OUT preset cannot generate keys for this clip"))?;
     let mut result=Vec::new();
     for property in [KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity]{
@@ -767,7 +784,21 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
         // return to the original transform at the edge toward the middle.
         if entrance{keys.last_mut().expect("nonempty").value=neutral;}
         else{keys[0].value=neutral;}
-        for k in &mut keys{k.at=(first+k.at*frames)*frame/base.duration;}
+        // Native Basic speed can shorten the active interval. Do not stretch
+        // it back to the entire phase: hold neutral for the remaining time.
+        let active=if matches!(preset,MotionKind::Basic(_)){
+            (span*local.duration/frame).round().clamp(1.0,frames)
+        }else{frames};
+        let offset=if entrance{0.0}else{frames-active};
+        if active<frames {
+            let mut anchor=if entrance{*keys.last().expect("nonempty")}else{keys[0]};
+            anchor.value=neutral;
+            anchor.ease=model::KeyEase::LINEAR;
+            if entrance{anchor.at=1.0; }else{anchor.at=0.0;}
+            for k in &mut keys{k.at=(first+offset+k.at*active)*frame/base.duration;}
+            anchor.at=(first+anchor.at*frames)*frame/base.duration;
+            if entrance{keys.push(anchor);}else{keys.insert(0,anchor);}
+        }else{for k in &mut keys{k.at=(first+k.at*frames)*frame/base.duration;}}
         result.extend(keys);
     }
     if result.is_empty(){return Err(refused("No supported native IN/OUT keys"));}
@@ -802,6 +833,27 @@ fn motion_pair_keys(base:&Clip,pair:&MotionPair,frame:f64)->Result<Vec<model::Cl
     Ok(keys)
 }
 
+/// Explicit single-preset seconds use the existing native generators on a
+/// frame-aligned sub-window. The rest of the clip holds the resulting pose.
+fn timed_animation_keys(base:&Clip,preset:MotionKind,frame:f64,seconds:f64,
+    settings:concat_project::animation_settings::Settings)->Result<Vec<model::ClipKey>,ApiError>{
+    let last=(base.duration/frame-1e-9).ceil()-1.0;
+    let frames=(seconds/frame).round().max(2.0);
+    if !last.is_finite()||frames>last{return Err(refused("Animation duration exceeds available visible frames"));}
+    let mut local=base.clone();
+    local.duration=(frames+1.0)*frame;
+    local.keys.clear();
+    let keys=match preset {
+        MotionKind::Basic(p)=>p.keys_with(&local,frame,settings.physics.strength,1.0,settings.physics.speed).map(|v|v.0),
+        MotionKind::Physics(p)=>{let mut a=settings.physics;a.duration=1.0;p.keys_with(&local,frame,a).map(|v|v.0)},
+        MotionKind::Canvas(p)=>{let mut a=settings.canvas;a.auto_fit=false;a.duration_seconds=frames*frame;
+            if a.delay_seconds>=a.duration_seconds-2.0*frame && a.delay_seconds>0.0{return Err(invalid("Canvas delay leaves fewer than three motion frames"));}
+            a.duration_seconds-=a.delay_seconds;
+            p.keys(&local,frame,a)}
+    }.map_err(|_|refused("Native animation preset cannot generate timed keys"))?;
+    Ok(keys.into_iter().map(|mut k|{k.at*=local.duration/base.duration;k}).collect())
+}
+
 pub trait NativeEditor {
     /// Deterministic scoped transform/Canvas commands for saved sessions.
     fn saved_preset_operation(&mut self,op:&Value,prefs:&Value,project_dir:&std::path::Path,roots:&[std::path::PathBuf])->Result<Reply,ApiError>{
@@ -814,6 +866,10 @@ pub trait NativeEditor {
         let action=op["action"].as_str().ok_or_else(||invalid("Missing action"))?;
         let mode=op["mode"].as_str().ok_or_else(||invalid("Missing mode"))?;
         let mut commands=Vec::new();
+        let explicit_seconds=if action=="bulk_animation" {
+            if op.get("durationSeconds").is_some() && mode!="apply" {return Err(invalid("durationSeconds is for apply; IN/OUT duration belongs in each slot"));}
+            op.get("durationSeconds").map(|v|number(v,0.1,3600.0)).transpose()?
+        } else {None};
         match (action,mode){
             ("bulk_adjustment","set"|"canvas")=>{
                 let settings=op.get("settings").filter(|v|v.as_object().is_some_and(|o|!o.is_empty()&&o.values().all(|v|!v.is_null()))).ok_or_else(||invalid("Supply adjustment settings"))?;
@@ -865,6 +921,7 @@ pub trait NativeEditor {
                 commands.push(Command::ClearCanvasPresets{targets,locked_tracks});
             }
             ("bulk_animation","remove")=>{
+                if op.get("settings").is_some()||op.get("presetIndex").is_some(){return Err(invalid("Remove does not accept animation settings"));}
                 for id in &ids{let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
                     if concat_project::motion_preset::generated_ownership(c).is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone()});}}
             }
@@ -907,7 +964,12 @@ pub trait NativeEditor {
                 if pool.is_empty(){return Err(refused("No compatible animation presets; star native presets in Concat first"));}
                 let canvas_family=canvas_preset_index(pool[0]).is_some();
                 let mut settings=concat_project::animation_settings::Settings::default();
-                if let Some(v)=op.get("settings"){settings=animation_override(settings,v,canvas_family)?;}
+                if let Some(v)=op.get("settings"){
+                    if explicit_seconds.is_some() && ["duration","duration_seconds","auto_fit"].iter().any(|key|v.get(*key).is_some()){
+                        return Err(invalid("durationSeconds replaces duration, duration_seconds and auto_fit"));
+                    }
+                    settings=animation_override(settings,v,canvas_family)?;
+                }
                 let frame=1.0/self.timeline().video.rate();
                 let mut previous=None;
                 let salt=format!("{mode}:{}",stable_project_seed(&before)?);
@@ -920,6 +982,18 @@ pub trait NativeEditor {
                     let Some(index)=deterministic_pick(&eligible,&salt,id,previous) else{continue;};
                     let preset=if let Some(n)=canvas_preset_index(index){CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)}else{animation_from_index(index)}.ok_or_else(||invalid("Unknown animation"))?;
                     let Some(base)=concat_project::motion_preset::preset_base(c,std::iter::empty()) else{continue;};
+                    if let Some(seconds)=explicit_seconds{
+                        let mut configured=settings.clone();
+                        let style=if matches!(preset,MotionKind::Canvas(_)){
+                            configured.canvas.seed=c.id.bytes().fold(configured.canvas.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+                            let mask=if configured.corners>0.0{self.project().media_by_id(&c.media_id).and_then(|m|Some((m.width?,m.height?))).and_then(|(w,h)|concat_project::canvas_motion::rounded_mask(w,h,configured.corners))}else{None};
+                            Some((configured.canvas.blur,mask))
+                        }else{None};
+                        let keys=timed_animation_keys(&base,preset,frame,seconds,configured)?;
+                        commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:motion_id(preset).into(),canvas_style:style,recipe:Some(json!({"version":1,"durationSeconds":seconds,"settings":op["settings"],"frame":frame}))});
+                        previous=Some(index);
+                        continue;
+                    }
                     let generated=match preset{
                         MotionKind::Basic(p)=>{let mut a=settings.physics;if settings.canvas.auto_fit{a.duration=1.0;a.speed=1.0;}
                             p.keys_with(&base,frame,a.strength,a.duration,a.speed).ok().map(|v|(v.0,recipe(frame,a),None))},
@@ -1401,6 +1475,23 @@ mod tests{
     }
 
     use super::*;
+    #[test]
+    fn explicit_seconds_and_slot_speed_preserve_native_frame_timing(){
+        let frame=1.0/30.0;
+        let clip=Clip::blank("c","t",ClipKind::Image,"image",0.0,10.0);
+        let preset=slot_preset(6).unwrap();
+        let keys=timed_animation_keys(&clip,preset,frame,1.0,Default::default()).unwrap();
+        assert!((keys.last().unwrap().at*clip.duration-1.0).abs()<1e-9);
+        let pair:MotionPair=serde_json::from_value(json!({"in":{"presetIndex":8,"durationSeconds":1.0,"settings":{"speed":2.0}},"out":{"presetIndex":43,"durationSeconds":0.5}})).unwrap();
+        let keys=motion_pair_keys(&clip,&pair,frame).unwrap();
+        assert!(keys.iter().any(|k|k.property==KeyProperty::Opacity&&(k.at*clip.duration-0.5).abs()<1e-9));
+        assert!(keys.iter().any(|k|k.property==KeyProperty::Opacity&&(k.at*clip.duration-1.0).abs()<1e-9));
+        for index in [0,2,3,6,7,42] {
+            let pair:MotionPair=serde_json::from_value(json!({"in":{"presetIndex":index,"durationSeconds":0.8},"out":{"presetIndex":index,"durationSeconds":0.6}})).unwrap();
+            assert!(motion_pair_keys(&clip,&pair,frame).is_ok(),"native preset {index}");
+        }
+        assert!(timed_animation_keys(&clip,preset,frame,20.0,Default::default()).is_err());
+    }
     #[test]
     fn transition_overrides_validate_native_controls(){
         let settings=json!({"direction":2,"softness":1.5,"speed":1.2});

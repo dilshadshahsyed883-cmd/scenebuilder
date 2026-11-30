@@ -129,6 +129,29 @@ fn custom_text(c:&Value)->bool{
 }
 
 fn shared_builder_action(name:&str)->bool{matches!(name,"c_builder_headless_inspect"|"c_builder_headless_generate")}
+fn animation_settings_schema()->Value {
+    let n=|min:f64,max:f64|json!({"type":"number","minimum":min,"maximum":max});
+    let anchor=json!({"type":"array","minItems":2,"maxItems":2,"items":n(-0.45,0.45)});
+    let nullable_anchor=json!({"anyOf":[anchor.clone(),{"type":"null"}]});
+    let controls=json!({"type":"object","minProperties":1,"additionalProperties":false,"properties":{
+        "strength":n(0.0,2.0),"speed":n(0.25,3.0),"intensity":n(0.2,2.0),
+        "duration":n(0.1,1.0),"duration_seconds":n(0.000001,3600.0),"auto_fit":{"type":"boolean"},
+        "start_scale":n(0.05,1.0),"middle_scale":n(0.5,1.0),"end_scale":n(0.05,1.0),"peak_time":n(0.2,0.8),
+        "entry_seconds":n(0.000001,3600.0),"hold_seconds":n(0.0,3600.0),"exit_seconds":n(0.000001,3600.0),
+        "focus_middle":anchor,"focus_hold_seconds":n(0.0,3600.0),"delay_seconds":n(0.0,3600.0),
+        "blur":n(0.0,1.0),"corners":n(0.0,0.2),"reverse":{"type":"boolean"},
+        "start_anchor":nullable_anchor.clone(),"end_anchor":nullable_anchor,"easing":{"type":"string","enum":["Linear","Smooth","Cinematic"]},
+        "seed":{"type":"integer","minimum":0,"maximum":9007199254740991u64}
+    }});
+    let mut phase_controls=controls.clone();
+    if let Some(p)=phase_controls["properties"].as_object_mut(){for key in ["duration","duration_seconds","auto_fit","blur","corners"]{p.remove(key);}}
+    let slot=json!({"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
+        "required":["presetIndex","durationSeconds"],"properties":{"presetIndex":{"type":"integer","minimum":0,"maximum":58},
+        "durationSeconds":n(0.1,3600.0),"settings":phase_controls}}]});
+    json!({"description":"Family-specific native settings for apply, or independent in/out slots for in_out. Omit a slot to retain it; null removes it. Native validation enforces family applicability.",
+        "anyOf":[controls,{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"in":slot.clone(),"out":slot}}]})
+}
+
 pub fn schema(name:&str)->Value{
     if name=="narration_sync_plan"{return narration_sync::schema();}
     if zip_action(name){
@@ -280,7 +303,7 @@ pub fn schema(name:&str)->Value{
             },"additionalProperties":false,"minProperties":1,"description":"Scope."});
             let modes=match n{"bulk_adjustment"=>json!(["set","canvas","fit","fill"]),"bulk_color"=>json!(["set"]),"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["apply","remove_preset","random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites","in_out"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
-            match n{"bulk_color"=>{props["settings"]=json!({"type":"object","minProperties":1,"maxProperties":20,"description":"Native adjustment keys: scalar, partial wheel {x,y,master}, curve point array, or null reset."});required.push("settings");},"bulk_adjustment"=>props["settings"]=json!({"type":"object","description":"Partial scale,x,y,rotation,opacity,flip_h,flip_v."}),"bulk_effects"=>{props["presetId"]=json!({"type":"string"});props["settings"]=json!({"type":"object","minProperties":1,"additionalProperties":{"type":"number"},"description":"Per-effect scalar parameters from preset_catalogue; apply or particle only."});},"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["settings"]=json!({"type":"object","description":"Native family control overrides; snake_case keys. For in_out use independent in/out objects, each with presetIndex, durationSeconds and optional settings."});},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});props["intensity"]=json!({"type":"number","minimum":0,"maximum":1,"description":"Native normalized strength; apply only."});props["settings"]=json!({"type":"object","minProperties":1,"maxProperties":20,"additionalProperties":{"type":"number"},"description":"Native package control keys from preset_catalogue; apply only. Use top-level intensity, not settings.intensity."});},"bulk_canvas"=>{props["presetNumber"]=json!({"type":"integer","minimum":1});props["settings"]=json!({"type":"object","minProperties":1,"description":"Partial native Canvas overrides for apply only; camelCase. Adaptive and authored-conflict replacement remain GUI-only.","properties":{"foreground":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}},"pictureSize":{"type":"number","minimum":40,"maximum":130},"radius":{"type":"number"},"borderColor":{"type":"string"},"borderWidth":{"type":"number"},"background":{"type":"string"},"backgroundColor":{"type":"string"},"backgroundTint":{"type":"string"},"tintOpacity":{"type":"number"},"blur":{"type":"number"},"patternIntensity":{"type":"number"},"patternDensity":{"type":"number"},"patternSize":{"type":"number"},"lightingSpread":{"type":"number"},"patternOpacity":{"type":"number"},"shadowOpacity":{"type":"number"},"shadowOffset":{"type":"number"},"shadowColor":{"type":"string"},"matBottom":{"type":"number"},"matColor":{"type":"string"},"rotation":{"type":"number"},"derivativeOpacity":{"type":"number"}},"additionalProperties":false});},_=>{}}
+            match n{"bulk_color"=>{props["settings"]=json!({"type":"object","minProperties":1,"maxProperties":20,"description":"Native adjustment keys: scalar, partial wheel {x,y,master}, curve point array, or null reset."});required.push("settings");},"bulk_adjustment"=>props["settings"]=json!({"type":"object","description":"Partial scale,x,y,rotation,opacity,flip_h,flip_v."}),"bulk_effects"=>{props["presetId"]=json!({"type":"string"});props["settings"]=json!({"type":"object","minProperties":1,"additionalProperties":{"type":"number"},"description":"Per-effect scalar parameters from preset_catalogue; apply or particle only."});},"bulk_animation"=>{props["presetIndex"]=json!({"type":"integer","minimum":0,"maximum":58});props["durationSeconds"]=json!({"type":"number","minimum":0.1,"maximum":3600,"description":"Explicit native animation duration in seconds for apply; replaces legacy fraction/auto-fit timing."});props["settings"]=animation_settings_schema();},"bulk_transition"=>{props["presetId"]=json!({"type":"string"});props["duration"]=json!({"type":"number","minimum":0.1,"maximum":10});props["intensity"]=json!({"type":"number","minimum":0,"maximum":1,"description":"Native normalized strength; apply only."});props["settings"]=json!({"type":"object","minProperties":1,"maxProperties":20,"additionalProperties":{"type":"number"},"description":"Native package control keys from preset_catalogue; apply only. Use top-level intensity, not settings.intensity."});},"bulk_canvas"=>{props["presetNumber"]=json!({"type":"integer","minimum":1});props["settings"]=json!({"type":"object","minProperties":1,"description":"Partial native Canvas overrides for apply only; camelCase. Adaptive and authored-conflict replacement remain GUI-only.","properties":{"foreground":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}},"pictureSize":{"type":"number","minimum":40,"maximum":130},"radius":{"type":"number"},"borderColor":{"type":"string"},"borderWidth":{"type":"number"},"background":{"type":"string"},"backgroundColor":{"type":"string"},"backgroundTint":{"type":"string"},"tintOpacity":{"type":"number"},"blur":{"type":"number"},"patternIntensity":{"type":"number"},"patternDensity":{"type":"number"},"patternSize":{"type":"number"},"lightingSpread":{"type":"number"},"patternOpacity":{"type":"number"},"shadowOpacity":{"type":"number"},"shadowOffset":{"type":"number"},"shadowColor":{"type":"string"},"matBottom":{"type":"number"},"matColor":{"type":"string"},"rotation":{"type":"number"},"derivativeOpacity":{"type":"number"}},"additionalProperties":false});},_=>{}}
         }
         _=>{}
     }
@@ -689,6 +712,7 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         return backend.call(request);
     }
     if backend.describe()["mode"]=="headless" {
+        if name=="bulk_animation" {return Err(ApiError::new(ErrorCode::Refused,"Headless animation uses batch_edit with expectedRevision and a dryRun; put bulk_animation in operations."));}
         let contract=schema(name);
         crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
         if let Request::ProjectGet{path}=request {
@@ -919,6 +943,10 @@ mod tests{
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_canvas","target":{"kind":"image"},"mode":"apply","presetNumber":1,"settings":{"adaptivePalette":["#000000","#ffffff"]}}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_adjustment","target":{"kind":"image"},"mode":"set","settings":{"scale":1.2}},{"action":"bulk_adjustment","target":{"kind":"video"},"mode":"fit"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"apply","presetIndex":9,"settings":{"auto_fit":false,"duration_seconds":3.0}}]})).is_ok());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"in_out","settings":{"in":{"presetIndex":3,"durationSeconds":0.6,"settings":{"strength":1.4,"speed":1.2,"intensity":1.3}},"out":{"presetIndex":43,"durationSeconds":0.4}}}]})).is_ok());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"apply","presetIndex":6,"durationSeconds":1.2,"settings":{"speed":1.4,"strength":1.2}}]})).is_ok());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"in_out","settings":{"in":{"presetIndex":3}}}]})).is_err());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"in_out","settings":{"out":null}}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"random"},{"action":"bulk_transition","clipIds":["a"],"mode":"remove"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_transition","clipIds":["a"],"mode":"apply","presetId":"concat.diagonal-wipe","intensity":0.6,"settings":{"direction":2,"speed":1.2,"softness":1.5}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_effects","target":{"kind":"image"},"mode":"apply","presetId":"concat.exposure","settings":{"stops":0.5}},{"action":"bulk_effects","target":{"kind":"video"},"mode":"remove_preset","presetId":"concat.contrast"}]})).is_ok());

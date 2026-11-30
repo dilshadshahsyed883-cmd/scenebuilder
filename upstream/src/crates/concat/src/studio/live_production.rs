@@ -27,7 +27,8 @@ fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, messag
 fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), ApiError> {
     let incompatible = match action {
         "bulk_animation" => (mode != "apply" && spec.get("presetIndex").is_some())
-            || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random") && spec.get("settings").is_some()),
+            || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random" | "in_out") && spec.get("settings").is_some())
+            || (mode!="apply" && spec.get("durationSeconds").is_some()),
         "bulk_transition" => (mode != "apply" && spec.get("presetId").is_some())
             || (mode == "remove" && spec.get("duration").is_some())
             || (mode != "apply" && (spec.get("settings").is_some() || spec.get("intensity").is_some())),
@@ -124,7 +125,7 @@ impl Studio {
                     let mut entry = json!({"id":id,"name":readable_preset_name(id),"family":group,
                         "presetIndex":index,"tool":"bulk_animation","mode":"apply",
                         "favorite":self.prefs.physics_motion_favourites.iter().any(|f| f==id),
-                        "durationUnit":if canvas {"seconds"} else {"clip fraction"}});
+                        "durationUnit":"seconds","durationField":"durationSeconds","legacyDurationUnit":if canvas {"seconds"} else {"clip fraction"},"supportedModes":["apply","in_out"],"slotDurationField":"durationSeconds"});
                     if settings {
                         let native = self.animation_settings(index);
                         let mut controls = if canvas {serde_json::to_value(native.canvas)} else {serde_json::to_value(native.physics)}
@@ -503,7 +504,7 @@ impl Studio {
             return Ok(Reply::Document(self.captions.narration_status(self)));
         }
         let allowed: &[&str] = match action {
-            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings"],
+            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings", "durationSeconds"],
             "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration", "settings", "intensity"],
             "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId", "settings"],
             "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber", "settings"],
@@ -518,11 +519,21 @@ impl Studio {
             let expected = expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))?;
             if expected != concat_mcp::production::revision(&before) { return Err(refused("Project revision changed; inspect and plan again")); }
         }
-        // Explicit IN/OUT uses exactly the same native composer as saved
-        // sessions; existing single-preset GUI behavior remains unchanged.
-        if action=="bulk_animation" && spec["mode"]=="in_out"{
-            return concat_api::native_production::NativeEditor::saved_preset_operation(
-                self,&spec,&serde_json::json!({}),std::path::Path::new(""),&[]);
+        // Both explicit seconds and independent IN/OUT use the same native
+        // composer as saved sessions. A direct Live call needs a compact
+        // project response, whereas a transaction needs only its report.
+        if action=="bulk_animation" && (spec["mode"]=="in_out" || spec.get("durationSeconds").is_some()){
+            let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing animation mode"))?;
+            validate_mode_fields(action,mode,&spec)?;
+            let reply=concat_api::native_production::NativeEditor::saved_preset_operation(
+                self,&spec,&serde_json::json!({}),std::path::Path::new(""),&[])?;
+            if self.production_transaction{return Ok(reply);}
+            let Reply::Document(report)=reply else{return Err(invalid("Missing animation report"));};
+            if report["productionReport"]["changed"].as_u64().unwrap_or(0)==0{return Err(refused("No eligible animation change"));}
+            let session=self.session.as_ref().ok_or_else(||refused("Project closed"))?;
+            let mut view=serde_json::to_value(session.view()).map_err(|e|ApiError::failed(e.to_string()))?;
+            view["productionReport"]=report["productionReport"].clone();
+            return compact_reply(&view);
         }
         let mut report_targets = Vec::new();
         if action == "c_builder_plan" {
