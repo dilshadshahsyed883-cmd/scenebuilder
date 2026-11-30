@@ -89,6 +89,9 @@ pub struct ClipMove {
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipPatch {
+    /// Explicit identity of a native overlay layer; independent of its editable display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_member: Option<bool>,
     /// New display name, taken verbatim. A later `text` patch overwrites it
     /// with the title's first line.
     pub name: Option<String>,

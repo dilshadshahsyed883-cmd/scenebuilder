@@ -37,6 +37,15 @@ pub(super) fn apply(
                 return Ok(Outcome::default());
             };
             let mut applied = false;
+            if let Some(member) = patch.overlay_member {
+                if member && (!matches!(clip.kind, crate::model::ClipKind::Image | crate::model::ClipKind::Shape | crate::model::ClipKind::Text)
+                    || clip.extra.contains_key("canvasOwner") || clip.extra.contains_key("gpuCaptionSource") || clip.extra.contains_key("captionWords")) {
+                    return Err(CommandError::UnsafeEdit { reason:"Protected clip cannot become an overlay member".into() });
+                }
+                let old=clip.extra.remove("concatOverlayMember");
+                if member {clip.extra.insert("concatOverlayMember".into(),serde_json::Value::Bool(true));}
+                applied |= old.as_ref()!=clip.extra.get("concatOverlayMember");
+            }
             if let Some(name) = patch.name {
                 applied |= assign(&mut clip.name, name);
             }

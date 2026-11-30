@@ -352,7 +352,7 @@ pub(crate) fn active(view:&Value)->Result<&Value,ApiError>{
     let p=&view["project"];
     p["timelines"].as_array().and_then(|a|a.iter().find(|t|t["id"]==p["activeTimelineId"]).or_else(||a.first())).ok_or_else(||ApiError::invalid("No active timeline"))
 }
-pub(crate) fn original(c:&Value)->bool{matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none()}
+pub(crate) fn original(c:&Value)->bool{matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none()&&c.get("concatOverlayMember").is_none()}
 fn num(v:&Value,k:&str)->f64{v[k].as_f64().unwrap_or(0.0)}
 fn clip_end(c:&Value)->f64{num(c,"start")+num(c,"duration")}
 fn compact(view:&Value)->Result<Value,ApiError>{
@@ -371,8 +371,7 @@ fn compact(view:&Value)->Result<Value,ApiError>{
     let mut grouped=BTreeMap::<&str,Vec<&Value>>::new();
     for clip in clips {if let Some(group)=clip["concatClipGroup"].as_str(){grouped.entry(group).or_default().push(clip);}}
     let overlay_groups:Vec<_>=grouped.iter().filter(|(_,members)| (2..=25).contains(&members.len())
-        &&members.iter().any(|c|c["kind"]=="shape")
-        &&members.iter().all(|c|c["kind"]=="shape"&&c.get("canvasOwner").is_none()||custom_text(c)))
+        &&members.iter().all(|c|c["concatOverlayMember"]==true&&(matches!(c["kind"].as_str(),Some("shape"|"image"))&&c.get("canvasOwner").is_none()||custom_text(c))))
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
             "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
@@ -493,8 +492,8 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
         if op["action"]=="overlay_group" {
             if percent!=100{return Err(ApiError::invalid("Explicit overlay groups require samplePercent 100"));}
             let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"]==op["groupId"]).collect();
-            if !(2..=25).contains(&members.len())||!members.iter().any(|c|c["kind"]=="shape")
-                ||members.iter().any(|c|!(c["kind"]=="shape"&&c.get("canvasOwner").is_none()||custom_text(c))
+            if !(2..=25).contains(&members.len())
+                ||members.iter().any(|c|c["concatOverlayMember"]!=true||!(matches!(c["kind"].as_str(),Some("shape"|"image"))&&c.get("canvasOwner").is_none()||custom_text(c))
                     ||c["trackId"].as_str().is_none_or(|t|!editable.contains(t))){
                 return Err(ApiError::invalid("Overlay group is missing, protected or not fully editable"));
             }

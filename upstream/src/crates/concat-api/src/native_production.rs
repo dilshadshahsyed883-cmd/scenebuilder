@@ -68,7 +68,7 @@ pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], 
     use std::collections::{HashMap, HashSet};
     let eligible = |clip: &model::Clip| {
         matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video)
-            && !clip.extra.contains_key("canvasOwner") && editable.contains(clip.track_id.as_str())
+            && !clip.extra.contains_key("canvasOwner") && !clip.extra.contains_key("concatOverlayMember") && editable.contains(clip.track_id.as_str())
     };
     match (spec.get("clipIds"), spec.get("target")) {
         (Some(ids), None) => {
@@ -918,6 +918,8 @@ pub fn overlay_operation_schema()->Value{
     shape["shape"]=json!({"enum":["square","circle","triangle","parallelogram","trapezoid","line","arrow"]});
     shape["width"]=num(0.002,2.0);shape["height"]=num(0.002,2.0);shape["fill"]=color.clone();
     shape["stroke"]=color.clone();shape["strokeWidth"]=num(0.0,0.2);shape["cornerRadius"]=num(0.0,0.5);
+    let mut image=common.clone();
+    image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     let mut title=common;
     title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
     title["fontFamily"]=json!({"type":"string","minLength":1,"maxLength":128});
@@ -928,7 +930,8 @@ pub fn overlay_operation_schema()->Value{
         "presetId":{"enum":["newspaper","lower-third","minimal-quote","news-headline"]},
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
-            {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false}]}},
+            {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},
+            {"type":"object","properties":image,"required":["kind","mediaId"],"additionalProperties":false}]}},
         "background":{"enum":["original","darkened","solid"]},"backgroundColor":color,
         "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0)},
         "required":["action","start","duration"],"additionalProperties":false,
@@ -1471,6 +1474,16 @@ pub trait NativeEditor {
             let scale=overlay_num(layer,"scale",0.05,8.0,1.0)?;
             let opacity=overlay_num(layer,"opacity",0.0,1.0,1.0)?;
             let command=match layer["kind"].as_str(){
+                Some("image")=>{
+                    let media_id=layer["mediaId"].as_str().ok_or_else(||invalid("Supply imported PNG media ID"))?;
+                    let media=self.project().media_by_id(media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder
+                        &&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
+                        .ok_or_else(||refused("Import the transparent PNG into the project first"))?;
+                    let media_id=media.id.clone();
+                    let track_id=self.apply_result(Command::AddTrack{bottom:false}).map_err(ApiError::failed)?
+                        .created_id.ok_or_else(||refused("Overlay image track was not created"))?;
+                    Command::AddClip{media_id,track_id,start,ripple:false}
+                },
                 Some("shape")=>{
                     let kind=layer["shape"].as_str().and_then(model::ShapeKind::parse).ok_or_else(||invalid("Unknown overlay shape"))?;
                     let style=model::ShapeStyle{kind,width:number(&layer["width"],0.002,2.0)?,
@@ -1499,6 +1512,13 @@ pub trait NativeEditor {
             };
             let id=self.apply_result(command).map_err(ApiError::failed)?.created_id
                 .ok_or_else(||refused("Overlay layer creation returned no clip ID"))?;
+            if layer["kind"]=="image" {
+                let actual=self.clip(&id).ok_or_else(||refused("Overlay image missing"))?.duration;
+                if (actual-duration).abs()>1e-6 {
+                    self.apply_result(Command::TrimClip{clip_id:id.clone(),edge:TrimEdge::End,delta:duration-actual,ripple:false})
+                        .map_err(ApiError::failed)?;
+                }
+            }
             let c=self.clip(&id).ok_or_else(||refused("Overlay child missing"))?;
             if (c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6||
                 !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
@@ -1507,7 +1527,7 @@ pub trait NativeEditor {
             let mut commands=vec![
                 Command::SetClipTransform{clip_id:id.clone(),scale:Some(scale),offset_x:Some(x),
                     offset_y:Some(y),rotation:Some(rotation),stretch_x:None,stretch_y:None},
-                Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{opacity:Some(opacity),..Default::default()}}
+                Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()}}
             ];
             if fade_in>0.0 || fade_out>0.0 {
                 let mut keys=vec![];
@@ -1545,11 +1565,11 @@ pub trait NativeEditor {
         let members:Vec<Clip>=self.timeline().clips.iter()
             .filter(|c|concat_project::drag_edit::group_of(c)==Some(group))
             .map(|c|c.as_ref().clone()).collect();
-        if !(2..=25).contains(&members.len())||!members.iter().any(|c|c.kind==ClipKind::Shape){
+        if !(2..=25).contains(&members.len())||!members.iter().all(|c|c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)){
             return Err(refused("Expected a native shape/text overlay group"));
         }
         for c in &members {
-            if !(c.kind==ClipKind::Shape && !c.extra.contains_key("canvasOwner") || is_title(c))
+            if !(matches!(c.kind,ClipKind::Shape|ClipKind::Image) && !c.extra.contains_key("canvasOwner") || is_title(c))
                 || !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
                 return Err(refused("Overlay group contains protected, locked or unrelated clips"));
             }

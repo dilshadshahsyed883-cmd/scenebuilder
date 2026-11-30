@@ -4764,6 +4764,7 @@ impl Studio {
         let start = f64::from(self.playhead.max(0.0));
         let clip = self.apply_result(Command::AddClip { media_id, track_id, start, ripple: false })?
             .created_id.ok_or("Overlay clip was not created")?;
+        self.apply_result(Command::UpdateClip{clip_id:clip.clone(),patch:concat_project::commands::ClipPatch{overlay_member:Some(true),..Default::default()}})?;
         self.selection = vec![clip];
         Ok(())
     }
@@ -4804,8 +4805,8 @@ impl Studio {
         let group=concat_project::drag_edit::group_of(first)?;
         if self.selection.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=Some(group)){return None;}
         let members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
-        if !(2..=25).contains(&members.len())||!members.iter().any(|c|c.kind==model::ClipKind::Shape)
-            ||members.iter().any(|c|!matches!(c.kind,model::ClipKind::Shape|model::ClipKind::Text)
+        if !(2..=25).contains(&members.len())
+            ||members.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||!matches!(c.kind,model::ClipKind::Shape|model::ClipKind::Text|model::ClipKind::Image)
                 ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)){
             return None;
         }
