@@ -475,6 +475,12 @@ impl Studio {
             let expected = expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))?;
             if expected != concat_mcp::production::revision(&before) { return Err(refused("Project revision changed; inspect and plan again")); }
         }
+        // Explicit IN/OUT uses exactly the same native composer as saved
+        // sessions; existing single-preset GUI behavior remains unchanged.
+        if action=="bulk_animation" && spec["mode"]=="in_out"{
+            return concat_api::native_production::NativeEditor::saved_preset_operation(
+                self,&spec,&serde_json::json!({}),std::path::Path::new(""),&[]);
+        }
         let mut report_targets = Vec::new();
         if action == "c_builder_plan" {
             let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.clone();
