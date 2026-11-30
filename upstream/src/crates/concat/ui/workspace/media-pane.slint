@@ -3295,6 +3295,7 @@ export component MediaPane inherits Rectangle {
                         }
                         Text { text: "Import your own transparent PNG into Media for use as an editable overlay layer."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                         Button { label: "Import Media"; clicked => { root.import-media(); } }
+                        Button { label: "Place Selected PNG"; clicked => { OverlayControls.place-selected-png(OverlayControls.duration); } }
                     }
 
                 }

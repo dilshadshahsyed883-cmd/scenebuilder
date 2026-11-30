@@ -4735,14 +4735,32 @@ impl Studio {
                 },
             })?.created_id.ok_or("Overlay media was not imported")?,
         };
-        let track_id = self.apply_result(Command::AddTrack { bottom: false })?
-            .created_id.ok_or("Overlay track was not created")?;
-        let start = f64::from(self.playhead.max(0.0));
-        let clip = self.apply_result(Command::AddClip { media_id, track_id, start, ripple: false })?
-            .created_id.ok_or("Overlay clip was not created")?;
-        self.apply_result(Command::UpdateClip{clip_id:clip.clone(),patch:concat_project::commands::ClipPatch{overlay_member:Some(true),..Default::default()}})?;
-        self.selection = vec![clip];
+        self.place_overlay_png_media(&media_id,5.0)
+    }
+
+    fn selected_png_media(&self)->Option<String>{
+        if self.media.selected.len()!=1{return None;}
+        self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&m.kind==model::MediaKind::Image
+            &&!m.placeholder&&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
+            .map(|m|m.id.clone())
+    }
+
+    fn place_overlay_png_media(&mut self,media_id:&str,duration:f32)->Result<(),String>{
+        let start=f64::from(self.playhead.max(0.0));
+        let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
+        let op=serde_json::json!({"action":"overlay_add","start":start,"duration":duration,
+            "layers":[{"kind":"image","mediaId":media_id}]});
+        self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true}))
+            .map_err(|e|e.message)?;
+        self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect();
         Ok(())
+    }
+
+    pub(crate) fn place_selected_overlay_png(&mut self,duration:f32){
+        let result=self.selected_png_media().ok_or_else(||"Select exactly one imported PNG in Media first".to_owned())
+            .and_then(|id|self.place_overlay_png_media(&id,duration));
+        if let Err(error)=result{self.notify(&error,true);}
+
     }
 
     /// Insert native overlay presets through the same atomic path as MCP.
@@ -4771,6 +4789,9 @@ impl Studio {
             0=>{},
             1|2=>{op["background"]=serde_json::json!(if background==1{"darkened"}else{"solid"});
                 op["backgroundColor"]=serde_json::json!(color);op["backgroundOpacity"]=serde_json::json!(opacity);},
+            3=>{let Some(id)=self.selected_png_media() else{self.notify("Select an imported background PNG in Media first",true);return;};
+                op["background"]=serde_json::json!("image");op["backgroundMediaId"]=serde_json::json!(id);
+                op["backgroundOpacity"]=serde_json::json!(opacity);},
             _=>{self.notify("Invalid overlay background",true);return;}
         }
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();

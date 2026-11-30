@@ -17,6 +17,7 @@ export global OverlayControls {
     in-out property <int> section: 0;
     in-out property <string> query;
     callback refresh();
+    callback place-selected-png(float);
     callback choose-custom(string);
     in property <[string]> favourites;
     in-out property <string> custom-name;
@@ -37,9 +38,10 @@ export component OverlayInspector inherits VerticalLayout {
     Button { label: "Toggle Preset Favorite"; clicked => { OverlayControls.library-edit("favorite",OverlayControls.preset,""); } }
     Text { text: "Select a preset in the library, configure it, then apply at the playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
     Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }
-    SegmentedControl { options: ["Original", "Darkened", "Solid"]; current: OverlayControls.background-mode;
-        changed(index) => { OverlayControls.background-mode = index; OverlayControls.background-opacity = index == 2 ? 1 : 0.55; } }
-    if OverlayControls.background-mode != 0: SearchField { text <=> OverlayControls.background-color; placeholder: "#RRGGBB"; edited(value) => { OverlayControls.background-color = value; } }
+    SegmentedControl { options: ["Original", "Darkened", "Solid", "PNG"]; current: OverlayControls.background-mode;
+        changed(index) => { OverlayControls.background-mode = index; OverlayControls.background-opacity = index >= 2 ? 1 : 0.55; } }
+    if OverlayControls.background-mode == 1 || OverlayControls.background-mode == 2: SearchField { text <=> OverlayControls.background-color; placeholder: "#RRGGBB"; edited(value) => { OverlayControls.background-color = value; } }
+    if OverlayControls.background-mode == 3: Text { text: "Select an imported PNG (texture, gradient or image) in Media before applying."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
     if OverlayControls.background-mode != 0: Param { label: "Background opacity"; value <=> OverlayControls.background-opacity; minimum: 0; maximum: 1; step: 0.01; default-value: 0.55; unit: "%"; unit-scale: 100; }
     Param { label: "Fade IN"; value <=> OverlayControls.fade-in; minimum: 0; maximum: 10; step: 0.1; default-value: 0; unit: "s"; }
     Param { label: "Fade OUT"; value <=> OverlayControls.fade-out; minimum: 0; maximum: 10; step: 0.1; default-value: 0; unit: "s"; }

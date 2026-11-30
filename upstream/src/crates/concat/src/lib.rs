@@ -898,6 +898,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         state.set_transition_controls(&json);
     }));
     app.global::<OverlayControls>().on_refresh(on_window!(|_state| {}));
+    app.global::<OverlayControls>().on_place_selected_png(on_window!(|state,duration:f32| {state.place_selected_overlay_png(duration); }));
     {
         let weak=app.as_weak();
         app.global::<OverlayControls>().on_choose_custom(move |id:SharedString| {

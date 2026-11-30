@@ -1,12 +1,18 @@
-# Universal Overlay Studio
-Initial foundation: embedded original transparent PNG starter assets, stable IDs,
-and a typed engine registry. No third-party assets are included.
-## Remaining work
-- Consolidate Filters, Particles and Overlays into the existing Effects panel, as exactly three full-name entries in its left vertical sidebar, in that order. Filters contains Looks, Color and Favorites; move the existing Color effects (including Exposure and Contrast) under Filters > Color, without converting their engine types or changing their rendering, parameters or application behavior. Particles contains Particle effects and Favorites. Do not create a separate Color sidebar entry. Remove the redundant top-level Filters entry only after its full functionality is preserved in Effects > Filters. Do not add a separate top-level Overlays tab. Each section has its own search, preview and favorites where applicable. Overlays contains Presets, PNG Assets, Custom and Favorites; keep the existing card grid and right-side inspector conventions. The inspector exposes editable children, background, transform, opacity, and group IN/OUT animation. Preserve existing filter and particle controls, batch application and saved favorites.
-- Arbitrary reference-driven ordered shapes, text, media, textures and icons; not fixed quote-only layouts.
-- Editable grouped overlays with child access, group transforms, opacity, IN/OUT animation and atomic undo.
-- Background modes: unchanged, darkened, blurred, solid, gradient, texture, custom media and transparent.
-- Project-owned materialization, save/reopen, GPU ZIP inclusion, and transparent PNG compositing validation.
-- Live and Headless MCP catalog/apply/edit/remove and revision-safe group operations.
-- Expand asset pack with film grain, scratches, frames, smoke, glows, graphic marks, generic icons and more paper.
-- Preserve existing renderer and native engines. Build/test only when explicitly ordered.
+# Universal Overlay Studio — source implementation status
+
+## Coded
+- Effects sidebar: Filters (Looks/Color), Particles, Overlays. Native rendering engines reused.
+- Searchable overlay cards, PNG previews, built-in presets, custom recipes and Favorites.
+- Four native editorial layouts and twelve original CC0 transparent PNG assets.
+- Overlay inspector: duration, original/darkened/solid/imported-PNG background, opacity, fades.
+- Native shape, text and imported PNG compositions, layer ownership, grouping, relative transform, opacity and remove/ungroup.
+- GUI custom shape/text preset save, rename, update, delete and reuse. Native keyframes and supported typography are preserved.
+- MCP Live/Headless preset discovery, asset preparation and revision-bound overlay batch actions. Prepare/import PNGs before revision-bound placement.
+- Imported PNG backgrounds can contain textures, gradients or custom artwork. No new render engine.
+
+## Remaining limitations and verification
+- Custom recipe persistence currently refuses project-specific image layers instead of saving broken media IDs.
+- Advanced background blur and generated editable gradients, animated/video background media, a collapsed single compound-clip timeline representation, and dedicated group animation controls beyond fade are not implemented.
+- Custom preset CRUD is GUI-side; MCP can discover and replay recipes. Cards show schematic or PNG previews, not a rendered composition preview.
+- GPU ZIP inclusion, alpha compositing, native shape/text output, Windows and Slint compilation, runtime behavior, and full regression suite must be verified.
+- No tests or builds have been run for this work per development workflow. Do not claim release readiness.

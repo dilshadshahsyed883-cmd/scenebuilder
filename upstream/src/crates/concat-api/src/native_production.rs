@@ -960,7 +960,8 @@ pub fn overlay_operation_schema()->Value{
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
             {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},
             {"type":"object","properties":image,"required":["kind","mediaId"],"additionalProperties":false}]}},
-        "background":{"enum":["original","darkened","solid"]},"backgroundColor":color,
+        "background":{"enum":["original","darkened","solid","image"]},"backgroundColor":color,
+        "backgroundMediaId":{"type":"string","minLength":1,"maxLength":128},
         "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0)},
         "required":["action","start","duration"],"additionalProperties":false,
         "oneOf":[{"required":["presetId"]},{"required":["layers"]}]})
@@ -1560,13 +1561,30 @@ pub trait NativeEditor {
         };
         let background=op["background"].as_str().unwrap_or("original");
         match background {
-            "original"=>{if op.get("backgroundColor").is_some()||op.get("backgroundOpacity").is_some(){
-                return Err(invalid("Background controls require darkened or solid mode"));}},
+            "original"=>{if op.get("backgroundColor").is_some()||op.get("backgroundOpacity").is_some()||op.get("backgroundMediaId").is_some(){
+                return Err(invalid("Original background accepts no background override"));}},
             "darkened"|"solid"=>{
+                if op.get("backgroundMediaId").is_some(){return Err(invalid("Solid background does not use an image")); }
                 let fill=op.get("backgroundColor").map(overlay_hex).transpose()?.unwrap_or_else(||"#000000".into());
                 let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,if background=="darkened"{0.55}else{1.0})?;
                 layers.insert(0,json!({"kind":"shape","name":"Overlay background","shape":"square",
                     "width":1.0,"height":1.0,"fill":fill,"opacity":opacity}));
+            },
+            "image"=>{
+                if op.get("backgroundColor").is_some(){return Err(invalid("Image background does not accept a solid color"));}
+                let id=op["backgroundMediaId"].as_str().ok_or_else(||invalid("Choose an imported PNG background"))?;
+                let media=self.project().media_by_id(id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder)
+                    .ok_or_else(||refused("Background image is not imported"))?;
+                let w=media.width.filter(|v|*v>0).ok_or_else(||invalid("Background image width unknown"))?;
+                let h=media.height.filter(|v|*v>0).ok_or_else(||invalid("Background image height unknown"))?;
+                let video=&self.timeline().video;
+                if video.width==0||video.height==0{return Err(invalid("Invalid project dimensions"));}
+                let aspect=f64::from(w)/f64::from(h);
+                let target=f64::from(video.width)/f64::from(video.height);
+                let scale=(aspect/target).max(target/aspect);
+                if scale>8.0{return Err(invalid("Background image aspect is too extreme"));}
+                let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,1.0)?;
+                layers.insert(0,json!({"kind":"image","mediaId":id,"scale":scale,"opacity":opacity}));
             },
             _=>return Err(invalid("Unknown overlay background")),
         }
