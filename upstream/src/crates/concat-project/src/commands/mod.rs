@@ -1291,6 +1291,27 @@ pub fn apply(
     mint: &mut IdMint,
     command: Command,
 ) -> Result<Outcome, CommandError> {
+    // Compound scopes already stage their native commands and validate the
+    // entire outer timeline. Reconcile again on a private snapshot, then
+    // reject any outside transition/companion change before publishing it.
+    if let Command::EditCompoundChildren{group_id,..}=&command {
+        let group_id=group_id.clone();
+        let mut staged=project.clone();
+        let mut next=mint.clone();
+        let outcome=apply_inner(&mut staged,&mut next,command)?;
+        if outcome.applied {
+            crate::canvas_preset::reconcile_companions(project,&mut staged);
+            clips::reconcile_transition_links(project,&mut staged);
+            for c in &project.active().clips{
+                if !crate::compound::contains(c,&group_id)&&staged.active().clip(&c.id)!=Some(c.as_ref()){
+                    return Err(CommandError::UnsafeEdit{reason:"Compound edit changes an outside transition or companion".into()});
+                }
+            }
+            *project=staged;
+            *mint=next;
+        }
+        return Ok(outcome);
+    }
     // Whole-project snapshots share Arcs, so normal edits on Canvas groups
     // can reconcile dependent timing/deletion transactionally at this boundary.
     if project.timelines.iter().any(|t|t.clips.iter().any(|c|c.extra.contains_key("canvasOwner") || c.extra.contains_key("canvasOriginal") || c.detached_from.is_some() || c.transition_in.is_some())) {
