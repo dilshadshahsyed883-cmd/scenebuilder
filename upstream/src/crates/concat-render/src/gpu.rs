@@ -459,6 +459,18 @@ fn fs_resolve_pq(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32> {
     return deep_out(vec3<f32>(pq_signal(nits.r), pq_signal(nits.g), pq_signal(nits.b)));
 }
 
+// Internal HDR surfaces use PQ RGBA16, even for an HLG timeline: preserve
+// the full PQ highlight range and straight alpha until the final resolve.
+@fragment
+fn fs_resolve_pq_rgba(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32> {
+    let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
+    let alpha = clamp(colour.a, 0.0, 1.0);
+    if (alpha <= 1e-6) { return vec4<u32>(0u); }
+    let nits = max(to_2020(colour.rgb / alpha), vec3<f32>(0.0)) * 203.0;
+    let rgb = deep_out(vec3<f32>(pq_signal(nits.r), pq_signal(nits.g), pq_signal(nits.b)));
+    return vec4<u32>(rgb.rgb, u32(round(alpha * 65535.0)));
+}
+
 // An HDR timeline for an SDR screen: its light rolled off by BT.2390 as an
 // HDR clip's is on an SDR timeline - the same maths, so a lone clip looks
 // the same on either - then encoded as SDR is.
@@ -776,6 +788,7 @@ pub struct WgpuCompositor {
     /// screen.
     resolve_pipeline: wgpu::RenderPipeline,
     resolve_rgba_pipeline: wgpu::RenderPipeline,
+    resolve_pq_rgba_pipeline: wgpu::RenderPipeline,
     straighten_pipeline: wgpu::RenderPipeline,
     tone_mapped_pipeline: wgpu::RenderPipeline,
     /// What the plan being drawn is output in (`FramePlan::output`): taken
@@ -1342,6 +1355,7 @@ impl WgpuCompositor {
         let upload_pipeline = copy_into(work, "fs_upload");
         let resolve_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve");
         let resolve_rgba_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_rgba");
+        let resolve_pq_rgba_pipeline = copy_into(wgpu::TextureFormat::Rgba16Uint, "fs_resolve_pq_rgba");
         let straighten_pipeline = copy_into(work, "fs_straighten");
         let tone_mapped_pipeline =
             copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_tone_mapped");
@@ -1450,6 +1464,7 @@ impl WgpuCompositor {
             upload_pipeline,
             resolve_pipeline,
             resolve_rgba_pipeline,
+            resolve_pq_rgba_pipeline,
             straighten_pipeline,
             tone_mapped_pipeline,
             output: concat_core::frame::Signal::Sdr,
@@ -3905,18 +3920,25 @@ impl WgpuCompositor {
         (draws,vertices)
     }
 
-    /// Draw an SDR subcomposition as straight RGBA, with isolated effects
-    /// and alpha-aware blend/treatment operations.
+    /// Draw a subcomposition as straight RGBA with isolated effects and
+    /// alpha-aware blend/treatment operations. HDR uses a deep PQ intermediate
+    /// independent of the final display/export transfer function.
     pub fn render_isolated_rgba(&mut self,plan:&FramePlan)->Option<Frame>{
-        if self.dead || plan.output!=concat_core::frame::Signal::Sdr{
-            return None;
-        }
+        if self.dead {return None;}
         let uncaught=self.uncaught.load(std::sync::atomic::Ordering::Relaxed);
         let memory=self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let (draws,vertices)=self.prepare_isolated(plan);
         self.write_vertices(&vertices);
+        let previous_output=self.output;
+        let previous_delivery=self.deliver_hdr;
+        if plan.output!=concat_core::frame::Signal::Sdr{
+            self.output=concat_core::frame::Signal::Pq;
+            self.deliver_hdr=true;
+        }
         let frame=self.render_and_read(plan.width,plan.height,&draws,true);
+        self.output=previous_output;
+        self.deliver_hdr=previous_delivery;
         let refused=pollster::block_on(validation.pop());
         let exhausted=pollster::block_on(memory.pop());
         if refused.is_some()||exhausted.is_some()||frame.is_none()
@@ -3939,7 +3961,8 @@ impl WgpuCompositor {
         let clear=if transparent {wgpu::Color::TRANSPARENT}else{wgpu::Color::BLACK};
         let mut encoder = self.encode(&canvas_view, &canvas_texture, draws, clear);
         if transparent {
-            Self::copy(&mut encoder,&self.resolve_rgba_pipeline,&self.pool[&(width,height)][canvas].bind_group,&view);
+            let pipeline=if self.delivering_hdr(){&self.resolve_pq_rgba_pipeline}else{&self.resolve_rgba_pipeline};
+            Self::copy(&mut encoder,pipeline,&self.pool[&(width,height)][canvas].bind_group,&view);
         }else{self.resolve(&mut encoder, (width, height), canvas, &view);}
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
