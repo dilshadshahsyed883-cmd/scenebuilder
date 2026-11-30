@@ -36,6 +36,7 @@ use crate::ui::{SoundCardData, VoiceCardData};
 const MINE: &str = "mine-";
 /// The prefix of a card id on the Concat shelf.
 const CONCAT: &str = "concat-";
+const BUILTIN: &str = "builtin-sfx:";
 
 /// The Concat shelf's categories, as the manifest names them; the sidebar
 /// shows them in the interface's language, after All.
@@ -86,6 +87,9 @@ pub enum SoundsMsg {
     ConcatLoaded(Result<Option<Catalogue>, String>),
     /// A category of the Concat shelf picked: 0 All, then [`CATEGORIES`].
     ConcatCategory(i32),
+    BuiltinFilter(String, i32),
+    BuiltinFavorite(String),
+    BuiltinGain(f32),
     /// A Concat sound's download, how far.
     Fetching(String, f32),
     /// A Concat sound's download is done.
@@ -107,6 +111,9 @@ pub struct SoundsPane {
     pub concat: ConcatState,
     /// The category shown: 0 All, then a row of [`CATEGORIES`].
     pub category: usize,
+    pub builtin_query: String,
+    pub builtin_category: i32,
+    pub builtin_gain: Option<f64>,
     /// Downloads running, by card: how far, and what to do once in.
     fetching: HashMap<String, (f32, Then)>,
     /// Stops the downloads when the window goes.
@@ -177,6 +184,20 @@ impl SoundsPane {
                     }
                 }
             },
+            SoundsMsg::BuiltinFilter(query, category) => {
+                self.builtin_query=query;
+                self.builtin_category=category.clamp(0,5);
+            }
+            SoundsMsg::BuiltinGain(gain) => {if gain.is_finite(){self.builtin_gain=Some(f64::from(gain.clamp(0.0,2.0)));}}
+            SoundsMsg::BuiltinFavorite(card) => {
+                if let (Some(id),Some(dirs))=(card.strip_prefix(BUILTIN),self.dirs.as_ref()){
+                    let result=concat_api::sfx::catalogue(&dirs.config).and_then(|rows|{
+                        let row=rows.iter().find(|r|r["id"]==id).ok_or_else(||concat_api::ApiError::invalid("Unknown built-in sound"))?;
+                        concat_api::sfx::edit_library(&dirs.config,&serde_json::json!({"mode":"favorite","id":id,"favorite":row["favorite"]!=true,"confirm":true}))
+                    });
+                    if let Err(e)=result{studio.notify(&e.message,true);}
+                }
+            }
             SoundsMsg::ConcatCategory(index) => {
                 self.category = (index.max(0) as usize).min(CATEGORIES.len());
             }
@@ -259,7 +280,7 @@ impl SoundsPane {
             SoundsMsg::Add(card) => {
                 let start = f64::from(studio.playhead.max(0.0));
                 if let Some((name, path)) = self.file_of(&card) {
-                    studio.place_sound(&name, &path, None, start);
+                    studio.place_sound_with_gain(&name, &path, None, start, self.card_gain(&card));
                 } else {
                     self.fetch(&card, Then::Place(None, start));
                 }
@@ -295,6 +316,13 @@ impl SoundsPane {
     /// The name and the file a card stands for, when it is on disk: a
     /// sound of the user's own, or one of Concat's already downloaded.
     pub fn file_of(&self, card: &str) -> Option<(String, PathBuf)> {
+        if let Some(id)=card.strip_prefix(BUILTIN){
+            let dirs=self.dirs.as_ref()?;
+            let rows=concat_api::sfx::catalogue(&dirs.config).ok()?;
+            let row=rows.iter().find(|r|r["id"]==id)?;
+            let data=concat_api::sfx::edit_library(&dirs.config,&serde_json::json!({"mode":"prepare","id":id,"confirm":true})).ok()?;
+            return Some((row["name"].as_str()?.to_owned(),PathBuf::from(data["file"].as_str()?)));
+        }
         if let Some(sound) = self.listed(card) {
             let path = sounds::cached_file(self.dirs.as_ref()?, sound);
             return path.is_file().then(|| (sound.name.clone(), path));
@@ -306,6 +334,11 @@ impl SoundsPane {
 
     /// A card as a payload names it, for a drop: its name and its length.
     pub fn summary(&self, card: &str) -> Option<(String, f64)> {
+        if let Some(id)=card.strip_prefix(BUILTIN){
+            let rows=concat_api::sfx::catalogue(&self.dirs.as_ref()?.config).ok()?;
+            let row=rows.iter().find(|r|r["id"]==id)?;
+            return Some((row["name"].as_str()?.to_owned(),row["durationSeconds"].as_f64()?));
+        }
         if let Some(sound) = self.listed(card) {
             return Some((sound.name.clone(), sound.duration));
         }
@@ -376,12 +409,34 @@ impl SoundsPane {
                     wave: SharedString::new(),
                     detail: category_label(&sound.category).into(),
                     removable: false,
+                    builtin: false,
+                    favorite: false,
                     progress,
                 }
             })
             .collect()
     }
 
+    pub fn card_gain(&self,card:&str)->Option<f64>{
+        let id=card.strip_prefix(BUILTIN)?;
+        self.builtin_gain.or_else(||concat_api::sfx::default_volume(id))
+    }
+    pub fn builtin_rows(&self)->Vec<SoundCardData>{
+        let Some(dirs)=self.dirs.as_ref() else{return Vec::new();};
+        let query=self.builtin_query.to_lowercase();
+        let Ok(rows)=concat_api::sfx::catalogue(&dirs.config) else{return Vec::new();};
+        rows.into_iter().filter(|r|{
+            let category=r["category"].as_str().unwrap_or("");
+            let selected=match self.builtin_category{1=>category=="Transitions",2=>category=="Impact",3=>category=="UI",4=>category=="Accent",5=>r["favorite"]==true,_=>true};
+            selected && r.to_string().to_lowercase().contains(&query)
+        }).map(|r|SoundCardData{
+            id:format!("{BUILTIN}{}",r["id"].as_str().unwrap_or("")).into(),
+            name:r["name"].as_str().unwrap_or("").into(),
+            duration:r["durationSeconds"].as_f64().unwrap_or(0.0) as f32,
+            wave:SharedString::new(), detail:format!("{} · CC0",r["category"].as_str().unwrap_or("")).into(),
+            removable:false,ready:true,progress:-1.0,builtin:true,favorite:r["favorite"]==true,
+        }).collect()
+    }
     /// The Mine shelf's cards.
     pub fn mine(&self) -> Vec<SoundCardData> {
         self.library
@@ -396,6 +451,8 @@ impl SoundsPane {
                     duration: sound.duration as f32,
                     detail: SharedString::new(),
                     removable: true,
+                    builtin: false,
+                    favorite: false,
                     ready: true,
                     progress: -1.0,
                 }
@@ -541,7 +598,8 @@ impl Studio {
     /// [`Studio::place_sound`].
     pub fn place_card(&mut self, card: &str, track_id: Option<String>, start: f64) {
         if let Some((name, path)) = self.sounds.file_of(card) {
-            self.place_sound(&name, &path, track_id, start);
+            let gain=self.sounds.card_gain(card);
+            self.place_sound_with_gain(&name, &path, track_id, start,gain);
         } else {
             // One of Concat's not downloaded yet: it lands where it was
             // dropped once it is in.
@@ -554,6 +612,9 @@ impl Studio {
     /// the copy already there - then cut onto `track_id` at `start`, or at
     /// `start` on the first lane with room. Selects what it made.
     pub fn place_sound(&mut self, name: &str, path: &Path, track_id: Option<String>, start: f64) {
+        self.place_sound_with_gain(name,path,track_id,start,None);
+    }
+    pub fn place_sound_with_gain(&mut self,name:&str,path:&Path,track_id:Option<String>,start:f64,gain:Option<f64>){
         let media_id = match self.adopt_sound(name, path) {
             Ok(id) => id,
             Err(error) => {
@@ -573,6 +634,7 @@ impl Studio {
             None => self.apply(Command::AddClipAtFirstFree { media_id, start }),
         };
         if let Some(id) = created {
+            if let Some(gain)=gain {self.apply(Command::UpdateClip{clip_id:id.clone(),patch:concat_project::commands::ClipPatch{volume:Some(gain),..Default::default()}});}
             self.selection = vec![id];
         }
     }
