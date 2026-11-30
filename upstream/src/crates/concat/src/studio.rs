@@ -4886,8 +4886,13 @@ impl Studio {
                 description:if kind==1{"Transparent PNG asset".into()}else{"Editable native composition".into()},
                 art:if kind==2{slint::Image::default()}else{preview(&id)},favourite});
         };
-        for (id,name) in [("newspaper","Newspaper Quote"),("lower-third","Lower Third"),("minimal-quote","Minimal Quote"),("news-headline","News Headline")]{
-            push(id.into(),name.into(),"Editorial".into(),0);
+        let catalogue=concat_api::native_production::overlay_catalogue(false);
+        if let Some(items)=catalogue.as_array(){
+            for item in items{
+                if let (Some(id),Some(name),Some(category))=(item["id"].as_str(),item["name"].as_str(),item["category"].as_str()){
+                    push(id.into(),name.into(),category.into(),0);
+                }
+            }
         }
         if let Ok(assets)=concat_project::overlay_assets::builtin_catalog(){for asset in assets{push(format!("png:{}",asset.id),asset.name,asset.category,1);}}
         for name in self.prefs.overlay_presets.keys(){push(format!("custom:{name}"),name.clone(),"Custom".into(),2);}
@@ -4924,7 +4929,8 @@ impl Studio {
                     self.prefs.overlay_favourites.retain(|s|s!=id);
                 },
                 "favorite"=>{
-                    let known=matches!(id,"newspaper"|"lower-third"|"minimal-quote"|"news-headline")
+                    let known=concat_api::native_production::overlay_catalogue(false).as_array()
+                        .is_some_and(|items|items.iter().any(|item|item["id"].as_str()==Some(id)))
                         ||old.is_some_and(|name|self.prefs.overlay_presets.contains_key(name))
                         ||id.strip_prefix("png:").is_some_and(|id|concat_project::overlay_assets::builtin_png(id).is_some());
                     if !known{return Err("Choose an existing overlay library item".into());}
