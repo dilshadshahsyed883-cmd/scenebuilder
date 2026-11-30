@@ -99,6 +99,8 @@ export component TimelinePane inherits Rectangle {
     in property <float> seconds-per-pixel: 0.05;
     /// Where the cut ends, in seconds; see the bar under the lanes.
     in property <float> duration-seconds;
+    in property <float> ruler-origin: 0;
+    in property <float> ruler-end: -1;
     in-out property <length> track-scroll;
 
     callback scrubbed(seconds: float);
@@ -429,6 +431,8 @@ export component TimelinePane inherits Rectangle {
                 frame-rate: root.frame-rate;
                 scroll-left: root.scroll-left;
                 seconds-per-pixel: root.seconds-per-pixel;
+                ruler-origin: root.ruler-origin;
+                ruler-end: root.ruler-end;
                 track-scroll: root.at;
                 ruler-height: root.ruler-height;
                 pan-mode: root.pan-mode;
