@@ -100,3 +100,26 @@ pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiErro
     persist(&config,&lib)?;
     Ok(json!({"id":result,"mode":mode,"saved":true,"projectChanged":false}))
 }
+
+/// Expand saved overlay IDs once before workload validation and staging.
+/// Keep the native placement path, timing, and revision checks authoritative.
+pub fn needs_resolution(ops:&[Value])->bool{
+    ops.iter().any(|op|op["action"]=="overlay_add"&&op["presetId"].as_str().is_some_and(|id|id.starts_with("custom:")))
+}
+pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError>{
+    if !needs_resolution(ops){return Ok(ops.to_vec());}
+    let lib=load(config)?;
+    ops.iter().map(|op|{
+        if op["action"]!="overlay_add"{return Ok(op.clone());}
+        let Some(key)=op["presetId"].as_str().and_then(|id|id.strip_prefix("custom:")) else{return Ok(op.clone());};
+        if op.get("layers").is_some(){return Err(invalid("Supply presetId or layers, not both"));}
+        let recipe=lib.templates.get(name(key)?).ok_or_else(||invalid("Custom overlay preset not found"))?;
+        super::validate_overlay_operation(recipe)?;
+        let layers=recipe["layers"].as_array().ok_or_else(||invalid("Custom overlay preset has no native layers"))?;
+        let mut resolved=op.clone();
+        resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("presetId");
+        resolved["layers"]=json!(layers);
+        super::validate_overlay_operation(&resolved)?;
+        Ok(resolved)
+    }).collect()
+}

@@ -167,7 +167,13 @@ impl State{
         if include&&!dry{return Err(invalid("includeCandidate requires dryRun"));}
         let gpu=args["requireGpuPreflight"]==true;
         let editable:HashSet<String>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        let ops=args["operations"].as_array().ok_or_else(||invalid("Missing operations"))?;
+        let raw_ops=args["operations"].as_array().ok_or_else(||invalid("Missing operations"))?;
+        if production::overlay_library::needs_resolution(raw_ops){
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Overlay library outside authorized roots"));}
+        }
+        let resolved_ops=production::overlay_library::resolve_operations(&api.dirs().config,raw_ops)?;
+        let ops=&resolved_ops;
         let mut work=0usize;
         for op in ops{
             let cost=match op["action"].as_str(){

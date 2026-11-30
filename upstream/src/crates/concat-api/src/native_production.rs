@@ -967,7 +967,7 @@ pub fn overlay_operation_schema()->Value{
     title["decoration"]=accent.clone();title["backdrop"]=accent;
     json!({"type":"object","properties":{
         "action":{"const":"overlay_add"},"start":num(0.0,14400.0),"duration":num(0.034,14400.0),
-        "presetId":{"enum":["newspaper","lower-third","minimal-quote","news-headline","shape-highlight","shape-circle","shape-arrow","shape-line","shape-callout"]},
+        "presetId":{"type":"string","minLength":1,"maxLength":128,"description":"Native overlay ID or custom:<name> from the overlay catalogue; prepare/import portable PNG assets before the batch."},
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
             {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},

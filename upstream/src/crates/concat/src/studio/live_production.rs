@@ -355,6 +355,8 @@ impl Studio {
         }
         let operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
             .ok_or_else(|| invalid("Supply 1 to 128 scoped operations"))?;
+        let resolved_operations=concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,operations)?;
+        let operations=&resolved_operations;
         let require_all = match spec.get("requireAll") {
             None => false,
             Some(v) => v.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
