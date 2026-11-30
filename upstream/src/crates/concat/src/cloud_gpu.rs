@@ -168,7 +168,7 @@ pub(crate) fn offline_bundle(project:String,destination:PathBuf,cancel_file:Path
     let mut failure=None;
     run_script(&Task::OfflineBundle{project,destination,cancel_file:Some(cancel_file)},None,None,|event|{
         if event["failed"]==true {failure=event["message"].as_str().map(str::to_owned);}
-        if event["state"]=="offline_ready" || (event["progress"]==100 && event["location"].as_str().is_some_and(|s|!s.is_empty())){ready=true;}
+        if event["phase"]=="offline_ready" || (event["progress"]==100 && event["location"].as_str().is_some_and(|s|!s.is_empty())){ready=true;}
         publish(event);
     })?;
     if let Some(error)=failure{return Err(error);}

@@ -656,6 +656,15 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
 mod tests{
     use super::*;
     #[test]
+    fn offline_zip_contract_requires_revision_and_approval(){
+        let schema=schema("gpu_zip_prepare");
+        let good=json!({"path":"/p","confirm":true,"expectedRevision":"r"});
+        assert!(crate::schema::check(&schema,&good,&schema,"gpu_zip_prepare").is_ok());
+        assert!(crate::schema::check(&schema,&json!({"path":"/p","confirm":true}),&schema,"gpu_zip_prepare").is_err());
+        assert!(matches!(build_request("gpu_zip_status",json!({"path":"/p"})).unwrap(),Request::ProjectGet{..}));
+        assert!(matches!(build_request("gpu_zip_prepare",good).unwrap(),Request::LiveBulk{..}));
+    }
+    #[test]
     fn typography_catalogue_recipes_pass_native_text_schema(){
         let rows=concat_api::typography::catalogue("typography",true).unwrap();
         for row in rows.as_array().unwrap(){

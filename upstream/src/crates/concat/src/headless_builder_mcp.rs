@@ -57,6 +57,13 @@ impl SharedBuilder {
 impl Backend for SharedBuilder{
     fn call(&mut self,request:Request)->Result<Value,ApiError>{
         self.reap_groq();
+        // Hold the saved session stable until the local packer completes.
+        #[cfg(windows)]
+        if self.zip.as_ref().and_then(|j|j.worker.as_ref()).is_some_and(|w|!w.is_finished()) {
+            let polling=matches!(&request,Request::LiveInspect{action,..} if action=="gpu_zip_status")
+                ||matches!(&request,Request::LiveBulk{spec,..} if spec["action"]=="gpu_zip_cancel");
+            if !polling{return Err(denied("Offline ZIP preparation is active; poll or cancel it first"));}
+        }
         match request{
             Request::LiveInspect{path,action,..} if action=="gpu_zip_status"=>self.zip_action(&path,&action,json!({})),
             Request::LiveBulk{path,spec} if matches!(spec["action"].as_str(),Some("gpu_zip_prepare"|"gpu_zip_cancel"))=>{
@@ -137,7 +144,6 @@ impl SharedBuilder{
         let view=self.inner.call(Request::ProjectGet{path:path.to_owned()})?;
         let revision=concat_mcp::production::revision(&view["project"]);
         if args["expectedRevision"].as_str()!=Some(revision.as_str()){return Err(denied("Project revision changed; inspect again"));}
-        self.inner.call(Request::ProjectSave{path:path.to_owned(),name:None})?;
         // Reject media outside granted roots before the offline helper reads it.
         for item in view["project"]["media"].as_array().ok_or_else(||denied("Missing media table"))?{
             if let Some(raw)=item["path"].as_str().filter(|s|!s.is_empty()){
@@ -147,6 +153,7 @@ impl SharedBuilder{
                 if !media.is_file(){return Err(denied("Project media is not a regular file"));}
             }
         }
+        self.inner.call(Request::ProjectSave{path:path.to_owned(),name:None})?;
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|ApiError::failed(e.to_string()))?.as_nanos();
         let control_dir=std::env::temp_dir().join(format!("concat-zip-control-{}-{stamp}",std::process::id()));
         std::fs::create_dir(&control_dir).map_err(|e|ApiError::failed(e.to_string()))?;
