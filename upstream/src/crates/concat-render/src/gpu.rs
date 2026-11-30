@@ -367,6 +367,15 @@ fn fs_resolve_rgba(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(straight, vec3<f32>(1.0 / 2.4)), alpha);
 }
 
+// A fitted source is drawn on transparent ground in premultiplied linear
+// light. Effects and subsequent layer placement consume straight RGB.
+@fragment
+fn fs_straighten(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
+    if (colour.a <= 1e-6) { return vec4<f32>(0.0); }
+    return vec4<f32>(colour.rgb / colour.a, colour.a);
+}
+
 // An HDR file: the light on Rec. 2020's primaries, encoded HLG or PQ, and
 // handed back as sixteen-bit integers for the encoder, opaque.
 fn to_2020(rgb: vec3<f32>) -> vec3<f32> {
@@ -722,6 +731,7 @@ pub struct WgpuCompositor {
     /// screen.
     resolve_pipeline: wgpu::RenderPipeline,
     resolve_rgba_pipeline: wgpu::RenderPipeline,
+    straighten_pipeline: wgpu::RenderPipeline,
     tone_mapped_pipeline: wgpu::RenderPipeline,
     /// What the plan being drawn is output in (`FramePlan::output`): taken
     /// up by `prepare`, and read by the uploads and the resolve after it.
@@ -1284,6 +1294,7 @@ impl WgpuCompositor {
         let upload_pipeline = copy_into(work, "fs_upload");
         let resolve_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve");
         let resolve_rgba_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_rgba");
+        let straighten_pipeline = copy_into(work, "fs_straighten");
         let tone_mapped_pipeline =
             copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_tone_mapped");
         let hdr_pipelines = ["fs_resolve_hlg", "fs_resolve_pq"]
@@ -1389,6 +1400,7 @@ impl WgpuCompositor {
             upload_pipeline,
             resolve_pipeline,
             resolve_rgba_pipeline,
+            straighten_pipeline,
             tone_mapped_pipeline,
             output: concat_core::frame::Signal::Sdr,
             hdr_pipelines,
@@ -1751,7 +1763,19 @@ impl WgpuCompositor {
             corner(1.0, -1.0, 1.0, 1.0),
             corner(-1.0, -1.0, 0.0, 1.0),
         ];
-        self.render_pooled(width, height, &draws, &vertices, wgpu::Color::TRANSPARENT)
+        let premultiplied=self.render_pooled(width, height, &draws, &vertices, wgpu::Color::TRANSPARENT);
+        self.straighten_pooled(width,height,premultiplied)
+    }
+
+    /// Convert an isolated working texture to straight linear RGBA before
+    /// it is sampled again as a source. Opaque pixels remain identical.
+    fn straighten_pooled(&mut self,width:u32,height:u32,source:usize)->usize{
+        let target=self.claim(width,height);
+        let view=self.pool[&(width,height)][target].texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("concat straight alpha")});
+        Self::copy(&mut encoder,&self.straighten_pipeline,&self.pool[&(width,height)][source].bind_group,&view);
+        self.queue.submit([encoder.finish()]);
+        target
     }
 
     /// A draw of a pooled texture the size of the output, over the whole
