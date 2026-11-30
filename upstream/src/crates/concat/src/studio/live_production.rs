@@ -426,6 +426,7 @@ impl Studio {
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
             if spec["mode"]=="apply"{
+                if concat_api::caption_presets::pending_gpu_request(self.project()){return Err(refused("Finish or clear the pending GPU caption request before applying a custom look"));}
                 let id=spec["id"].as_str().ok_or_else(||invalid("Missing preset ID"))?;
                 let preset=concat_api::caption_presets::get(&self.host.dirs.config,id)?;
                 let mut ids=std::collections::HashSet::new();let mut commands=Vec::new();

@@ -57,6 +57,7 @@ impl State{
             if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Caption preset library outside authorized roots"));}
             let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
             if args["mode"]=="apply"{
+                if concat_api::caption_presets::pending_gpu_request(&project){return Err(refused("Finish or clear the pending GPU caption request before applying a custom look"));}
                 let id=args["id"].as_str().ok_or_else(||invalid("Missing preset ID"))?;
                 let preset=concat_api::caption_presets::get(&config,id)?;
                 let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();

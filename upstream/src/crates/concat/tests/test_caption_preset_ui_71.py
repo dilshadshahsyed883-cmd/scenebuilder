@@ -17,7 +17,7 @@ COMMANDS = (PROJECT / "commands/mod.rs").read_text(encoding="utf-8")
 
 class CaptionPresetRegression(unittest.TestCase):
     def test_all_can_apply_with_zero_caption_segments(self):
-        self.assertIn("ui.set_can_apply_all(true)", PREVIEW)
+        self.assertIn("ui.set_can_apply_all(!concat_api::caption_presets::is_custom(chosen)", PREVIEW)
         self.assertIn("Command::SetCaptionPresetSettings", STUDIO)
         self.assertIn('settings: serde_json::json!({', STUDIO)
         self.assertIn("sourceClipId", STUDIO)
@@ -80,7 +80,7 @@ class CaptionPresetRegression(unittest.TestCase):
         self.assertEqual(yellow["style"]["background"], "#ffff00")
         self.assertEqual(yellow["style"]["color"], "#000000")
         self.assertEqual(yellow["style"]["fontWeight"], 900)
-        self.assertIn('p.id.starts_with("cuda-caption.")', PREVIEW)
+        self.assertIn('concat_api::caption_presets::is_caption(&p.id)', PREVIEW)
         self.assertIn('self.host', PREVIEW)
         self.assertIn('titles', PREVIEW)
         self.assertIn("CaptionPresetPreview.applied", UI)

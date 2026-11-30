@@ -15,6 +15,10 @@ pub fn is_custom(id:&str)->bool{
     id.strip_prefix(PREFIX).is_some_and(|s|!s.is_empty()&&s.len()<=64&&s.bytes().all(|c|c.is_ascii_hexdigit()||c==b'-'))
 }
 pub fn is_caption(id:&str)->bool{id.starts_with("cuda-caption.")||is_custom(id)}
+/// A pending worker ASR request could replace styled existing captions.
+pub fn pending_gpu_request(project:&concat_project::model::Project)->bool{
+    project.extra.get("gpuCaptionRequest").is_some_and(|v|!v.is_null()&&v.get("enabled").and_then(Value::as_bool)!=Some(false))
+}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Preset{
@@ -174,6 +178,24 @@ pub fn edit(config:&Path,spec:&Value,source:Option<&Clip>)->Result<Value,ApiErro
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn library_crud_round_trips_without_changing_project(){
+        let dir=tempfile::tempdir().unwrap();
+        let mut clip=Clip::blank("c1","t",ClipKind::Text,"Words",0.0,2.0);
+        clip.text=Some(TextStyle::default());
+        let saved=edit(dir.path(),&json!({"mode":"save","name":"Editorial","confirm":true}),Some(&clip)).unwrap();
+        let id=saved["preset"]["id"].as_str().unwrap();
+        assert_eq!(list(dir.path()).unwrap().len(),1);
+        assert!(edit(dir.path(),&json!({"mode":"save","name":"Editorial","confirm":true}),Some(&clip)).is_err());
+        let renamed=edit(dir.path(),&json!({"mode":"rename","id":id,"name":"New name","confirm":true}),None).unwrap();
+        assert_eq!(renamed["preset"]["id"],id);
+        clip.offset_x=0.2;
+        edit(dir.path(),&json!({"mode":"update","id":id,"confirm":true}),Some(&clip)).unwrap();
+        let updated=get(dir.path(),id).unwrap();assert_eq!(updated.name,"New name");assert_eq!(updated.offset_x,0.2);
+        assert!(edit(dir.path(),&json!({"mode":"delete","id":id,"confirm":false}),None).is_err());
+        edit(dir.path(),&json!({"mode":"delete","id":id,"confirm":true}),None).unwrap();
+        assert!(list(dir.path()).unwrap().is_empty());
+    }
+
     #[test]fn capture_and_reuse_keeps_target_words_and_duration(){
         let mut source=Clip::blank("s","t",ClipKind::Text,"Source",0.0,4.0);
         let mut style=TextStyle::default();style.content="Source words".into();style.background="#223344".into();style.font_size=0.075;

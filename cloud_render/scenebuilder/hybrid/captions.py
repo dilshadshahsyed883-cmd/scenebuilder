@@ -164,6 +164,8 @@ class CaptionStyle:
     backdrop: CaptionAccent | None = None
 
     def __post_init__(self):
+        if type(self.background_fit) is not bool:
+            raise ValueError("Invalid caption background fit flag")
         if self.align not in ("left","center","right") or not .5 <= self.line_height <= 10:
             raise ValueError("Invalid text alignment or line height")
         for color in (self.fill, self.highlight, self.outline, self.background, self.word_background):

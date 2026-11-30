@@ -4509,6 +4509,9 @@ impl Studio {
             return;
         }
         if concat_api::caption_presets::is_custom(preset){
+            if concat_api::caption_presets::pending_gpu_request(self.project()){
+                self.notify("Finish or clear the pending GPU caption request before applying a custom look",true);return;
+            }
             let Some(mut custom)=self.text_presets.iter().find(|p|p.id==preset).and_then(|p|p.custom.clone()) else{return;};
             if ids.is_empty(){self.notify("Generate or select captions before applying a custom preset",true);return;}
             custom.style=style.clone();custom.style.content.clear();custom.style.karaoke_words.clear();custom.style.karaoke_word=None;
@@ -4568,7 +4571,7 @@ impl Studio {
                     "fontFamily" | "fontSize" | "fontWeight" | "color" |
                     "strokeColor" | "strokeWidth" | "shadow" | "opacity" |
                     "background" | "backgroundRadius" | "backgroundPaddingX" |
-                    "backgroundPaddingY" | "decoration" | "backdrop" | "karaoke" | "karaokeColor" |
+                    "backgroundPaddingY" | "backgroundFit" | "decoration" | "backdrop" | "karaoke" | "karaokeColor" |
                     "karaokeBackground" | "maxWidth" | "maxHeight"
                 ));
             }
