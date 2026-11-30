@@ -217,6 +217,8 @@ export global Editor {
     in-out property <string> library-audition;
     callback library-apply-audio(effect-id: string);
     callback library-save-template();
+    in-out property <[string]> smart-template-names;
+    callback library-apply-smart-template(name: string, sample-percent: int);
     /// Adjustments page: import `.cube` tables as looks of the user's own,
     /// which its LUTs shelf lists.
     callback library-import-lut();

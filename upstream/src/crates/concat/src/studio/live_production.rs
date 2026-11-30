@@ -97,6 +97,55 @@ fn catalogue_page(mut entries: Vec<Value>, args: &Value) -> Result<Value, ApiErr
 }
 
 impl Studio {
+    // Shared canonical recipe catalogue; no second editing engine.
+    fn smart_recipes() -> Result<Vec<Value>, String> {
+        serde_json::from_str(include_str!("../../../../../../tools/mcp_editing_recipes.json"))
+            .map_err(|error| format!("Invalid editing recipe catalogue: {error}"))
+    }
+
+    pub(crate) fn smart_template_names() -> Vec<slint::SharedString> {
+        Self::smart_recipes().unwrap_or_default().iter()
+            .filter_map(|recipe| recipe["name"].as_str().map(slint::SharedString::from))
+            .collect()
+    }
+
+    pub(crate) fn apply_smart_template(&mut self, name: &str, percent: i32) {
+        let result = (|| -> Result<(), String> {
+            if !(1..=100).contains(&percent) {
+                return Err("Template sampling must be between 1 and 100 percent".to_owned());
+            }
+            self.flush_commit();
+            let path = self.session.as_ref().ok_or("Project closed")?.path().to_owned();
+            let mut recipe = Self::smart_recipes()?.into_iter()
+                .find(|recipe| recipe["name"].as_str() == Some(name))
+                .ok_or("Unknown editing template")?;
+            recipe["samplePercent"] = serde_json::json!(percent);
+            let args = serde_json::json!({"path":path,"recipe":recipe});
+            let Reply::Document(plan) = self.live_inspect("recipe_plan", &args)
+                .map_err(|error| error.message)? else {
+                    return Err("Recipe planner returned no document".to_owned());
+                };
+            let mut batch = plan["batch"].clone();
+            let fields = batch.as_object_mut().ok_or("Recipe planner returned no batch")?;
+            fields.remove("path");
+            fields.insert("action".to_owned(), serde_json::json!("batch_edit"));
+            let Reply::Document(dry_run) = self.live_production(batch.clone())
+                .map_err(|error| error.message)? else {
+                    return Err("Template dry-run returned no report".to_owned());
+                };
+            let candidate = dry_run["productionCompact"]["batchReport"]["candidateRevision"]
+                .as_str().ok_or("Template dry-run returned no candidate revision")?;
+            batch["dryRun"] = serde_json::json!(false);
+            batch["expectedCandidateRevision"] = serde_json::json!(candidate);
+            self.live_production(batch).map_err(|error| error.message)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.notify(&format!("Applied editing template: {name}"), false),
+            Err(error) => self.notify(&error, true),
+        }
+    }
+
     fn live_preset_catalogue(&self, args: &Value) -> Result<Reply, ApiError> {
         use serde_json::json;
         let fields = args.as_object().ok_or_else(|| invalid("Catalogue arguments must be an object"))?;
