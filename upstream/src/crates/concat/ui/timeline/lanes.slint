@@ -1057,6 +1057,8 @@ export component Lanes inherits Rectangle {
     in property <bool> preview-axis: false;
     /// The zoom: seconds covered by one pixel.
     in property <float> seconds-per-pixel: 0.05;
+    in property <float> ruler-origin: 0;
+    in property <float> ruler-end: -1;
     in property <length> track-scroll;
     in property <length> ruler-height: 28px;
     /// How close to a clip's edge counts as taking hold of it. A pointer
@@ -1299,7 +1301,7 @@ export component Lanes inherits Rectangle {
     // ticks rather than dividing by it.
     property <float> tick: Fmt.tick-interval(root.seconds-per-pixel);
     property <float> first-tick: root.tick > 0
-        ? Math.ceil(root.scroll-left / root.tick) * root.tick : 0;
+        ? root.ruler-origin + Math.max(0, Math.ceil((root.scroll-left - root.ruler-origin) / root.tick)) * root.tick : root.ruler-origin;
 
     background: Theme.lane;
     clip: true;
@@ -1417,7 +1419,8 @@ export component Lanes inherits Rectangle {
             background: Theme.grid;
             // Nothing before the start of the cut: a centred view begins
             // half a screen before it, and that half is empty ground.
-            visible: root.tick > 0 && self.seconds >= 0
+            visible: root.tick > 0 && self.seconds >= root.ruler-origin
+                && (root.ruler-end < 0 || self.seconds <= root.ruler-end)
                 && self.x >= 0px && self.x < parent.width;
         }
 
@@ -1730,7 +1733,8 @@ export component Lanes inherits Rectangle {
                 height: root.ruler-height;
                 background: Colors.transparent;
                 // And none before the cut starts; see the grid.
-                visible: root.tick > 0 && self.seconds >= 0 && self.x < parent.width;
+                visible: root.tick > 0 && self.seconds >= root.ruler-origin
+                    && (root.ruler-end < 0 || self.seconds <= root.ruler-end) && self.x < parent.width;
 
                 Rectangle {
                     x: 0;
@@ -1745,7 +1749,7 @@ export component Lanes inherits Rectangle {
                     y: 0;
                     width: parent.width - 7px;
                     height: parent.height - 7px;
-                    text: Fmt.frames-timecode(parent.seconds, root.frame-rate);
+                    text: Fmt.frames-timecode(Math.max(0, parent.seconds - root.ruler-origin), root.frame-rate);
                     color: Theme.fg-dim;
                     font-size: Theme.fs-xs;
                     vertical-alignment: center;
