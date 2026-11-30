@@ -394,7 +394,6 @@ impl StartPane {
                 match projects::forget_missing(&studio.host.dirs.config, &path) {
                     Ok(()) => {
                         studio.posters.remove(&path);
-                        studio.lengths.remove(&path);
                         studio.notify("Removed from Recent Projects", false);
                     }
                     Err(error) => studio.notify(&error, true),
