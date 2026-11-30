@@ -940,7 +940,8 @@ pub fn overlay_operation_schema()->Value{
         "value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":num(-10.0,10.0)}},
         "required":["property","at","value"],"additionalProperties":false}});
     let common=json!({"offsetX":num(-3.0,3.0),"offsetY":num(-3.0,3.0),"rotation":num(-180.0,180.0),
-        "scale":num(0.05,8.0),"opacity":num(0.0,1.0),"keys":keys});
+        "scale":num(0.05,8.0),"opacity":num(0.0,1.0),"keys":keys,
+        "startFraction":num(0.0,1.0),"endFraction":num(0.0,1.0)});
     let mut shape=common.clone();
     shape["kind"]=json!({"const":"shape"});shape["name"]=json!({"type":"string","minLength":1,"maxLength":128});
     shape["shape"]=json!({"enum":["square","circle","triangle","parallelogram","trapezoid","line","arrow"]});
@@ -953,7 +954,8 @@ pub fn overlay_operation_schema()->Value{
     image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["gradient"]=overlay_gradient_schema();
     let mut video=common.clone();video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});video["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
-    let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone()});
+    let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone(),
+        "startFraction":num(0.0,1.0),"endFraction":num(0.0,1.0)});
     let mut title=common;
     title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
     title["fontFamily"]=json!({"type":"string","minLength":1,"maxLength":128});
@@ -996,15 +998,17 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
     let mut members=t.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
     if !(2..=24).contains(&members.len()) {return Err(invalid("Select a native overlay group of 2–24 layers"));}
     members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));
-    let start=members[0].start;let duration=members[0].duration;
+    let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
+    let end=members.iter().map(|c|c.start+c.duration).fold(f64::NEG_INFINITY,f64::max);
+    let duration=end-start;
+    if !duration.is_finite()||duration<=0.0{return Err(invalid("Invalid overlay group span"));}
     let mut layers=Vec::new();
     for c in members{
         if c.extra.get("concatOverlayMember").and_then(Value::as_bool)!=Some(true)
-            ||(c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6
             ||c.flip_h||c.flip_v||c.stretch_x!=1.0||c.stretch_y!=1.0
             ||!c.blend.is_empty()&&c.blend!="normal"||c.crop.is_some()||c.mask.is_some()
             ||(c.kind!=ClipKind::Layer&&!c.video_effects.is_empty())||c.transition_in.is_some(){
-            return Err(refused("Overlay has unsupported or staggered layer properties; preserve it in the project"));
+            return Err(refused("Overlay has unsupported layer properties; preserve it in the project"));
         }
         let mut layer=match c.kind{
             ClipKind::Shape=>{
@@ -1045,6 +1049,10 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
             },
             _=>return Err(refused("Unsupported overlay layer kind")),
         };
+        if (c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6{
+            layer["startFraction"]=json!(((c.start-start)/duration).clamp(0.0,1.0));
+            layer["endFraction"]=json!(((c.start+c.duration-start)/duration).clamp(0.0,1.0));
+        }
         if let Some(g)=c.extra.get("concatOverlayGradient"){if c.kind==ClipKind::Image{layer["gradient"]=validate_overlay_gradient(g)?;}}
         if c.kind!=ClipKind::Layer{
             layer["scale"]=json!(c.scale);layer["offsetX"]=json!(c.offset_x);layer["offsetY"]=json!(c.offset_y);
@@ -2027,6 +2035,20 @@ pub trait NativeEditor {
         }
         let mut ids=Vec::with_capacity(layers.len());
         for layer in &layers{
+            let first=overlay_num(layer,"startFraction",0.0,1.0,0.0)?;
+            let last=overlay_num(layer,"endFraction",0.0,1.0,1.0)?;
+            if last<=first{return Err(invalid("Overlay layer end must follow its start"));}
+            let staggered=first!=0.0||last!=1.0;
+            if staggered&&(fade_in>0.0||fade_out>0.0||
+                ["motionIn","motionOut"].iter().any(|key|op[*key].as_str().is_some_and(|m|m!="none"))){
+                return Err(invalid("Use authored layer keys for staggered overlays rather than shared fades or motion"));
+            }
+            let (start,duration)=if staggered{
+                let a=((start+duration*first)/frame).round()*frame;
+                let b=((start+duration*last)/frame).round()*frame;
+                if b-a<frame-1e-6{return Err(invalid("Staggered overlay layer is shorter than one frame"));}
+                (a,b-a)
+            }else{(start,duration)};
             let x=overlay_num(layer,"offsetX",-3.0,3.0,0.0)?;
             let y=overlay_num(layer,"offsetY",-3.0,3.0,0.0)?;
             let rotation=overlay_num(layer,"rotation",-180.0,180.0,0.0)?;
