@@ -14,6 +14,6 @@
 ## Remaining limitations and verification
 - A collapsed, nested compound clip is not implemented. Native clip grouping preserves separate editable children and their render lanes.
 - Native imported video backgrounds are source-coded for GUI and Live/Headless batch_edit; video must cover the requested duration, audio is muted, and native transforms/fades/group editing are reused. No automatic looping. Portable custom recipes still reject video layers rather than storing project-specific IDs. Standalone transparent-composition export is not implemented.
-- Custom preset CRUD is GUI-side; both MCP modes can discover and replay recipes. Cards show schematic or PNG previews, not live-rendered composition thumbnails.
+- GUI and Live/Headless MCP source-code share a dedicated bounded overlay library with legacy preference migration, serialized writes and revision-bound MCP save/update/rename/delete/favorite. Existing GUI sessions reload on library edit or restart; MCP catalogue reads the persisted library. Cards still show schematic or PNG previews, not live-rendered composition thumbnails.
 - Actual Windows/Slint compilation, runtime behavior, save/reopen, GPU ZIP inclusion and GPU alpha/blur rendering need verification. Source commits are not a verified release.
 - No tests, builds, deployment or main-branch merge authorized in this development phase.

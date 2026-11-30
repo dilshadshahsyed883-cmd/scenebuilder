@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Shared portable overlay-preset storage; native recipes remain the only editing engine.
+use concat_api::ApiError;
+use serde_json::{Value,json};
+use std::{collections::BTreeMap,fs,io::Write,path::{Path,PathBuf}};
+const FILE:&str="overlay-library-v1.json";
+const LIMIT:usize=100;
+const MAX:usize=4*1024*1024;
+fn invalid(s:&str)->ApiError{ApiError::invalid(s)}
+fn fail(e:impl std::fmt::Display)->ApiError{ApiError::failed(e.to_string())}
+#[derive(Default)]
+pub struct Library{pub templates:BTreeMap<String,Value>,pub favourites:Vec<String>}
+fn name(s:&str)->Result<&str,ApiError>{
+    let s=s.trim();if s.is_empty()||s.chars().count()>80||s.chars().any(char::is_control){return Err(invalid("Invalid overlay preset name"));}Ok(s)
+}
+fn read_json(path:&Path)->Result<Option<Value>,ApiError>{
+    match fs::symlink_metadata(path){
+        Ok(m) if m.is_file()&&!m.file_type().is_symlink()&&m.len()<=MAX as u64=>{},
+        Ok(_)=>return Err(invalid("Unsafe or oversized overlay-preset file")),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(fail(e)),
+    }
+    let bytes=fs::read(path).map_err(fail)?;
+    if bytes.len()>MAX{return Err(invalid("Editing-template file too large"));}
+    serde_json::from_slice(&bytes).map(Some).map_err(fail)
+}
+pub fn load(config:&Path)->Result<Library,ApiError>{
+    if let Some(raw)=read_json(&config.join(FILE))?{
+        if !raw.is_object(){return Err(invalid("Invalid overlay-preset library"));}
+        let lib=Library{
+            templates:serde_json::from_value(raw["templates"].clone()).map_err(fail)?,
+            favourites:serde_json::from_value(raw["favourites"].clone()).map_err(fail)?,
+        };
+        if lib.templates.len()>LIMIT{return Err(invalid("Too many overlay presets"));}return Ok(lib);
+    }
+    let old=read_json(&config.join("settings.json"))?.unwrap_or_default();
+    let templates=if old["overlayPresets"].is_object(){serde_json::from_value(old["overlayPresets"].clone()).map_err(fail)?}else{BTreeMap::new()};
+    let favourites=if old["overlayFavourites"].is_array(){serde_json::from_value(old["overlayFavourites"].clone()).map_err(fail)?}else{Vec::new()};
+    Ok(Library{templates,favourites})
+}
+struct Lock(PathBuf);
+impl Drop for Lock{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
+fn persist(config:&Path,lib:&Library)->Result<(),ApiError>{
+    let bytes=serde_json::to_vec_pretty(&json!({"templates":&lib.templates,"favourites":&lib.favourites})).map_err(fail)?;
+    if bytes.len()>MAX{return Err(invalid("Overlay preset library exceeds size limit"));}
+    let tmp=config.join(format!(".overlay-library-{}-{}.tmp",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos()));
+    let result=(||->std::io::Result<()>{
+        let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+        f.write_all(&bytes)?;f.sync_all()?;drop(f);fs::rename(&tmp,config.join(FILE))
+    })();
+    if result.is_err(){let _=fs::remove_file(&tmp);}result.map_err(fail)
+}
+
+pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiError>{
+    if spec["confirm"]!=true{return Err(invalid("Confirm overlay library change"));}
+    fs::create_dir_all(config).map_err(fail)?;
+    let config=config.canonicalize().map_err(fail)?;
+    let lock=config.join(".overlay-library-v1.lock");
+    let f=fs::OpenOptions::new().create_new(true).write(true).open(&lock).map_err(|_|invalid("Overlay library busy or interrupted write lock"))?;
+    drop(f);let _guard=Lock(lock);
+    let mut lib=load(&config)?;
+    let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing overlay library mode"))?;
+    let id=spec["id"].as_str().unwrap_or("");
+    let old=id.strip_prefix("custom:");
+    let mut result=id.to_owned();
+    match mode{
+        "save"|"update"=>{
+            let key=if mode=="save"{
+                let n=name(spec["name"].as_str().unwrap_or(""))?;
+                if lib.templates.contains_key(n)||lib.templates.len()>=LIMIT{return Err(invalid("Preset name exists or library full"));}
+                n
+            }else{old.filter(|k|lib.templates.contains_key(*k)).ok_or_else(||invalid("Choose an existing custom preset"))?};
+            let recipe=recipe.ok_or_else(||invalid("Choose an editable source overlay group"))?;
+            super::validate_overlay_operation(&recipe)?;
+            lib.templates.insert(key.to_owned(),recipe);result=format!("custom:{key}");
+        },
+        "rename"=>{
+            let old=old.ok_or_else(||invalid("Choose a custom preset"))?;
+            let n=name(spec["name"].as_str().unwrap_or(""))?;
+            if lib.templates.contains_key(n){return Err(invalid("Preset name already exists"));}
+            let recipe=lib.templates.remove(old).ok_or_else(||invalid("Preset no longer exists"))?;
+            lib.templates.insert(n.to_owned(),recipe);result=format!("custom:{n}");
+            for v in &mut lib.favourites{if v==id{*v=result.clone();}}
+        },
+        "delete"=>{
+            let old=old.ok_or_else(||invalid("Choose a custom preset"))?;
+            lib.templates.remove(old).ok_or_else(||invalid("Preset no longer exists"))?;
+            lib.favourites.retain(|v|v!=id);
+        },
+        "favorite"=>{
+            let known=concat_api::native_production::overlay_catalogue(false).as_array().is_some_and(|rows|rows.iter().any(|r|r["id"].as_str()==Some(id)))
+                ||old.is_some_and(|n|lib.templates.contains_key(n))
+                ||id.strip_prefix("png:").is_some_and(|n|concat_project::overlay_assets::builtin_png(n).is_some());
+            if !known{return Err(invalid("Choose an existing overlay preset"));}
+            let starred=spec["favorite"].as_bool().unwrap_or(!lib.favourites.iter().any(|v|v==id));
+            lib.favourites.retain(|v|v!=id);if starred{lib.favourites.push(id.to_owned());}
+        },
+        _=>return Err(invalid("Unknown overlay library action")),
+    }
+    persist(&config,&lib)?;
+    Ok(json!({"id":result,"mode":mode,"saved":true,"projectChanged":false}))
+}

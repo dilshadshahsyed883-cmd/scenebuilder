@@ -33,8 +33,8 @@ impl State{
             let mut entries=if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::overlay_asset_catalogue()?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
                 json!(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(args["includeSettings"]==true)).collect::<Vec<_>>())
             }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
-            let prefs=favorite_preferences(api);
-            if family=="overlay"{if let Some(rows)=entries.as_array_mut(){rows.extend(native_production::custom_overlay_catalogue(&prefs["overlayPresets"],args["includeSettings"]==true));}}
+            let mut prefs=favorite_preferences(api);
+            if family=="overlay"{let lib=production::overlay_library::load(&api.dirs().config)?;prefs["overlayFavourites"]=json!(lib.favourites);if let Some(rows)=entries.as_array_mut(){let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));}}
             if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let query=args["query"].as_str().unwrap_or("").to_lowercase();
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
@@ -87,6 +87,29 @@ impl State{
             }
             let source=args["sourceClipId"].as_str().and_then(|id|project.active().clip(id));
             return concat_api::caption_presets::edit(&config,&args,source);
+        }
+        if spec["action"]=="overlay_preset_library"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid overlay library action"))?.remove("action");
+            args["path"]=json!(path);checked("overlay_preset_library",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Overlay library outside authorized roots"));}
+            let recipe=if matches!(args["mode"].as_str(),Some("save"|"update")){
+                let group=args["groupId"].as_str().ok_or_else(||invalid("Specify an overlay group ID"))?;
+                let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
+                let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                for c in project.active().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)){
+                    if !editable.contains(c.track_id.as_str()){return Err(refused("Overlay group contains hidden or locked clips"));}
+                    if c.kind==concat_project::model::ClipKind::Image{
+                        let media=project.media_by_id(&c.media_id).ok_or_else(||refused("Overlay image missing"))?;
+                        let source=std::path::Path::new(&media.path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+                        if !api.roots().iter().any(|root|source.starts_with(root)){return Err(refused("Overlay image outside authorized roots"));}
+                    }
+                }
+                Some(native_production::overlay_snapshot(&project,group,&config)?)
+            }else{None};
+            return production::overlay_library::edit(&config,&args,recipe);
         }
         if spec["action"]=="overlay_asset_prepare"{
             let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid asset action"))?.remove("action");

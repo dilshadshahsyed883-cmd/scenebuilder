@@ -295,10 +295,14 @@ impl Preferences {
 
     /// Reads the file, or the defaults when there is none.
     pub fn load(dirs: &AppDirs) -> Self {
-        std::fs::read(dirs.config.join(FILE))
+        let mut prefs:Self=std::fs::read(dirs.config.join(FILE))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(lib)=concat_mcp::production::overlay_library::load(&dirs.config){
+            prefs.overlay_presets=lib.templates;prefs.overlay_favourites=lib.favourites;
+        }
+        prefs
     }
 
     /// Writes the file. Best effort: a preference that did not stick is

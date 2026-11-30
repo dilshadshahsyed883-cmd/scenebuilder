@@ -4790,7 +4790,8 @@ impl Studio {
         if self.session.is_none(){return;}
         let start=f64::from(self.playhead.max(0.0));
         let mut op=if let Some(name)=id.strip_prefix("custom:"){
-            let Some(recipe)=self.prefs.overlay_presets.get(name) else{self.notify("Custom overlay no longer exists",true);return;};
+            let lib=match concat_mcp::production::overlay_library::load(&self.host.dirs.config){Ok(v)=>v,Err(e)=>{self.notify(&e.message,true);return;}};
+            let Some(recipe)=lib.templates.get(name) else{self.notify("Custom overlay no longer exists",true);return;};
             let mut recipe=recipe.clone();recipe["start"]=serde_json::json!(start);recipe["duration"]=serde_json::json!(duration);
             recipe
         }else{serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration})};
@@ -4906,46 +4907,16 @@ impl Studio {
     }
 
     pub(crate) fn overlay_library_edit(&mut self,mode:&str,id:&str,name:&str){
-        let name=name.trim();
-        let valid=|s:&str|!s.is_empty()&&s.chars().count()<=80&&!s.chars().any(char::is_control);
-        let old=id.strip_prefix("custom:");
         let result=(||->Result<(),String>{
-            match mode{
-                "save"|"update"=>{
-                    let key=if mode=="save"{if !valid(name){return Err("Enter a preset name (1–80 characters)".into());}
-                        if self.prefs.overlay_presets.contains_key(name){return Err("Preset already exists; use Update".into());}name
-                    }else{old.filter(|k|self.prefs.overlay_presets.contains_key(*k)).ok_or("Choose an existing custom preset")?};
-                    if mode=="save"&&self.prefs.overlay_presets.len()>=100{return Err("Overlay library is full (100 custom presets)".into());}
-                    let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
-                    let recipe=concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?;
-                    concat_mcp::production::validate_overlay_operation(&recipe).map_err(|e|e.message)?;
-                    self.prefs.overlay_presets.insert(key.to_owned(),recipe);
-                },
-                "rename"=>{
-                    let old=old.ok_or("Select a custom preset")?;
-                    if !valid(name)||self.prefs.overlay_presets.contains_key(name){return Err("Choose a unique valid preset name".into());}
-                    let recipe=self.prefs.overlay_presets.remove(old).ok_or("Preset no longer exists")?;
-                    self.prefs.overlay_presets.insert(name.to_owned(),recipe);
-                    let from=format!("custom:{old}");let to=format!("custom:{name}");
-                    for held in &mut self.prefs.overlay_favourites{if held==&from{*held=to.clone();}}
-                },
-                "delete"=>{
-                    let old=old.ok_or("Select a custom preset")?;
-                    self.prefs.overlay_presets.remove(old).ok_or("Preset no longer exists")?;
-                    self.prefs.overlay_favourites.retain(|s|s!=id);
-                },
-                "favorite"=>{
-                    let known=concat_api::native_production::overlay_catalogue(false).as_array()
-                        .is_some_and(|items|items.iter().any(|item|item["id"].as_str()==Some(id)))
-                        ||old.is_some_and(|name|self.prefs.overlay_presets.contains_key(name))
-                        ||id.strip_prefix("png:").is_some_and(|id|concat_project::overlay_assets::builtin_png(id).is_some());
-                    if !known{return Err("Choose an existing overlay library item".into());}
-                    if self.prefs.overlay_favourites.iter().any(|s|s==id){self.prefs.overlay_favourites.retain(|s|s!=id);}
-                    else{self.prefs.overlay_favourites.push(id.to_owned());}
-                },
-                _=>return Err("Unknown overlay library action".into()),
-            }
-            self.prefs.save(&self.host.dirs);Ok(())
+            let recipe=if matches!(mode,"save"|"update"){
+                let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
+                Some(concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?)
+            }else{None};
+            let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe).map_err(|e|e.message)?;
+            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
+            self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
+            Ok(())
         })();
         match result{Ok(())=>self.notify("Overlay library updated",false),Err(error)=>self.notify(&error,true)}
     }
@@ -4956,7 +4927,7 @@ impl Studio {
         if self.selection.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=Some(group)){return None;}
         let members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
         if !(2..=25).contains(&members.len())
-            ||members.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||!matches!(c.kind,model::ClipKind::Shape|model::ClipKind::Text|model::ClipKind::Image|model::ClipKind::Layer)
+            ||members.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||!matches!(c.kind,model::ClipKind::Shape|model::ClipKind::Text|model::ClipKind::Image|model::ClipKind::Video|model::ClipKind::Layer)
                 ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)){
             return None;
         }
