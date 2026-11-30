@@ -2009,10 +2009,12 @@ fn resolve_compound_plan(
         clip.opacity=base(KeyProperty::Opacity,style.opacity,1.0) as f32;
         let keys:Vec<_>=style.keys.iter().map(|k|ExportKey{property:k.property.name().to_owned(),at:k.at,value:k.value,ease:k.ease.sane().0}).collect();
         clip.animation=animation_of(&keys);
+        clip.mask=style.mask.as_ref().map(|mask|mask.engine());
         let mut parent=PlannedLayer::picture(concat_render::detached_clip(),Arc::new(Frame::transparent(1,1)));
         parent.source=None;parent.clip_start=start;parent.track=spec.track;
         parent.transform=clip.transform_at(time);parent.opacity=clip.opacity_at(time);
-        let at=((time-start).as_f64()/duration.as_f64()).clamp(0.0,1.0);
+        parent.shape=clip.mask_at(time);
+        let at=spec.progress_at(time.as_f64());
         let effects=resolve::shaded(&style.effects);
         if effects.len()!=style.effects.iter().filter(|e|e.enabled).count(){return Err("Unsupported compound parent effect".into());}
         parent.effects=Catalogue::builtin().shader_passes_at(&effects,at,None);

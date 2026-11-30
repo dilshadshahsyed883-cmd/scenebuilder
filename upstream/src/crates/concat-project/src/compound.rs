@@ -65,12 +65,59 @@ pub struct CompoundStyle{
     pub stretch_x:f64,pub stretch_y:f64,pub opacity:f64,
     pub keys:Vec<crate::model::ClipKey>,
     pub effects:Vec<crate::model::AppliedFilter>,
+    /// Native shape mask, evaluated on the isolated parent surface.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub mask:Option<crate::model::ClipMask>,
 }
 impl Default for CompoundStyle{
     fn default()->Self{Self{scale:1.0,offset_x:0.0,offset_y:0.0,rotation:0.0,
-        stretch_x:1.0,stretch_y:1.0,opacity:1.0,keys:vec![],effects:vec![]}}
+        stretch_x:1.0,stretch_y:1.0,opacity:1.0,keys:vec![],effects:vec![],mask:None}}
 }
 impl CompoundStyle{
+    /// A transient native authoring target, never inserted into the timeline.
+    /// All generated keys use the parent's visible local duration.
+    fn motion_target(&self,duration:f64)->Result<Clip,CommandError>{
+        self.validate()?;
+        if !duration.is_finite()||duration<=0.0{return Err(refused("Invalid compound motion duration"));}
+        let mut clip=Clip::blank("","",crate::model::ClipKind::Image,"Compound",0.0,duration);
+        clip.scale=self.scale;clip.offset_x=self.offset_x;clip.offset_y=self.offset_y;
+        clip.rotation=self.rotation;clip.stretch_x=self.stretch_x;clip.stretch_y=self.stretch_y;
+        clip.opacity=self.opacity;clip.mask=self.mask.clone();clip.keys=self.keys.clone();
+        clip.sort_keys();
+        Ok(clip)
+    }
+    fn with_motion_keys(&self,keys:Vec<crate::model::ClipKey>)->Result<Self,CommandError>{
+        if keys.iter().any(|key|self.keys.iter().any(|old|old.property==key.property)){
+            return Err(refused("Compound animation conflicts with existing parent keys"));
+        }
+        let mut style=self.clone();
+        style.keys.extend(keys);
+        style.keys.sort_by(|a,b|a.property.name().cmp(b.property.name()).then_with(||a.at.total_cmp(&b.at)));
+        style.validate()?;
+        Ok(style)
+    }
+    /// Generate native Basic motion without touching child clips.
+    pub fn with_basic_motion(&self,preset:crate::motion_preset::MotionPreset,duration:f64,frame:f64,strength:f64,active_fraction:f64,speed:f64)->Result<Self,CommandError>{
+        let target=self.motion_target(duration)?;
+        let (keys,_)=preset.keys_with(&target,frame,strength,active_fraction,speed)
+            .map_err(|_|refused("Native Basic motion cannot be applied to this compound"))?;
+        self.with_motion_keys(keys)
+    }
+    /// Generate native Physics motion on the parent only.
+    pub fn with_physics_motion(&self,preset:crate::physics_motion::PhysicsPreset,duration:f64,frame:f64,controls:crate::physics_motion::PhysicsControls)->Result<Self,CommandError>{
+        let target=self.motion_target(duration)?;
+        let (keys,_)=preset.keys_with(&target,frame,controls)
+            .map_err(|_|refused("Native Physics motion cannot be applied to this compound"))?;
+        self.with_motion_keys(keys)
+    }
+    /// Generate the native Canvas motion key tracks on the parent surface.
+    /// Canvas layout/background authoring is separate from motion keys.
+    pub fn with_canvas_motion(&self,preset:crate::canvas_motion::CanvasMotionPreset,duration:f64,frame:f64,controls:crate::canvas_motion::CanvasMotionControls)->Result<Self,CommandError>{
+        let target=self.motion_target(duration)?;
+        let keys=preset.keys(&target,frame,controls)
+            .map_err(|_|refused("Native Canvas motion cannot be applied to this compound"))?;
+        self.with_motion_keys(keys)
+    }
     pub fn validate(&self)->Result<(),CommandError>{
         use crate::model::KeyProperty::*;
         fn between(n:f64,lo:f64,hi:f64)->bool{n.is_finite()&&n>=lo&&n<=hi}
@@ -80,12 +127,27 @@ impl CompoundStyle{
             ||!between(self.opacity,0.0,1.0)||self.keys.len()>2048||self.effects.len()>128{
             return Err(refused("Compound parent style exceeds supported bounds"));
         }
+        let valid_mask_number=|property:crate::model::KeyProperty,value:f64|match property{
+            MaskX|MaskY=>between(value,-crate::model::ClipMask::MAX_OFFSET,crate::model::ClipMask::MAX_OFFSET),
+            MaskWidth|MaskHeight=>between(value,crate::model::ClipMask::MIN_SIZE,crate::model::ClipMask::MAX_SIZE),
+            MaskRotation=>between(value,-36000.0,36000.0),
+            MaskRoundness|MaskFeather=>between(value,0.0,1.0),
+            _=>false,
+        };
+        if let Some(mask)=&self.mask{
+            for property in crate::model::KeyProperty::MASK{
+                if !mask.get(property).is_some_and(|value|valid_mask_number(property,value)){
+                    return Err(refused("Invalid compound parent mask"));
+                }
+            }
+        }
         for key in &self.keys{
             let valid=match key.property{
                 Scale=>between(key.value,0.01,100.0),
                 OffsetX|OffsetY=>between(key.value,-10.0,10.0),
                 Rotation=>between(key.value,-36000.0,36000.0),
                 Opacity=>between(key.value,0.0,1.0),
+                property if property.is_mask()=>self.mask.is_some()&&valid_mask_number(property,key.value),
                 _=>false,
             };
             if !valid||!between(key.at,0.0,1.0)||key.ease.0.iter().any(|v|!v.is_finite()){
