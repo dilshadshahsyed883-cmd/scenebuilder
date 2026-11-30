@@ -10,10 +10,6 @@ on:
   push:
     branches: [main, issue-109-editor-consistency]
     paths:
-      - 'cloud_render/scenebuilder/gpu/asr_alignment.py'
-      - 'cloud_render/scenebuilder/hybrid/render.py'
-      - 'cloud_render/scenebuilder/tests/test_hybrid_last_frame_hold.py'
-      - 'tools/release_image_smoke.py'
       - '.github/release-requests/gpu-build-only.txt'
 
 permissions:
@@ -23,7 +19,7 @@ permissions:
 jobs:
   image:
     # Matched Windows requests use the reusable job after EXE smoke, not a duplicate
-    # standalone push build. GPU-only pushes and manual dispatch stay supported.
+    # standalone push build. Explicit GPU-only requests and manual dispatch stay supported.
     if: ${{ inputs.from_windows || github.event_name != 'push' || (!contains(toJSON(github.event.commits), '.github/release-requests/windows-and-gpu.txt') && !contains(toJSON(github.event.commits), '.github/release-requests/concat-final-20261108.txt') && !contains(toJSON(github.event.commits), '.github/release-requests/issue-109-build.txt')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50

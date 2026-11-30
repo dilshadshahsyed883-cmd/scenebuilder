@@ -1,6 +1,7 @@
 """Gate publication on successful same-revision Windows and GPU artifacts."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -40,8 +41,9 @@ else:
         image = json.loads((Path(work) / 'image-reference.json').read_text())
     workflow_url = run['html_url']
 assert image['source_sha'] == sha and image['render_contract'] == contract
-assert image['image'] == f'ghcr.io/{repo.split("/", 1)[0].lower()}/scenebuilder-gpu-candidate:{sha}'
-assert '@sha256:' in image['digest']
+image_repo = f'ghcr.io/{repo.split("/", 1)[0].lower()}/scenebuilder-gpu-candidate'
+assert image['image'] == f'{image_repo}:{sha}'
+assert re.fullmatch(re.escape(image_repo) + r'@sha256:[0-9a-f]{64}', image['digest']), 'GPU digest must identify the exact candidate repository'
 assert image['worker_startup'] == image['authenticated_capabilities'] == 'passed'
 Path('matching-release.json').write_text(json.dumps({'source_sha': sha, 'windows': windows, 'gpu': image, 'gpu_workflow': workflow_url}, indent=2))
 print(f'Matched Windows EXE and GPU candidate at main {sha}')
