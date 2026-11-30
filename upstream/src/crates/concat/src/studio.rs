@@ -12094,6 +12094,38 @@ impl Studio {
 
     /// The menus, the dialogs, the bin and the engine lists.
     pub fn publish_chrome(&self, app: &App, models: &Models) {
+        let template_editor = app.global::<Editor>();
+        let selected = template_editor.get_smart_template_selected();
+        let names = self.smart_template_names(0);
+        let custom = self.smart_template_names(1);
+        let favourites = self.smart_template_names(2);
+        for (current, next, category) in [
+            (template_editor.get_smart_template_names(), names, 0),
+            (template_editor.get_custom_template_names(), custom, 1),
+            (template_editor.get_favorite_template_names(), favourites, 2),
+        ] {
+            if current.row_count() != next.len() || next.iter().enumerate().any(|(i,n)| current.row_data(i).as_ref() != Some(n)) {
+                let model = ModelRc::new(VecModel::from(next));
+                match category {
+                    0 => template_editor.set_smart_template_names(model),
+                    1 => template_editor.set_custom_template_names(model),
+                    _ => template_editor.set_favorite_template_names(model),
+                }
+            }
+        }
+        if selected != template_editor.get_smart_template_loaded() {
+            if let Ok((sample, motion, effects)) = self.smart_template_defaults(selected.as_str()) {
+                template_editor.set_smart_template_sample(sample);
+                template_editor.set_smart_template_motion(motion);
+                template_editor.set_smart_template_effects(effects);
+            }
+            template_editor.set_smart_template_loaded(selected.clone());
+        }
+        if !selected.is_empty() && self.smart_template_defaults(selected.as_str()).is_err() {
+            template_editor.set_smart_template_selected("".into());
+            template_editor.set_smart_template_loaded("".into());
+        }
+        template_editor.set_smart_template_is_custom(self.prefs.smart_templates.contains_key(selected.as_str()));
         let effect_panel = app.global::<ParticleBulk>();
         let (params, colours) = self.effect_draft_rows();
         effect_panel.set_draft_id(self.effect_selected.as_deref().unwrap_or("").into());

@@ -7,7 +7,7 @@ import { I18n } from "../i18n.slint";
 import { Button, Theme, SegmentedControl } from "../primitives/primitives.slint";
 import { Select } from "../primitives/select.slint";
 import { Pane, PaneBody, PaneScroll } from "pane.slint";
-import { Param, ParamFormat, Check } from "../inspector/controls.slint";
+import { Param, ParamFormat, Check, SearchField } from "../inspector/controls.slint";
 import { CanvasMotionPanel } from "canvas-motion.slint";
 import { Editor } from "../editor.slint";
 import { LibraryFocus } from "library-focus.slint";
@@ -438,7 +438,7 @@ export component ConfigPane inherits Rectangle {
         if (root.selected.id != root.browsing-selection-id) {
             root.browsing-selection-id = root.selected.id;
             // Target selection must not replace the actively inspected effect.
-            if LibraryFocus.page != 1 && LibraryFocus.page != 2 && LibraryFocus.page != 9 && LibraryFocus.page != 14 {
+            if LibraryFocus.page != 1 && LibraryFocus.page != 2 && LibraryFocus.page != 9 && LibraryFocus.page != 14 && LibraryFocus.page != 7 {
                 LibraryFocus.page = -1;
             }
         }
@@ -933,11 +933,27 @@ export component ConfigPane inherits Rectangle {
                         import-font => { root.import-font(); }
                         set-default => { root.text-style-default(); }
                     }
-                    if LibraryFocus.page == 7: Text {
-                        text: "Use Save Project Template in the left library. The existing template save flow remains unchanged; no template editing controls are exposed until the selected template supports them.";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        wrap: word-wrap;
+                    if LibraryFocus.page == 7: VerticalLayout {
+                        spacing: 6px;
+                        if Editor.smart-template-selected == "": Text { text: "Choose a Smart Editing template in the Library."; color: Theme.fg-muted; wrap: word-wrap; }
+                        if Editor.smart-template-selected != "": VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "Original images only"; color: Theme.fg-muted; wrap: word-wrap; }
+                            SegmentedControl {
+                                options: ["25%", "50%", "100%"];
+                                current: Editor.smart-template-sample <= 25 ? 0 : Editor.smart-template-sample <= 50 ? 1 : 2;
+                                changed(index) => { Editor.smart-template-sample = index == 0 ? 25 : index == 1 ? 50 : 100; }
+                            }
+                            Button { label: Editor.smart-template-motion ? "Image Animation: On" : "Image Animation: Off"; clicked => { Editor.smart-template-motion = !Editor.smart-template-motion; } }
+                            Button { label: Editor.smart-template-effects ? "Color / Effects: On" : "Color / Effects: Off"; clicked => { Editor.smart-template-effects = !Editor.smart-template-effects; } }
+                            Button { label: "Apply Template"; clicked => { Editor.library-apply-smart-template(Editor.smart-template-selected, Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            Button { label: "Toggle Favorite"; clicked => { Editor.library-edit-smart-template("favorite", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            SearchField { text <=> Editor.smart-template-custom-name; placeholder: "Custom template name"; edited(value) => { Editor.smart-template-custom-name = value; } }
+                            Button { label: "Save as Custom Template"; clicked => { Editor.library-edit-smart-template("save", Editor.smart-template-selected, Editor.smart-template-custom-name, Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            if Editor.smart-template-is-custom: Button { label: "Update Custom Template"; clicked => { Editor.library-edit-smart-template("update", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            if Editor.smart-template-is-custom: Button { label: "Rename Custom Template"; clicked => { Editor.library-edit-smart-template("rename", Editor.smart-template-selected, Editor.smart-template-custom-name, Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            if Editor.smart-template-is-custom: Button { label: "Delete Custom Template"; clicked => { Editor.library-edit-smart-template("delete", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                        }
                     }
                 }
             }

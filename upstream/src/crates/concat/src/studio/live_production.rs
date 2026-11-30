@@ -103,23 +103,93 @@ impl Studio {
             .map_err(|error| format!("Invalid editing recipe catalogue: {error}"))
     }
 
-    pub(crate) fn smart_template_names() -> Vec<slint::SharedString> {
-        Self::smart_recipes().unwrap_or_default().iter()
-            .filter_map(|recipe| recipe["name"].as_str().map(slint::SharedString::from))
-            .collect()
+    fn smart_recipe(&self, name: &str) -> Result<Value, String> {
+        if let Some(recipe) = self.prefs.smart_templates.get(name) { return Ok(recipe.clone()); }
+        Self::smart_recipes()?.into_iter().find(|recipe| recipe["name"].as_str() == Some(name))
+            .ok_or_else(|| "Unknown editing template".to_owned())
     }
 
-    pub(crate) fn apply_smart_template(&mut self, name: &str, percent: i32) {
+    pub(crate) fn smart_template_names(&self, category: i32) -> Vec<slint::SharedString> {
+        let mut names: Vec<String> = Self::smart_recipes().unwrap_or_default().iter()
+            .filter_map(|recipe| recipe["name"].as_str().map(str::to_owned)).collect();
+        if category == 1 { names.clear(); }
+        names.extend(self.prefs.smart_templates.keys().cloned());
+        if category == 2 { names.retain(|name| self.prefs.smart_template_favourites.contains(name)); }
+        names.into_iter().map(slint::SharedString::from).collect()
+    }
+
+    pub(crate) fn smart_template_defaults(&self, name: &str) -> Result<(i32, bool, bool), String> {
+        let recipe = self.smart_recipe(name)?;
+        let ops = recipe["operations"].as_array().ok_or("Invalid recipe")?;
+        Ok((recipe["samplePercent"].as_i64().unwrap_or(100) as i32,
+            ops.iter().any(|op| op["action"] == "bulk_animation"),
+            ops.iter().any(|op| op["action"] == "bulk_effects")))
+    }
+
+    fn configured_smart_recipe(&self, name: &str, percent: i32, motion: bool, effects: bool) -> Result<Value, String> {
+        if !(1..=100).contains(&percent) { return Err("Invalid sampling percentage".into()); }
+        let mut recipe = self.smart_recipe(name)?;
+        recipe["samplePercent"] = serde_json::json!(percent);
+        let ops = recipe["operations"].as_array_mut().ok_or("Invalid template operations")?;
+        ops.retain(|op| match op["action"].as_str() {
+            Some("bulk_animation") => motion, Some("bulk_effects") => effects, _ => true,
+        });
+        if ops.is_empty() { return Err("Enable at least one available operation".into()); }
+        Ok(recipe)
+    }
+
+    pub(crate) fn smart_template_edit(&mut self, mode: &str, id: &str, name: &str, percent: i32, motion: bool, effects: bool) {
+        let result = (|| -> Result<(), String> {
+            let name = name.trim();
+            let valid_name = !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control);
+            let custom = self.prefs.smart_templates.contains_key(id);
+            match mode {
+                "favorite" => {
+                    self.smart_recipe(id)?;
+                    if self.prefs.smart_template_favourites.iter().any(|n| n == id) {
+                        self.prefs.smart_template_favourites.retain(|n| n != id);
+                    } else { self.prefs.smart_template_favourites.push(id.to_owned()); }
+                },
+                "save" | "update" => {
+                    let dest = if mode == "update" {
+                        if !custom { return Err("Built-in templates cannot be overwritten".into()); }
+                        id
+                    } else {
+                        if !valid_name || self.smart_recipe(name).is_ok() { return Err("Enter a unique valid template name".into()); }
+                        name
+                    };
+                    let mut recipe = self.configured_smart_recipe(id, percent, motion, effects)?;
+                    recipe["name"] = serde_json::json!(dest);
+                    self.prefs.smart_templates.insert(dest.to_owned(), recipe);
+                },
+                "rename" => {
+                    if !custom || !valid_name || self.smart_recipe(name).is_ok() { return Err("Choose a custom template and a unique valid name".into()); }
+                    let mut recipe = self.prefs.smart_templates.remove(id).ok_or("Template missing")?;
+                    recipe["name"] = serde_json::json!(name);
+                    self.prefs.smart_templates.insert(name.to_owned(), recipe);
+                    for favourite in &mut self.prefs.smart_template_favourites { if favourite == id { *favourite = name.to_owned(); } }
+                },
+                "delete" => {
+                    if !custom { return Err("Only custom templates can be deleted".into()); }
+                    self.prefs.smart_templates.remove(id);
+                    self.prefs.smart_template_favourites.retain(|n| n != id);
+                },
+                _ => return Err("Unknown template library action".into()),
+            }
+            self.prefs.save(&self.host.dirs);
+            Ok(())
+        })();
+        match result { Ok(()) => self.notify("Editing template library updated", false), Err(error) => self.notify(&error, true) }
+    }
+
+    pub(crate) fn apply_smart_template(&mut self, name: &str, percent: i32, motion: bool, effects: bool) {
         let result = (|| -> Result<(), String> {
             if !(1..=100).contains(&percent) {
                 return Err("Template sampling must be between 1 and 100 percent".to_owned());
             }
             self.flush_commit();
             let path = self.session.as_ref().ok_or("Project closed")?.path().to_owned();
-            let mut recipe = Self::smart_recipes()?.into_iter()
-                .find(|recipe| recipe["name"].as_str() == Some(name))
-                .ok_or("Unknown editing template")?;
-            recipe["samplePercent"] = serde_json::json!(percent);
+            let recipe = self.configured_smart_recipe(name, percent, motion, effects)?;
             let args = serde_json::json!({"path":path,"recipe":recipe});
             let Reply::Document(plan) = self.live_inspect("recipe_plan", &args)
                 .map_err(|error| error.message)? else {

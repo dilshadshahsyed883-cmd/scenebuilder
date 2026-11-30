@@ -180,7 +180,14 @@ export component Seat inherits Rectangle {
             audition-filter(id) => { Editor.library-audition-filter(id); }
             apply-audio(id) => { Editor.library-apply-audio(id); }
             smart-template-names: Editor.smart-template-names;
-            apply-smart-template(name, percent) => { Editor.library-apply-smart-template(name, percent); }
+            custom-template-names: Editor.custom-template-names;
+            favorite-template-names: Editor.favorite-template-names;
+            selected-template <=> Editor.smart-template-selected;
+            template-sample <=> Editor.smart-template-sample;
+            template-motion: Editor.smart-template-motion;
+            template-effects: Editor.smart-template-effects;
+            select-smart-template(name) => { Editor.library-select-smart-template(name); }
+            apply-smart-template(name, percent, motion, effects) => { Editor.library-apply-smart-template(name, percent, motion, effects); }
             save-template => { Editor.library-save-template(); }
             import-lut => { Editor.library-import-lut(); }
             add-adjustment(label) => { Editor.library-add-adjustment(label); }

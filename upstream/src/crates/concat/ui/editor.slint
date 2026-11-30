@@ -218,7 +218,18 @@ export global Editor {
     callback library-apply-audio(effect-id: string);
     callback library-save-template();
     in-out property <[string]> smart-template-names;
-    callback library-apply-smart-template(name: string, sample-percent: int);
+    in-out property <[string]> custom-template-names;
+    in-out property <[string]> favorite-template-names;
+    in-out property <string> smart-template-selected;
+    in-out property <string> smart-template-loaded;
+    in-out property <string> smart-template-custom-name;
+    in-out property <int> smart-template-sample: 100;
+    in-out property <bool> smart-template-motion: true;
+    in-out property <bool> smart-template-effects: true;
+    in-out property <bool> smart-template-is-custom: false;
+    callback library-select-smart-template(name: string);
+    callback library-apply-smart-template(name: string, sample-percent: int, motion: bool, effects: bool);
+    callback library-edit-smart-template(mode: string, name: string, new-name: string, sample-percent: int, motion: bool, effects: bool);
     /// Adjustments page: import `.cube` tables as looks of the user's own,
     /// which its LUTs shelf lists.
     callback library-import-lut();

@@ -447,7 +447,6 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         editor.set_video_effects(ModelRc::from(models.video_effects.clone()));
         editor.set_audio_effects(ModelRc::from(models.audio_effects.clone()));
         editor.set_catalogue_effects(ModelRc::from(models.catalogue_effects.clone()));
-        editor.set_smart_template_names(ModelRc::new(VecModel::from(Studio::smart_template_names())));
         editor.set_catalogue_filters(ModelRc::from(models.catalogue_filters.clone()));
         editor.set_catalogue_luts(ModelRc::from(models.catalogue_luts.clone()));
         editor.set_catalogue_audio(ModelRc::from(models.catalogue_audio.clone()));
@@ -1485,8 +1484,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_library_clear_effects(on_window!(|state, selected_only: bool, images: bool, videos: bool| {
         state.clear_visual_effects_scoped(selected_only, images, videos);
     }));
-    editor.on_library_apply_smart_template(on_window!(|state, name: SharedString, percent: i32| {
-        state.apply_smart_template(name.as_str(), percent);
+    editor.on_library_select_smart_template(on_window!(|state, _name: SharedString| { let _ = state; }));
+    editor.on_library_apply_smart_template(on_window!(|state, name: SharedString, percent: i32, motion: bool, effects: bool| {
+        state.apply_smart_template(name.as_str(), percent, motion, effects);
+    }));
+    editor.on_library_edit_smart_template(on_window!(|state, mode: SharedString, name: SharedString, new_name: SharedString, percent: i32, motion: bool, effects: bool| {
+        state.smart_template_edit(mode.as_str(), name.as_str(), new_name.as_str(), percent, motion, effects);
     }));
     editor.on_library_save_template(on_window!(|state| {
         state.save_template();

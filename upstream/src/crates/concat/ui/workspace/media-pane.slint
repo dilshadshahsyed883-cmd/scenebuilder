@@ -2068,10 +2068,25 @@ export component MediaPane inherits Rectangle {
     /// Templates page: open the save-as-template flow for this project.
     callback save-template();
     in property <[string]> smart-template-names;
-    callback apply-smart-template(name: string, sample-percent: int);
+    in property <[string]> custom-template-names;
+    in property <[string]> favorite-template-names;
+    in-out property <string> selected-template;
+    in-out property <int> template-sample: 100;
+    in property <bool> template-motion: true;
+    in property <bool> template-effects: true;
+    callback select-smart-template(name: string);
+    callback apply-smart-template(name: string, sample-percent: int, motion: bool, effects: bool);
     property <int> template-category: 0;
-    property <string> selected-template: "";
-    property <int> template-sample: 100;
+    property <[string]> visible-template-names: root.template-category == 2 ? root.custom-template-names : root.template-category == 3 ? root.favorite-template-names : root.smart-template-names;
+    function pick-smart-template(name: string) {
+        root.selected-template = name;
+        LibraryFocus.page = 7;
+        LibraryFocus.selected-id = name;
+        LibraryFocus.selected-name = name;
+        LibraryFocus.selected-category = "Smart Editing";
+        LibraryFocus.selected-description = "";
+        root.select-smart-template(name);
+    }
     /// Adjustments page: bring in `.cube` tables as looks of the user's own.
     callback import-lut();
     /// Adjustments page: lay an adjustment layer at the playhead, called
@@ -2123,6 +2138,7 @@ export component MediaPane inherits Rectangle {
         LibraryFocus.page = root.tab == 3 ? 1
             : root.tab == 4 ? (root.audio-shelf ? 3 : root.effects-section == 2 ? 14 : root.effects-section == 0 && root.filter-section == 0 ? 4 : 2)
             : root.tab == 5 ? 4
+            : root.tab == 8 && root.template-category != 1 ? 7
             : root.tab == 7 && root.adjustments-category == 1 ? 5
             : root.tab == 1 && root.text-category >= 1 ? 6
             : root.tab == 6 ? (root.adjustment-page == 3 ? 8 : root.adjustment-page == 0 ? 10 : root.adjustment-page == 1 ? 11 : root.adjustment-page == 2 ? 12 : 13)
@@ -2808,10 +2824,14 @@ export component MediaPane inherits Rectangle {
 
                     if root.tab == 8: VerticalLayout {
                         spacing: 1px;
-                        for label[index] in ["Smart Editing", "Project Templates"]: CategoryRow {
+                        for label[index] in ["Smart Editing", "Project Templates", "My Templates", "Favorites"]: CategoryRow {
                             label: label; height: 30px;
                             current: root.template-category == index;
-                            clicked => { root.template-category = index; }
+                            clicked => {
+                                root.template-category = index;
+                                root.show-library();
+                                if index != 1 && root.selected-template != "" { root.pick-smart-template(root.selected-template); }
+                            }
                         }
                     }
                     if root.tab == 6: VerticalLayout {
@@ -3470,7 +3490,7 @@ export component MediaPane inherits Rectangle {
                         : I18n.t("mediaPane.noLutsYet");
                 }
 
-                if root.tab == 8 && root.template-category == 0: VerticalLayout {
+                if root.tab == 8 && root.template-category != 1: VerticalLayout {
                     padding: 8px; spacing: 8px;
                     Text { text: "Smart Editing"; color: Theme.fg; font-size: Theme.fs-lg; font-weight: Theme.weight-title; }
                     Text { text: "Choose a reusable image motion and grading recipe for this timeline."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
@@ -3479,17 +3499,17 @@ export component MediaPane inherits Rectangle {
                         property <length> gap: 8px;
                         property <length> card-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
                         property <length> card-h: self.card-w * 9 / 16 + 18px;
-                        property <int> rows: Math.ceil(root.smart-template-names.length / self.cols);
+                        property <int> rows: Math.ceil(root.visible-template-names.length / self.cols);
                         height: self.rows > 0 ? self.rows * (self.card-h + self.gap) - self.gap : 0px;
-                        for name[index] in root.smart-template-names: CatalogueCard {
+                        for name[index] in root.visible-template-names: CatalogueCard {
                             x: Math.mod(index, template-grid.cols) * (template-grid.card-w + template-grid.gap);
                             y: Math.floor(index / template-grid.cols) * (template-grid.card-h + template-grid.gap);
                             width: template-grid.card-w; height: template-grid.card-h;
                             item: { id: name, label: name, enabled: true, glyph: Glyph.sparkle };
                             selected: root.selected-template == name;
                             inspect-only: true;
-                            inspected => { root.selected-template = name; }
-                            applied => { root.selected-template = name; }
+                            inspected => { root.pick-smart-template(name); }
+                            applied => { root.pick-smart-template(name); }
                         }
                     }
                     Text { text: "Selected: " + (root.selected-template == "" ? "None" : root.selected-template); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
@@ -3504,7 +3524,7 @@ export component MediaPane inherits Rectangle {
                     Button {
                         label: "Apply Template"; primary: true; block: true;
                         enabled: root.selected-template != "";
-                        clicked => { root.apply-smart-template(root.selected-template, root.template-sample); }
+                        clicked => { root.apply-smart-template(root.selected-template, root.template-sample, root.template-motion, root.template-effects); }
                     }
                     Text { text: "The native planner checks scope, then dry-runs and applies as one undo step."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                 }
