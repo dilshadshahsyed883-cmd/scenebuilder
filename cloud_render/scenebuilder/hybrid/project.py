@@ -343,6 +343,7 @@ class Picture:
     crop: tuple[float, float, float, float] | None = None
     blend: str = "normal"
     speed_curve: tuple = ()
+    compound_timing: tuple[float, float] | None = None
 
     def source_offset(self, frames):
         length = self.span.end - self.span.start
@@ -351,7 +352,11 @@ class Picture:
         return length / FPS * speed_consumed(self.speed_curve, frames / length)
 
     def transform(self, index):
-        fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
+        if self.compound_timing is not None:
+            start, duration = self.compound_timing
+            fraction = min(max((index / FPS - start) / duration, 0), 1)
+        else:
+            fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
         values = self.constants.copy()
         for name, points in self.keys.items():
             right = bisect_right(points, fraction, key=lambda point: point[0])
@@ -480,10 +485,17 @@ def _compound_plan(timeline, track_order):
             if prop not in KEYS:
                 raise ValueError(f"Unsupported compound keyframe {prop}")
             at = number(key.get("at"), "compound key position")
-            curve = key.get("ease")
-            if not 0 <= at <= 1 or not isinstance(curve, list) or len(curve) != 4:
+            curve = key.get("ease", "linear")
+            if not 0 <= at <= 1:
                 raise ValueError("Invalid compound keyframe")
-            curve = tuple(number(v, "compound key easing") for v in curve)
+            if isinstance(curve, list) and len(curve) == 4:
+                curve = tuple(number(v, "compound key easing") for v in curve)
+                if curve == (0, 0, 1, 1):
+                    curve = None
+            elif isinstance(curve, str):
+                curve = EASE.get(curve)
+            else:
+                curve = None
             keys.setdefault(KEYS[prop], {})[at] = (at, checked(prop, key.get("value")), curve)
         for effect in effects:
             if not isinstance(effect, dict) or not isinstance(effect.get("id"), str):
@@ -493,7 +505,8 @@ def _compound_plan(timeline, track_order):
         span = FrameSpan(round(start * FPS), round(end * FPS))
         parent = Picture(ident, "compound", None, span, 0, 1, constants,
                          {name: sorted(points.values()) for name, points in keys.items()},
-                         filters_for({"id": ident, "videoEffects": effects}, start, end-start))
+                         filters_for({"id": ident, "videoEffects": effects}, start, end-start),
+                         compound_timing=(start, end-start))
         parents[ident] = (rank, parent)
     paths = {ident: tuple(g for g in reversed(ids) if g in parents)
              for ident, ids in paths.items()}
