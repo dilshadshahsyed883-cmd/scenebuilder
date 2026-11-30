@@ -4777,6 +4777,10 @@ impl Studio {
     }
 
     pub(crate) fn apply_overlay_controls(&mut self,id:&str,duration:f32,background:i32,color:&str,opacity:f32,fade_in:f32,fade_out:f32) {
+        self.apply_overlay_with_motion(id,duration,background,color,opacity,fade_in,fade_out,0,0,0.35,0.35,0.25);
+    }
+
+    pub(crate) fn apply_overlay_with_motion(&mut self,id:&str,duration:f32,background:i32,color:&str,opacity:f32,fade_in:f32,fade_out:f32,motion_in:i32,motion_out:i32,in_seconds:f32,out_seconds:f32,strength:f32) {
         if self.session.is_none(){return;}
         let start=f64::from(self.playhead.max(0.0));
         let mut op=if let Some(name)=id.strip_prefix("custom:"){
@@ -4785,6 +4789,13 @@ impl Studio {
             recipe
         }else{serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration})};
         op["fadeIn"]=serde_json::json!(fade_in);op["fadeOut"]=serde_json::json!(fade_out);
+        let modes=["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"];
+        let Some(incoming)=usize::try_from(motion_in).ok().and_then(|i|modes.get(i)) else{self.notify("Invalid IN motion",true);return;};
+        let Some(outgoing)=usize::try_from(motion_out).ok().and_then(|i|modes.get(i)) else{self.notify("Invalid OUT motion",true);return;};
+        op["motionIn"]=serde_json::json!(incoming);op["motionOut"]=serde_json::json!(outgoing);
+        op["motionInSeconds"]=serde_json::json!(if motion_in==0{0.0}else{in_seconds});
+        op["motionOutSeconds"]=serde_json::json!(if motion_out==0{0.0}else{out_seconds});
+        op["motionStrength"]=serde_json::json!(strength);
         match background {
             0=>{},
             1|2=>{op["background"]=serde_json::json!(if background==1{"darkened"}else{"solid"});

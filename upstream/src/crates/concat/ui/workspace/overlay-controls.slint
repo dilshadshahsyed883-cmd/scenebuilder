@@ -28,7 +28,12 @@ export global OverlayControls {
     in-out property <float> scale-factor: 1;
     in-out property <float> rotation: 0;
     in-out property <float> opacity-factor: 1;
-    callback apply-preset(string,float,int,string,float,float,float);
+    in-out property <int> motion-in: 0;
+    in-out property <int> motion-out: 0;
+    in-out property <float> motion-in-seconds: 0.35;
+    in-out property <float> motion-out-seconds: 0.35;
+    in-out property <float> motion-strength: 0.25;
+    callback apply-preset(string,float,int,string,float,float,float,int,int,float,float,float);
     callback edit-group(string,string,float,float,float,float,float);
 }
 
@@ -45,8 +50,16 @@ export component OverlayInspector inherits VerticalLayout {
     if OverlayControls.background-mode != 0: Param { label: "Background opacity"; value <=> OverlayControls.background-opacity; minimum: 0; maximum: 1; step: 0.01; default-value: 0.55; unit: "%"; unit-scale: 100; }
     Param { label: "Fade IN"; value <=> OverlayControls.fade-in; minimum: 0; maximum: 10; step: 0.1; default-value: 0; unit: "s"; }
     Param { label: "Fade OUT"; value <=> OverlayControls.fade-out; minimum: 0; maximum: 10; step: 0.1; default-value: 0; unit: "s"; }
+    Text { text: "Group motion IN"; color: Theme.fg; }
+    SegmentedControl { options: ["None","Left","Right","Up","Down","Zoom In","Zoom Out"]; current: OverlayControls.motion-in; changed(index) => { OverlayControls.motion-in = index; } }
+    if OverlayControls.motion-in != 0: Param { label: "IN duration"; value <=> OverlayControls.motion-in-seconds; minimum: 0.1; maximum: 10; step: 0.05; default-value: 0.35; unit: "s"; }
+    Text { text: "Group motion OUT"; color: Theme.fg; }
+    SegmentedControl { options: ["None","Left","Right","Up","Down","Zoom In","Zoom Out"]; current: OverlayControls.motion-out; changed(index) => { OverlayControls.motion-out = index; } }
+    if OverlayControls.motion-out != 0: Param { label: "OUT duration"; value <=> OverlayControls.motion-out-seconds; minimum: 0.1; maximum: 10; step: 0.05; default-value: 0.35; unit: "s"; }
+    if OverlayControls.motion-in != 0 || OverlayControls.motion-out != 0: Param { label: "Motion strength"; value <=> OverlayControls.motion-strength; minimum: 0.05; maximum: 1; step: 0.05; default-value: 0.25; unit: "%"; unit-scale: 100; }
     Button { label: "Apply Overlay"; clicked => { OverlayControls.apply-preset(OverlayControls.preset, OverlayControls.duration,
-        OverlayControls.background-mode, OverlayControls.background-color, OverlayControls.background-opacity, OverlayControls.fade-in, OverlayControls.fade-out); } }
+        OverlayControls.background-mode, OverlayControls.background-color, OverlayControls.background-opacity, OverlayControls.fade-in, OverlayControls.fade-out,
+        OverlayControls.motion-in,OverlayControls.motion-out,OverlayControls.motion-in-seconds,OverlayControls.motion-out-seconds,OverlayControls.motion-strength); } }
     if OverlayControls.group-id != "": VerticalLayout {
         spacing: 6px;
         Text { text: "Selected overlay group"; color: Theme.fg; }

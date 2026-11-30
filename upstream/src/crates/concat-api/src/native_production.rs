@@ -962,7 +962,10 @@ pub fn overlay_operation_schema()->Value{
             {"type":"object","properties":image,"required":["kind","mediaId"],"additionalProperties":false}]}},
         "background":{"enum":["original","darkened","solid","image"]},"backgroundColor":color,
         "backgroundMediaId":{"type":"string","minLength":1,"maxLength":128},
-        "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0)},
+        "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0),
+        "motionIn":{"enum":["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"]},
+        "motionOut":{"enum":["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"]},
+        "motionInSeconds":num(0.0,10.0),"motionOutSeconds":num(0.0,10.0),"motionStrength":num(0.05,1.0)},
         "required":["action","start","duration"],"additionalProperties":false,
         "oneOf":[{"required":["presetId"]},{"required":["layers"]}]})
 }
@@ -1056,6 +1059,50 @@ pub fn adjustment_layer_schema()->Value{
         "settings":{"type":"object","minProperties":1,"maxProperties":20}},
         "required":["action","start","duration"],"additionalProperties":false})
 }
+/// Shared transform envelope for native overlay children. Translation is
+/// in frame fractions, zoom is around the frame center, not each child.
+fn overlay_motion_pose(mode:&str,strength:f64,x:f64,y:f64,scale:f64)->Result<[f64;3],ApiError>{
+    let (dx,dy,factor)=match mode{
+        "none"=>(0.0,0.0,1.0),
+        "slide-left"=>(-strength,0.0,1.0),
+        "slide-right"=>(strength,0.0,1.0),
+        "slide-up"=>(0.0,-strength,1.0),
+        "slide-down"=>(0.0,strength,1.0),
+        "zoom-in"=>(0.0,0.0,1.0-0.75*strength),
+        "zoom-out"=>(0.0,0.0,1.0+strength),
+        _=>return Err(invalid("Unknown overlay motion")),
+    };
+    let pose=[x*factor+dx,y*factor+dy,scale*factor];
+    if !(-3.0..=3.0).contains(&pose[0])||!(-3.0..=3.0).contains(&pose[1])||!(0.05..=8.0).contains(&pose[2]){
+        return Err(refused("Overlay motion exceeds native transform bounds"));
+    }
+    Ok(pose)
+}
+fn overlay_motion_keys(op:&Value,duration:f64,frame:f64,x:f64,y:f64,scale:f64)->Result<Vec<Value>,ApiError>{
+    let incoming=op["motionIn"].as_str().unwrap_or("none");let outgoing=op["motionOut"].as_str().unwrap_or("none");
+    let a=overlay_num(op,"motionInSeconds",0.0,10.0,if incoming=="none"{0.0}else{0.35})?;
+    let b=overlay_num(op,"motionOutSeconds",0.0,10.0,if outgoing=="none"{0.0}else{0.35})?;
+    let strength=overlay_num(op,"motionStrength",0.05,1.0,0.25)?;
+    if (incoming=="none")!=(a==0.0)||(outgoing=="none")!=(b==0.0){
+        return Err(invalid("Motion duration must match the chosen IN/OUT mode"));
+    }
+    if a==0.0&&b==0.0{return Ok(Vec::new());}
+    if a+b>duration-frame || [a,b].into_iter().any(|d|d>0.0&&(d<frame||d/duration<=model::KEY_EPSILON))
+        || (a>0.0&&b>0.0&&(duration-a-b)/duration<=model::KEY_EPSILON){
+        return Err(invalid("Overlay motion intervals overlap or exceed keyframe resolution"));
+    }
+    let rest=[x,y,scale];let mut samples=Vec::new();
+    if a>0.0{samples.push((0.0,overlay_motion_pose(incoming,strength,x,y,scale)?));samples.push((a/duration,rest));}
+    if b>0.0{samples.push((1.0-b/duration,rest));samples.push((1.0,overlay_motion_pose(outgoing,strength,x,y,scale)?));}
+    let mut keys=Vec::new();
+    for (at,pose) in samples{
+        for (i,property) in ["offsetX","offsetY","scale"].into_iter().enumerate(){
+            keys.push(json!({"property":property,"at":at,"value":pose[i],"ease":[0.42,0.0,0.58,1.0]}));
+        }
+    }
+    Ok(keys)
+}
+
 pub fn overlay_group_schema()->Value{
     let n=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
     json!({"type":"object","properties":{
@@ -1724,12 +1771,17 @@ pub trait NativeEditor {
                     offset_y:Some(y),rotation:Some(rotation),stretch_x:None,stretch_y:None},
                 Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()}}
             ];
+            let motion=overlay_motion_keys(op,duration,frame,x,y,scale)?;
             if let Some(keys)=layer["keys"].as_array(){
+                if !motion.is_empty()&&keys.iter().any(|k|matches!(k["property"].as_str(),Some("offsetX"|"offsetY"|"scale"))){
+                    return Err(invalid("Shared motion cannot overwrite authored spatial keys"));
+                }
                 if keys.iter().any(|k|k["property"]=="opacity") && (fade_in>0.0||fade_out>0.0){
                     return Err(invalid("Custom opacity keys cannot be combined with a global fade"));
                 }
                 commands.extend(title_commands(&id,layer)?);
             }
+            if !motion.is_empty(){commands.extend(title_commands(&id,&json!({"keys":motion}))?);}
             if fade_in>0.0 || fade_out>0.0 {
                 let mut keys=vec![];
                 if fade_in>0.0 {keys.push(json!({"property":"opacity","at":0.0,"value":0.0}));
