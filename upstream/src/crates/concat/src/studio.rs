@@ -2921,7 +2921,7 @@ impl Studio {
             return command;
         }
         let locked_tracks: Vec<_> = self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        let command=if !self.production_transaction{
+        let command=if !self.production_transaction && !matches!(&command,Command::SetCompoundStyle{..}){
             if let Some(group)=&self.compound_edit_scope{
                 Command::EditCompoundChildren{group_id:group.clone(),locked_tracks:locked_tracks.clone(),command:Box::new(command)}
             }else{command}
@@ -5040,7 +5040,52 @@ impl Studio {
     /// are titles - a batch of captions styled together. Anything else
     /// selected together is nothing the inspector edits.
     /// https://github.com/jub0t/Concat/issues/224
+    // Keep native member selection for timeline movement, but recognize an
+    // exactly selected collapsed compound as an independent inspector target.
+    fn selected_parent_id(&self)->Option<String>{
+        let first=self.selection.first().and_then(|id|self.clip(id))?;
+        let group=self.scoped_collapsed(first)?;
+        let nodes=concat_project::compound::nodes(self.timeline()).ok()?;
+        let node=nodes.get(group)?;
+        if node.member_ids.len()!=self.selection.len()||!node.member_ids.iter().all(|id|self.selection.contains(id)){return None;}
+        Some(group.to_owned())
+    }
+
+    // Transient adapter for the existing clip property/keyframe evaluator.
+    // This object is never inserted in the timeline or passed to child edits.
+    fn parent_inspector_clip(&self)->Option<(String,Clip)>{
+        let id=self.selected_parent_id()?;
+        let node=concat_project::compound::nodes(self.timeline()).ok()?.remove(&id)?;
+        let style=concat_project::compound::parent_styles(self.timeline()).ok()?.remove(&id).unwrap_or_default();
+        let mut clip=node.member_ids.iter().find_map(|id|self.clip(id).filter(|c|c.kind!=model::ClipKind::Audio))?.clone();
+        clip.id=id.clone();clip.name="Compound Clip".into();clip.kind=model::ClipKind::Image;
+        clip.start=node.origin;clip.duration=node.duration;clip.scale=style.scale;
+        clip.offset_x=style.offset_x;clip.offset_y=style.offset_y;clip.rotation=style.rotation;
+        clip.stretch_x=style.stretch_x;clip.stretch_y=style.stretch_y;clip.opacity=style.opacity;
+        clip.keys=style.keys;clip.video_effects=style.effects;clip.filters.clear();
+        Some((id,clip))
+    }
+
+    fn stage_parent_clip(&mut self,id:String,clip:Clip){
+        let Ok(mut styles)=concat_project::compound::parent_styles(self.timeline())else{
+            self.notify("Invalid stored compound parent style.",true);return;
+        };
+        let mut style=styles.remove(&id).unwrap_or_default();
+        style.scale=clip.scale;style.offset_x=clip.offset_x;style.offset_y=clip.offset_y;
+        style.rotation=clip.rotation;style.stretch_x=clip.stretch_x;style.stretch_y=clip.stretch_y;
+        style.opacity=clip.opacity;style.keys=clip.keys;style.effects=clip.video_effects;
+        let locked:Vec<_>=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+        self.begin_echo();
+        if let Some(project)=self.echo.as_mut(){
+            if let Err(error)=concat_project::compound::set_parent_style(project,&id,Some(style),&locked){
+                self.notify(&error.to_string(),true);return;
+            }
+        }
+        self.clip_commit();
+    }
+
     pub fn edit_targets(&self) -> Vec<String> {
+        if self.selected_parent_id().is_some(){return Vec::new();}
         if let Some(id) = self.sole_selection() {
             return vec![id];
         }
@@ -5059,6 +5104,7 @@ impl Studio {
     }
 
     fn volume_targets(&self) -> Vec<String> {
+        if self.selected_parent_id().is_some(){return Vec::new();}
         crate::batch_volume::targets(self.project(), &self.selection, |track| self.locked(track))
     }
 
@@ -5125,7 +5171,7 @@ impl Studio {
     /// a picture, a title, a shape or a layer - the way an effect goes on;
     /// with nothing selected, laid at the playhead as a layer of its own.
     pub fn apply_lut(&mut self, id: &str, label: &str) {
-        if self.sole_selection().is_some() {
+        if self.selected_parent_id().is_some()||self.sole_selection().is_some() {
             self.apply_catalogue(id, true);
         } else {
             self.place_filter_layer(id, label);
@@ -5286,6 +5332,15 @@ impl Studio {
     }
 
     pub fn apply_catalogue(&mut self, id: &str, video: bool) {
+        if self.selected_parent_id().is_some(){
+            if !video||Catalogue::builtin().get(id).is_none_or(|p|p.kind()!=PackageKind::Effect)||(cfg!(windows)&&!gpu_catalogue_has("video_effects",id)){
+                self.notify("This effect cannot be applied to a compound parent.",true);return;
+            }
+            self.flush_commit();
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            model::upsert_effect(&mut clip.video_effects,self.effect_application(id));
+            self.stage_parent_clip(group,clip);self.flush_commit();return;
+        }
         let Some(clip_id) = self.sole_selection() else {
             self.notify(&t("studio.selectClipTimelineFirst"), true);
             return;
@@ -5617,6 +5672,7 @@ impl Studio {
     /// Drops one entry from the selected clip's chains, by the row id the
     /// inspector shows: video effects count from 1, audio filters from 1000.
     pub fn remove_effect(&mut self, row: i32) {
+        if self.selected_parent_id().is_some(){if row>0&&row<1000{self.chain_remove(false,row-1);}return;}
         let Some(clip_id) = self.sole_selection() else {
             return;
         };
@@ -5659,6 +5715,13 @@ impl Studio {
     /// One edit to the selected clip's chain, as a command. `edit` returns
     /// false to say it changed nothing.
     fn chain_edit(&mut self, audio: bool, edit: impl FnOnce(&mut Vec<AppliedFilter>) -> bool) {
+        if self.selected_parent_id().is_some(){
+            if audio{return;}
+            self.flush_commit();
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            if edit(&mut clip.video_effects){self.stage_parent_clip(group,clip);self.flush_commit();}
+            return;
+        }
         let Some(clip_id) = self.sole_selection() else {
             return;
         };
@@ -5732,6 +5795,11 @@ impl Studio {
 
     /// One knob of one link, on the echo. `clip_commit` makes it real.
     pub fn chain_set_param(&mut self, audio: bool, index: i32, key: &str, value: f32) {
+        if self.selected_parent_id().is_some(){
+            if audio||!value.is_finite(){return;}
+            self.edit_chain_link(index,|link|{let mut candidate=link.clone();candidate.params.insert(key.into(),f64::from(value));if concat_project::particle_validation::valid(&candidate){*link=candidate;}});
+            return;
+        }
         let Some(id) = self.sole_selection() else {
             return;
         };
@@ -5788,6 +5856,11 @@ impl Studio {
     /// picture's chain if it is not there yet, handed to `edit`. Nothing
     /// for a clip that is not a picture.
     fn edit_adjust_link(&mut self, edit: impl FnOnce(&mut AppliedFilter)) {
+        if self.selected_parent_id().is_some(){
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            let index=clip.video_effects.iter().position(|e|e.id==ADJUST_ID).unwrap_or_else(||{clip.video_effects.insert(0,AppliedFilter::new(ADJUST_ID));0});
+            edit(&mut clip.video_effects[index]);self.stage_parent_clip(group,clip);return;
+        }
         let Some(id) = self.sole_selection() else {
             return;
         };
@@ -5838,6 +5911,11 @@ impl Studio {
 
     /// The picture chain's link `index` of the selected clip, on the echo.
     fn edit_chain_link(&mut self, index: i32, edit: impl FnOnce(&mut AppliedFilter)) {
+        if self.selected_parent_id().is_some(){
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            if let Some(link)=usize::try_from(index).ok().and_then(|i|clip.video_effects.get_mut(i)){edit(link);self.stage_parent_clip(group,clip);}
+            return;
+        }
         let Some(id) = self.sole_selection() else {
             return;
         };
@@ -6388,6 +6466,22 @@ impl Studio {
     /// One field of the selected clip, on the echo. `clip_commit` turns the
     /// accumulated edits into commands.
     pub fn clip_set(&mut self, field: ClipField, value: f32) {
+        if self.selected_parent_id().is_some(){
+            let Some((id,mut clip))=self.parent_inspector_clip() else{return;};
+            if !value.is_finite(){return;}
+            let at=place_in(&clip,self.playhead);let value=f64::from(value);
+            match field{
+                ClipField::Scale=>write_keyable(&mut clip,model::KeyProperty::Scale,value.clamp(0.05,8.0),at),
+                ClipField::OffsetX=>write_keyable(&mut clip,model::KeyProperty::OffsetX,value.clamp(-1.0,1.0),at),
+                ClipField::OffsetY=>write_keyable(&mut clip,model::KeyProperty::OffsetY,value.clamp(-1.0,1.0),at),
+                ClipField::Rotation=>write_keyable(&mut clip,model::KeyProperty::Rotation,value.clamp(-180.0,180.0),at),
+                ClipField::Opacity=>write_keyable(&mut clip,model::KeyProperty::Opacity,value.clamp(0.0,1.0),at),
+                ClipField::StretchX=>clip.stretch_x=value.clamp(0.1,10.0),
+                ClipField::StretchY=>clip.stretch_y=value.clamp(0.1,10.0),
+                _=>return,
+            }
+            self.stage_parent_clip(id,clip);return;
+        }
         let mut ids = self.edit_targets();
         // A batch of sounds takes the level alone; see `batch_volume`.
         let batch_volume = ids.is_empty() && field == ClipField::Volume;
@@ -6927,6 +7021,22 @@ impl Studio {
         let Some(echo) = self.echo.take() else {
             return;
         };
+        // Parent appearance is staged in timeline extra, not child fields.
+        let parent_change=self.session.as_ref().and_then(|session|{
+            let before=concat_project::compound::parent_styles(session.project().active()).ok()?;
+            let after=concat_project::compound::parent_styles(echo.active()).ok()?;
+            let id=after.keys().chain(before.keys()).find(|id|before.get(*id)!=after.get(*id))?.clone();
+            Some((id.clone(),after.get(&id).cloned()))
+        });
+        if let Some((group_id,style))=parent_change{
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            let key=format!("compound-style:{group_id}");
+            let now=std::time::Instant::now();
+            let continues=self.last_commit.as_ref().is_some_and(|(last,at)|last==&key&&now.duration_since(*at).as_millis()<900);
+            if !continues && let Some(session)=self.session.as_mut(){session.end_gesture();}
+            self.apply_within(&key,Command::SetCompoundStyle{group_id,style,locked_tracks});
+            self.last_commit=Some((key,now));return;
+        }
         let mut commands = Vec::new();
         for id in &ids {
             let (Some(after), Some(before)) = (
@@ -10607,8 +10717,10 @@ impl Studio {
 
         // The same chains as the inspector's stacks see them: a row per
         // link and a row per knob, from the catalogue's manifests.
+        let parent_clip=self.parent_inspector_clip().map(|(_,clip)|clip);
+        let inspected_clip=parent_clip.as_ref().or_else(||self.sole_selection().and_then(|id|self.clip(&id)));
         let (visual, visual_params, sound, sound_params) =
-            match self.sole_selection().and_then(|id| self.clip(&id)) {
+            match inspected_clip {
                 Some(clip) => {
                     let (visual, visual_params) = chain_rows(&clip.video_effects);
                     let (sound, sound_params) = chain_rows(&clip.filters);
@@ -10620,7 +10732,7 @@ impl Studio {
         sync(&models.visual_params, visual_params);
         sync(
             &models.visual_colours,
-            match self.sole_selection().and_then(|id| self.clip(&id)) {
+            match inspected_clip {
                 Some(clip) if !cfg!(windows) => chain_colours(&clip.video_effects),
                 _ => Vec::new(),
             },
@@ -10629,7 +10741,7 @@ impl Studio {
         sync(&models.audio_params, sound_params);
         sync(
             &models.adjust_params,
-            match self.sole_selection().and_then(|id| self.clip(&id)) {
+            match inspected_clip {
                 Some(clip) if graded(clip.kind) => {
                     adjust_rows(&clip.video_effects, self.key_point().map(|(_, at)| at))
                 }
@@ -10640,7 +10752,7 @@ impl Studio {
         // The wheels and curves: the chain's by link, the colour panel's
         // keyable at the playhead. Each curve's points go into the model
         // kept for it.
-        let clip = self.sole_selection().and_then(|id| self.clip(&id));
+        let clip = inspected_clip;
         let (visual_wheels, visual_curves) = if cfg!(windows) {
             Default::default()
         } else {
@@ -10837,7 +10949,12 @@ impl Studio {
     /// indexes them. Empty when nothing can be keyed, which is what greys
     /// every cluster in the inspector at once.
     pub fn key_rows(&self) -> Vec<ClipKeyData> {
-        let Some((clip, at)) = self.key_point() else {
+        let parent=self.parent_inspector_clip().map(|(_,clip)|clip);
+        let point=parent.as_ref().and_then(|clip|{
+            let local=f64::from(self.playhead)-clip.start;
+            (clip.duration>0.0&&(0.0..=clip.duration).contains(&local)).then(||(clip,local/clip.duration))
+        });
+        let Some((clip, at)) = point.or_else(||self.key_point()) else {
             return Vec::new();
         };
         model::KeyProperty::ALL
@@ -11579,6 +11696,20 @@ impl Studio {
     /// value on one that has them. That is what makes the diamond safe to
     /// press: it never moves the picture, it only says "hold this here".
     pub fn toggle_key(&mut self, field: ClipField) {
+        if self.selected_parent_id().is_some(){
+            self.flush_commit();
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            let Some(property)=Self::key_property_of(field).filter(|p|matches!(p,model::KeyProperty::Scale|model::KeyProperty::OffsetX|model::KeyProperty::OffsetY|model::KeyProperty::Rotation|model::KeyProperty::Opacity)) else{return;};
+            let local=f64::from(self.playhead)-clip.start;
+            if clip.duration<=0.0||!(0.0..=clip.duration).contains(&local){return;}
+            let at=local/clip.duration;
+            if clip.key_at(property,at).is_some(){clip.clear_key(property,at);}else{
+                let value=clip.value_at(property,at);
+                let ease=clip.keys_on(property).rfind(|k|k.at<at).map_or(model::KeyEase::LINEAR,|k|k.ease);
+                clip.set_key(property,at,value,ease);
+            }
+            self.stage_parent_clip(group,clip);self.flush_commit();return;
+        }
         let Some(property) = Self::key_property_of(field) else {
             return;
         };
@@ -11622,6 +11753,13 @@ impl Studio {
             _ => return,
         };
         self.flush_commit();
+        if self.selected_parent_id().is_some(){
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            let Some(base)=concat_project::motion_preset::preset_base(&clip,std::iter::empty())else{self.notify("Clear authored parent keys before applying this preset.",true);return;};
+            if let Ok((keys,preview))=preset.keys(&base,self.frame_seconds()){clip.keys=keys.to_vec();self.stage_parent_clip(group,clip);self.flush_commit();self.seek(preview as f32);}
+            else{self.notify("Motion preset cannot be applied to this parent.",true);}
+            return;
+        }
         let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
             self.notify(&t("studio.selectVideoImageClip"), true);
             return;
@@ -11662,6 +11800,14 @@ impl Studio {
     pub fn apply_physics_motion(&mut self, index: i32, strength: f32, duration: f32, speed: f32, intensity: f32, auto_fit: bool) {
         let Some(preset) = PhysicsPreset::from_index(index) else { return };
         self.flush_commit();
+        if self.selected_parent_id().is_some(){
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            let Some(base)=concat_project::motion_preset::preset_base(&clip,std::iter::empty())else{self.notify("Clear authored parent keys before applying this preset.",true);return;};
+            let controls=PhysicsControls{strength:strength as f64,duration:if auto_fit{1.0}else{duration as f64},speed:speed as f64,intensity:intensity as f64};
+            if let Ok((keys,preview))=preset.keys_with(&base,self.frame_seconds(),controls){clip.keys=keys;self.stage_parent_clip(group,clip);self.flush_commit();self.seek(preview as f32);}
+            else{self.notify("Motion preset cannot be applied to this parent.",true);}
+            return;
+        }
         let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
             self.notify(&t("studio.selectVideoImageClip"), true);
             return;
@@ -11727,6 +11873,12 @@ impl Studio {
 
     /// Takes every key off a field, leaving it its constant.
     pub fn clear_keys_on(&mut self, field: ClipField) {
+        if self.selected_parent_id().is_some(){
+            self.flush_commit();
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            if let Some(property)=Self::key_property_of(field){clip.clear_keys(property);self.stage_parent_clip(group,clip);self.flush_commit();}
+            return;
+        }
         let Some(property) = Self::key_property_of(field) else {
             return;
         };
@@ -11738,6 +11890,12 @@ impl Studio {
 
     /// Moves the playhead to this field's previous (-1) or next (+1) key.
     pub fn step_key(&mut self, field: ClipField, delta: i32) {
+        if let Some((_,clip))=self.parent_inspector_clip(){
+            if let Some(property)=Self::key_property_of(field){
+                let at=place_in(&clip,self.playhead);let (prev,next)=clip.keys_around(property,at);
+                if let Some(target)=if delta<0{prev}else{next}{self.seek((clip.start+target*clip.duration) as f32);}
+            }return;
+        }
         let Some(property) = Self::key_property_of(field) else {
             return;
         };
@@ -11805,6 +11963,16 @@ impl Studio {
     }
 
     fn selected(&self) -> SelectedClipData {
+        if self.selected_parent_id().is_some(){
+            let Some((id,clip))=self.parent_inspector_clip() else{return SelectedClipData::default();};
+            let at=place_in(&clip,self.playhead);
+            return SelectedClipData{present:true,batch:1,batch_volume:false,id:id.into(),name:"Compound Clip".into(),
+                kind:ClipKind::Image,duration:clip.duration as f32,frame_width:self.output_size().0 as i32,frame_height:self.output_size().1 as i32,
+                scale:shown(&clip,model::KeyProperty::Scale,at) as f32,offset_x:shown(&clip,model::KeyProperty::OffsetX,at) as f32,
+                offset_y:shown(&clip,model::KeyProperty::OffsetY,at) as f32,rotation:shown(&clip,model::KeyProperty::Rotation,at) as f32,
+                opacity:shown(&clip,model::KeyProperty::Opacity,at) as f32,stretch_x:clip.stretch_x as f32,stretch_y:clip.stretch_y as f32,
+                ..Default::default()};
+        }
         // Titles share their styling controls; a sound batch exposes volume
         // alone, using the first unlocked clip as the displayed reference.
         let mut targets = self.edit_targets();
