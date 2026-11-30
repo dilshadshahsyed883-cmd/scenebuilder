@@ -10,8 +10,9 @@ pub fn revision(project: &Value) -> String {
     project.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
+fn zip_action(name:&str)->bool{matches!(name,"gpu_zip_prepare"|"gpu_zip_status"|"gpu_zip_cancel")}
 fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import")}
-fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read")}
+fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"gpu_zip_status")}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
@@ -119,6 +120,16 @@ fn custom_text(c:&Value)->bool{
 
 fn shared_builder_action(name:&str)->bool{matches!(name,"c_builder_headless_inspect"|"c_builder_headless_generate")}
 pub fn schema(name:&str)->Value{
+    if zip_action(name){
+        let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
+        let mut required=vec!["path"];
+        if name=="gpu_zip_prepare"{
+            props["confirm"]=json!({"type":"boolean","enum":[true]});
+            props["expectedRevision"]=json!({"type":"string","minLength":1,"maxLength":128});
+            required.extend(["confirm","expectedRevision"]);
+        }
+        return json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+    }
     if shared_builder_action(name) {
         if name=="c_builder_headless_inspect" {
             return json!({"type":"object","properties":{"story":{"type":"string","description":"Exact MP3/JSON filename stem; omit if only one pair."},"offset":{"type":"integer","minimum":0}},"additionalProperties":false});
@@ -587,6 +598,13 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         if backend.describe()["mode"]!="headless"{return Err(ApiError::new(ErrorCode::Refused,"Start concat --mcp headless for shared-folder generation"));}
         let schema=schema(name);
         crate::schema::check(&schema,&args,&schema,name).map_err(ApiError::invalid)?;
+        return backend.call(request);
+    }
+    if zip_action(name) {
+        if backend.describe()["mode"]!="headless"{return Err(ApiError::new(ErrorCode::Refused,"Offline ZIP MCP requires desktop headless mode"));}
+        let contract=schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        if let Request::ProjectGet{path}=request{return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});}
         return backend.call(request);
     }
     if narration_action(name) {

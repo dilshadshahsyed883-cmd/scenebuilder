@@ -46,6 +46,7 @@ enum Task {
     OfflineBundle {
         project: String,
         destination: PathBuf,
+        cancel_file: Option<PathBuf>,
     },
     Queue {
         operation: &'static str,
@@ -126,7 +127,7 @@ pub(crate) fn prepare_zip_only(app: &App, project: String, destination: PathBuf)
     std::thread::spawn(move || {
         let mut saw_failure = false;
         let result = run_script(
-            &Task::OfflineBundle { project, destination },
+            &Task::OfflineBundle { project, destination, cancel_file: None },
             None,
             None,
             |event| {
@@ -159,6 +160,20 @@ pub(crate) fn prepare_zip_only(app: &App, project: String, destination: PathBuf)
             gpu.set_zip_busy(false);
         });
     });
+}
+
+/// Use the identical offline packer without opening a window or the queue.
+pub(crate) fn offline_bundle(project:String,destination:PathBuf,cancel_file:PathBuf,mut publish:impl FnMut(Value))->Result<(),String>{
+    let mut ready=false;
+    let mut failure=None;
+    run_script(&Task::OfflineBundle{project,destination,cancel_file:Some(cancel_file)},None,None,|event|{
+        if event["failed"]==true {failure=event["message"].as_str().map(str::to_owned);}
+        if event["state"]=="offline_ready" || (event["progress"]==100 && event["location"].as_str().is_some_and(|s|!s.is_empty())){ready=true;}
+        publish(event);
+    })?;
+    if let Some(error)=failure{return Err(error);}
+    if !ready{return Err("Offline packer did not confirm a complete ZIP".into());}
+    Ok(())
 }
 
 fn run(app: &App, task: Task) {
@@ -262,9 +277,10 @@ fn run_script(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Task::OfflineBundle { project, destination } = task {
+    if let Task::OfflineBundle { project, destination, cancel_file } = task {
         command.arg("-ProjectDir").arg(project);
         command.arg("-BundlePath").arg(destination);
+        if let Some(path)=cancel_file {command.arg("-CancelFile").arg(path);}
     }
     if let Task::Queue { operation, job } = task {
         command.args(["-Job", &job.remote, "-SnapshotID", &job.id, "-DisplayName", &job.label]);

@@ -18,9 +18,9 @@ struct Generate {
     expected_revision:String, intro_seconds:u32, intro_video_ids:Vec<usize>,
     confirm:bool, profile:Option<concat_project::planning::Profile>,
 }
-pub(crate) struct SharedBuilder {inner:Box<dyn Backend>, snapshot:Option<Snapshot>, narration:Option<LocalNarration>, groq:Option<GroqJob>, groq_terminal:Option<GroqTerminal>}
+pub(crate) struct SharedBuilder {inner:Box<dyn Backend>, snapshot:Option<Snapshot>, narration:Option<LocalNarration>, groq:Option<GroqJob>, groq_terminal:Option<GroqTerminal>, #[cfg(windows)] zip:Option<ZipJob>}
 impl SharedBuilder {
-    pub(crate) fn new(inner:Box<dyn Backend>)->Self{Self{inner,snapshot:None,narration:None,groq:None,groq_terminal:None}}
+    pub(crate) fn new(inner:Box<dyn Backend>)->Self{Self{inner,snapshot:None,narration:None,groq:None,groq_terminal:None,#[cfg(windows)] zip:None}}
     fn desktop(&self)->Result<PathBuf,ApiError>{
         let desktop=dirs::desktop_dir().ok_or_else(||ApiError::invalid("Desktop folder not found"))?
             .canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
@@ -58,6 +58,11 @@ impl Backend for SharedBuilder{
     fn call(&mut self,request:Request)->Result<Value,ApiError>{
         self.reap_groq();
         match request{
+            Request::LiveInspect{path,action,..} if action=="gpu_zip_status"=>self.zip_action(&path,&action,json!({})),
+            Request::LiveBulk{path,spec} if matches!(spec["action"].as_str(),Some("gpu_zip_prepare"|"gpu_zip_cancel"))=>{
+                let action=spec["action"].as_str().expect("matched ZIP action").to_owned();
+                self.zip_action(&path,&action,spec)
+            },
             Request::LiveInspect{path,action,args} if path=="c-builder-shared"&&action=="c_builder_headless_inspect"=>self.inspect(args),
             Request::LiveBulk{path,spec} if path=="c-builder-shared"&&spec["action"]=="c_builder_headless_generate"=>self.generate(spec),
             Request::LiveInspect{path,action,args} if matches!(action.as_str(),"narration_status"|"narration_read")=>self.local_narration(&path,&action,args),
@@ -71,11 +76,106 @@ impl Backend for SharedBuilder{
     }
     fn describe(&self)->Value{self.inner.describe()}
     fn finish(&mut self){
+        #[cfg(windows)]
+        if let Some(mut job)=self.zip.take(){
+            if let Some(worker)=job.worker.take(){
+                let _=std::fs::write(&job.cancel,b"cancel");
+                let _=worker.join();
+            }
+            let _=std::fs::remove_dir_all(&job.control_dir);
+        }
         if let Some(job)=self.groq.take(){job.cancel.store(true,Ordering::Relaxed);let _=job.worker.join();}
         self.inner.finish();
     }
 }
 
+
+#[cfg(windows)]
+struct ZipJob{
+    project:PathBuf, control_dir:PathBuf, cancel:PathBuf,
+    state:Arc<std::sync::Mutex<Value>>, worker:Option<JoinHandle<()>>,
+}
+
+impl SharedBuilder{
+    #[cfg(not(windows))]
+    fn zip_action(&mut self,_path:&str,_action:&str,_args:Value)->Result<Value,ApiError>{
+        Err(denied("Offline GPU ZIP packer is available on Windows desktop only"))
+    }
+    #[cfg(windows)]
+    fn zip_action(&mut self,path:&str,action:&str,args:Value)->Result<Value,ApiError>{
+        let project=self.allowed_path(std::path::Path::new(path))?;
+        if let Some(job)=self.zip.as_mut(){
+            if job.worker.as_ref().is_some_and(|w|w.is_finished()){
+                if let Some(worker)=job.worker.take(){
+                    if worker.join().is_err(){
+                        *job.state.lock().map_err(|_|denied("ZIP state unavailable"))?=json!({"state":"failed","error":"Offline ZIP worker stopped"});
+                    }
+                }
+                let _=std::fs::remove_dir_all(&job.control_dir);
+            }
+        }
+        if action=="gpu_zip_status"||action=="gpu_zip_cancel"{
+            let job=self.zip.as_ref().filter(|j|j.project==project).ok_or_else(||denied("No ZIP job for this project"))?;
+            if action=="gpu_zip_cancel" && job.worker.is_some(){
+                std::fs::write(&job.cancel,b"cancel").map_err(|e|ApiError::failed(e.to_string()))?;
+                let mut state=job.state.lock().map_err(|_|denied("ZIP state unavailable"))?;
+                if state["state"]=="working"{state["state"]=json!("cancelling");}
+            }
+            return Ok(job.state.lock().map_err(|_|denied("ZIP state unavailable"))?.clone());
+        }
+        if args["confirm"]!=true{return Err(denied("Confirm offline ZIP preparation"));}
+        if self.zip.as_ref().is_some_and(|j|j.worker.is_some()){return Err(denied("An offline ZIP job is already running"));}
+        let parent=project.parent().ok_or_else(||denied("Project has no parent folder"))?;
+        let parent=self.allowed_path(parent)?;
+        let name=project.file_name().and_then(|n|n.to_str()).ok_or_else(||denied("Invalid project folder name"))?;
+        let destination=parent.join(format!("{name}.zip"));
+        match std::fs::symlink_metadata(&destination){
+            Ok(_)=>return Err(denied("ZIP already exists; move it before preparing a new ZIP")),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(ApiError::failed(e.to_string())),
+        }
+        let view=self.inner.call(Request::ProjectGet{path:path.to_owned()})?;
+        let revision=concat_mcp::production::revision(&view["project"]);
+        if args["expectedRevision"].as_str()!=Some(revision.as_str()){return Err(denied("Project revision changed; inspect again"));}
+        self.inner.call(Request::ProjectSave{path:path.to_owned(),name:None})?;
+        // Reject media outside granted roots before the offline helper reads it.
+        for item in view["project"]["media"].as_array().ok_or_else(||denied("Missing media table"))?{
+            if let Some(raw)=item["path"].as_str().filter(|s|!s.is_empty()){
+                let media=PathBuf::from(raw);
+                let media=if media.is_absolute(){media}else{project.join(media)};
+                let media=self.allowed_path(&media)?;
+                if !media.is_file(){return Err(denied("Project media is not a regular file"));}
+            }
+        }
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|ApiError::failed(e.to_string()))?.as_nanos();
+        let control_dir=std::env::temp_dir().join(format!("concat-zip-control-{}-{stamp}",std::process::id()));
+        std::fs::create_dir(&control_dir).map_err(|e|ApiError::failed(e.to_string()))?;
+        let cancel=control_dir.join("cancel");
+        let state=Arc::new(std::sync::Mutex::new(json!({"state":"working","progress":0,"path":destination,"revision":revision,"uploaded":false})));
+        let shared=Arc::clone(&state);
+        let marker=cancel.clone();
+        let output=destination.clone();
+        let project_string=project.to_string_lossy().into_owned();
+        let worker=std::thread::Builder::new().name("concat-offline-zip".into()).spawn(move||{
+            let result=crate::cloud_gpu::offline_bundle(project_string,output.clone(),marker.clone(),|event|{
+                if let Ok(mut s)=shared.lock(){
+                    if let Some(n)=event["progress"].as_i64().filter(|n|*n>=0){s["progress"]=json!(n.clamp(0,99));}
+                    if let Some(message)=event["message"].as_str(){s["message"]=json!(message);}
+                }
+            });
+            if let Ok(mut s)=shared.lock(){
+                match result.and_then(|_|std::fs::metadata(&output).map_err(|e|e.to_string())){
+                    Ok(meta) if meta.is_file()&&meta.len()>0=>{s["state"]=json!("done");s["progress"]=json!(100);s["bytes"]=json!(meta.len());s["integrityVerified"]=json!(true);}
+                    Ok(_)=>{s["state"]=json!("failed");s["error"]=json!("ZIP output missing or empty");}
+                    Err(error)=>{s["state"]=json!(if marker.exists()&&error.contains("cancelled"){"cancelled"}else{"failed"});s["error"]=json!(error);}
+                }
+            }
+        }).map_err(|e|{let _=std::fs::remove_dir_all(&control_dir);ApiError::failed(e.to_string())})?;
+        self.zip=Some(ZipJob{project,control_dir,cancel,state:Arc::clone(&state),worker:Some(worker)});
+        let initial=state.lock().map_err(|_|denied("ZIP state unavailable"))?.clone();
+        Ok(initial)
+    }
+}
 
 // Headless local JSON deliberately does not upload audio or create GPU cache.
 struct LocalNarration {
