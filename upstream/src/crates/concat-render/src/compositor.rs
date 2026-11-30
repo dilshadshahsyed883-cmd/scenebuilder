@@ -26,6 +26,9 @@ pub trait Compositor {
     /// encoder, and neither has anything to show through.
     fn render(&mut self, plan: &FramePlan) -> Frame;
 
+    /// Resolve explicit isolated compound layers before the final frame.
+    fn resolve_compounds(&mut self,_base:&FramePlan,_tree:&[crate::plan::CompoundLayer])->Option<Vec<crate::plan::PlannedLayer>>{None}
+
     /// Combines two finished frames with a transition: the outgoing picture
     /// `from` and the incoming one `to`, at the pass's `progress`. The shader
     /// owns the blend. `None` from a compositor that cannot run it: the
