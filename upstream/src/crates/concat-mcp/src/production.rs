@@ -144,7 +144,13 @@ fn text_operation_schema()->Value {
 /// Bound the actual native work, including user-provided layer keyframes.
 pub fn overlay_operation_cost(op:&Value)->usize {
     if op["action"]=="overlay_group"{return 512;}
-    op["layers"].as_array().map_or(512,|layers|layers.iter().map(|l|26usize.saturating_add(l["keys"].as_array().map_or(0,Vec::len))).sum::<usize>().saturating_add(32))
+    op["layers"].as_array().map_or(512,|layers|layers.iter().map(|l|{
+        let effects=l["videoEffects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
+            1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
+                .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
+        }).sum::<usize>());
+        26usize.saturating_add(l["keys"].as_array().map_or(0,Vec::len)).saturating_add(effects)
+    }).sum::<usize>().saturating_add(32))
 }
 pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{
     let contract=if op["action"]=="overlay_group"{concat_api::native_production::overlay_group_schema()}
