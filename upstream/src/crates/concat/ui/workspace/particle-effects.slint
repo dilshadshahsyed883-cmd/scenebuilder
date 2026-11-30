@@ -22,7 +22,15 @@ export global ParticleBulk {
             id == "concat.particles-ash" ? 8 :
             id == "concat.particles-light-leaks" ? 9 :
             id == "concat.particles-shooting-stars" ? 10 :
-            id == "concat.particles-confetti" ? 11 : -1;
+            id == "concat.particles-confetti" ? 11 :
+            id == "concat.particles-black-dust" ? 12 :
+            id == "concat.particles-dark-ash" ? 13 :
+            id == "concat.particles-black-smoke" ? 14 :
+            id == "concat.particles-dark-debris" ? 15 :
+            id == "concat.particles-black-confetti" ? 16 :
+            id == "concat.particles-dark-grunge" ? 17 :
+            id == "concat.particles-dark-film-grain" ? 18 :
+            id == "concat.particles-dark-ink" ? 19 : -1;
     }
 
     callback apply(preset: int, selected-only: bool, images: bool, videos: bool);
@@ -45,7 +53,7 @@ export global ParticleBulk {
 
 /// The same manifest-driven controls work for Color and Particle presets.
 export component EffectSettings inherits VerticalLayout {
-    // Unit overrides are scoped to the twelve particle presets, not Color effects.
+    // Unit overrides are scoped to the particle presets, not Color effects.
     property <bool> particle: ParticleBulk.index-of(ParticleBulk.draft-id) >= 0;
     spacing: 6px;
     if LibraryFocus.selected-id != "" && ParticleBulk.draft-id == LibraryFocus.selected-id: VerticalLayout {
@@ -56,7 +64,7 @@ export component EffectSettings inherits VerticalLayout {
         for p in ParticleBulk.draft-params: Rectangle {
             property <AppliedParamData> data: p;
             property <bool> particle-percent: root.particle && (p.key == "size" || p.key == "opacity" || p.key == "glow");
-            height: root.particle && p.key == "scope" ? 32px : knob.preferred-height;
+            height: root.particle && (p.key == "scope" || p.key == "blend_mode") ? 32px : knob.preferred-height;
             changed data => { knob.value = self.data.value; }
             if root.particle && p.key == "scope": HorizontalLayout {
                 width: parent.width;
@@ -73,8 +81,17 @@ export component EffectSettings inherits VerticalLayout {
                     clicked => { ParticleBulk.change-param(ParticleBulk.draft-id, p.key, 1.0); }
                 }
             }
+            if root.particle && p.key == "blend_mode": HorizontalLayout {
+                width: parent.width; height: parent.height; spacing: 6px;
+                Text { text: "Blend Mode"; color: Theme.fg; vertical-alignment: center; }
+                Select {
+                    options: ["Normal", "Additive", "Screen", "Multiply"];
+                    current: p.value;
+                    changed(index) => { ParticleBulk.change-param(ParticleBulk.draft-id, p.key, index); }
+                }
+            }
             knob := Param {
-                visible: !root.particle || p.key != "scope";
+                visible: !root.particle || (p.key != "scope" && p.key != "blend_mode");
                 label: p.label;
                 value: p.value;
                 minimum: p.min;
@@ -152,12 +169,14 @@ export component ParticlePresetLibrary inherits VerticalLayout {
     property <[string]> names: [
         "White Twinkling Stars", "Golden Sparkles", "Orange Embers",
         "Fireflies", "Bokeh Lights", "Dust Motes", "Snow", "Rain", "Ash",
-        "Light Leaks", "Shooting Stars", "Confetti"
+        "Light Leaks", "Shooting Stars", "Confetti",
+        "Black Dust", "Dark Ash", "Black Smoke", "Dark Debris", "Black Confetti", "Dark Grunge", "Dark Film Grain", "Dark Ink"
     ];
     property <[string]> ids: [
         "stars", "gold-sparkles", "embers", "fireflies", "bokeh",
         "dust-motes", "snow", "rain", "ash", "light-leaks",
-        "shooting-stars", "confetti"
+        "shooting-stars", "confetti",
+        "black-dust", "dark-ash", "black-smoke", "dark-debris", "black-confetti", "dark-grunge", "dark-film-grain", "dark-ink"
     ];
     property <bool> favourites-only: false;
     property <int> category: 0;
@@ -167,19 +186,20 @@ export component ParticlePresetLibrary inherits VerticalLayout {
         LibraryFocus.selected-id = "concat.particles-" + root.ids[index];
         LibraryFocus.selected-name = name;
         LibraryFocus.selected-category = index < 4 ? "Light"
-            : index < 6 ? "Atmosphere" : index < 9 ? "Weather" : "Motion";
+            : index < 6 ? "Atmosphere" : index < 9 ? "Weather" : index < 12 ? "Motion" : "Dark";
         LibraryFocus.selected-description = "Configure this overlay here, then explicitly Apply. Applied instances remain editable on the clip.";
         ParticleBulk.select-effect(LibraryFocus.selected-id);
     }
-    // The backend publishes all twelve stable IDs in preset order.
+    // The backend publishes all twenty stable IDs in preset order.
     property <bool> has-starred:
-        ParticleBulk.favourites.length >= 12 &&
+        ParticleBulk.favourites.length >= 20 &&
         (ParticleBulk.favourites[0] || ParticleBulk.favourites[1] ||
          ParticleBulk.favourites[2] || ParticleBulk.favourites[3] ||
          ParticleBulk.favourites[4] || ParticleBulk.favourites[5] ||
          ParticleBulk.favourites[6] || ParticleBulk.favourites[7] ||
          ParticleBulk.favourites[8] || ParticleBulk.favourites[9] ||
-         ParticleBulk.favourites[10] || ParticleBulk.favourites[11]);
+         ParticleBulk.favourites[10] || ParticleBulk.favourites[11] ||
+         ParticleBulk.favourites[12] || ParticleBulk.favourites[13] || ParticleBulk.favourites[14] || ParticleBulk.favourites[15] || ParticleBulk.favourites[16] || ParticleBulk.favourites[17] || ParticleBulk.favourites[18] || ParticleBulk.favourites[19]);
     spacing: 8px;
     HorizontalLayout {
         spacing: 6px;
@@ -188,12 +208,12 @@ export component ParticlePresetLibrary inherits VerticalLayout {
             clicked => { root.favourites-only = !root.favourites-only; }
         }
         Select {
-            options: ["All", "Light", "Atmosphere", "Weather", "Motion"];
+            options: ["All", "Light", "Atmosphere", "Weather", "Motion", "Dark"];
             current <=> root.category;
         }
     }
     if root.favourites-only && !root.has-starred: Text {
-        text: "No starred particle presets. Turn off Favorites to browse all twelve.";
+        text: "No starred particle presets. Turn off Favorites to browse all twenty.";
         color: Theme.fg-muted;
         font-size: Theme.fs-sm;
         wrap: word-wrap;
@@ -205,7 +225,7 @@ export component ParticlePresetLibrary inherits VerticalLayout {
         wrap: word-wrap;
     }
     for name[index] in root.names: Rectangle {
-        property <int> group: index < 4 ? 1 : index < 6 ? 2 : index < 9 ? 3 : 4;
+        property <int> group: index < 4 ? 1 : index < 6 ? 2 : index < 9 ? 3 : index < 12 ? 4 : 5;
         visible: (root.category == 0 || root.category == self.group)
             && (!root.favourites-only ||
                 (ParticleBulk.favourites.length > index && ParticleBulk.favourites[index]));
@@ -230,7 +250,7 @@ export component ParticlePresetLibrary inherits VerticalLayout {
             width: parent.width - 58px;
             height: 18px;
             text: index < 4 ? "Light" : index < 6 ? "Atmosphere"
-                : index < 9 ? "Weather" : "Motion";
+                : index < 9 ? "Weather" : index < 12 ? "Motion" : "Dark";
             color: Theme.fg-muted;
             font-size: Theme.fs-xs;
         }

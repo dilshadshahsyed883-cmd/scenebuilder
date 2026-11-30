@@ -1847,7 +1847,7 @@ fn unpacked(value: f64) -> slint::Color {
 // renderer parameters, including hidden authored values and random seeds.
 fn particle_browser_param_visible(id: &str, key: &str) -> bool {
     match key {
-        "density" | "size" | "speed" | "opacity" => true,
+        "density" | "size" | "speed" | "opacity" | "scope" | "blend_mode" => true,
         "twinkle" => id == "concat.particles-stars",
         "glow" => matches!(id,
             "concat.particles-gold-sparkles" | "concat.particles-embers" |
@@ -10192,6 +10192,7 @@ impl Studio {
             "stars", "gold-sparkles", "embers", "fireflies", "bokeh",
             "dust-motes", "snow", "rain", "ash", "light-leaks",
             "shooting-stars", "confetti",
+            "black-dust", "dark-ash", "black-smoke", "dark-debris", "black-confetti", "dark-grunge", "dark-film-grain", "dark-ink",
         ].into_iter().map(|id| {
             self.prefs.favourites.iter().any(|saved| saved == &format!("concat.particles-{id}"))
         }).collect::<Vec<_>>();
@@ -13623,7 +13624,7 @@ mod tests {
 
     #[test]
     fn particle_browser_shows_only_relevant_controls() {
-        let common = ["density", "size", "speed", "opacity"];
+        let common = ["density", "size", "speed", "opacity", "scope", "blend_mode"];
         let cases: [(&str, &[&str]); 12] = [
             ("stars", &["twinkle"]),
             ("gold-sparkles", &["glow"]),

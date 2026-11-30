@@ -13,7 +13,15 @@
     "concat.particles-ash",
     "concat.particles-light-leaks",
     "concat.particles-shooting-stars",
-    "concat.particles-confetti"
+    "concat.particles-confetti",
+    "concat.particles-black-dust",
+    "concat.particles-dark-ash",
+    "concat.particles-black-smoke",
+    "concat.particles-dark-debris",
+    "concat.particles-black-confetti",
+    "concat.particles-dark-grunge",
+    "concat.particles-dark-film-grain",
+    "concat.particles-dark-ink"
   ],
   "transitions": [
     "concat.fade-black",

@@ -919,10 +919,11 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         state.apply_particle_bulk(preset,selected_only,images,videos);
     }));
     app.global::<ParticleBulk>().on_toggle_favourite(on_window!(|state, index: i32| {
-        const PARTICLE_IDS: [&str; 12] = [
+        const PARTICLE_IDS: [&str; 20] = [
             "stars", "gold-sparkles", "embers", "fireflies", "bokeh",
             "dust-motes", "snow", "rain", "ash", "light-leaks",
             "shooting-stars", "confetti",
+            "black-dust", "dark-ash", "black-smoke", "dark-debris", "black-confetti", "dark-grunge", "dark-film-grain", "dark-ink",
         ];
         if let Some(id) = usize::try_from(index)
             .ok().and_then(|index| PARTICLE_IDS.get(index)) {

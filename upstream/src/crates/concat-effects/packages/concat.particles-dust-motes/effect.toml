@@ -170,6 +170,18 @@ default = 1.0
 step = 1
 animate = false
 
+[[param]]
+key = "blend_mode"
+label = "Blend Mode"
+type = "enum"
+min = 0.0
+max = 3.0
+default = 1.0
+step = 1
+animate = false
+values = [0.0, 1.0, 2.0, 3.0]
+labels = ["Normal", "Additive", "Screen", "Multiply"]
+
 [wgsl]
 entry = "effect.wgsl"
 space = "display"

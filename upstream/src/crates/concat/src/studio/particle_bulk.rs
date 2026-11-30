@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::*;
-pub(super) const IDS: [&str; 12] = [
+pub(super) const IDS: [&str; 20] = [
     "stars",
     "gold-sparkles",
     "embers",
@@ -13,6 +13,7 @@ pub(super) const IDS: [&str; 12] = [
     "light-leaks",
     "shooting-stars",
     "confetti",
+    "black-dust", "dark-ash", "black-smoke", "dark-debris", "black-confetti", "dark-grunge", "dark-film-grain", "dark-ink",
 ];
 /// Stable catalogue IDs, shared by the native callback and live MCP.
 pub(super) fn particle_preset_index(id: &str) -> Option<i32> {
