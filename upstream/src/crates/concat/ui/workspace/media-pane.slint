@@ -2140,15 +2140,11 @@ export component MediaPane inherits Rectangle {
     /// The shelf the Effects page is reading from, in `Library`'s numbers.
     property <int> effects-shelf: root.audio-shelf ? 2 : 1;
 
-    property <int> animation-phase: 0;
-    property <int> animation-in-index: -1;
-    property <int> animation-out-index: -1;
-    property <float> animation-in-seconds: 0.6;
-    property <float> animation-out-seconds: 0.6;
     function pick-motion(index: int) {
-        if root.animation-phase == 1 { root.animation-in-index = index; }
-        if root.animation-phase == 2 { root.animation-out-index = index; }
-        if index < 0 { Keyframes.inspect(-1); } else { Keyframes.inspect(index); }
+        if Keyframes.animation-phase == 0 { Keyframes.animation-full-index = index; }
+        if Keyframes.animation-phase == 1 { Keyframes.animation-in-index = index; }
+        if Keyframes.animation-phase == 2 { Keyframes.animation-out-index = index; }
+        Keyframes.inspect(index);
     }
     property <int> animation-filter: 0;
     changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 2; }
@@ -3278,34 +3274,15 @@ export component MediaPane inherits Rectangle {
                     padding: 8px;
                     spacing: 8px;
                     Text { text: "Animations"; color: Theme.fg; font-size: Theme.fs; }
-                    Text {
-                        text: root.animation-phase == 0 ? "Choose a card. The selected preset settings and Apply actions appear in Details on the right." : "Choose a preset for each phase, set both durations, then apply the combined native motion.";
-                        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
-                    }
                     SegmentedControl {
                         options: ["Full clip", "IN", "OUT"];
-                        current: root.animation-phase;
+                        current: Keyframes.animation-phase;
                         changed(index) => {
-                            root.animation-phase = index;
-                            if index == 1 { Keyframes.inspect(root.animation-in-index); }
-                            if index == 2 { Keyframes.inspect(root.animation-out-index); }
-                        }
-                    }
-                    if root.animation-phase != 0: VerticalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: "IN: " + (root.animation-in-index < 0 ? "None" : "Preset #" + root.animation-in-index) + "   OUT: " + (root.animation-out-index < 0 ? "None" : "Preset #" + root.animation-out-index);
-                            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
-                        }
-                        Param { label: "IN duration"; value <=> root.animation-in-seconds; minimum: 0.1; maximum: 10; step: 0.1; default-value: 0.6; unit: "s"; }
-                        Param { label: "OUT duration"; value <=> root.animation-out-seconds; minimum: 0.1; maximum: 10; step: 0.1; default-value: 0.6; unit: "s"; }
-                        Button {
-                            label: "Apply IN + OUT";
-                            clicked => { Keyframes.apply-motion-pair(root.animation-in-index,root.animation-in-seconds,root.animation-out-index,root.animation-out-seconds,Keyframes.animation-images,Keyframes.animation-videos,Keyframes.animation-scope == 1,false); }
-                        }
-                        Button {
-                            label: "Apply & play combined";
-                            clicked => { Keyframes.apply-motion-pair(root.animation-in-index,root.animation-in-seconds,root.animation-out-index,root.animation-out-seconds,Keyframes.animation-images,Keyframes.animation-videos,Keyframes.animation-scope == 1,true); }
+                            if Keyframes.animation-phase == 0 { Keyframes.animation-full-index = Keyframes.animation-selected; }
+                            Keyframes.animation-phase = index;
+                            if index == 0 { Keyframes.inspect(Keyframes.animation-full-index); }
+                            if index == 1 { Keyframes.inspect(Keyframes.animation-in-index); }
+                            if index == 2 { Keyframes.inspect(Keyframes.animation-out-index); }
                         }
                     }
                     SegmentedControl {

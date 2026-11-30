@@ -847,7 +847,15 @@ impl Studio {
     /// as Live and Headless MCP, retaining native keys and undo history.
     pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool){
         if !self.gpu_bulk_ready(){return;}
+        // -2 omits a phase (retain its persisted settings); -1 explicitly clears it.
+        let clear_phase = if in_index == -1 && out_index == -2 { Some("in") }
+            else if out_index == -1 && in_index == -2 { Some("out") } else { None };
         let ids:Vec<_>=self.timeline().clips.iter()
+            .filter(|c| clear_phase.is_none_or(|phase| {
+                concat_project::motion_preset::generated_ownership(c)
+                    .and_then(|o|o.recipe)
+                    .is_some_and(|recipe|recipe.get("slotSettings").and_then(|slots|slots.get(phase)).is_some())
+            }))
             .filter(|c|requested_picture(c,images,videos)&&!c.extra.contains_key("canvasOwner")
                 && !self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
                 && (!selected_only||self.selection.contains(&c.id)))
@@ -857,13 +865,16 @@ impl Studio {
             if index<0{return serde_json::Value::Null;}
             serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)})
         };
+        let mut settings=serde_json::Map::new();
+        if in_index != -2 { settings.insert("in".into(),make_slot(in_index,in_seconds)); }
+        if out_index != -2 { settings.insert("out".into(),make_slot(out_index,out_seconds)); }
         let op=serde_json::json!({"action":"bulk_animation","mode":"in_out","clipIds":ids,
-            "settings":{"in":make_slot(in_index,in_seconds),"out":make_slot(out_index,out_seconds)}});
+            "settings":settings});
         let first=self.timeline().clips.iter().filter(|c|ids.contains(&c.id)).map(|c|c.start).min_by(f64::total_cmp);
         let result=concat_api::native_production::NativeEditor::saved_preset_operation(self,&op,&serde_json::json!({}),Path::new(""),&[]);
         match result{
             Ok(_)=>{
-                self.notify("IN / OUT motion applied.",false);
+                self.notify(if clear_phase.is_some() {"Selected animation phase cleared."} else {"IN / OUT motion applied."},false);
                 if play {
                     if let Some(start)=first{
                         self.close_source();
@@ -935,7 +946,8 @@ impl Studio {
                 && !self.locked(&clip.track_id)
                 && self.timeline().track(&clip.track_id).is_some_and(|track| track.visible)
                 && media.contains(clip.media_id.as_str())
-                && concat_project::motion_preset::generated_ownership(clip).is_some())
+                && concat_project::motion_preset::generated_ownership(clip).is_some_and(|owned|
+                    !owned.recipe.as_ref().is_some_and(|recipe|recipe.get("slotSettings").is_some())))
             .map(|clip| Command::ClearGeneratedMotion {
                 clip_id: clip.id.clone(),
                 expected_keys: clip.keys.clone(),
