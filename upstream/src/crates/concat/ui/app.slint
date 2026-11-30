@@ -185,6 +185,7 @@ export component App inherits Window {
     callback start-reveal-recent(path: string);
     callback start-rename-recent(path: string);
     callback start-delete-recent(path: string);
+    callback start-remove-missing-recent(path: string);
     callback start-rename-edited(name: string);
     callback start-apply-rename();
     callback start-dismiss-rename();
@@ -667,6 +668,7 @@ export component App inherits Window {
                 reveal-recent(path) => { root.start-reveal-recent(path); }
                 rename-recent(path) => { root.start-rename-recent(path); }
                 delete-recent(path) => { root.start-delete-recent(path); }
+                remove-missing-recent(path) => { root.start-remove-missing-recent(path); }
                 search-edited(query) => { root.start-search-edited(query); }
                 sort-changed(sort) => { root.start-sort-changed(sort); }
                 link(name) => { root.start-link(name); }

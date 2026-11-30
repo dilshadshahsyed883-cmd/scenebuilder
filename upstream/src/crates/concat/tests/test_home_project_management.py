@@ -56,10 +56,10 @@ class HomeProjectManagement(unittest.TestCase):
         card = HOME.split("component PosterCard inherits Pressable {", 1)[1].split(
             "component ProjectsGrid inherits Rectangle {", 1
         )[0]
-        self.assertIn('label: "Delete";', card)
+        self.assertIn('label: root.project.missing ? "Remove from Recent" : "Delete";', card)
         self.assertIn("glyph: Glyph.trash;", card)
         self.assertIn("root.delete-requested();", card)
-        self.assertIn("clicked => { root.opened(); }", card)
+        self.assertIn("clicked => { if !root.project.missing { root.opened(); } }", card)
         self.assertNotIn("root.forgotten();", card)
         delete = card.split('// This is a child hit target', 1)[1]
         self.assertNotIn("root.opened()", delete)
@@ -96,7 +96,7 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn('concat_host::project_delete::recycle(', STUDIO)
         self.assertIn("let target = prepare(config, selected_path, expected_name, active_path)?;", BACKEND)
 
-    def test_remove_from_list_is_not_exposed(self):
+    def test_remove_from_list_only_exposed_for_missing_projects(self):
         app = (ROOT / "concat/ui/app.slint").read_text(encoding="utf-8")
         lib = (ROOT / "concat/src/lib.rs").read_text(encoding="utf-8")
         for token in ("start.removeFromList", "forget-recent", "callback forgotten", "root.forgotten", "root.deleted", "Key.Backspace", "Key.Delete"):
@@ -104,6 +104,9 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertNotIn("start-forget-recent", app)
         self.assertNotIn("on_start_forget_recent", lib)
         self.assertNotIn("ForgetRecent", PANE)
+        self.assertIn("RemoveMissingRecent", PANE)
+        self.assertIn("projects::forget_missing(", PANE)
+        self.assertIn("start-remove-missing-recent", app)
         self.assertNotIn("projects::forget(&studio.host.dirs.config, &path)", PANE)
 
     def test_tooltip_clears_on_screen_changes(self):

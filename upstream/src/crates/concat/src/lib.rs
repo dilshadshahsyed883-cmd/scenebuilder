@@ -770,6 +770,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.on_start_delete_recent(on_window!(|state, path: SharedString| {
         state.handle(Msg::Start(StartMsg::PromptDelete(path.to_string())));
     }));
+    app.on_start_remove_missing_recent(on_window!(|state, path: SharedString| {
+        state.handle(Msg::Start(StartMsg::RemoveMissingRecent(path.to_string())));
+    }));
     app.on_start_rename_edited(on_window!(|state, name: SharedString| {
         state.handle(Msg::Start(StartMsg::RenameEdited(name.to_string())));
     }));

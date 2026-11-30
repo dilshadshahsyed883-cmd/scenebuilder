@@ -31,12 +31,12 @@ class HomeProjectLayoutRegression(unittest.TestCase):
         # child's geometry: without height Slint stretched it vertically.
         self.assertRegex(
             DELETE_BUTTON,
-            r"Button\s*\{\s*x: root.width - 94px;\s*"
+            r"Button\s*\{\s*x: root.width - self.width - 12px;\s*"
             r"y: poster.y \+ poster.height \+ 63px;\s*"
-            r"width: 82px;\s*height: 28px;",
+            r"width: root.project.missing \? 160px : 82px;\s*height: 28px;",
         )
-        self.assertIn('label: "Delete";', DELETE_BUTTON)
-        self.assertIn("clicked => { root.delete-requested(); }", DELETE_BUTTON)
+        self.assertIn('label: root.project.missing ? "Remove from Recent" : "Delete";', DELETE_BUTTON)
+        self.assertIn("else { root.delete-requested(); }", DELETE_BUTTON)
         self.assertIn("min-height: root.large ? 34px : 28px;", MODAL)
         self.assertIn("max-height: root.large ? 34px : 28px;", MODAL)
 
@@ -75,10 +75,11 @@ class HomeProjectLayoutRegression(unittest.TestCase):
                     self.assertLessEqual(action_y + 28, card_h - 9 + 0.001)
                     self.assertLessEqual(12 + (card_w - 12 - 103), action_x - 9 + 0.001)
 
-    def test_missing_folder_disables_delete_without_remove(self):
-        self.assertIn("enabled: !root.project.missing;", DELETE_BUTTON)
-        self.assertIn("enabled: !root.project.missing;", ROW)
-        self.assertIn("enabled: !root.project.missing;", CARD.split("menu := PopupWindow", 1)[1])
+    def test_missing_folder_has_metadata_only_removal(self):
+        self.assertIn("if root.project.missing { root.remove-missing-requested(); }", DELETE_BUTTON)
+        self.assertIn("if root.project.missing { root.remove-missing-requested(); }", ROW)
+        self.assertEqual(CARD.split("menu := PopupWindow", 1)[1].count("enabled: !root.project.missing;"), 2)
+        self.assertIn("projects::forget_missing(", PANE)
         self.assertIn("in property <bool> enabled: true;", MENU)
         self.assertIn("enabled: root.enabled;", MENU)
         self.assertNotIn("root.forgotten();", CARD)
@@ -88,14 +89,14 @@ class HomeProjectLayoutRegression(unittest.TestCase):
         self.assertIn("Err(error) => studio.notify(&error, true)", PANE)
 
     def test_project_open_and_recycle_remain_distinct_actions(self):
-        self.assertIn("clicked => { root.opened(); }", CARD)
+        self.assertIn("clicked => { if !root.project.missing { root.opened(); } }", CARD)
         self.assertNotIn("root.opened();", DELETE_BUTTON)
-        self.assertIn("clicked => { root.delete-requested(); }", DELETE_BUTTON)
+        self.assertIn("else { root.delete-requested(); }", DELETE_BUTTON)
         self.assertNotIn("callback forgotten();", CARD)
         self.assertNotIn("callback forgotten();", ROW)
         self.assertIn("callback delete-requested();", CARD)
         self.assertIn("callback delete-requested();", ROW)
-        self.assertIn('label: "Delete Project";', CARD)
+        self.assertIn('label: root.project.missing ? "Remove from Recent" : "Delete Project";', CARD)
         self.assertIn("menu.close();", CARD)
         self.assertIn("root.delete-requested();", ROW)
 

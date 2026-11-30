@@ -595,6 +595,18 @@ pub fn forget(config: &Path, path: &str) -> Result<(), String> {
     write_recents(config, &entries)
 }
 
+/// Removes only an exact missing history entry; a restored project is refused.
+pub fn forget_missing(config: &Path, path: &str) -> Result<(), String> {
+    let mut entries = read_recents(config);
+    let index = entries.iter().position(|entry| entry.path == path)
+        .ok_or("Project is no longer in Recent Projects")?;
+    if is_project(Path::new(&entries[index].path)) {
+        return Err("Project is available again; refresh Recent Projects".into());
+    }
+    entries.remove(index);
+    write_recents(config, &entries)
+}
+
 /// Renames an existing project: updates the display name in the manifest (`concat.json` or legacy)
 /// and in the recents list (`recents.json`), preserving the project folder path and all
 /// media references without breaking anything.
