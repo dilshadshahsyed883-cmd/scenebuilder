@@ -133,6 +133,10 @@ pub struct Preferences {
     /// The Concat API on a socket while the window is open.
     #[serde(default)]
     pub server: ServerPrefs,
+    /// Explicitly authorized live access; revoked when endpoint/token changes.
+    pub remember_live_access: bool,
+    pub remember_live_edit: bool,
+    pub reconnect_chatgpt_live: bool,
     /// The look new titles start from and generated captions are set in,
     /// kept from a title by the Text panel's "Use for new titles"; its
     /// words are empty. None starts titles in the bundled face.

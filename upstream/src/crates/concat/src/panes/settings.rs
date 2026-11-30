@@ -67,7 +67,7 @@ pub enum SettingsMsg {
     ServerEnabledChanged(bool),
     ServerLiveChanged(bool),
     ServerLiveEditChanged(bool),
-    ChatGptConnect { binary: String, id: String, key: RuntimeKey },
+    ChatGptConnect { binary: String, id: String, key: RuntimeKey, headless: bool },
     GroqSave(RuntimeKey),
     GroqTest,
     GroqTestFinished(Result<(), String>),
@@ -277,7 +277,15 @@ impl SettingsPane {
                 self.download_source = Self::download_source(studio).0;
                 self.download_base = studio.prefs.download_base.clone().unwrap_or_default();
                 Self::apply_download_source(studio);
+                self.live_enabled = studio.prefs.remember_live_access;
                 self.apply_server(studio);
+                if studio.prefs.reconnect_chatgpt_live && !studio.host.chatgpt_tunnel.saved_headless() {
+                    let binary = studio.host.chatgpt_tunnel.saved_binary();
+                    let id = studio.host.chatgpt_tunnel.saved_id().to_owned();
+                    if !id.is_empty() {
+                        self.connect_chatgpt(studio, binary, id, String::new(), false, false);
+                    }
+                }
                 self.refresh(studio);
             }
             SettingsMsg::Open => {
@@ -394,6 +402,7 @@ impl SettingsPane {
             }
             SettingsMsg::ServerEnabledChanged(on) => {
                 studio.prefs.server.enabled = on;
+                if !on { self.revoke_remembered_live(studio); }
                 studio.prefs.save(&studio.host.dirs);
                 self.apply_server(studio);
             }
@@ -401,6 +410,10 @@ impl SettingsPane {
                 self.live_enabled = on && studio.host.server.as_ref()
                     .and_then(|server| server.json_addr()).is_some_and(|address| address.ip().is_loopback());
                 self.live_edit = false;
+                studio.prefs.remember_live_access = self.live_enabled;
+                studio.prefs.remember_live_edit = false;
+                studio.prefs.reconnect_chatgpt_live = false;
+                studio.prefs.save(&studio.host.dirs);
                 self.apply_server(studio);
             }
             SettingsMsg::ServerLiveEditChanged(on) => {
@@ -408,29 +421,11 @@ impl SettingsPane {
                 if let Some(grant) = &self.live_grant {
                     crate::host::set_live_access(grant, if self.live_edit { crate::host::LIVE_EDIT } else { crate::host::LIVE_READ });
                 }
+                studio.prefs.remember_live_edit = self.live_edit;
+                studio.prefs.save(&studio.host.dirs);
             }
-            SettingsMsg::ChatGptConnect { binary, id, key } => {
-                self.tunnel_error.clear();
-                let result = if !self.live_enabled {
-                    Err("Enable Scripts and apps and Live AI editing first".to_owned())
-                } else if let Some(server) = studio.host.server.as_ref() {
-                    if let Some(address) = server.json_addr() {
-                        let token = server.token().to_owned();
-                        let dir = studio.host.dirs.config.clone();
-                        if let Some(grant) = self.live_grant.clone() {
-                            studio.host.chatgpt_tunnel.start(&binary, &id, key.0, address, &token, &dir, grant)
-                        } else {
-                            Err("Live AI permission is unavailable".to_owned())
-                        }
-                    } else {
-                        Err("Local Automation is not listening".to_owned())
-                    }
-                } else {
-                    Err("Local Automation is not running".to_owned())
-                };
-                if let Err(error) = result {
-                    self.tunnel_error = error;
-                }
+            SettingsMsg::ChatGptConnect { binary, id, key, headless } => {
+                self.connect_chatgpt(studio, binary, id, key.0, headless, true);
             }
             SettingsMsg::GroqSave(key) => {
                 if self.groq_testing { return; }
@@ -458,7 +453,9 @@ impl SettingsPane {
             SettingsMsg::ChatGptDisconnect => {
                 // Revoke the live grant before stopping the tunnel; a stale
                 // MCP child must not be able to commit another edit.
-                self.live_enabled = false;
+                self.revoke_remembered_live(studio);
+                studio.prefs.save(&studio.host.dirs);
+                studio.host.chatgpt_tunnel.disconnect();
                 self.tunnel_error.clear();
                 self.apply_server(studio);
             }
@@ -474,23 +471,27 @@ impl SettingsPane {
                 }
             }
             SettingsMsg::ServerHostEdited(text) => {
+                self.revoke_remembered_live(studio);
                 let (_, port) = split_listen(&studio.prefs.server.listen);
                 studio.prefs.server.listen = join_listen(&text, port);
                 studio.prefs.save(&studio.host.dirs);
                 self.apply_server(studio);
             }
             SettingsMsg::ServerPortEdited(port) => {
+                self.revoke_remembered_live(studio);
                 let (host, _) = split_listen(&studio.prefs.server.listen);
                 studio.prefs.server.listen = join_listen(&host, port.clamp(0, 65535) as u16);
                 studio.prefs.save(&studio.host.dirs);
                 self.apply_server(studio);
             }
             SettingsMsg::ServerTokenEdited(text) => {
+                self.revoke_remembered_live(studio);
                 studio.prefs.server.token = text.trim().to_owned();
                 studio.prefs.save(&studio.host.dirs);
                 self.apply_server(studio);
             }
             SettingsMsg::ServerTokenGenerated => {
+                self.revoke_remembered_live(studio);
                 studio.prefs.server.token = new_token();
                 studio.prefs.save(&studio.host.dirs);
                 self.apply_server(studio);
@@ -736,6 +737,64 @@ impl SettingsPane {
     /// already running is stopped first, so an edited address or token
     /// takes effect; a bind that fails turns the switch back off and says
     /// why on the page.
+    fn revoke_remembered_live(&mut self, studio: &mut Studio) {
+        self.live_enabled = false;
+        self.live_edit = false;
+        studio.prefs.remember_live_access = false;
+        studio.prefs.remember_live_edit = false;
+        studio.prefs.reconnect_chatgpt_live = false;
+    }
+
+    fn connect_chatgpt(&mut self, studio: &mut Studio, binary: String, id: String, key: String, headless: bool, explicit: bool) {
+        self.tunnel_error.clear();
+        if studio.host.chatgpt_tunnel.status().active { self.tunnel_error = "Disconnect the current ChatGPT tunnel first".into(); return; }
+        if headless {
+            match studio.host.chatgpt_tunnel.start_detached(&binary, &id, key) {
+                Ok(()) => {
+                    self.revoke_remembered_live(studio);
+                    studio.prefs.save(&studio.host.dirs);
+                    self.apply_server(studio);
+                }
+                Err(error) => self.tunnel_error = error,
+            }
+            return;
+        }
+        if explicit {
+            let local = studio.prefs.server.listen.trim().parse::<std::net::SocketAddr>()
+                .is_ok_and(|address| address.ip().is_loopback());
+            if !local { self.tunnel_error = "Live ChatGPT requires loopback Automation".into(); return; }
+            studio.prefs.server.enabled = true;
+            self.live_enabled = true;
+            // Connect itself is the explicit grant; persist only after successful start.
+            self.apply_server(studio);
+        }
+        let result = (|| {
+            let server = studio.host.server.as_ref().ok_or("Local Automation is not running")?;
+            let address = server.json_addr().ok_or("Local Automation is not listening")?;
+            let token = server.token().to_owned();
+            let grant = self.live_grant.clone().ok_or("Live AI permission is unavailable")?;
+            let dir = studio.host.dirs.config.clone();
+            studio.host.chatgpt_tunnel.start(&binary, &id, key, address, &token, &dir, grant.clone())?;
+            if explicit {
+                crate::host::set_live_access(&grant, crate::host::LIVE_EDIT);
+                self.live_edit = true;
+                studio.prefs.remember_live_access = true;
+                studio.prefs.remember_live_edit = true;
+                studio.prefs.reconnect_chatgpt_live = true;
+                studio.prefs.save(&studio.host.dirs);
+            }
+            Ok::<(), String>(())
+        })();
+        if let Err(error) = result {
+            if explicit {
+                self.revoke_remembered_live(studio);
+                studio.prefs.save(&studio.host.dirs);
+                self.apply_server(studio);
+            }
+            self.tunnel_error = error;
+        }
+    }
+
     fn apply_server(&mut self, studio: &mut Studio) {
         if let Some(grant) = self.live_grant.take() {
             crate::host::set_live_access(&grant, crate::host::LIVE_REVOKED);
@@ -773,7 +832,9 @@ impl SettingsPane {
             .map_err(|_| tf("settings.notAnAddress", &[&prefs.listen]))
             .and_then(|address| {
                 self.live_enabled &= address.ip().is_loopback();
-                let grant = self.live_enabled.then(|| Arc::new(AtomicU64::new(crate::host::LIVE_READ)));
+                self.live_edit = self.live_enabled && studio.prefs.remember_live_edit;
+                let grant = self.live_enabled.then(|| Arc::new(AtomicU64::new(
+                    if self.live_edit { crate::host::LIVE_EDIT } else { crate::host::LIVE_READ })));
                 self.live_grant = grant.clone();
                 let config = concat_server::Config {
                     json: Some(address),
@@ -984,6 +1045,7 @@ impl SettingsPane {
             tunnel_binary: studio.host.chatgpt_tunnel.saved_binary().into(),
             tunnel_id: studio.host.chatgpt_tunnel.saved_id().into(),
             tunnel_key_saved: studio.host.chatgpt_tunnel.has_saved_key(),
+            tunnel_headless: studio.host.chatgpt_tunnel.saved_headless(),
             tunnel_active: tunnel.active,
             tunnel_ready: tunnel.ready,
             tunnel_status: if self.tunnel_error.is_empty() {

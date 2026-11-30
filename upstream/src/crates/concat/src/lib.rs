@@ -2600,11 +2600,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.on_settings_server_live_edit_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Settings(SettingsMsg::ServerLiveEditChanged(on)));
     }));
-    app.on_settings_chatgpt_connect(on_window!(|state, binary: SharedString, id: SharedString, key: SharedString| {
+    app.on_settings_chatgpt_connect(on_window!(|state, binary: SharedString, id: SharedString, key: SharedString, headless: bool| {
         state.handle(Msg::Settings(SettingsMsg::ChatGptConnect {
             binary: binary.to_string(),
             id: id.to_string(),
             key: crate::panes::settings::RuntimeKey(key.to_string()),
+            headless,
         }));
     }));
     app.on_settings_groq_save(on_window!(|state, key: SharedString| {

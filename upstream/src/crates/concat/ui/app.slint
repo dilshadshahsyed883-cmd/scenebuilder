@@ -301,7 +301,7 @@ export component App inherits Window {
     callback settings-server-enabled-changed(on: bool);
     callback settings-server-live-changed(on: bool);
     callback settings-server-live-edit-changed(on: bool);
-    callback settings-chatgpt-connect(binary: string, id: string, key: string);
+    callback settings-chatgpt-connect(binary: string, id: string, key: string, headless: bool);
     callback settings-groq-save(key: string);
     callback settings-groq-test();
     callback settings-groq-language(auto: bool);
@@ -953,7 +953,7 @@ export component App inherits Window {
         server-enabled-changed(on) => { root.settings-server-enabled-changed(on); }
         server-live-changed(on) => { root.settings-server-live-changed(on); }
         server-live-edit-changed(on) => { root.settings-server-live-edit-changed(on); }
-        chatgpt-connect(binary, id, key) => { root.settings-chatgpt-connect(binary, id, key); }
+        chatgpt-connect(binary, id, key, headless) => { root.settings-chatgpt-connect(binary, id, key, headless); }
         groq-save(key) => { root.settings-groq-save(key); }
         groq-test => { root.settings-groq-test(); }
         groq-language(auto) => { root.settings-groq-language(auto); }

@@ -34,11 +34,12 @@ pub struct Tunnel {
     worker: Option<JoinHandle<()>>,
     stop: Option<mpsc::Sender<()>>,
     saved: Option<SavedProfile>,
+    detached: Mutex<Option<Child>>,
 }
 
 impl Default for Tunnel {
     fn default() -> Self {
-        Self { status: Arc::default(), worker: None, stop: None, saved: saved_profile::read() }
+        Self { status: Arc::default(), worker: None, stop: None, saved: saved_profile::read(), detached: Mutex::new(None) }
     }
 }
 
@@ -48,6 +49,8 @@ struct SavedProfile {
     binary: String,
     id: String,
     key: Option<String>,
+    #[serde(default)]
+    headless: bool,
 }
 
 fn selected_saved_key(entered: &str, id: &str, saved: Option<&SavedProfile>) -> Option<String> {
@@ -137,8 +140,24 @@ impl Tunnel {
     pub fn has_saved_key(&self) -> bool {
         self.saved.as_ref().is_some_and(|p| p.key.is_some())
     }
+    pub fn saved_headless(&self) -> bool {
+        self.saved.as_ref().is_some_and(|p| p.headless)
+    }
     pub fn status(&self) -> Status {
-        self.status.lock().map(|s| s.clone()).unwrap_or_default()
+        let local = self.status.lock().map(|s| s.clone()).unwrap_or_default();
+        if local.active { return local; }
+        #[cfg(windows)]
+        if let Some(status) = windows_process::headless_status(self.saved_id()) { return status; }
+        if let Ok(mut pending) = self.detached.lock() {
+            if let Some(child) = pending.as_mut() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    return Status { active: true, ready: false, message: "Starting independent Headless tunnel…".into() };
+                }
+                *pending = None;
+                return Status { active: false, ready: false, message: "Headless supervisor exited; check connection details".into() };
+            }
+        }
+        local
     }
 
     pub fn suggested_binary() -> String {
@@ -165,25 +184,8 @@ impl Tunnel {
         if live.as_ref().is_some_and(|(address, token, _)| !address.ip().is_loopback() || token.is_empty()) {
             return Err("Enable authenticated loopback Automation and Live AI editing first".into());
         }
-        let binary = PathBuf::from(binary.trim());
-        if !binary.is_absolute() || !binary.is_file() {
-            return Err("Select the absolute path to the official tunnel-client.exe".into());
-        }
-        let binary = binary.canonicalize().map_err(|_| "Cannot resolve tunnel-client executable")?;
-        let id = id.trim();
-        if !valid_id(id) {
-            return Err("Enter a valid OpenAI tunnel ID (tunnel_...)".into());
-        }
-        let remembered_key = selected_saved_key(&key, id, self.saved.as_ref());
-        // Environment-only credentials are not copied into the vault.
-        let key = remembered_key.clone().unwrap_or_else(|| std::env::var("CONTROL_PLANE_API_KEY").unwrap_or_default());
-        if key.trim().is_empty() || key.contains(['\r', '\n', '\0']) || key.starts_with("env:") || key.starts_with("file:") {
-            return Err("Enter a valid OpenAI runtime API key".into());
-        }
-        let exe = std::env::current_exe().map_err(|_| "Cannot locate Concat executable")?;
-        if exe.canonicalize().ok().as_ref() == Some(&binary) {
-            return Err("Select OpenAI tunnel-client.exe, not Concat.exe".into());
-        }
+        let (profile, binary, key, exe) = self.prepare_profile(binary, id, key, live.is_none())?;
+        let id = profile.id.clone();
         let command = mcp_command(&exe, live.is_none())?;
         let nonce = concat_server::mint_token().map_err(|_| "Cannot allocate tunnel runtime directory")?;
         let run_dir = config_dir.join(format!("chatgpt-tunnel-{nonce}"));
@@ -193,9 +195,6 @@ impl Tunnel {
             let _ = std::fs::remove_dir_all(&run_dir);
             return Err("Cannot write isolated tunnel configuration".into());
         }
-        let profile = SavedProfile {
-            binary: binary.to_string_lossy().into_owned(), id: id.to_owned(), key: remembered_key,
-        };
         if let Err(error) = saved_profile::write(&profile) {
             let _ = std::fs::remove_dir_all(&run_dir);
             return Err(error);
@@ -221,6 +220,74 @@ impl Tunnel {
         }
     }
 
+    fn prepare_profile(&self, binary: &str, id: &str, key: String, headless: bool)
+        -> Result<(SavedProfile, PathBuf, String, PathBuf), String> {
+        let binary = PathBuf::from(binary.trim());
+        if !binary.is_absolute() || !binary.is_file() {
+            return Err("Select the absolute path to the official tunnel-client.exe".into());
+        }
+        let binary = binary.canonicalize().map_err(|_| "Cannot resolve tunnel-client executable")?;
+        let id = id.trim();
+        if !valid_id(id) {
+            return Err("Enter a valid OpenAI tunnel ID (tunnel_...)".into());
+        }
+        let remembered_key = selected_saved_key(&key, id, self.saved.as_ref());
+        // Environment-only credentials are not copied into the vault.
+        let key = remembered_key.clone().unwrap_or_else(|| std::env::var("CONTROL_PLANE_API_KEY").unwrap_or_default());
+        if key.trim().is_empty() || key.contains(['\r', '\n', '\0']) || key.starts_with("env:") || key.starts_with("file:") {
+            return Err("Enter a valid OpenAI runtime API key".into());
+        }
+        let exe = std::env::current_exe().map_err(|_| "Cannot locate Concat executable")?;
+        if exe.canonicalize().ok().as_ref() == Some(&binary) {
+            return Err("Select OpenAI tunnel-client.exe, not Concat.exe".into());
+        }
+        let profile = SavedProfile {
+            binary: binary.to_string_lossy().into_owned(), id: id.to_owned(),
+            key: remembered_key, headless,
+        };
+        Ok((profile, binary, key, exe))
+    }
+
+    /// Connect starts a separate supervisor; dropping the GUI does not
+    /// terminate it. Only explicit Disconnect signals the named stop event.
+    pub fn start_detached(&mut self, binary: &str, id: &str, key: String) -> Result<(), String> {
+        #[cfg(not(windows))]
+        { let _ = (binary, id, key); return Err("Headless tunnel management requires Windows".into()); }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            if self.status().active { return Err("Disconnect the current ChatGPT tunnel first".into()); }
+            self.stop();
+            let (profile, _, _, exe) = self.prepare_profile(binary, id, key, true)?;
+            // Avoid replacing the saved profile when this ID is already owned.
+            let claim = windows_process::claim(&profile.id).map_err(|_| "Tunnel is already managed by another process")?;
+            saved_profile::write(&profile)?;
+            self.saved = Some(profile);
+            drop(claim);
+            let child = Command::new(exe).arg("--chatgpt-headless")
+                .creation_flags(0x08000000)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .spawn().map_err(|_| "Unable to start independent Headless supervisor")?;
+            *self.detached.get_mut().map_err(|_| "Headless state unavailable")? = Some(child);
+            Ok(())
+        }
+    }
+
+    pub fn disconnect(&mut self) {
+        #[cfg(windows)]
+        let signalled = windows_process::stop_headless(self.saved_id());
+        #[cfg(windows)]
+        if let Ok(pending) = self.detached.get_mut() {
+            if let Some(mut child) = pending.take() {
+                if !signalled {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        self.stop();
+    }
+
     pub fn stop(&mut self) {
         if let Some(stop) = self.stop.take() { let _ = stop.send(()); }
         if let Some(worker) = self.worker.take() { let _ = worker.join(); }
@@ -244,7 +311,9 @@ pub(crate) fn run_saved_headless() -> Result<(), String> {
     if let Some(worker) = tunnel.worker.take() {
         worker.join().map_err(|_| "Headless tunnel supervisor stopped unexpectedly")?;
     }
-    Err(tunnel.status().message)
+    let status = tunnel.status();
+    if status.message == "Disconnected" || status.message == "Headless tunnel stopped" { Ok(()) }
+    else { Err(status.message) }
 }
 
 impl Drop for Tunnel {
@@ -355,9 +424,22 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
             return;
         }
     };
+    #[cfg(windows)]
+    let external = if settings.live.is_none() {
+        match windows_process::HeadlessEvents::new(&settings.id) {
+            Ok(events) => Some(events),
+            Err(_) => { set(&status, false, false, "Headless control could not start"); return; }
+        }
+    } else { None };
+    let should_stop = |delay| {
+        let local = stopped(&stop, delay);
+        #[cfg(windows)]
+        if external.as_ref().is_some_and(|e| e.stopping()) { return true; }
+        local
+    };
     let mut failures = 0;
     loop {
-        if stopped(&stop, Duration::ZERO) { break; }
+        if should_stop(Duration::ZERO) { break; }
         let health_file = settings.run_dir.join("health-url");
         let _ = std::fs::remove_file(&health_file);
         #[cfg(windows)]
@@ -388,9 +470,10 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
         let mut ready_since = None;
         let mut ever_ready = false;
         loop {
-            if stopped(&stop, POLL) {
+            if should_stop(POLL) {
                 let _ = child.kill();
                 let _ = child.wait();
+                set(&status, false, false, "Headless tunnel stopped");
                 return;
             }
             match child.try_wait() {
@@ -415,8 +498,12 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
                     ready_since = None;
                 }
                 let (confirmed, message) = polling.display();
+                #[cfg(windows)]
+                if let Some(events) = &external { events.ready(confirmed); }
                 set(&status, true, confirmed, message);
             } else {
+                #[cfg(windows)]
+                if let Some(events) = &external { events.ready(false); }
                 ready_since = None;
                 let limit = if ever_ready { RECOVERY_TIMEOUT } else { START_TIMEOUT };
                 if not_ready_since.elapsed() >= limit {
@@ -437,15 +524,25 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
         // A replacement stdio process must not inherit write authority for
         // requests queued under the previous transport. Read access remains;
         // the user can explicitly enable editing again after recovery.
-        settings.downgrade_live();
+        #[cfg(windows)]
+        if let Some(events) = &external { events.ready(false); }
+        // Rotate the generation on transport replacement without requiring a
+        // second user click; queued edits from the old generation still fail.
+        if let Some((_, _, grant)) = &settings.live {
+            use std::sync::atomic::Ordering;
+            let _ = grant.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                Some((state & !3).wrapping_add(4) | crate::host::live_level(state))
+            });
+        }
         failures += 1;
         if failures >= MAX_RESTARTS {
             set(&status, false, false, "Tunnel stopped after repeated exits; check official client, key and tunnel permissions");
             return;
         }
         set(&status, true, false, "Tunnel exited or stayed unready — retrying connection");
-        if stopped(&stop, Duration::from_secs(5 * u64::from(failures))) { break; }
+        if should_stop(Duration::from_secs(5 * u64::from(failures))) { break; }
     }
+    set(&status, false, false, "Headless tunnel stopped");
 }
 
 fn health_addr(value: &str) -> Option<SocketAddr> {
@@ -512,7 +609,7 @@ mod tests {
     }
     #[test]
     fn saved_profile_reuses_only_matching_id_and_new_key_replaces_old() {
-        let profile = SavedProfile { binary: "client.exe".into(), id: "tunnel_old".into(), key: Some("old-key".into()) };
+        let profile = SavedProfile { binary: "client.exe".into(), id: "tunnel_old".into(), key: Some("old-key".into()), headless: false };
         assert_eq!(selected_saved_key("", "tunnel_old", Some(&profile)).as_deref(), Some("old-key"));
         assert_eq!(selected_saved_key("new-key", "tunnel_old", Some(&profile)).as_deref(), Some("new-key"));
         assert_eq!(selected_saved_key("new-key", "tunnel_new", Some(&profile)).as_deref(), Some("new-key"));
@@ -580,6 +677,11 @@ mod windows_process {
         fn SetInformationJobObject(job: Handle, class: i32, info: *const c_void, length: u32) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
+        fn CreateEventW(attributes: *const c_void, manual_reset: i32, initial_state: i32, name: *const u16) -> Handle;
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Handle;
+        fn SetEvent(event: Handle) -> i32;
+        fn ResetEvent(event: Handle) -> i32;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     }
 
     pub(super) struct Owned(Handle);
@@ -605,6 +707,46 @@ mod windows_process {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Tunnel already reserved"));
         }
         Ok(owned)
+    }
+
+    fn event_name(id: &str, suffix: &str) -> Vec<u16> {
+        format!("Local\\Concat.ChatGPT.Headless.{:x}.{suffix}", Sha256::digest(id.as_bytes()))
+            .encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    fn open_event(id: &str, suffix: &str, access: u32) -> Option<Owned> {
+        if id.is_empty() { return None; }
+        let name = event_name(id, suffix);
+        let raw = unsafe { OpenEventW(access, 0, name.as_ptr()) };
+        (!raw.is_null()).then(|| Owned(raw))
+    }
+    fn create_event(id: &str, suffix: &str) -> io::Result<Owned> {
+        let name = event_name(id, suffix);
+        let raw = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
+        if raw.is_null() { Err(io::Error::last_os_error()) } else { Ok(Owned(raw)) }
+    }
+    const SYNCHRONIZE: u32 = 0x00100000;
+    const EVENT_MODIFY_STATE: u32 = 2;
+    fn signalled(event: &Owned) -> bool { unsafe { WaitForSingleObject(event.0, 0) == 0 } }
+
+    pub(super) struct HeadlessEvents { stop: Owned, ready: Owned }
+    impl HeadlessEvents {
+        pub(super) fn new(id: &str) -> io::Result<Self> {
+            Ok(Self { stop: create_event(id, "stop")?, ready: create_event(id, "ready")? })
+        }
+        pub(super) fn stopping(&self) -> bool { signalled(&self.stop) }
+        pub(super) fn ready(&self, ready: bool) {
+            unsafe { if ready { SetEvent(self.ready.0); } else { ResetEvent(self.ready.0); } }
+        }
+    }
+    pub(super) fn headless_status(id: &str) -> Option<super::Status> {
+        let stop = open_event(id, "stop", SYNCHRONIZE)?;
+        let stopping = signalled(&stop);
+        let ready = !stopping && open_event(id, "ready", SYNCHRONIZE).as_ref().is_some_and(signalled);
+        Some(super::Status { active: true, ready, message: if stopping { "Stopping Headless tunnel…" }
+            else if ready { "Headless tunnel connected" } else { "Headless tunnel connecting / reconnecting" }.into() })
+    }
+    pub(super) fn stop_headless(id: &str) -> bool {
+        open_event(id, "stop", EVENT_MODIFY_STATE).is_some_and(|event| unsafe { SetEvent(event.0) != 0 })
     }
 
     pub(super) struct Job(Owned);

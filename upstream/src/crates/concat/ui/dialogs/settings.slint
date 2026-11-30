@@ -95,6 +95,7 @@ export struct SettingsData {
     tunnel-binary: string,
     tunnel-id: string,
     tunnel-key-saved: bool,
+    tunnel-headless: bool,
     tunnel-active: bool,
     tunnel-ready: bool,
     tunnel-status: string,
@@ -636,7 +637,7 @@ export component SettingsDialog inherits Modal {
     callback server-enabled-changed(on: bool);
     callback server-live-changed(on: bool);
     callback server-live-edit-changed(on: bool);
-    callback chatgpt-connect(binary: string, id: string, key: string);
+    callback chatgpt-connect(binary: string, id: string, key: string, headless: bool);
     callback groq-save(key: string);
     callback groq-test();
     callback groq-language(auto: bool);
@@ -647,12 +648,14 @@ export component SettingsDialog inherits Modal {
     property <string> tunnel-binary: root.data.tunnel-binary;
     property <string> tunnel-id: root.data.tunnel-id;
     property <string> tunnel-key;
+    property <bool> tunnel-headless: root.data.tunnel-headless;
     changed data => {
         if (!root.data.open || root.data.tab != 2) { root.groq-key = ""; }
         if (!root.data.open || root.data.tab != 4) {
             root.tunnel-key = "";
             root.tunnel-binary = root.data.tunnel-binary;
             root.tunnel-id = root.data.tunnel-id;
+            root.tunnel-headless = root.data.tunnel-headless;
         }
     }
     callback server-host-edited(text: string);
@@ -1349,7 +1352,7 @@ export component SettingsDialog inherits Modal {
                 if root.data.server-live: DialogSection {
                     ruled: false;
                     title: "Allow AI editing";
-                    hint: "Off: read-only access. On: allow timeline changes, media import, undo, redo and save. Resets when Automation restarts.";
+                    hint: "Off: read-only access. On: allow timeline changes, media import, undo, redo and save. Remembered until you disable access or change the local endpoint.";
                     switchable: true;
                     on: root.data.server-live-edit;
                     switched(on) => { root.server-live-edit-changed(on); }
@@ -1420,16 +1423,27 @@ export component SettingsDialog inherits Modal {
                                 font-size: Theme.fs;
                             }
                         }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                label: root.tunnel-headless ? "Live" : "Live (selected)";
+                                clicked => { root.tunnel-headless = false; }
+                            }
+                            Button {
+                                label: root.tunnel-headless ? "Headless (selected)" : "Headless";
+                                clicked => { root.tunnel-headless = true; }
+                            }
+                        }
                         Button {
                             label: "Connect ChatGPT";
-                            enabled: root.data.server-live && root.tunnel-binary != "" && root.tunnel-id != "";
+                            enabled: root.tunnel-binary != "" && root.tunnel-id != "";
                             clicked => {
-                                root.chatgpt-connect(root.tunnel-binary, root.tunnel-id, root.tunnel-key);
+                                root.chatgpt-connect(root.tunnel-binary, root.tunnel-id, root.tunnel-key, root.tunnel-headless);
                                 root.tunnel-key = "";
                             }
                         }
-                        if !root.data.server-live: Text {
-                            text: "Enable Scripts and apps and Live AI editing above first.";
+                        Text {
+                            text: root.tunnel-headless ? "Headless creates and edits separate projects, even after the editor closes." : "Live connects to the open editor and authorizes editing. This choice is remembered.";
                             color: Theme.fg-muted;
                             font-size: Theme.fs-sm;
                             wrap: word-wrap;
@@ -1444,7 +1458,7 @@ export component SettingsDialog inherits Modal {
                         clicked => { root.chatgpt-link(2); }
                     }
                     Text {
-                        text: "Connection details are saved in Windows Credential Manager when you connect. A new key replaces the previous one; the saved key is never displayed. Local readiness and OpenAI polling are separate. Reconnect explicitly and re-enable editing if needed. Disconnect revokes live editing.";
+                        text: "Connection details are saved in Windows Credential Manager when you connect. A new key replaces the previous one; the saved key is never displayed. Local readiness and OpenAI polling are separate. Live reconnects with remembered authorization. Headless stays running after the editor closes. Disconnect stops the connection and revokes live editing.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
