@@ -5063,6 +5063,10 @@ impl Studio {
         clip.offset_x=style.offset_x;clip.offset_y=style.offset_y;clip.rotation=style.rotation;
         clip.stretch_x=style.stretch_x;clip.stretch_y=style.stretch_y;clip.opacity=style.opacity;
         clip.keys=style.keys;clip.video_effects=style.effects;clip.filters.clear();
+        // Do not inherit the representative child's generated-motion ownership,
+        // source cropping, mask, canvas metadata or playback rate.
+        clip.extra.clear();clip.transition_in=None;clip.crop=None;clip.mask=None;
+        clip.flip_h=false;clip.flip_v=false;clip.speed=1.0;clip.source_start=0.0;
         Some((id,clip))
     }
 
@@ -10564,7 +10568,7 @@ impl Studio {
         editor.set_selected_clip(self.selected());
         let layout = self.selected();
         app.global::<crate::ui::Keyframes>().set_layout_clip(crate::ui::LayoutSelectionData {
-            present:layout.present, editable:self.can_edit_layout(), count:self.selection.len() as i32, kind:layout.kind, scale:layout.scale, offset_x:layout.offset_x, offset_y:layout.offset_y, rotation:layout.rotation,opacity:layout.opacity,flip_h:layout.flip_h,flip_v:layout.flip_v,
+            present:layout.present, editable:if let Some(group)=self.selected_parent_id(){self.timeline().clips.iter().filter(|c|concat_project::compound::contains(c,&group)).all(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible))}else{self.can_edit_layout()}, count:if self.selected_parent_id().is_some(){1}else{self.selection.len() as i32}, kind:layout.kind, scale:layout.scale, offset_x:layout.offset_x, offset_y:layout.offset_y, rotation:layout.rotation,opacity:layout.opacity,flip_h:layout.flip_h,flip_v:layout.flip_v,
         });
         editor.set_selected_transition(self.selected_transition_data());
         // The background and Fit and Fill, on their own global: the Details
@@ -12880,14 +12884,15 @@ impl Studio {
             ..Default::default()
         };
 
-        if self.compound_edit_scope.is_some()&&self.scoped_collapsed(clip).is_some(){return vec![action("enter-compound","Edit Nested Contents".into(),Glyph::Fold,"",!locked),action("exit-compound","Return to Parent Timeline".into(),Glyph::Fold,"",true)];}
+        if self.compound_edit_scope.is_some()&&self.scoped_collapsed(clip).is_some(){return vec![action("enter-compound","Edit Nested Contents".into(),Glyph::Fold,"",!locked),action("reset-compound-style","Reset Parent Appearance".into(),Glyph::None,"",!locked),action("exit-compound","Return to Parent Timeline".into(),Glyph::Fold,"",true)];}
         if self.scoped_collapsed(clip).is_some(){
             if concat_project::drag_edit::visible_compound_group(clip)!=concat_project::drag_edit::group_of(clip){
-                return vec![action("enter-compound","Edit Nested Contents".into(),Glyph::Fold,"",!locked),action("expand-group","Open Nested Compound".into(),Glyph::Fold,"",!locked),
+                return vec![action("enter-compound","Edit Nested Contents".into(),Glyph::Fold,"",!locked),action("reset-compound-style","Reset Parent Appearance".into(),Glyph::None,"",!locked),action("expand-group","Open Nested Compound".into(),Glyph::Fold,"",!locked),
                     action("collapse-parent-group","Collapse Parent Compound".into(),Glyph::Fold,"",!locked)];
             }
             return vec![
                 action("enter-compound","Edit Compound Contents".into(),Glyph::Fold,"",!locked),
+                action("reset-compound-style","Reset Parent Appearance".into(),Glyph::None,"",!locked),
                 action("expand-group","Open Compound Clip".into(),Glyph::Fold,"",!locked),
                 action("copy",t("common.copy"),Glyph::Copy,"",true),
                 action("duplicate",t("studio.duplicate"),Glyph::Plus,"",!locked),
@@ -13937,6 +13942,12 @@ impl Studio {
         };
         if action=="enter-compound"{self.open_compound_scope(id);return;}
         if action=="exit-compound"{self.exit_compound_scope();return;}
+        if action=="reset-compound-style"{
+            self.flush_commit();
+            let Some(group_id)=self.scoped_collapsed(&clip).map(str::to_owned)else{return;};
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            self.apply(Command::SetCompoundStyle{group_id,style:Some(Default::default()),locked_tracks});return;
+        }
         if self.scoped_collapsed(&clip).is_some()
             && !matches!(action,"expand-group"|"collapse-parent-group"|"copy"|"duplicate"|"delete"|"ripple-delete"){
             self.notify("Open the compound clip before editing its contents",true);return;
