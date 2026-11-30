@@ -1703,12 +1703,8 @@ pub trait NativeEditor {
                     }
                 }
                 let command:Command=serde_json::from_value(raw.clone()).map_err(|e|invalid(&format!("Invalid native command: {e}")))?;
-                if let Command::ExtractAudio{clip_id}=&command{
-                    let c=timeline.clip(clip_id).filter(|c|c.kind==ClipKind::Video&&c.muted!=Some(true)&&self.clip_has_sound(c))
-                        .ok_or_else(||refused("Extraction requires an unmuted original video with sound"))?;
-                    if self.project().media_by_id(&c.media_id).is_none_or(|m|m.placeholder||m.audio_tracks.len()>16){
-                        return Err(refused("Extraction source missing or exceeds 16 audio streams"));
-                    }
+                if matches!(&command,Command::ExtractAudio{..}) {
+                    return Err(refused("Persistent audio extraction writes a physical asset; use edit_apply with op extractAudio outside revision-bound production batches"));
                 }
                 let scoped_only=matches!(&command,Command::SplitClips{..}|Command::RemoveClips{..}|Command::TrimClip{ripple:true,..});
                 if scoped_only&&compound.is_none(){return Err(refused("Split, remove and ripple trim require an explicit compound scope"));}
