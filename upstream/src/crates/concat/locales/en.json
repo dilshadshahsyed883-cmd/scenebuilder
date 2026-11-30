@@ -674,7 +674,7 @@
   "start.deleteRecentMessage": "Remove \"{0}\" from Recent Projects?\n\nThe project files and media on disk will not be deleted.",
   "start.sortName": "Name",
   "start.sortRecent": "Recent",
-  "start.welcome": "Welcome to Concat",
+  "start.welcome": "Welcome to SceneBuilder",
   "start.welcomeBack": "Welcome back",
   "start.welcomeBackNote": "Pick up where you left off, or start something new.",
   "start.welcomeNote": "A free video editor that runs entirely on this machine.",
