@@ -1,21 +1,21 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light"><title>{{ page.title }} · Concat Web</title>
+<meta name="color-scheme" content="light"><title>{{ page.title }} · SceneBuilder Web</title>
 <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}?v=20261119-three-tab-1"></head>
 <body>
 <a class="skip" href="#content">Skip to content</a>
-<header class="mobile-bar"><button id="nav-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button><strong>Concat Web</strong></header>
+<header class="mobile-bar"><button id="nav-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button><strong>SceneBuilder Web</strong></header>
 <div id="nav-backdrop" class="nav-backdrop" aria-hidden="true"></div>
 <div class="layout"><nav id="sidebar" class="sidebar" aria-label="Main navigation">
-<a class="brand" href="/dashboard" aria-label="Concat Web dashboard"><span class="brand-mark" aria-hidden="true">C</span><span>Concat <b>Web</b></span></a>
+<a class="brand" href="/dashboard" aria-label="SceneBuilder Web dashboard"><span class="brand-mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 64 64" fill="none"><path d="M13 15h38v34H13z" stroke="currentColor" stroke-width="5" stroke-linejoin="round"/><path d="m26 22 17 10-17 10z" fill="currentColor"/></svg></span><span>SceneBuilder <b>Web</b></span></a>
 <div class="nav-group"><a class="nav-top {% if page.area == 'dashboard' %}current{% endif %}" href="/dashboard">Dashboard</a></div>
-<div class="nav-group"><a class="nav-top {% if page.area in ('concat', 'uploader') %}current{% endif %}" href="/concat/production" {% if page.area in ('concat', 'uploader') %}aria-current="page"{% endif %}>Concat Studio</a></div>
+<div class="nav-group"><a class="nav-top {% if page.area in ('concat', 'uploader') %}current{% endif %}" href="/concat/production" {% if page.area in ('concat', 'uploader') %}aria-current="page"{% endif %}>SceneBuilder Studio</a></div>
 <div class="nav-group"><a class="nav-top {% if page.area == 'admin' %}current{% endif %}" href="/admin">Admin {% if not principal.is_admin %}<span class="lock">Restricted</span>{% endif %}</a></div>
 <div class="identity"><span>Signed in as</span><strong>{{ principal.username }}</strong><button id="nav-logout" class="sign-out" type="button">Sign out</button><span id="nav-logout-feedback" class="logout-feedback" role="status" hidden></span></div>
 </nav><main id="content" class="content" tabindex="-1">
 {% if page.area in ('concat', 'uploader') %}
-<h1 class="visually-hidden">Concat Studio</h1>
-<nav class="studio-tabs" aria-label="Concat Studio modules">
+<h1 class="visually-hidden">SceneBuilder Studio</h1>
+<nav class="studio-tabs" aria-label="SceneBuilder Studio modules">
   <a href="/concat/production" {% if page.area == 'concat' and page.key == 'production' %}class="active" aria-current="page"{% endif %}>Production</a>
   <a href="/concat/media" {% if page.area == 'concat' and page.key == 'media' %}class="active" aria-current="page"{% endif %}>Media</a>
   <a href="/concat/gpu-config" {% if page.area == 'concat' and page.key == 'gpu-config' %}class="active" aria-current="page"{% endif %}>GPU Config</a>
@@ -26,7 +26,7 @@
 <a href="{{ item.path }}" {% if page.key == item.key %}class="active" aria-current="page"{% endif %}>{{ item.title }}</a>{% endfor %}</nav>
 {% endif %}
 {% else %}
-<div class="eyebrow">Concat Web / {{ page.area | replace('-', ' ') | title }}</div>
+<div class="eyebrow">SceneBuilder Web / {{ page.area | replace('-', ' ') | title }}</div>
 <h1>{{ page.title }}</h1><p class="lead">{{ page.description }}</p>
 {% endif %}
 <section class="content-card" aria-labelledby="integration-title">
