@@ -83,6 +83,9 @@ pub struct Preferences {
     /// Stable Canvas preset IDs starred for this app (never project data).
     /// Legacy saved string keys use canvas:1 through canvas:8.
     pub canvas_preset_favourites: Vec<String>,
+    /// Portable overlay recipes and starred stable library IDs.
+    pub overlay_presets: BTreeMap<String,serde_json::Value>,
+    pub overlay_favourites: Vec<String>,
     /// Optional defaults for NEW transition applications only; existing cuts
     /// continue to use their own project-stored duration and intensity.
     pub transition_default_duration: Option<f64>,

@@ -3234,7 +3234,7 @@ export component MediaPane inherits Rectangle {
                 if root.tab == 4 && !root.audio-shelf && root.effects-section == 2: VerticalLayout {
                     padding: 8px; spacing: 8px;
                     SegmentedControl {
-                        options: ["Presets", "PNG Assets", "Custom"];
+                        options: ["Presets", "PNG Assets", "Custom", "Favorites"];
                         current: root.overlay-section;
                         changed(index) => { root.overlay-section = index; }
                     }
@@ -3266,12 +3266,31 @@ export component MediaPane inherits Rectangle {
                             spacing: 8px;
                             Image { source: item.art; width: 72px; height: 42px; image-fit: contain; }
                             Button { label: item.label; clicked => { root.add-shape("overlay-png-" + item.id, item.label); } }
+                            Button { label: "★"; clicked => { OverlayControls.library-edit("favorite","png:" + item.id,""); } }
                         }
                     }
                     if root.overlay-section == 2: VerticalLayout {
                         spacing: 6px;
-                        Text { text: "Import a transparent image, then place it on a track above the picture."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                        Text { text: "Saved editable overlay presets"; color: Theme.fg; }
+                        for name in OverlayControls.custom-names: Button {
+                            label: name; clicked => { OverlayControls.selected-custom = name; OverlayControls.preset = "custom:" + name; LibraryFocus.page = 14; LibraryFocus.selected-name = name; }
+                        }
+                        if OverlayControls.selected-custom != "": VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Selected: " + OverlayControls.selected-custom; color: Theme.fg-muted; wrap: word-wrap; }
+                            SearchField { text <=> OverlayControls.custom-name; placeholder: "New name"; edited(value) => { OverlayControls.custom-name = value; } }
+                            Button { label: "Rename"; clicked => { OverlayControls.library-edit("rename","custom:" + OverlayControls.selected-custom,OverlayControls.custom-name); } }
+                            Button { label: "Delete Custom Preset"; clicked => { OverlayControls.library-edit("delete","custom:" + OverlayControls.selected-custom,""); OverlayControls.selected-custom = ""; OverlayControls.preset = "newspaper"; } }
+                        }
+                        Text { text: "Import your own transparent PNG into Media for use as an editable overlay layer."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                         Button { label: "Import Media"; clicked => { root.import-media(); } }
+                    }
+                    if root.overlay-section == 3: VerticalLayout {
+                        spacing: 6px;
+                        for id in OverlayControls.favourites: HorizontalLayout {
+                            Button { label: id; clicked => { root.add-shape("overlay-favorite-" + id,id); } }
+                            Button { label: "Unstar"; clicked => { OverlayControls.library-edit("favorite",id,""); } }
+                        }
                     }
                 }
 

@@ -897,6 +897,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.global::<TransitionControls>().on_apply(on_window!(|state, json:SharedString| {
         state.set_transition_controls(&json);
     }));
+    app.global::<OverlayControls>().on_library_edit(on_window!(|state, mode:SharedString,id:SharedString,name:SharedString| {
+        state.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str());
+    }));
     app.global::<OverlayControls>().on_apply_preset(on_window!(|state, id:SharedString, duration:f32, background:i32, color:SharedString, opacity:f32, fade_in:f32, fade_out:f32| {
         state.apply_overlay_controls(id.as_str(),duration,background,color.as_str(),opacity,fade_in,fade_out);
     }));
@@ -1416,7 +1419,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     // A figure from the Stickers page, named in the interface's language.
     editor.on_library_add_shape(on_window!(
         |state, shape: SharedString, label: SharedString| {
-            if let Some(id) = shape.as_str().strip_prefix("overlay-png-") {
+            if let Some(id) = shape.as_str().strip_prefix("overlay-favorite-") {
+                if let Some(png)=id.strip_prefix("png:"){state.place_builtin_overlay(png);}
+                else{state.apply_overlay_controls(id,5.0,0,"#000000",1.0,0.0,0.0);}
+            } else if let Some(id) = shape.as_str().strip_prefix("overlay-png-") {
                 state.place_builtin_overlay(id);
             } else if let Some(id) = shape.as_str().strip_prefix("overlay-preset-") {
                 state.place_overlay_preset(id);

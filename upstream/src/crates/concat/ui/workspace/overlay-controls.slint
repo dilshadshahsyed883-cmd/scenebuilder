@@ -11,6 +11,11 @@ export global OverlayControls {
     in-out property <float> fade-in: 0;
     in-out property <float> fade-out: 0;
     in property <string> group-id;
+    in property <[string]> custom-names;
+    in property <[string]> favourites;
+    in-out property <string> custom-name;
+    in-out property <string> selected-custom;
+    callback library-edit(string,string,string);
     in-out property <float> move-x: 0;
     in-out property <float> move-y: 0;
     in-out property <float> scale-factor: 1;
@@ -22,7 +27,8 @@ export global OverlayControls {
 
 export component OverlayInspector inherits VerticalLayout {
     spacing: 6px;
-    Text { text: "New overlay"; color: Theme.fg; }
+    Text { text: "New overlay: " + OverlayControls.preset; color: Theme.fg; wrap: word-wrap; }
+    Button { label: "Toggle Preset Favorite"; clicked => { OverlayControls.library-edit("favorite",OverlayControls.preset,""); } }
     Text { text: "Select a preset in the library, configure it, then apply at the playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
     Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }
     SegmentedControl { options: ["Original", "Darkened", "Solid"]; current: OverlayControls.background-mode;
@@ -43,6 +49,9 @@ export component OverlayInspector inherits VerticalLayout {
         Param { label: "Rotation"; value <=> OverlayControls.rotation; minimum: -180; maximum: 180; step: 1; default-value: 0; unit: "°"; }
         Param { label: "Opacity factor"; value <=> OverlayControls.opacity-factor; minimum: 0; maximum: 1; step: 0.01; default-value: 1; unit: "%"; unit-scale: 100; }
         Button { label: "Apply Group Transform"; clicked => { OverlayControls.edit-group(OverlayControls.group-id,"transform",OverlayControls.move-x,OverlayControls.move-y,OverlayControls.scale-factor,OverlayControls.rotation,OverlayControls.opacity-factor); } }
+        SearchField { text <=> OverlayControls.custom-name; placeholder: "Custom preset name"; edited(value) => { OverlayControls.custom-name = value; } }
+        Button { label: "Save Selected Group"; clicked => { OverlayControls.library-edit("save","",OverlayControls.custom-name); } }
+        if OverlayControls.selected-custom != "": Button { label: "Update Selected Custom Preset"; clicked => { OverlayControls.library-edit("update","custom:" + OverlayControls.selected-custom,""); } }
         Button { label: "Ungroup"; clicked => { OverlayControls.edit-group(OverlayControls.group-id,"ungroup",0,0,1,0,1); } }
         Button { label: "Remove Overlay Group"; clicked => { OverlayControls.edit-group(OverlayControls.group-id,"remove",0,0,1,0,1); } }
     }

@@ -911,20 +911,36 @@ fn overlay_num(layer:&Value,key:&str,min:f64,max:f64,default:f64)->Result<f64,Ap
 pub fn overlay_operation_schema()->Value{
     let num=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
     let color=json!({"type":"string","minLength":7,"maxLength":9});
-    let common=json!({"offsetX":num(-1.0,1.0),"offsetY":num(-1.0,1.0),"rotation":num(-180.0,180.0),
-        "scale":num(0.05,8.0),"opacity":num(0.0,1.0)});
+    let keys=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{
+        "property":{"enum":["scale","offsetX","offsetY","rotation","opacity"]},"at":num(0.0,1.0),
+        "value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":num(-10.0,10.0)}},
+        "required":["property","at","value"],"additionalProperties":false}});
+    let common=json!({"offsetX":num(-3.0,3.0),"offsetY":num(-3.0,3.0),"rotation":num(-180.0,180.0),
+        "scale":num(0.05,8.0),"opacity":num(0.0,1.0),"keys":keys});
     let mut shape=common.clone();
     shape["kind"]=json!({"const":"shape"});shape["name"]=json!({"type":"string","minLength":1,"maxLength":128});
     shape["shape"]=json!({"enum":["square","circle","triangle","parallelogram","trapezoid","line","arrow"]});
-    shape["width"]=num(0.002,2.0);shape["height"]=num(0.002,2.0);shape["fill"]=color.clone();
-    shape["stroke"]=color.clone();shape["strokeWidth"]=num(0.0,0.2);shape["cornerRadius"]=num(0.0,0.5);
+    shape["size"]=num(0.01,2.0);shape["width"]=num(0.0,2.0);shape["height"]=num(0.0,2.0);
+    let optional_color=json!({"anyOf":[{"const":""},color.clone()]});
+    shape["fill"]=optional_color.clone();shape["stroke"]=optional_color.clone();
+    shape["strokeWidth"]=num(0.0,0.5);shape["cornerRadius"]=num(0.0,0.5);
     let mut image=common.clone();
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     let mut title=common;
     title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
     title["fontFamily"]=json!({"type":"string","minLength":1,"maxLength":128});
     title["fontSize"]=num(0.01,0.5);title["fontWeight"]=num(100.0,900.0);title["color"]=color.clone();
-    title["background"]=color.clone();title["maxWidth"]=num(0.01,1.0);
+    title["background"]=optional_color;title["maxWidth"]=num(0.0,1.0);title["maxHeight"]=num(0.0,1.0);
+    title["fontSize"]=num(0.01,1.0);
+    title["italic"]=json!({"type":"boolean"});title["align"]=json!({"enum":["left","center","right"]});
+    title["textOpacity"]=num(0.0,1.0);title["strokeWidth"]=num(0.0,1.0);title["strokeColor"]=color.clone();
+    title["shadow"]=json!({"type":"boolean"});title["backgroundFit"]=json!({"type":"boolean"});
+    title["backgroundRadius"]=num(0.0,1.0);title["backgroundPaddingX"]=num(0.0,1.0);title["backgroundPaddingY"]=num(0.0,1.0);
+    title["lineHeight"]=num(0.5,10.0);title["tracking"]=num(-1.0,1.0);
+    let accent=json!({"type":"object","properties":{"kind":{"type":"integer","minimum":0,"maximum":3},"color":color.clone(),
+        "width":num(0.01,1.0),"height":num(0.002,1.0),"spacing":num(0.0,0.2),"offsetX":num(-0.5,0.5),
+        "offsetY":num(-0.5,0.5),"opacity":num(0.0,1.0),"feather":num(0.0,1.0)},"additionalProperties":false});
+    title["decoration"]=accent.clone();title["backdrop"]=accent;
     json!({"type":"object","properties":{
         "action":{"const":"overlay_add"},"start":num(0.0,14400.0),"duration":num(0.034,14400.0),
         "presetId":{"enum":["newspaper","lower-third","minimal-quote","news-headline"]},
@@ -936,6 +952,64 @@ pub fn overlay_operation_schema()->Value{
         "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0)},
         "required":["action","start","duration"],"additionalProperties":false,
         "oneOf":[{"required":["presetId"]},{"required":["layers"]}]})
+}
+
+/// A portable, editable shape/text snapshot. Refuse project-specific media
+/// and unsupported native properties instead of silently losing them.
+pub fn overlay_snapshot(project:&Project,group:&str)->Result<Value,ApiError>{
+    let t=project.active();
+    let mut members=t.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
+    if !(2..=24).contains(&members.len()) {return Err(invalid("Select a native overlay group of 2–24 layers"));}
+    members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));
+    let start=members[0].start;let duration=members[0].duration;
+    let mut layers=Vec::new();
+    for c in members{
+        if c.extra.get("concatOverlayMember").and_then(Value::as_bool)!=Some(true)
+            ||(c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6
+            ||c.flip_h||c.flip_v||c.stretch_x!=1.0||c.stretch_y!=1.0
+            ||!c.blend.is_empty()&&c.blend!="normal"||c.crop.is_some()||c.mask.is_some()
+            ||!c.video_effects.is_empty()||c.transition_in.is_some(){
+            return Err(refused("Overlay has unsupported or staggered layer properties; preserve it in the project"));
+        }
+        let mut layer=match c.kind{
+            ClipKind::Shape=>{
+                let shape=c.shape.as_ref().ok_or_else(||invalid("Missing shape style"))?;
+                json!({"kind":"shape","name":c.name,"shape":shape.kind.id(),"size":shape.size,"width":shape.width,
+                    "height":shape.height,"fill":shape.fill,"stroke":shape.stroke,"strokeWidth":shape.stroke_width,"cornerRadius":shape.corner_radius})
+            },
+            ClipKind::Text if is_title(c)=>{
+                let style=serde_json::to_value(c.text.as_ref().expect("title")).map_err(|e|ApiError::failed(e.to_string()))?;
+                let mut out=json!({"kind":"text"});
+                for key in ["content","fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow",
+                    "background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking",
+                    "maxWidth","maxHeight","decoration","backdrop"]{
+                    if let Some(v)=style.get(key){if !v.is_null(){out[key]=v.clone();}}
+                }
+                out["textOpacity"]=style["opacity"].clone();out
+            },
+            _=>return Err(refused("Portable custom presets currently support native text and shapes; PNG media remains project-specific")),
+        };
+        layer["scale"]=json!(c.scale);layer["offsetX"]=json!(c.offset_x);layer["offsetY"]=json!(c.offset_y);
+        layer["rotation"]=json!(c.rotation);layer["opacity"]=json!(c.opacity);
+        if !c.keys.is_empty(){
+            if c.keys.len()>128||c.keys.iter().any(|k|!matches!(k.property,KeyProperty::Scale|KeyProperty::OffsetX|KeyProperty::OffsetY|KeyProperty::Rotation|KeyProperty::Opacity)){
+                return Err(refused("Unsupported overlay keyframe property"));
+            }
+            layer["keys"]=serde_json::to_value(&c.keys).map_err(|e|ApiError::failed(e.to_string()))?;
+        }
+        layers.push(layer);
+    }
+    Ok(json!({"action":"overlay_add","start":0.0,"duration":duration,"layers":layers}))
+}
+
+/// Discover saved recipes without requiring a separate rendering or edit path.
+pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
+    recipes.as_object().into_iter().flatten().map(|(name,recipe)|{
+        let mut row=json!({"id":format!("custom:{name}"),"name":name,"family":"overlay","category":"Custom",
+            "tool":"batch_edit","action":"overlay_add","editable":true,"duration":recipe["duration"]});
+        if settings{row["layers"]=recipe["layers"].clone();}
+        row
+    }).collect()
 }
 
 pub fn overlay_group_schema()->Value{
@@ -1468,8 +1542,8 @@ pub trait NativeEditor {
         }
         let mut ids=Vec::with_capacity(layers.len());
         for layer in &layers{
-            let x=overlay_num(layer,"offsetX",-1.0,1.0,0.0)?;
-            let y=overlay_num(layer,"offsetY",-1.0,1.0,0.0)?;
+            let x=overlay_num(layer,"offsetX",-3.0,3.0,0.0)?;
+            let y=overlay_num(layer,"offsetY",-3.0,3.0,0.0)?;
             let rotation=overlay_num(layer,"rotation",-180.0,180.0,0.0)?;
             let scale=overlay_num(layer,"scale",0.05,8.0,1.0)?;
             let opacity=overlay_num(layer,"opacity",0.0,1.0,1.0)?;
@@ -1486,10 +1560,12 @@ pub trait NativeEditor {
                 },
                 Some("shape")=>{
                     let kind=layer["shape"].as_str().and_then(model::ShapeKind::parse).ok_or_else(||invalid("Unknown overlay shape"))?;
-                    let style=model::ShapeStyle{kind,width:number(&layer["width"],0.002,2.0)?,
-                        height:number(&layer["height"],0.002,2.0)?,fill:overlay_hex(&layer["fill"])?,
-                        stroke:layer.get("stroke").map(overlay_hex).transpose()?.unwrap_or_default(),
-                        stroke_width:overlay_num(layer,"strokeWidth",0.0,0.2,0.0)?,
+                    let optional_hex=|v:&Value|if v.as_str()==Some(""){Ok(String::new())}else{overlay_hex(v)};
+                    let style=model::ShapeStyle{kind,size:overlay_num(layer,"size",0.01,2.0,0.35)?,
+                        width:number(&layer["width"],0.0,2.0)?,
+                        height:number(&layer["height"],0.0,2.0)?,fill:optional_hex(&layer["fill"])?,
+                        stroke:layer.get("stroke").map(optional_hex).transpose()?.unwrap_or_default(),
+                        stroke_width:overlay_num(layer,"strokeWidth",0.0,0.5,0.0)?,
                         corner_radius:overlay_num(layer,"cornerRadius",0.0,0.5,0.0)?,..Default::default()};
                     let name=layer["name"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=128)
                         .ok_or_else(||invalid("Invalid overlay shape name"))?;
@@ -1500,11 +1576,14 @@ pub trait NativeEditor {
                         .ok_or_else(||invalid("Invalid overlay text"))?;
                     let mut style=TextStyle::default();
                     style.content=content.into();style.shadow=false;
-                    style.font_size=overlay_num(layer,"fontSize",0.01,0.5,0.05)?;
+                    style.font_size=overlay_num(layer,"fontSize",0.01,1.0,0.05)?;
                     let mut patch=json!({"fontSize":style.font_size,"content":content,"shadow":false});
-                    for key in ["fontFamily","fontWeight","color","background","maxWidth"] {
+                    for key in ["fontFamily","fontWeight","color","background","maxWidth","maxHeight","italic","align","strokeWidth",
+                        "strokeColor","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY",
+                        "lineHeight","tracking","decoration","backdrop"] {
                         if let Some(value)=layer.get(key){patch[key]=value.clone();}
                     }
+                    if let Some(value)=layer.get("textOpacity"){patch["opacity"]=value.clone();}
                     let style=title_style(&style,&patch)?;
                     Command::AddTextClip{track_id:None,above:true,start,duration:Some(duration),style:Some(style),offset_y:None}
                 },
@@ -1529,6 +1608,12 @@ pub trait NativeEditor {
                     offset_y:Some(y),rotation:Some(rotation),stretch_x:None,stretch_y:None},
                 Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()}}
             ];
+            if let Some(keys)=layer["keys"].as_array(){
+                if keys.iter().any(|k|k["property"]=="opacity") && (fade_in>0.0||fade_out>0.0){
+                    return Err(invalid("Custom opacity keys cannot be combined with a global fade"));
+                }
+                commands.extend(title_commands(&id,layer)?);
+            }
             if fade_in>0.0 || fade_out>0.0 {
                 let mut keys=vec![];
                 if fade_in>0.0 {keys.push(json!({"property":"opacity","at":0.0,"value":0.0}));

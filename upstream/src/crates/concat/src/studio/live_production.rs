@@ -110,7 +110,12 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
-            "overlay" => { entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?; },
+            "overlay" => {
+                entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?;
+                let custom=serde_json::to_value(&self.prefs.overlay_presets).map_err(|e|ApiError::failed(e.to_string()))?;
+                entries.extend(concat_api::native_production::custom_overlay_catalogue(&custom,settings));
+                for row in &mut entries{row["favorite"]=json!(row["id"].as_str().is_some_and(|id|self.prefs.overlay_favourites.iter().any(|s|s==id)));}
+            },
             "sfx" => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
             "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"|"text-decoration"|"text-backdrop" => {
                 entries=concat_api::typography::catalogue(family,settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
