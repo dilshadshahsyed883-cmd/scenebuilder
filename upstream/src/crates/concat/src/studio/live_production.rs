@@ -274,6 +274,7 @@ impl Studio {
         let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
         let mut native_work=0usize;
         for op in operations {
+            if op["action"]=="sfx_add" {native_work=native_work.saturating_add(2);}
             if op["action"]=="visual_pacing" {
                 concat_mcp::production::validate_pacing(op)?;
                 native_work=native_work.saturating_add(op["spans"].as_array().map_or(0,Vec::len).saturating_mul(3));
@@ -296,7 +297,7 @@ impl Studio {
             if candidate_bound && !candidate_replay_mode(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "visual_pacing"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "visual_pacing" | "sfx_add"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
@@ -326,6 +327,8 @@ impl Studio {
                     self.live_native_commands(operation)
                 } else if operation["action"]=="visual_pacing" {
                     self.live_visual_pacing(operation)
+                } else if operation["action"]=="sfx_add" {
+                    concat_api::native_production::NativeEditor::native_sfx_add(self,operation)
                 } else if operation["action"]=="bulk_color" {
                     self.live_color_operation(operation)
                 } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
