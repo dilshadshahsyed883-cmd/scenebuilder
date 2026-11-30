@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! User-named caption looks. One local library shared by GUI and both MCP modes.
+//! Native TextStyle and ordinary clip commands remain the sole editing engine.
+use crate::ApiError;
+use concat_project::{Command, model::{Clip, ClipKind, ClipKey, KeyProperty, TextStyle}};
+use concat_project::commands::ClipPatch;
+use serde::{Serialize,Deserialize};
+use serde_json::{Value,json};
+use std::{fs,path::{Path,PathBuf},io::Write};
+const PREFIX:&str="custom-caption.";
+const LIMIT:usize=256;
+fn fail(e:impl std::fmt::Display)->ApiError{ApiError::failed(e.to_string())}
+fn invalid(s:&str)->ApiError{ApiError::invalid(s)}
+pub fn is_custom(id:&str)->bool{
+    id.strip_prefix(PREFIX).is_some_and(|s|!s.is_empty()&&s.len()<=64&&s.bytes().all(|c|c.is_ascii_hexdigit()||c==b'-'))
+}
+pub fn is_caption(id:&str)->bool{id.starts_with("cuda-caption.")||is_custom(id)}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct Preset{
+    pub id:String,pub name:String,pub style:TextStyle,
+    pub offset_x:f64,pub offset_y:f64,pub scale:f64,pub rotation:f64,pub opacity:f64,
+    /// IN/OUT and any native title motion, stored as editable normalized keys.
+    pub keys:Vec<ClipKey>,
+}
+const CHANNELS:[KeyProperty;5]=[KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity];
+fn name(value:&str)->Result<String,ApiError>{
+    let s=value.trim();
+    if s.is_empty()||s.chars().count()>80||s.chars().any(char::is_control){return Err(invalid("Preset name must contain 1–80 printable characters"));}
+    Ok(s.to_owned())
+}
+fn eligible(c:&Clip)->bool{c.kind==ClipKind::Text&&c.text.is_some()&&!c.extra.contains_key("canvasOwner")}
+impl Preset{
+    pub fn capture(id:String,label:&str,clip:&Clip)->Result<Self,ApiError>{
+        if !eligible(clip){return Err(invalid("Choose an existing caption or independent text clip"));}
+        let mut style=clip.text.clone().expect("eligible title");
+        style.content.clear();style.karaoke_words.clear();style.karaoke_word=None;style.background_fit=true;
+        let preset=Self{id,name:name(label)?,style,offset_x:clip.offset_x,offset_y:clip.offset_y,
+            scale:clip.scale,rotation:clip.rotation,opacity:clip.opacity,
+            keys:clip.keys.iter().filter(|k|CHANNELS.contains(&k.property)).copied().collect()};
+        preset.validate()?;Ok(preset)
+    }
+    fn validate(&self)->Result<(),ApiError>{
+        if !is_custom(&self.id){return Err(invalid("Invalid custom caption preset ID"));}
+        name(&self.name)?;
+        if self.keys.len()>2048||!self.style.content.is_empty()||!self.style.karaoke_words.is_empty()||
+            ![self.offset_x,self.offset_y,self.scale,self.rotation,self.opacity].iter().all(|v|v.is_finite())||
+            !(-3.0..=3.0).contains(&self.offset_x)||!(-3.0..=3.0).contains(&self.offset_y)||
+            !(0.05..=8.0).contains(&self.scale)||!(0.0..=1.0).contains(&self.opacity)||
+            self.keys.iter().any(|k|!CHANNELS.contains(&k.property)||!k.at.is_finite()||
+                !(0.0..=1.0).contains(&k.at)||!k.value.is_finite()||!k.ease.0.iter().all(|v|v.is_finite())){
+            return Err(invalid("Invalid custom caption transform or motion"));
+        }
+        Ok(())
+    }
+    /// Same style transplant as built-in captions; never copy words or timing.
+    pub fn staged(&self,source:&Clip)->Result<Clip,ApiError>{
+        self.validate()?;
+        if !eligible(source){return Err(invalid("Custom caption preset target is not an independent text clip"));}
+        let mut clip=source.clone();
+        clip.text=Some(concat_project::caption_preview::style_for_clip(source,&self.style,&self.id).map_err(fail)?);
+        clip.offset_x=self.offset_x;clip.offset_y=self.offset_y;clip.scale=self.scale;
+        clip.rotation=self.rotation;clip.opacity=self.opacity;
+        clip.keys.retain(|k|!CHANNELS.contains(&k.property));
+        for k in &self.keys{clip.set_key(k.property,k.at,k.value,k.ease);}
+        Ok(clip)
+    }
+    /// Native commands, shared by GUI/Live/Headless. An explicit apply replaces
+    /// title transform motion, never the target's start, duration or transcript.
+    pub fn commands(&self,source:&Clip)->Result<Vec<Command>,ApiError>{
+        let next=self.staged(source)?;
+        let id=&source.id;
+        let mut out=vec![Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{
+            text:Some(next.text),opacity:Some(next.opacity),..Default::default()}}];
+        for property in CHANNELS{
+            if source.keys.iter().any(|k|k.property==property){out.push(Command::ClearClipKeys{clip_id:id.clone(),property});}
+        }
+        out.push(Command::SetClipTransform{clip_id:id.clone(),scale:Some(next.scale),offset_x:Some(next.offset_x),
+            offset_y:Some(next.offset_y),rotation:Some(next.rotation),stretch_x:None,stretch_y:None});
+        for k in &self.keys{out.push(Command::SetClipKey{clip_id:id.clone(),property:k.property,at:k.at,value:k.value,ease:k.ease});}
+        Ok(out)
+    }
+    pub fn catalogue(&self,settings:bool)->Value{
+        let mut row=json!({"id":self.id,"name":self.name,"family":"caption","custom":true,"tool":"caption_preset_library","mode":"apply"});
+        if settings{row["settings"]=serde_json::to_value(self).unwrap_or_default();}
+        row
+    }
+}
+fn root(config:&Path,create:bool)->Result<Option<PathBuf>,ApiError>{
+    if create{fs::create_dir_all(config).map_err(fail)?;}
+    let dir=config.join("caption-presets-v1");
+    match fs::symlink_metadata(&dir){
+        Ok(m) if m.is_dir()&&!m.file_type().is_symlink()=>{},
+        Ok(_)=>return Err(invalid("Unsafe caption preset directory")),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound&&!create=>return Ok(None),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>fs::create_dir(&dir).map_err(fail)?,
+        Err(e)=>return Err(fail(e)),
+    }
+    let dir=dir.canonicalize().map_err(fail)?;
+    if dir.parent()!=Some(config.canonicalize().map_err(fail)?.as_path()){return Err(invalid("Redirected caption preset directory"));}
+    Ok(Some(dir))
+}
+fn path(root:&Path,id:&str)->Result<PathBuf,ApiError>{
+    if !is_custom(id){return Err(invalid("Only user-created caption presets can be modified"));}
+    Ok(root.join(format!("{id}.json")))
+}
+fn read_file(p:&Path)->Result<Preset,ApiError>{
+    let m=fs::symlink_metadata(p).map_err(fail)?;
+    if !m.is_file()||m.file_type().is_symlink()||m.len()>1024*1024{return Err(invalid("Unsafe caption preset file"));}
+    let value:Preset=serde_json::from_slice(&fs::read(p).map_err(fail)?).map_err(fail)?;
+    value.validate()?;
+    if p.file_stem().and_then(|s|s.to_str())!=Some(value.id.as_str()){return Err(invalid("Caption preset ID mismatch"));}
+    Ok(value)
+}
+pub fn list(config:&Path)->Result<Vec<Preset>,ApiError>{
+    let Some(root)=root(config,false)? else{return Ok(vec![]);};
+    let mut out=Vec::new();
+    for entry in fs::read_dir(root).map_err(fail)?{
+        let p=entry.map_err(fail)?.path();
+        if p.extension().and_then(|s|s.to_str())==Some("json"){
+            // Surface corrupted library records rather than silently losing a user's preset.
+            out.push(read_file(&p)?);
+            if out.len()>LIMIT{return Err(invalid("Caption preset library exceeds limit"));}
+        }
+    }
+    out.sort_by(|a,b|a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    Ok(out)
+}
+pub fn get(config:&Path,id:&str)->Result<Preset,ApiError>{
+    let root=root(config,false)?.ok_or_else(||invalid("No custom caption presets"))?;
+    read_file(&path(&root,id)?)
+}
+fn unique_id()->Result<String,ApiError>{
+    let t=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos();
+    Ok(format!("{PREFIX}{t:x}-{:x}",std::process::id()))
+}
+fn write(root:&Path,preset:&Preset,replace:bool)->Result<(),ApiError>{
+    let dest=path(root,&preset.id)?;
+    if replace{read_file(&dest)?;}else if dest.exists(){return Err(invalid("Caption preset ID collision"));}
+    let tmp=root.join(format!(".{}.{}.tmp",preset.id,unique_id()?));
+    let data=serde_json::to_vec_pretty(preset).map_err(fail)?;
+    let result=(||{
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(&data)?;f.sync_all()?;drop(f);
+        fs::rename(&tmp,&dest)
+    })();
+    if result.is_err(){let _=fs::remove_file(&tmp);}
+    result.map_err(fail)
+}
+/// Save/update capture a reviewed native clip; rename/delete do not mutate a project.
+pub fn edit(config:&Path,spec:&Value,source:Option<&Clip>)->Result<Value,ApiError>{
+    if spec["confirm"]!=true{return Err(invalid("Confirm caption preset library action"));}
+    let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing caption preset mode"))?;
+    let label=||spec["name"].as_str().ok_or_else(||invalid("Specify a preset name"));
+    let id=||spec["id"].as_str().ok_or_else(||invalid("Specify a custom preset ID"));
+    let source=||source.ok_or_else(||invalid("Specify a source caption"));
+    let mut preset=match mode{
+        "save"=>Preset::capture(unique_id()?,label()?,source()?)?,
+        "update"=>{let old=get(config,id()?)?;Preset::capture(old.id,&old.name,source()?)?},
+        "rename"=>{let mut old=get(config,id()?)?;old.name=name(label()?)?;old},
+        "delete"=>{let old=get(config,id()?)?;let r=root(config,false)?.ok_or_else(||invalid("No custom presets"))?;
+            fs::remove_file(path(&r,&old.id)?).map_err(fail)?;
+            return Ok(json!({"deleted":old.id,"projectChanged":false}));},
+        _=>return Err(invalid("Unknown caption preset library action")),
+    };
+    preset.style.background_fit=true;
+    let existing=list(config)?;
+    if mode=="save"&&existing.len()>=LIMIT{return Err(invalid("Caption preset library is full"));}
+    if existing.iter().any(|p|p.id!=preset.id&&p.name.eq_ignore_ascii_case(&preset.name)){return Err(invalid("Caption preset name already exists"));}
+    let r=root(config,true)?.ok_or_else(||invalid("Cannot open caption preset library"))?;
+    write(&r,&preset,mode!="save")?;
+    Ok(json!({"preset":preset,"projectChanged":false}))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn capture_and_reuse_keeps_target_words_and_duration(){
+        let mut source=Clip::blank("s","t",ClipKind::Text,"Source",0.0,4.0);
+        let mut style=TextStyle::default();style.content="Source words".into();style.background="#223344".into();style.font_size=0.075;
+        source.text=Some(style);source.offset_y=0.32;
+        source.set_key(KeyProperty::Opacity,0.0,0.0,Default::default());
+        source.set_key(KeyProperty::Opacity,0.2,1.0,Default::default());
+        source.set_key(KeyProperty::Opacity,0.8,1.0,Default::default());
+        source.set_key(KeyProperty::Opacity,1.0,0.0,Default::default());
+        let p=Preset::capture("custom-caption.abc".into(),"Editorial",&source).unwrap();
+        let mut target=source.clone();target.start=9.0;target.duration=2.0;target.text.as_mut().unwrap().content="Different words".into();
+        let out=p.staged(&target).unwrap();
+        assert_eq!(out.text.unwrap().content,"Different words");assert_eq!(out.start,9.0);assert_eq!(out.duration,2.0);
+        assert_eq!(out.keys,source.keys);assert_eq!(out.offset_y,0.32);assert!(p.style.content.is_empty());
+    }
+}
