@@ -1393,9 +1393,10 @@ export component ShelfGrid inherits Rectangle {
 // preset thumbnail, never claimed to be a rendered timeline preview.
 component OverlayCardGrid inherits Rectangle {
     in property <[CatalogueEntryData]> entries;
+    in property <bool> favourites-only: false;
     callback picked(id:string,name:string,kind:int);
     property <length> gap: 8px;
-    property <int> cols: Math.max(1,Math.floor((root.width + root.gap) / (102px + root.gap)));
+    property <int> cols: root.favourites-only ? 2 : Math.max(1,Math.floor((root.width + root.gap) / (102px + root.gap)));
     property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
     property <length> card-h: root.card-w * 9 / 16 + 18px;
     property <int> rows: Math.ceil(root.entries.length / root.cols);
@@ -3309,11 +3310,13 @@ export component MediaPane inherits Rectangle {
                     SearchField { text <=> OverlayControls.query; placeholder: "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
                     OverlayCardGrid {
                         entries: OverlayControls.entries;
+                        favourites-only: root.overlay-section == 3;
                         picked(id,name,kind) => {
                             if kind == 1 {
                                 root.add-shape("overlay-favorite-" + id,name);
                             } else {
                                 OverlayControls.preset = id;
+                                OverlayControls.preset-label = name;
                                 if kind == 2 { OverlayControls.choose-custom(id); }
                                 LibraryFocus.page = 14;
                                 LibraryFocus.selected-name = name;
@@ -3330,7 +3333,7 @@ export component MediaPane inherits Rectangle {
                             Text { text: "Selected: " + OverlayControls.selected-custom; color: Theme.fg-muted; wrap: word-wrap; }
                             SearchField { text <=> OverlayControls.custom-name; placeholder: "New name"; edited(value) => { OverlayControls.custom-name = value; } }
                             Button { label: "Rename"; clicked => { OverlayControls.library-edit("rename","custom:" + OverlayControls.selected-custom,OverlayControls.custom-name); } }
-                            Button { label: "Delete Custom Preset"; clicked => { OverlayControls.library-edit("delete","custom:" + OverlayControls.selected-custom,""); OverlayControls.selected-custom = ""; OverlayControls.preset = "newspaper"; } }
+                            Button { label: "Delete Custom Preset"; clicked => { OverlayControls.library-edit("delete","custom:" + OverlayControls.selected-custom,""); OverlayControls.selected-custom = ""; OverlayControls.preset = "newspaper"; OverlayControls.preset-label = "Newspaper"; } }
                         }
                         Text { text: "Import your own transparent PNG into Media for use as an editable overlay layer."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                         Button { label: "Import Media"; clicked => { root.import-media(); } }
@@ -3513,19 +3516,7 @@ export component MediaPane inherits Rectangle {
                         }
                     }
                     Text { text: "Selected: " + (root.selected-template == "" ? "None" : root.selected-template); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
-                    HorizontalLayout {
-                        spacing: 4px;
-                        for percent in [25, 50, 100]: Button {
-                            label: "\{percent}%";
-                            primary: root.template-sample == percent;
-                            clicked => { root.template-sample = percent; }
-                        }
-                    }
-                    Button {
-                        label: "Apply Template"; primary: true; block: true;
-                        enabled: root.selected-template != "";
-                        clicked => { root.apply-smart-template(root.selected-template, root.template-sample, root.template-motion, root.template-effects); }
-                    }
+                    Text { text: "Configure and apply the selected template in Details."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                     Text { text: "The native planner checks scope, then dry-runs and applies as one undo step."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                 }
                 if root.tab == 8 && root.template-category == 1: VerticalLayout {
