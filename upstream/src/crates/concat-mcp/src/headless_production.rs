@@ -116,10 +116,10 @@ impl State{
                 let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                 for c in project.active().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)){
                     if !editable.contains(c.track_id.as_str()){return Err(refused("Overlay group contains hidden or locked clips"));}
-                    if c.kind==concat_project::model::ClipKind::Image{
-                        let media=project.media_by_id(&c.media_id).ok_or_else(||refused("Overlay image missing"))?;
+                    if matches!(c.kind,concat_project::model::ClipKind::Image|concat_project::model::ClipKind::Video){
+                        let media=project.media_by_id(&c.media_id).ok_or_else(||refused("Overlay media missing"))?;
                         let source=std::path::Path::new(&media.path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
-                        if !api.roots().iter().any(|root|source.starts_with(root)){return Err(refused("Overlay image outside authorized roots"));}
+                        if !api.roots().iter().any(|root|source.starts_with(root)){return Err(refused("Overlay media outside authorized roots"));}
                     }
                 }
                 Some(native_production::overlay_snapshot(&project,group,&config)?)
@@ -151,7 +151,7 @@ impl State{
             if let Some(expected)=args.get("expectedRevision"){if expected.as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Project revision changed"));}}
             let project=std::path::Path::new(path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
             if !api.roots().iter().any(|root|project.starts_with(root)){return Err(refused("Overlay project outside authorized roots"));}
-            if args.get("gradient").is_some()||args["id"].as_str().is_some_and(|id|id.starts_with("custom-")){
+            if args.get("gradient").is_some()||args["id"].as_str().is_some_and(|id|id.starts_with("custom-")||id.starts_with("video-")){
                 let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
                 if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Custom overlay library outside authorized roots"));}
             }
