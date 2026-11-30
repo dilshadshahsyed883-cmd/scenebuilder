@@ -281,6 +281,48 @@ mod headless_production_tests {
     use serde_json::json;
 
     #[test]
+    fn headless_native_motion_and_sound_share_one_undo_and_exact_sync(){
+        let tmp=tempfile::tempdir().unwrap();
+        let mut api=Api::with_dirs(AppDirs{config:tmp.path().join("config"),data:tmp.path().join("data")},Arc::new(|_|{}));
+        api.restrict_writes_to(vec![tmp.path().to_path_buf()]);
+        let mut b=Headless::with_api(api);
+        let path=tmp.path().join("Cut").to_string_lossy().into_owned();
+        b.call(Request::ProjectCreate{location:tmp.path().to_string_lossy().into_owned(),name:"Cut".into(),video:None}).unwrap();
+        let prepared=crate::production::run("sfx_library",json!({"path":path,"mode":"prepare","id":"sfx.whoosh","confirm":true}),&mut b).unwrap();
+        assert_eq!(prepared["license"],"CC0-1.0");
+        let wav=prepared["file"].as_str().unwrap();
+        assert!(std::path::Path::new(wav).is_file());
+        let add=|b:&mut Headless,item:Value|->String{
+            b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,"command":{"op":"addMedia","item":item}})).unwrap()).unwrap()["createdId"].as_str().unwrap().to_owned()
+        };
+        let picture=add(&mut b,json!({"path":"/nowhere/still.png","name":"still.png","kind":"image","width":640,"height":360,"hasAudio":false,"audioTracks":[]}));
+        let sound=add(&mut b,json!({"path":wav,"name":"sfx.whoosh.wav","kind":"audio","duration":0.52,"hasAudio":true,"audioTracks":[]}));
+        let picture_clip=b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,"command":{"op":"addClipAtFirstFree","mediaId":picture,"start":0}})).unwrap()).unwrap()["createdId"].as_str().unwrap().to_owned();
+        let lane=b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,"command":{"op":"addTrack","bottom":false}})).unwrap()).unwrap()["createdId"].as_str().unwrap().to_owned();
+        b.call(Request::ProjectSave{path:path.clone(),name:None}).unwrap();
+        let before=b.call(Request::ProjectGet{path:path.clone()}).unwrap();
+        let mut batch=json!({"path":path,"expectedRevision":crate::production::revision(&before["project"]),"dryRun":true,"requireAll":true,"operations":[
+            {"action":"bulk_animation","mode":"in_out","clipIds":[picture_clip],"settings":{"in":{"presetIndex":8,"durationSeconds":0.5},"out":{"presetIndex":41,"durationSeconds":0.4}}},
+            {"action":"sfx_add","mediaId":sound,"trackId":lane,"start":1.237,"volume":0.26}
+        ]});
+        let dry=crate::production::run("batch_edit",batch.clone(),&mut b).unwrap();
+        assert_eq!(b.call(Request::ProjectGet{path:path.clone()}).unwrap()["project"],before["project"]);
+        batch["dryRun"]=json!(false);
+        batch["expectedCandidateRevision"]=dry["batchReport"]["candidateRevision"].clone();
+        let applied=crate::production::run("batch_edit",batch,&mut b).unwrap();
+        assert_eq!(applied["batchReport"]["singleUndo"],true);
+        let after=b.call(Request::ProjectGet{path:path.clone()}).unwrap();
+        let clips=crate::production::active(&after).unwrap()["clips"].as_array().unwrap();
+        let sfx=clips.iter().find(|c|c["mediaId"]==sound).unwrap();
+        assert_eq!(sfx["kind"],"audio");assert_eq!(sfx["trackId"],lane);
+        assert!((sfx["start"].as_f64().unwrap()-1.237).abs()<1e-6);
+        assert_eq!(sfx["volume"],0.26);
+        assert!(clips.iter().find(|c|c["id"]==picture_clip).unwrap()["keys"].as_array().unwrap().len()>=4);
+        assert_eq!(b.call(Request::EditUndo{path:path.clone()}).unwrap()["project"],before["project"]);
+        b.call(Request::ProjectClose{path,save:false}).unwrap();
+    }
+
+    #[test]
     fn headless_recipe_batch_dry_run_commit_and_undo() {
         let tmp=tempfile::tempdir().unwrap();
         let mut api=Api::with_dirs(AppDirs{config:tmp.path().join("config"),data:tmp.path().join("data")},Arc::new(|_|{}));
