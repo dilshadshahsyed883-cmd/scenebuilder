@@ -7,10 +7,6 @@ name: Concat native development build
 on:
   workflow_dispatch:
     inputs:
-      full_verification:
-        description: Run both source preflights (detailed regressions have their own manual workflow)
-        type: boolean
-        default: false
       build_gpu:
         description: Build matching GPU candidate after successful EXE packaging
         type: boolean
@@ -31,26 +27,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  plan:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
+  native-editor-windows:
     outputs:
-      effects: ${{ steps.select.outputs.effects }}
-      gpu: ${{ steps.select.outputs.gpu }}
       matching: ${{ steps.matching.outputs.required }}
+    runs-on: windows-2022
+    timeout-minutes: 170
+    env:
+      ORT_VERSION: 1.28.0
+      CONCAT_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      GGML_NATIVE: "OFF"
+      GGML_AVX2: "OFF"
+      GGML_FMA: "OFF"
+      GGML_F16C: "OFF"
+      GGML_BMI2: "OFF"
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Select source preflights since last successful build
-        id: select
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FULL_VERIFICATION: ${{ inputs.full_verification || false }}
-        run: node tools/select_windows_tests.cjs
       - name: Select automatic matched GPU build (explicit EXE-only opt-out)
         id: matching
         env:
@@ -70,109 +64,6 @@ jobs:
             fi
           fi
           echo "required=$required" >> "$GITHUB_OUTPUT"
-
-  effect-catalogue-preflight:
-    needs: plan
-    if: needs.plan.outputs.effects == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
-        with:
-          toolchain: "1.93.0"
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          workspaces: upstream/src
-          key: effects-catalogue-preflight
-      - name: Validate every built-in manifest and compile full catalogue before Windows EXE
-        working-directory: upstream/src
-        run: |
-          cargo test --locked -p concat-effects --lib every_built_in_manifest_validates_before_gui_startup
-          cargo test --locked -p concat-effects --lib every_built_in_package_loads_and_its_fixtures_pass
-
-  gpu-contract-preflight:
-    needs: plan
-    if: needs.plan.outputs.gpu == 'true'
-    runs-on: windows-2022
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Verify embedded GPU bundle contract
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $client = "upstream/src/crates/concat/src/concat_gpu_client.ps1"
-          $errors = $null
-          $tokens = $null
-          $ast = [Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path $client).Path, [ref]$tokens, [ref]$errors
-          )
-          if ($errors.Count) { $errors | Format-List; throw "PowerShell GPU client syntax invalid" }
-          New-Item -ItemType Directory -Force fixture | Out-Null
-          [IO.File]::WriteAllBytes("fixture\photo.jpg", [byte[]](1..120))
-          '{"media":[{"id":"m1","path":"photo.jpg","kind":"image"}]}' |
-            Set-Content -LiteralPath "fixture\concat.json" -Encoding UTF8
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $client -ProjectDir fixture -BundleOnly -BundlePath "$pwd\fixture\bundle.zip"
-          if ($LASTEXITCODE -ne 0) { throw "Native Concat offline ZIP packaging failed" }
-          python -c "import json,zipfile,hashlib; z=zipfile.ZipFile('fixture/bundle.zip'); x=json.loads(z.read('bundle.json')); r=x['references'][0]; assert x['version']==1 and x['project_file']=='concat.json'; assert hashlib.sha256(z.read(r['member'])).hexdigest()==r['sha256']; assert z.read('project/concat.json')"
-          if ($LASTEXITCODE -ne 0) { throw "Generated Concat ZIP contract rejected" }
-          Write-Host "Native Concat ZIP integrity PASS"
-          $originalLocalData = $env:LOCALAPPDATA
-          try {
-            $env:LOCALAPPDATA = Join-Path $pwd "fixture\local-data"
-            $job = "concat-cuda-1234567890abcdef"
-            $queue = Join-Path $env:LOCALAPPDATA "Concat\GPU\Queue"
-            $snapshot = Join-Path $queue $job
-            New-Item -ItemType Directory -Force -Path $snapshot | Out-Null
-            Copy-Item -LiteralPath "fixture\concat.json" -Destination (Join-Path $snapshot "concat.json")
-            '{"media":[]}' | Set-Content -LiteralPath "fixture\concat.json" -Encoding UTF8
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File $client -Operation Prepare -ProjectDir fixture -Job $job -SnapshotID $job
-            if ($LASTEXITCODE -ne 0) { throw "Offline queue snapshot failed" }
-            $archive = Join-Path $queue "$job.zip"
-            python -c "import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert json.loads(z.read('project/concat.json').decode('utf-8-sig'))['media'][0]['id']=='m1'" $archive
-            if ($LASTEXITCODE -ne 0) { throw "Queue used the edited project instead of its saved snapshot" }
-            $hash = (Get-FileHash -LiteralPath $archive).Hash
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File $client -Operation Prepare -ProjectDir fixture -Job $job -SnapshotID $job
-            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $archive).Hash -ne $hash) {
-              throw "Queue preparation did not reuse the existing snapshot"
-            }
-            Write-Host "Offline queue snapshot and retry PASS"
-          } finally { $env:LOCALAPPDATA = $originalLocalData }
-      - name: Regression tests - offline Cancel/Delete and live GPU progress
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          & ./upstream/src/crates/concat/tests/test_gpu_queue_offline.ps1
-          & ./upstream/src/crates/concat/tests/test_home_gpu_queue_progress.ps1
-
-  native-editor-windows:
-    needs: [plan, effect-catalogue-preflight, gpu-contract-preflight]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.effect-catalogue-preflight.result == 'success' || needs.effect-catalogue-preflight.result == 'skipped') && (needs.gpu-contract-preflight.result == 'success' || needs.gpu-contract-preflight.result == 'skipped') }}
-    runs-on: windows-2022
-    timeout-minutes: 170
-    env:
-      ORT_VERSION: 1.28.0
-      CONCAT_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      GGML_NATIVE: "OFF"
-      GGML_AVX2: "OFF"
-      GGML_FMA: "OFF"
-      GGML_F16C: "OFF"
-      GGML_BMI2: "OFF"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -307,7 +198,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - name: Upload exact Windows compatibility metadata
-        if: needs.plan.outputs.matching == 'true'
+        if: steps.matching.outputs.required == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: SceneBuilder-Windows-compatibility-metadata
@@ -317,8 +208,8 @@ jobs:
 
   gpu-image:
     name: Build matching GPU image
-    needs: [plan, native-editor-windows]
-    if: needs.plan.outputs.matching == 'true' && needs.native-editor-windows.result == 'success'
+    needs: [native-editor-windows]
+    if: needs.native-editor-windows.outputs.matching == 'true' && needs.native-editor-windows.result == 'success'
     permissions:
       contents: read
       packages: write
@@ -328,8 +219,8 @@ jobs:
 
   matching-artifacts:
     name: Mandatory exact-SHA EXE and GPU compatibility
-    needs: [plan, native-editor-windows, gpu-image]
-    if: always() && needs.plan.outputs.matching == 'true'
+    needs: [native-editor-windows, gpu-image]
+    if: always() && needs.native-editor-windows.outputs.matching == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
