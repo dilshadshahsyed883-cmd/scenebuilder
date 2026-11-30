@@ -92,3 +92,6 @@ is `nginx-adopt-existing.py rollback <same-SHA>`.
 **Do not run `deploy/nginx-cutover.sh activate`** on this host; that utility
 is intentionally for creating a site when no Concat vhost exists. Do not
 replace ACME challenge routes or alter existing Scene Nginx blocks.
+
+## CI-gated runtime reuse
+The manual terminal wrapper now verifies successful main-push runs of both Web CI workflows for the approved SHA before installing the helper. The existing first-parent and unchanged Web-tree/workflow checks still permit later GPU/desktop-only commits. No VPS full regression suite; shared immutable dependencies are keyed by declared build/runtime requirements and host interpreter identity. Each release retains its own venv and installed application. Keep every shared runtime referenced by a retained release. Host import/pip checks, SQLite backup, local-admin and service rollback gates are retained. No EXE/GPU build or deployment is part of these Web changes.
