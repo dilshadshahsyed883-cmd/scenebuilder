@@ -1055,6 +1055,8 @@ mod tests {
             ("timeline_validate", json!({"path":"/tmp/Cut"})),
             ("editing_capabilities", json!({"path":"/tmp/Cut"})),
             ("editing_quality", json!({"path":"/tmp/Cut"})),
+            ("narration_sync_plan", json!({"path":"/tmp/Cut","sourceClipId":"voice","visualTrackId":"T1","moments":[{"cueIndex":0,"intent":"opening"}]})),
+            ("sfx_library", json!({"path":"/tmp/Cut","mode":"prepare","id":"sfx.whoosh","confirm":true})),
             ("recipe_plan", json!({"path":"/tmp/Cut","recipe":{"version":1,"name":"Test","seed":"fixed","operations":[{"action":"bulk_adjustment","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}}]}})),
             ("batch_edit", json!({"path":"/tmp/Cut","operations":[{"action":"bulk_animation","clipIds":["c1"],"mode":"remove"},{"action":"bulk_effects","target":{"kind":"video"},"mode":"random"}]})),
             ("bulk_animation", json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"})),
