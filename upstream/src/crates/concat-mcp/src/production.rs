@@ -12,10 +12,12 @@ pub fn revision(project: &Value) -> String {
 }
 fn zip_action(name:&str)->bool{matches!(name,"gpu_zip_prepare"|"gpu_zip_status"|"gpu_zip_cancel")}
 fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import")}
-fn read_only(name:&str)->bool{matches!(name,"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"gpu_zip_status")}
+fn read_only(name:&str)->bool{matches!(name,"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"gpu_zip_status")}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
+#[path="narration_sync.rs"]
+mod narration_sync;
 fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
 fn project_home_action(name:&str)->bool{matches!(name,"project_home_list"|"project_home_open"|"project_home_create")}
 pub const MAX_BATCH_OPERATIONS: usize = 128;
@@ -120,6 +122,7 @@ fn custom_text(c:&Value)->bool{
 
 fn shared_builder_action(name:&str)->bool{matches!(name,"c_builder_headless_inspect"|"c_builder_headless_generate")}
 pub fn schema(name:&str)->Value{
+    if name=="narration_sync_plan"{return narration_sync::schema();}
     if zip_action(name){
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
         let mut required=vec!["path"];
@@ -586,7 +589,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         "project_summary" => compact(view)?,
         "editing_quality" => quality_report(view)?,
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"typographyFamilies":["typography","font","text-position","text-motion","text-highlight"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"typographyFamilies":["typography","font","text-position","text-motion","text-highlight"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
@@ -617,6 +620,11 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
         if let Request::ProjectGet{path}=request{return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});}
         return backend.call(request);
+    }
+    if name=="narration_sync_plan" {
+        let mode=backend.describe()["mode"].as_str().unwrap_or("").to_owned();
+        if !matches!(mode.as_str(),"live"|"headless"){return Err(ApiError::new(ErrorCode::Refused,"Narration synchronization requires live or headless mode"));}
+        return narration_sync::plan(&args,backend);
     }
     if name=="sfx_library" {
         let mode=backend.describe()["mode"].as_str().unwrap_or("").to_owned();
