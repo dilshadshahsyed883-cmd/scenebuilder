@@ -8,7 +8,7 @@ umask 077
 
 fail() { printf 'BLOCKED: %s\n' "$*" >&2; exit 1; }
 # The approved SHA must be a real main-line commit; compare only Web inputs.
-# The operator must verify successful Web essential/security CI for that SHA.
+# The terminal release verifies successful Web essential/security CI for that SHA.
 verify_web_release() {
   local repo="$1" approved="$2" main_tip="$3" approved_tree main_tree
   [[ "$(git -C "$repo" rev-parse --verify "$approved^{commit}")" == "$approved" ]] ||
@@ -104,6 +104,12 @@ git -C "$WORK/source" checkout --quiet --detach "$SHA"
 [[ -f "$WORK/source/concat-web/deploy/guarded-release.sh" ]] || fail 'Missing guarded helper'
 [[ -f "$WORK/source/concat-web/deploy/init-local-admin.py" ]] || fail 'Missing private admin setup'
 bash -n "$WORK/source/concat-web/deploy/guarded-release.sh" || fail 'Helper shell syntax invalid'
+for workflow in concat-web-foundation-ci.yml concat-web-admin-security-ci.yml; do
+  curl -fsS --proto '=https' --connect-timeout 10 --max-time 25 \
+    -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/repos/dilshadshahsyed883-cmd/concat/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$SHA&per_page=20" \
+    | python3 "$WORK/source/concat-web/deploy/verify-ci.py" "$SHA" "$workflow"
+done
 
 # Keep rollback copies private. Never display env values or contents.
 cp -p /usr/local/sbin/concat-web-deploy "$BACKUP/previous-helper"

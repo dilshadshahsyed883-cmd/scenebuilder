@@ -160,5 +160,30 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             self.assertEqual(verify(changed, changed).returncode, 0)
 
 
+
+class ExactMainCIGateTests(unittest.TestCase):
+    def test_rejects_untrusted_or_wrong_commit_runs(self):
+        import importlib.util
+        from pathlib import Path
+        path=Path(__file__).resolve().parents[1]/"deploy"/"verify-ci.py"
+        spec=importlib.util.spec_from_file_location("release_verify_ci",path)
+        verifier=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        sha="a"*40
+        repository="dilshadshahsyed883-cmd/concat"
+        for workflow in ["concat-web-foundation-ci.yml","concat-web-admin-security-ci.yml"]:
+            run={"head_sha":sha,"head_branch":"main","event":"push","status":"completed",
+                 "conclusion":"success","path":".github/workflows/"+workflow,
+                 "repository":{"full_name":repository},"head_repository":{"full_name":repository}}
+            def verify(payload):
+                return verifier.verified(payload,sha,workflow)
+            self.assertTrue(verify({"workflow_runs":[run]}))
+            self.assertFalse(verify({"workflow_runs":[]}))
+            for field, value in (("head_sha","b"*40),("event","pull_request"),
+                                 ("status","in_progress"),("conclusion","failure"),
+                                 ("head_branch","feature"),("path","other.yml"),
+                                 ("head_repository",{"full_name":"other/repo"})):
+                self.assertFalse(verify({"workflow_runs":[dict(run,**{field:value})]}),field)
+
 if __name__ == "__main__":
     unittest.main()

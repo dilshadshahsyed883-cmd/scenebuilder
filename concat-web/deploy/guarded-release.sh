@@ -211,13 +211,67 @@ tar --no-same-owner --no-same-permissions -xzf "$STAGE/release.tgz" -C "$RELEASE
 [[ -f "$RELEASE/run.py" && -d "$RELEASE/app" && -d "$RELEASE/reused" ]] ||
   fail "missing required Concat source"
 
-# Package build is unprivileged. Make final release read-only for service user.
+# Cache dependencies independently of releases; install only this release's application.
+RUNTIMES="$ROOT/runtimes"
+if [[ ! -e "$RUNTIMES" && ! -L "$RUNTIMES" ]]; then
+  install -d -o root -g root -m 0755 "$RUNTIMES"
+fi
+[[ -d "$RUNTIMES" && ! -L "$RUNTIMES" && "$(stat -c '%U:%a' "$RUNTIMES")" == root:755 ]] || fail 'Unsafe dependency runtime directory'
+# Resolve only declared runtime and build dependencies, never install the app in the shared runtime.
+python3 - "$RELEASE/pyproject.toml" > "$STAGE/runtime-requirements.txt" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    data = tomllib.load(f)
+if data["build-system"]["build-backend"] != "setuptools.build_meta":
+    raise SystemExit("Review unsupported package build backend")
+for item in sorted(set(data["project"]["dependencies"] + data["build-system"]["requires"])):
+    if not isinstance(item, str) or not item.strip() or item.startswith("-") or "\n" in item or "\r" in item:
+        raise SystemExit("Unsafe dependency requirement")
+    print(item)
+PY
+RUNTIME_KEY="$(
+  {
+    sha256sum "$STAGE/runtime-requirements.txt" | awk '{print $1}'
+    python3 -VV
+    sha256sum "$(readlink -f "$(command -v python3)")" | awk '{print $1}'
+    uname -m
+    cat /etc/os-release
+  } | sha256sum | awk '{print $1}'
+)"
+RUNTIME="$RUNTIMES/$RUNTIME_KEY"
+if [[ -e "$RUNTIME" || -L "$RUNTIME" ]]; then
+  [[ -d "$RUNTIME" && ! -L "$RUNTIME" && "$(stat -c '%U:%a' "$RUNTIME")" == root:755 ]] || fail 'Unsafe cached runtime'
+  [[ -f "$RUNTIME/.verified" && ! -L "$RUNTIME/.verified" && "$(stat -c '%U:%a' "$RUNTIME/.verified")" == root:644 && "$(cat "$RUNTIME/.verified")" == "$RUNTIME_KEY" ]] || fail 'Incomplete cached runtime'
+  [[ -z "$(find "$RUNTIME" -xdev ! -type l \( ! -user root -o -perm /022 \) -print -quit)" ]] || fail 'Cached runtime writable or untrusted'
+  echo 'DEPENDENCIES=REUSED'
+else
+  install -d -o concatweb -g concatweb -m 0755 "$RUNTIME"
+  # Root-private staging is intentionally not traversable by the service user.
+  install -o root -g root -m 0644 "$STAGE/runtime-requirements.txt" "$RUNTIME/requirements.txt"
+  runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web bash -c 'umask 022; exec python3 -m venv "$1"' _ "$RUNTIME"
+  runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web "$RUNTIME/bin/python" -m pip install --no-input --disable-pip-version-check -r "$RUNTIME/requirements.txt"
+  chown -hR root:root "$RUNTIME"
+  chmod -R go-w "$RUNTIME"
+  runuser -u concatweb -- "$RUNTIME/bin/python" -m pip check
+  printf '%s\n' "$RUNTIME_KEY" > "$RUNTIME/.verified"
+  chmod 0644 "$RUNTIME/.verified"
+  echo 'DEPENDENCIES=INSTALLED'
+fi
+# Per-release venv and installed application are isolated from shared dependencies.
 chown -R concatweb:concatweb "$RELEASE"
-runuser -u concatweb -- python3 -m venv "$RELEASE/.venv"
-runuser -u concatweb -- "$RELEASE/.venv/bin/python" -m pip install --no-input --disable-pip-version-check "$RELEASE"
-chown -R root:root "$RELEASE"
+runuser -u concatweb -- python3 -m venv --without-pip "$RELEASE/.venv"
+BASE_SITE="$(runuser -u concatweb -- "$RUNTIME/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+RELEASE_SITE="$(runuser -u concatweb -- "$RELEASE/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+[[ "$BASE_SITE" == "$RUNTIME/"* && "$RELEASE_SITE" == "$RELEASE/.venv/"* && -d "$BASE_SITE" && -d "$RELEASE_SITE" ]] || fail 'Unexpected runtime site-packages'
+printf '%s\n' "$BASE_SITE" > "$RELEASE_SITE/shared-dependencies.pth"
+chmod 0644 "$RELEASE_SITE/shared-dependencies.pth"
+runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web "$RELEASE/.venv/bin/python" -m pip install --no-input --disable-pip-version-check --no-deps --no-build-isolation "$RELEASE"
+chown -hR root:root "$RELEASE"
 chmod -R a+rX "$RELEASE"
 chmod -R go-w "$RELEASE"
+runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web "$RELEASE/.venv/bin/python" -m pip check
+runuser -u concatweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/concat-web PYTHONDONTWRITEBYTECODE=1 "$RELEASE/.venv/bin/python" -I -c 'import fastapi, uvicorn, httpx, PIL, googleapiclient, app, reused'
+echo 'VPS_RUNTIME_SMOKE=PASS'
 ln -s "$RELEASE" "$ROOT/.candidate-$SHA"
 mv -Tf "$ROOT/.candidate-$SHA" "$ROOT/current"
 SWITCHED=1
