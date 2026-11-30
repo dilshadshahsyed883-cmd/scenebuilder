@@ -108,6 +108,7 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
+            "sfx" => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
             "typography"|"font"|"text-position"|"text-motion"|"text-highlight" => {
                 entries=concat_api::typography::catalogue(family,settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
             },
@@ -416,6 +417,15 @@ impl Studio {
     fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        if action=="sfx_library"{
+            if self.production_transaction{return Err(refused("Prepare local sounds outside timeline batch transactions"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown SFX library field"));}
+            if let Some(expected)=spec.get("expectedRevision"){
+                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed"));}
+            }
+            return concat_api::sfx::edit_library(&self.host.dirs.config,&spec).map(Reply::Document);
+        }
         if action=="narration_import" {
             if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmImport"|"filename"|"applyCaptions"|"presetId")) {
                 return Err(invalid("Unknown narration import field"));
