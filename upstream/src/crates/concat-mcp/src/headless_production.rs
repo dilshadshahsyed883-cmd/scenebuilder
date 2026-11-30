@@ -31,7 +31,7 @@ impl State{
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
             let mut entries=if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::overlay_asset_catalogue()?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
-                json!(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(args["includeSettings"]==true)).collect::<Vec<_>>())
+                {let settings=args["includeSettings"]==true;let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));json!(rows)}
             }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let mut prefs=favorite_preferences(api);
             if family=="overlay"{let lib=production::overlay_library::load(&api.dirs().config)?;prefs["overlayFavourites"]=json!(lib.favourites);if let Some(rows)=entries.as_array_mut(){let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));}}
@@ -44,7 +44,7 @@ impl State{
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
-        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; caption configuration remains unavailable. Local GPU preflight is not deployed render verification.");}
+        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; built-in caption configuration is revision-bound. Local GPU preflight is not deployed render verification.");}
         Ok(out)
     }
 
@@ -57,6 +57,21 @@ impl State{
             let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
             if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Editing-template library outside authorized roots"));}
             return production::smart_templates::edit(&config,&args);
+        }
+        if spec["action"]=="caption_configure"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid caption configuration"))?.remove("action");
+            args["path"]=json!(path);checked("caption_configure",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let preset=args["presetId"].as_str().ok_or_else(||invalid("Missing CUDA caption preset"))?;
+            let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(ApiError::failed)?;
+            let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let commands=concat_api::caption_presets::builtin_caption_commands(&project,preset,&editable)?;
+            if commands.len()>2048{return Err(invalid("Caption configuration exceeds bounded native workload"));}
+            return api.production_transaction(path,false,|session|{
+                session.apply(concat_project::Command::Batch{commands}).map_err(ApiError::failed)?;
+                Ok(json!({"presetId":preset,"saved":true,"revision":production::revision(&serde_json::to_value(session.project()).map_err(ApiError::failed)?)}))
+            });
         }
         if spec["action"]=="caption_preset_library"{
             let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid preset action"))?.remove("action");
