@@ -1,0 +1,3 @@
+GPU-only candidate rebuild requested 2026-11-30.
+Synchronize standalone and embedded Windows GPU helpers after failed run 46345427816.
+No EXE rebuild, release tag, or Salad deployment.

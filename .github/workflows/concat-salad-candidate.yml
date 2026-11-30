@@ -14,6 +14,7 @@ on:
       - 'cloud_render/concat/hybrid/render.py'
       - 'cloud_render/concat/tests/test_hybrid_last_frame_hold.py'
       - 'tools/release_image_smoke.py'
+      - '.github/release-requests/gpu-build-only.txt'
 
 permissions:
   contents: read

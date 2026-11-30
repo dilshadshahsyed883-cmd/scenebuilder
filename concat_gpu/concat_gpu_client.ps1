@@ -10,6 +10,7 @@ param(
     [string]$DisplayName,
     [switch]$BundleOnly,
     [string]$BundlePath,
+    [string]$CancelFile,
     [switch]$DefineOnly
 )
 $ErrorActionPreference = "Stop"
@@ -143,6 +144,36 @@ function Groq-BundleTranscript($project,[string]$dir,$refs) {
     } catch {return $null}
 }
 
+function Check-OfflineCancel {
+    if ($Operation -eq "OfflineBundle" -and $CancelFile -and [IO.File]::Exists($CancelFile)) {
+        throw "Offline ZIP preparation cancelled."
+    }
+}
+# Read each unique packed media member back and compare its original SHA256.
+# Run before publication; no upload, extraction or worker contact.
+function Verify-OfflineBundle([string]$zip) {
+    $archive=[IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        $controlEntry=$archive.GetEntry("bundle.json")
+        if (!$controlEntry -or $controlEntry.Length -gt 16MB) {throw "Invalid ZIP control manifest."}
+        $reader=[IO.StreamReader]::new($controlEntry.Open())
+        try {$control=$reader.ReadToEnd() | ConvertFrom-Json} finally {$reader.Dispose()}
+        if (!$archive.GetEntry("project/"+$control.project_file)) {throw "ZIP project manifest missing."}
+        $seen=New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($ref in @($control.references)) {
+            Check-OfflineCancel
+            if (!$seen.Add([string]$ref.member)) {continue}
+            $entry=$archive.GetEntry([string]$ref.member)
+            if (!$entry -or $entry.Length -ne [long]$ref.size) {throw "ZIP media size verification failed."}
+            $stream=$entry.Open()
+            $hash=[Security.Cryptography.SHA256]::Create()
+            try {$digest=([BitConverter]::ToString($hash.ComputeHash($stream))).Replace("-","").ToLowerInvariant()}
+            finally {$hash.Dispose();$stream.Dispose()}
+            if ($digest -cne $ref.sha256) {throw "ZIP media checksum verification failed."}
+        }
+    } finally {$archive.Dispose()}
+}
+
 function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     $manifest=Join-Path $dir "concat.json"
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { $manifest=Join-Path $dir "wolfcut.json" }
@@ -160,6 +191,7 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     $refs=New-Object 'System.Collections.Generic.List[object]'
     $total=[long]0
     for ($i=0;$i -lt $media.Count;$i++) {
+        Check-OfflineCancel
         $raw=[string]$media[$i].path
         if (-not $raw) { continue }
         $candidate=if ([IO.Path]::IsPathRooted($raw)) {$raw} else {Join-Path $dir $raw}
@@ -208,6 +240,7 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
                 try {$writer.Write($manifestOverride)} finally {$writer.Dispose()}
             }
             foreach($f in $lookup.Values) {
+                Check-OfflineCancel
                 [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$f.source,$f.member,[IO.Compression.CompressionLevel]::NoCompression) | Out-Null
                 # Telemetry only: do not change any ZIP entries, compression, or ordering.
                 if ($Operation -eq "OfflineBundle") {
@@ -717,7 +750,11 @@ if ($Operation -eq "OfflineBundle") {
         $stage=Join-Path $parent ([IO.Path]::GetFileName($target)+"."+
             [Guid]::NewGuid().ToString("N")+".part")
         Report "Preparing local GPU ZIP (offline)..." 0
+        Check-OfflineCancel
         Concat-Bundle $root $stage $snapshotManifest
+        Report "Verifying ZIP media checksums..." 99
+        Verify-OfflineBundle $stage
+        Check-OfflineCancel
         # Move on the same volume, atomically publishing only a complete ZIP.
         [IO.File]::Move($stage,$target)
         $bytes=(Get-Item -LiteralPath $target).Length
