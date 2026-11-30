@@ -3,6 +3,8 @@ use concat_api::{ApiError, ErrorCode, Request};
 use serde_json::{Value,json};
 use std::collections::{BTreeMap,HashSet};
 use crate::backend::Backend;
+#[path="smart_templates.rs"]
+pub mod smart_templates;
 
 pub fn revision(project: &Value) -> String {
     use std::hash::{Hash, Hasher};
@@ -254,7 +256,17 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx","overlay","overlay-asset"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx","overlay","overlay-asset","editing-template"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "smart_template_library"=>{
+            props["mode"]=json!({"type":"string","enum":["save","update","rename","delete","favorite"]});
+            props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
+            props["name"]=json!({"type":"string","minLength":1,"maxLength":128});
+            props["recipe"]=json!({"type":"object"});
+            props["favorite"]=json!({"type":"boolean"});
+            props["confirm"]=json!({"const":true});
+            props["expectedRevision"]=json!({"type":"string","minLength":1,"maxLength":128});
+            required.extend(["mode","confirm","expectedRevision"]);
+        },
         "caption_preset_library"=>{
             props["mode"]=json!({"type":"string","enum":["save","rename","update","delete","apply"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
@@ -764,6 +776,11 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         let mode=backend.describe()["mode"].as_str().unwrap_or("").to_owned();
         if !matches!(mode.as_str(),"live"|"headless"){return Err(ApiError::new(ErrorCode::Refused,"Narration synchronization requires live or headless mode"));}
         return narration_sync::plan(&args,backend);
+    }
+    if name=="smart_template_library"{
+        if !matches!(backend.describe()["mode"].as_str(),Some("live"|"headless")){return Err(ApiError::new(ErrorCode::Refused,"Editing templates require live or headless mode"));}
+        let contract=schema(name);crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        return backend.call(request);
     }
     if name=="caption_preset_library"{
         if !matches!(backend.describe()["mode"].as_str(),Some("live"|"headless")){return Err(ApiError::new(ErrorCode::Refused,"Custom caption presets require live or headless mode"));}

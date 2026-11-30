@@ -30,12 +30,12 @@ impl State{
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            let mut entries=if family=="overlay-asset"{native_production::overlay_asset_catalogue()?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
+            let mut entries=if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::overlay_asset_catalogue()?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
                 json!(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(args["includeSettings"]==true)).collect::<Vec<_>>())
             }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let prefs=favorite_preferences(api);
             if family=="overlay"{if let Some(rows)=entries.as_array_mut(){rows.extend(native_production::custom_overlay_catalogue(&prefs["overlayPresets"],args["includeSettings"]==true));}}
-            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let query=args["query"].as_str().unwrap_or("").to_lowercase();
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
@@ -49,6 +49,15 @@ impl State{
     }
 
     pub fn mutate(&mut self,api:&mut Api,path:&str,spec:&Value)->Result<Value,ApiError>{
+        if spec["action"]=="smart_template_library"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid template action"))?.remove("action");
+            args["path"]=json!(path);checked("smart_template_library",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Editing-template library outside authorized roots"));}
+            return production::smart_templates::edit(&config,&args);
+        }
         if spec["action"]=="caption_preset_library"{
             let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid preset action"))?.remove("action");
             args["path"]=json!(path);checked("caption_preset_library",&args)?;

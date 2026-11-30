@@ -97,25 +97,17 @@ fn catalogue_page(mut entries: Vec<Value>, args: &Value) -> Result<Value, ApiErr
 }
 
 impl Studio {
-    // Shared canonical recipe catalogue; no second editing engine.
-    fn smart_recipes() -> Result<Vec<Value>, String> {
-        serde_json::from_str(include_str!("../../../../../../tools/mcp_editing_recipes.json"))
-            .map_err(|error| format!("Invalid editing recipe catalogue: {error}"))
+    fn smart_recipe(&self,name:&str)->Result<Value,String>{
+        concat_mcp::production::smart_templates::get(&self.host.dirs.config,name).map_err(|e|e.message)
     }
-
-    fn smart_recipe(&self, name: &str) -> Result<Value, String> {
-        if let Some(recipe) = self.prefs.smart_templates.get(name) { return Ok(recipe.clone()); }
-        Self::smart_recipes()?.into_iter().find(|recipe| recipe["name"].as_str() == Some(name))
-            .ok_or_else(|| "Unknown editing template".to_owned())
+    pub(crate) fn smart_template_names(&self,category:i32)->Vec<slint::SharedString>{
+        concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,false).unwrap_or_default().iter()
+            .filter(|r|category==0||category==1&&r["custom"]==true||category==2&&r["favorite"]==true)
+            .filter_map(|r|r["name"].as_str().map(slint::SharedString::from)).collect()
     }
-
-    pub(crate) fn smart_template_names(&self, category: i32) -> Vec<slint::SharedString> {
-        let mut names: Vec<String> = Self::smart_recipes().unwrap_or_default().iter()
-            .filter_map(|recipe| recipe["name"].as_str().map(str::to_owned)).collect();
-        if category == 1 { names.clear(); }
-        names.extend(self.prefs.smart_templates.keys().cloned());
-        if category == 2 { names.retain(|name| self.prefs.smart_template_favourites.contains(name)); }
-        names.into_iter().map(slint::SharedString::from).collect()
+    pub(crate) fn is_custom_smart_template(&self,name:&str)->bool{
+        concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,false).unwrap_or_default().iter()
+            .any(|r|r["name"].as_str()==Some(name)&&r["custom"]==true)
     }
 
     pub(crate) fn smart_template_defaults(&self, name: &str) -> Result<(i32, bool, bool), String> {
@@ -138,48 +130,13 @@ impl Studio {
         Ok(recipe)
     }
 
-    pub(crate) fn smart_template_edit(&mut self, mode: &str, id: &str, name: &str, percent: i32, motion: bool, effects: bool) {
-        let result = (|| -> Result<(), String> {
-            let name = name.trim();
-            let valid_name = !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control);
-            let custom = self.prefs.smart_templates.contains_key(id);
-            match mode {
-                "favorite" => {
-                    self.smart_recipe(id)?;
-                    if self.prefs.smart_template_favourites.iter().any(|n| n == id) {
-                        self.prefs.smart_template_favourites.retain(|n| n != id);
-                    } else { self.prefs.smart_template_favourites.push(id.to_owned()); }
-                },
-                "save" | "update" => {
-                    let dest = if mode == "update" {
-                        if !custom { return Err("Built-in templates cannot be overwritten".into()); }
-                        id
-                    } else {
-                        if !valid_name || self.smart_recipe(name).is_ok() { return Err("Enter a unique valid template name".into()); }
-                        name
-                    };
-                    let mut recipe = self.configured_smart_recipe(id, percent, motion, effects)?;
-                    recipe["name"] = serde_json::json!(dest);
-                    self.prefs.smart_templates.insert(dest.to_owned(), recipe);
-                },
-                "rename" => {
-                    if !custom || !valid_name || self.smart_recipe(name).is_ok() { return Err("Choose a custom template and a unique valid name".into()); }
-                    let mut recipe = self.prefs.smart_templates.remove(id).ok_or("Template missing")?;
-                    recipe["name"] = serde_json::json!(name);
-                    self.prefs.smart_templates.insert(name.to_owned(), recipe);
-                    for favourite in &mut self.prefs.smart_template_favourites { if favourite == id { *favourite = name.to_owned(); } }
-                },
-                "delete" => {
-                    if !custom { return Err("Only custom templates can be deleted".into()); }
-                    self.prefs.smart_templates.remove(id);
-                    self.prefs.smart_template_favourites.retain(|n| n != id);
-                },
-                _ => return Err("Unknown template library action".into()),
-            }
-            self.prefs.save(&self.host.dirs);
-            Ok(())
+    pub(crate) fn smart_template_edit(&mut self,mode:&str,id:&str,name:&str,percent:i32,motion:bool,effects:bool){
+        let result=(||->Result<(),String>{
+            let mut spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            if matches!(mode,"save"|"update"){spec["recipe"]=self.configured_smart_recipe(id,percent,motion,effects)?;}
+            concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map_err(|e|e.message)?;Ok(())
         })();
-        match result { Ok(()) => self.notify("Editing template library updated", false), Err(error) => self.notify(&error, true) }
+        match result{Ok(())=>self.notify("Editing template library updated",false),Err(e)=>self.notify(&e,true)}
     }
 
     pub(crate) fn apply_smart_template(&mut self, name: &str, percent: i32, motion: bool, effects: bool) {
@@ -229,6 +186,7 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
+            "editing-template" => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
             "overlay-asset" => {entries=concat_api::native_production::overlay_asset_catalogue()?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;},
             "overlay" => {
                 entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?;
@@ -560,6 +518,14 @@ impl Studio {
     fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        if action=="smart_template_library"{
+            if self.production_transaction{return Err(refused("Edit template library outside timeline batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"recipe"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown editing-template library field"));}
+            self.flush_commit();
+            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            return concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map(Reply::Document);
+        }
         if action=="caption_preset_library"{
             if self.production_transaction{return Err(refused("Edit preset library outside production batches"));}
             if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"sourceClipId"|"clipIds"|"confirm"|"expectedRevision")){return Err(invalid("Unknown caption preset library field"));}

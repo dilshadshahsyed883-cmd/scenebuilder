@@ -12166,7 +12166,7 @@ impl Studio {
             template_editor.set_smart_template_selected("".into());
             template_editor.set_smart_template_loaded("".into());
         }
-        template_editor.set_smart_template_is_custom(self.prefs.smart_templates.contains_key(selected.as_str()));
+        template_editor.set_smart_template_is_custom(self.is_custom_smart_template(selected.as_str()));
         let effect_panel = app.global::<ParticleBulk>();
         let (params, colours) = self.effect_draft_rows();
         effect_panel.set_draft_id(self.effect_selected.as_deref().unwrap_or("").into());
