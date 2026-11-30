@@ -225,6 +225,7 @@ pub fn schema(name:&str)->Value{
                 if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
                 item
             }).collect();
+            choices.push(json!({"type":"object","properties":{"action":{"const":"sfx_add"},"mediaId":{"type":"string","minLength":1,"maxLength":128},"trackId":{"type":"string","minLength":1,"maxLength":128},"start":{"type":"number","minimum":0,"maximum":14400},"volume":{"type":"number","minimum":0,"maximum":2}},"required":["action","mediaId","trackId","start","volume"],"additionalProperties":false}));
             choices.push(pacing_schema());
             choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
             choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema()},"required":["action","commands"],"additionalProperties":false}));
@@ -418,6 +419,15 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
     let mut operations = Vec::new();
     let mut report = Vec::new();
     for (index, op) in recipe["operations"].as_array().ok_or_else(|| ApiError::invalid("Missing operations"))?.iter().enumerate() {
+        if op["action"]=="sfx_add" {
+            if percent!=100{return Err(ApiError::invalid("Explicit SFX placement requires samplePercent 100"));}
+            if op["trackId"].as_str().is_none_or(|track|!editable.contains(track)){return Err(ApiError::invalid("SFX track is not editable"));}
+            if !view["project"]["media"].as_array().is_some_and(|items|items.iter().any(|m|m["id"]==op["mediaId"]&&m["kind"]=="audio")){
+                return Err(ApiError::invalid("Import the local sound before planning SFX placement"));
+            }
+            report.push(json!({"operation":index,"action":"sfx_add","requested":1,"selected":1}));
+            operations.push(op.clone());continue;
+        }
         if op["action"]=="visual_pacing" {
             if percent!=100{return Err(ApiError::invalid("Explicit pacing requires samplePercent 100"));}
             validate_pacing(op)?;
@@ -575,7 +585,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         "project_summary" => compact(view)?,
         "editing_quality" => quality_report(view)?,
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"typographyFamilies":["typography","font","text-position","text-motion","text-highlight"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"typographyFamilies":["typography","font","text-position","text-motion","text-highlight"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
