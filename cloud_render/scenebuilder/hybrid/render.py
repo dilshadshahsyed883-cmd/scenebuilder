@@ -476,7 +476,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     canvas = apply_particles(canvas, settings, index)
         return canvas
 
-    def frame_entries(active, index):
+    def frame_entries(active, index, active_cuts):
         entries = {}
         seen = set()
         def activate(path):
@@ -489,10 +489,21 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     raise ValueError("CUDA compound render hierarchy exceeds supported bounds")
                 rank, parent = plan.compound_parents[ident]
                 entries.setdefault(child[:-1], []).append((rank, parent.span.start, None, child))
+        # Centered native cuts may begin before the incoming nominal clip.
+        # Schedule the cut owner through pre-roll, suppressing both endpoints.
+        endpoints = {clip.id for cut in active_cuts.values()
+                     for clip in (cut.outgoing, cut.incoming)}
         for rank, clip in active:
+            if clip.id in endpoints:
+                continue
             path = plan.compound_paths.get(clip.id, ())
             activate(path)
             entries.setdefault(path, []).append((rank, clip.span.start, clip, None))
+        for cut in active_cuts.values():
+            clip = cut.incoming
+            path = plan.compound_paths.get(clip.id, ())
+            activate(path)
+            entries.setdefault(path, []).append((cut.rank, clip.span.start, clip, None))
         for path, ranks in captions_by_scope.items():
             if path and any(r.active(index, RATE) for rs in ranks.values() for r in rs):
                 activate(path)
@@ -522,7 +533,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
             active.extend((rank, clip) for _, rank, clip in event[1])
             active.sort(key=lambda row: (row[0], row[1].span.start))
             event = next(events, None)
-        canvas = render_scope((), index, active_cuts, frame_entries(active, index))
+        canvas = render_scope((), index, active_cuts, frame_entries(active, index, active_cuts))
         if index and index % 300 == 0:
             log(f"CUDA rendered {index}/{plan.frames} frames")
         yield canvas
