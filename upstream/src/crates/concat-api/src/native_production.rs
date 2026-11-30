@@ -819,7 +819,7 @@ pub trait NativeEditor {
                     // Canvas slots reuse the native motion keys, but never
                     // introduce a new style engine or overwrite authored mask/background.
                     let preset=if canvas{"canvas-motion.in-out"}else{"motion.in-out"};
-                    commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:preset.into(),canvas_style:None,recipe:None});
+                    commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:preset.into(),canvas_style:None,recipe:Some(json!({"version":1,"slotSettings":op["settings"]}))});
                 }
             }
             ("bulk_animation","apply"|"random"|"favorites"|"canvas_random"|"canvas_favorites")=>{
@@ -1151,6 +1151,41 @@ pub trait NativeEditor {
         let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
+    }
+
+    /// Place an already-imported sound as an ordinary editable audio clip.
+    /// Both MCP backends execute this only inside their atomic batch scope.
+    fn native_sfx_add(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let media_id=op["mediaId"].as_str().ok_or_else(||invalid("Missing SFX media ID"))?;
+        let track=op["trackId"].as_str().ok_or_else(||invalid("Missing SFX track"))?;
+        let start=number(&op["start"],0.0,14400.0)?;
+        let gain=number(&op["volume"],0.0,2.0)?;
+        let source=self.project().media_by_id(media_id)
+            .filter(|m|m.kind==model::MediaKind::Audio&&!m.placeholder)
+            .ok_or_else(||refused("Import a local audio SFX file first"))?;
+        let duration=source.duration.filter(|d|d.is_finite()&&*d>0.0)
+            .ok_or_else(||refused("Sound requires a known positive duration"))?;
+        let end=start+duration;
+        let picture_end=self.timeline().clips.iter().filter(|c|
+            matches!(c.kind,ClipKind::Image|ClipKind::Video)&&!c.extra.contains_key("canvasOwner"))
+            .map(|c|c.start+c.duration).fold(0.0_f64,f64::max);
+        if end>picture_end+1e-6{return Err(refused("SFX must end within the original visual timeline"));}
+        if !self.timeline().tracks.iter().any(|t|t.id==track&&t.visible&&!t.muted&&!self.locked(track)){
+            return Err(refused("SFX requires an unlocked, visible, unmuted track"));
+        }
+        if self.timeline().clips.iter().any(|c|c.track_id==track&&c.start<end-1e-6&&c.start+c.duration>start+1e-6){
+            return Err(refused("Choose an unoccupied SFX span on a separate track"));
+        }
+        let view=self.apply_result(Command::AddClip{media_id:media_id.to_owned(),track_id:track.to_owned(),start,ripple:false})
+            .map_err(ApiError::failed)?;
+        let id=view.created_id.ok_or_else(||refused("Native audio insertion returned no clip ID"))?;
+        let clip=self.clip(&id).ok_or_else(||refused("SFX clip was not created"))?;
+        if clip.kind!=ClipKind::Audio||clip.track_id!=track||(clip.start-start).abs()>1e-6||(clip.duration-duration).abs()>1e-6{
+            return Err(refused("Native audio insertion did not preserve the requested sync"));
+        }
+        self.apply_result(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{volume:Some(gain),muted:Some(false),..Default::default()}})
+            .map_err(ApiError::failed)?;
+        Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":1,"createdClipId":id,"start":start,"duration":duration,"volume":gain}})))
     }
 
     fn live_text_operation(&mut self,op:&Value)->Result<Reply,ApiError>{
