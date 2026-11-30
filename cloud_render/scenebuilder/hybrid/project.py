@@ -421,6 +421,9 @@ class NativeCut:
     outgoing: Picture
     incoming: Picture
     hold_outgoing: bool
+    # Legacy cuts use the same scheduling object at a compound boundary,
+    # but must not change their original audio or source-handle behavior.
+    extend_audio: bool = True
 
     def outgoing_frame(self, index):
         return min(index, self.outgoing.span.end - 1) if self.hold_outgoing else index
@@ -1143,8 +1146,7 @@ def _plan_project(document, timeline, resolve_media):
             if not spec:
                 continue
             ident = spec["id"]
-            if compound_paths.get(previous.id, ()) != compound_paths.get(incoming.id, ()):
-                raise ValueError(f"GPU transition {ident} crosses a compound boundary on {incoming.id}")
+            boundary = compound_paths.get(previous.id, ()) != compound_paths.get(incoming.id, ())
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
             intensity = (None if "intensity" not in spec else
@@ -1167,8 +1169,12 @@ def _plan_project(document, timeline, resolve_media):
             length = round(duration * FPS)
             if not 2 <= length <= span.end - span.start:
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
-            incoming.transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1])
-            incoming.outgoing = previous
+            transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1])
+            if boundary:
+                native_cuts.append(NativeCut(rank, transition, previous, incoming, False, False))
+            else:
+                incoming.transition = transition
+                incoming.outgoing = previous
         sorted_lanes.append(tuple(lane))
     for ident, spec in pending.items():
         raise ValueError(f"GPU transition {spec.get('id')} lacks an adjacent clip on {ident}")
@@ -1183,7 +1189,8 @@ def _plan_project(document, timeline, resolve_media):
         previous = cut.outgoing.transition
         if previous and previous.span.end > cut.transition.span.start:
             raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition")
-        _native_cut_audio(sounds, cut)
+        if cut.extend_audio:
+            _native_cut_audio(sounds, cut)
     if not captions and not any(clip.kind in ("image", "video", "shape")
                                 for lane in sorted_lanes for clip in lane):
         raise ValueError("The active timeline contains no visible video, images, shapes or text")
