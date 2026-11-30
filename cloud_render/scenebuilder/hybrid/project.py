@@ -28,6 +28,12 @@ FPS = 30
 WIDTH, HEIGHT = 1920, 1080
 KEYS = {"scale": "scale", "offsetX": "pan_x", "offsetY": "pan_y",
         "rotation": "rotation_degrees", "opacity": "opacity"}
+MASK_KEYS = {"maskX": "x", "maskY": "y", "maskWidth": "width",
+             "maskHeight": "height", "maskRotation": "rotation",
+             "maskRoundness": "roundness", "maskFeather": "feather"}
+MASK_BOUNDS = {"maskX": (-2, 2), "maskY": (-2, 2), "maskWidth": (.01, 4),
+               "maskHeight": (.01, 4), "maskRotation": (-36000, 36000),
+               "maskRoundness": (0, 1), "maskFeather": (0, 1)}
 EASE = {"in": (.42, 0, 1, 1), "out": (0, 0, .58, 1), "inOut": (.42, 0, .58, 1)}
 EXPOSURE = "concat.exposure"
 CONTRAST = "concat.contrast"
@@ -344,6 +350,7 @@ class Picture:
     blend: str = "normal"
     speed_curve: tuple = ()
     compound_timing: tuple[float, float] | None = None
+    mask_keys: dict = field(default_factory=dict)
 
     def source_offset(self, frames):
         length = self.span.end - self.span.start
@@ -351,21 +358,38 @@ class Picture:
             return frames * self.speed / FPS
         return length / FPS * speed_consumed(self.speed_curve, frames / length)
 
-    def transform(self, index):
+    def progress(self, index):
         if self.compound_timing is not None:
             start, duration = self.compound_timing
             fraction = min(max((index / FPS - start) / duration, 0), 1)
         else:
             fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
+        return fraction
+
+    @staticmethod
+    def sample_keys(points, fraction):
+        right = bisect_right(points, fraction, key=lambda point: point[0])
+        if right in (0, len(points)):
+            return points[0 if right == 0 else -1][1]
+        left, after = points[right - 1], points[right]
+        weight = ease((fraction - left[0]) / (after[0] - left[0]), after[2])
+        return left[1] + (after[1] - left[1]) * weight
+
+    def mask_at(self, index):
+        if self.mask is None or not self.mask_keys:
+            return self.mask
+        fraction = self.progress(index)
+        values = {}
+        for prop, points in self.mask_keys.items():
+            low, high = MASK_BOUNDS[prop]
+            values[MASK_KEYS[prop]] = min(high, max(low, self.sample_keys(points, fraction)))
+        return replace(self.mask, **values)
+
+    def transform(self, index):
+        fraction = self.progress(index)
         values = self.constants.copy()
         for name, points in self.keys.items():
-            right = bisect_right(points, fraction, key=lambda point: point[0])
-            if right in (0, len(points)):
-                values[name] = points[0 if right == 0 else -1][1]
-                continue
-            left, after = points[right - 1], points[right]
-            weight = ease((fraction - left[0]) / (after[0] - left[0]), after[2])
-            values[name] = left[1] + (after[1] - left[1]) * weight
+            values[name] = self.sample_keys(points, fraction)
         values["opacity"] = min(max(values["opacity"], 0), 1)
         values["scale"] = min(max(values["scale"], .0001), 1e4)
         content = Transform(**values)
@@ -437,7 +461,7 @@ def _compound_plan(timeline, track_order):
         outer = clip.get("concatClipGroup")
         if isinstance(outer, str) and outer:
             ids.append(outer)
-        if len(ids) > 17 or len(set(ids)) != len(ids):
+        if len(ids) > 17 or any(len(g) > 128 for g in ids) or len(set(ids)) != len(ids):
             raise ValueError("Invalid or cyclic compound hierarchy")
         paths[clip["id"]] = ids
         start = positive_time(clip.get("start"), "compound child start")
@@ -458,7 +482,7 @@ def _compound_plan(timeline, track_order):
     allowed = {"concat.box-blur", "concat.gaussian-blur", MOTION_BLUR, ANIMATION_BLUR,
                ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *PARTICLE_IDS}
     for ident, style in styles.items():
-        if not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects"}:
+        if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask"}:
             raise ValueError(f"Invalid compound parent style {ident}")
         if ident not in nodes:
             continue
@@ -479,10 +503,13 @@ def _compound_plan(timeline, track_order):
         if (not isinstance(raw_keys, list) or len(raw_keys) > 2048
                 or not isinstance(effects, list) or len(effects) > 128):
             raise ValueError(f"Invalid compound parent animation/effects {ident}")
-        keys = {}
+        keys, mask_keys = {}, {}
+        mask = parse_mask(style.get("mask"))
+        if mask is not None and not -36000 <= mask.rotation <= 36000:
+            raise ValueError("Invalid compound parent mask rotation")
         for key in raw_keys:
             prop = key.get("property") if isinstance(key, dict) else None
-            if prop not in KEYS:
+            if prop not in KEYS and (prop not in MASK_KEYS or mask is None):
                 raise ValueError(f"Unsupported compound keyframe {prop}")
             at = number(key.get("at"), "compound key position")
             curve = key.get("ease", "linear")
@@ -496,7 +523,14 @@ def _compound_plan(timeline, track_order):
                 curve = EASE.get(curve)
             else:
                 curve = None
-            keys.setdefault(KEYS[prop], {})[at] = (at, checked(prop, key.get("value")), curve)
+            if prop in MASK_KEYS:
+                lo, hi = MASK_BOUNDS[prop]
+                value = number(key.get("value"), prop)
+                if not lo <= value <= hi:
+                    raise ValueError(f"Invalid compound mask key {prop}")
+                mask_keys.setdefault(prop, {})[at] = (at, value, curve)
+            else:
+                keys.setdefault(KEYS[prop], {})[at] = (at, checked(prop, key.get("value")), curve)
         for effect in effects:
             if not isinstance(effect, dict) or not isinstance(effect.get("id"), str):
                 raise ValueError("Invalid compound effect")
@@ -506,10 +540,13 @@ def _compound_plan(timeline, track_order):
         parent = Picture(ident, "compound", None, span, 0, 1, constants,
                          {name: sorted(points.values()) for name, points in keys.items()},
                          filters_for({"id": ident, "videoEffects": effects}, start, end-start),
-                         compound_timing=(start, end-start))
+                         compound_timing=(start, end-start), mask=mask,
+                         mask_keys={name: sorted(points.values()) for name, points in mask_keys.items()})
         parents[ident] = (rank, parent)
     paths = {ident: tuple(g for g in reversed(ids) if g in parents)
              for ident, ids in paths.items()}
+    if any(len(ids) > 16 for ids in paths.values()):
+        raise ValueError("CUDA compound render depth exceeds 16")
     return parents, {ident: ids for ident, ids in paths.items() if ids}
 
 
