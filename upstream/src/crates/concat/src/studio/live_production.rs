@@ -424,7 +424,7 @@ impl Studio {
             let apply=spec["applyCaptions"].as_bool().unwrap_or(false);
             let preset=spec["presetId"].as_str();
             let result=pane.narration_import(self,source,filename).and_then(|mut imported|{
-                if apply {pane.apply_imported_captions(self,source,preset)?;imported["captionsApplied"]=json!(true);}
+                if apply {pane.apply_imported_captions(self,source,preset)?;imported["captionsApplied"]=serde_json::json!(true);}
                 Ok(imported)
             });
             self.captions=pane;
