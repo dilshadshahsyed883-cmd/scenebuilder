@@ -473,7 +473,7 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
             if should_stop(POLL) {
                 let _ = child.kill();
                 let _ = child.wait();
-                set(&status, false, false, "Headless tunnel stopped");
+                set(&status, false, false, "Disconnected");
                 return;
             }
             match child.try_wait() {
@@ -521,9 +521,8 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
         // Closing the job kills remaining descendants before retry.
         #[cfg(windows)]
         drop(job);
-        // A replacement stdio process must not inherit write authority for
-        // requests queued under the previous transport. Read access remains;
-        // the user can explicitly enable editing again after recovery.
+        // A replacement transport must invalidate queued requests while
+        // preserving the user's explicitly selected access level.
         #[cfg(windows)]
         if let Some(events) = &external { events.ready(false); }
         // Rotate the generation on transport replacement without requiring a
@@ -542,7 +541,7 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
         set(&status, true, false, "Tunnel exited or stayed unready — retrying connection");
         if should_stop(Duration::from_secs(5 * u64::from(failures))) { break; }
     }
-    set(&status, false, false, "Headless tunnel stopped");
+    set(&status, false, false, "Disconnected");
 }
 
 fn health_addr(value: &str) -> Option<SocketAddr> {
@@ -606,6 +605,14 @@ mod tests {
             assert_eq!(ready_at(address), expected);
             server.join().unwrap();
         }
+    }
+    #[test]
+    fn legacy_profile_defaults_to_live_and_headless_round_trips() {
+        let old: SavedProfile = serde_json::from_str(r#"{"binary":"client.exe","id":"tunnel_test","key":null}"#).unwrap();
+        assert!(!old.headless);
+        let profile = SavedProfile { headless: true, ..old };
+        let decoded: SavedProfile = serde_json::from_slice(&serde_json::to_vec(&profile).unwrap()).unwrap();
+        assert!(decoded.headless);
     }
     #[test]
     fn saved_profile_reuses_only_matching_id_and_new_key_replaces_old() {
@@ -786,6 +793,20 @@ mod windows_process {
             assert!(claim(&id).is_err());
             drop(first);
             assert!(claim(&id).is_ok());
+        }
+        #[test]
+        fn headless_events_report_readiness_and_explicit_stop() {
+            let id = format!("tunnel_events_test_{}", std::process::id());
+            assert!(headless_status(&id).is_none());
+            let events = HeadlessEvents::new(&id).unwrap();
+            assert!(!headless_status(&id).unwrap().ready);
+            events.ready(true);
+            assert!(headless_status(&id).unwrap().ready);
+            assert!(stop_headless(&id));
+            assert!(events.stopping());
+            assert!(!headless_status(&id).unwrap().ready);
+            drop(events);
+            assert!(headless_status(&id).is_none());
         }
         #[test]
         fn job_close_terminates_owned_child() {

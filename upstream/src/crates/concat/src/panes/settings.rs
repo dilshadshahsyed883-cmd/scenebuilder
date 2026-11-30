@@ -763,6 +763,8 @@ impl SettingsPane {
             let local = studio.prefs.server.listen.trim().parse::<std::net::SocketAddr>()
                 .is_ok_and(|address| address.ip().is_loopback());
             if !local { self.tunnel_error = "Live ChatGPT requires loopback Automation".into(); return; }
+            // Never carry an old edit grant into a new credential/connection.
+            self.revoke_remembered_live(studio);
             studio.prefs.server.enabled = true;
             self.live_enabled = true;
             // Connect itself is the explicit grant; persist only after successful start.

@@ -311,6 +311,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remembered_live_access_is_opt_in_and_round_trips() {
+        let old: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!old.remember_live_access && !old.remember_live_edit && !old.reconnect_chatgpt_live);
+        let selected = Preferences { remember_live_access: true, remember_live_edit: true,
+            reconnect_chatgpt_live: true, ..old };
+        let decoded: Preferences = serde_json::from_slice(&serde_json::to_vec(&selected).unwrap()).unwrap();
+        assert!(decoded.remember_live_access && decoded.remember_live_edit && decoded.reconnect_chatgpt_live);
+    }
+
+    #[test]
     fn the_last_project_location_survives_loading_and_saving() {
         let root =
             std::env::temp_dir().join(format!("concat-project-location-{}", std::process::id()));
