@@ -176,12 +176,12 @@ class Sources:
         # Probe the planned clip extent once it is first used. Project media
         # duration can be stale; decoder length is the actual source limit.
         hold_key = (clip.id, path, clip.span.start, clip.span.end,
-                    clip.source_start, clip.speed)
+                    clip.source_start, clip.speed, clip.speed_curve)
         if not tail and hold_key not in self.checked_video_spans:
             self.checked_video_spans.add(hold_key)
             source_end = (clip.source_start
-                          + (clip.span.end - clip.span.start) * clip.speed / FPS)
-            last_offset = (clip.span.end - clip.span.start - 1) * clip.speed / FPS
+                          + clip.source_offset(clip.span.end - clip.span.start))
+            last_offset = clip.source_offset(clip.span.end - clip.span.start - 1)
             last_source = int(max(clip.source_start + last_offset, 0) * rate + 1e-7)
             if last_source >= frame_count:
                 available = frame_count / float(rate)
@@ -193,7 +193,7 @@ class Sources:
                     min((clip.span.end - clip.span.start) / FPS,
                         max(0.0, source_end - available) / clip.speed),
                 )
-        offset = (index - clip.span.start) * clip.speed / FPS
+        offset = clip.source_offset(index - clip.span.start)
         source = int(max(clip.source_start + offset, 0) * rate + 1e-7)
         # Preserve timeline length, audio and effects when the source runs out.
         # Reuse the last real GPU frame, including normal clips and transitions.
