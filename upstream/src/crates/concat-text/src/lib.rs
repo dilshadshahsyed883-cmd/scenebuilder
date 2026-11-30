@@ -2106,6 +2106,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn local_accent_masks_render_behind_native_glyphs(){
+        let fonts=Fonts::new();let mut title=style("Visible title");
+        let plain=render_frame(&fonts,&title,640,360).unwrap();
+        let a=Accent{kind:1,color:"#F6C648".into(),width:0.35,height:0.025,spacing:0.01,offset_x:0.0,offset_y:0.0,opacity:0.9,feather:0.2};
+        for kind in 1..=3{
+            title.decoration=Some(Accent{kind,..a.clone()});
+            let decorated=render_frame(&fonts,&title,640,360).unwrap();
+            assert_ne!(decorated.rgba,plain.rgba);
+            title.decoration=None;
+            title.backdrop=Some(Accent{kind,color:"#000000".into(),height:0.3,..a.clone()});
+            let shaded=render_frame(&fonts,&title,640,360).unwrap();
+            assert_ne!(shaded.rgba,plain.rgba);
+            title.backdrop=None;
+        }
+    }
+
     /// A limit narrower than the words wraps them: the block comes out no
     /// wider than the limit and taller than the one-line block.
     #[test]

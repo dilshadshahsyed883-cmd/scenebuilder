@@ -107,6 +107,30 @@ def parse_srt(source: str, word_timings: Mapping[int, Sequence[WordTiming]] | No
 
 
 @dataclass(frozen=True)
+class CaptionAccent:
+    kind: int
+    color: _RGBA
+    width: float
+    height: float
+    spacing: float
+    offset_x: float
+    offset_y: float
+    opacity: float
+    feather: float
+
+    def __post_init__(self):
+        if type(self.kind) is not int or not 0 <= self.kind <= 3:
+            raise ValueError("Invalid native text accent kind")
+        if len(self.color) != 4 or any(type(v) is not int or not 0 <= v <= 255 for v in self.color):
+            raise ValueError("Invalid native text accent color")
+        for value, lo, hi in ((self.width,.01,1),(self.height,.002,1),(self.spacing,0,.2),
+                              (self.offset_x,-.5,.5),(self.offset_y,-.5,.5),
+                              (self.opacity,0,1),(self.feather,0,1)):
+            if type(value) not in (int,float) or not isfinite(value) or not lo <= value <= hi:
+                raise ValueError("Invalid native text accent bounds")
+
+
+@dataclass(frozen=True)
 class CaptionStyle:
     font: str | None = None
     font_size: int = 48
@@ -135,6 +159,8 @@ class CaptionStyle:
     line_height: float = 1.2
     # Hashable (constants, keyed tracks, first frame, end frame).
     motion: tuple | None = None
+    decoration: CaptionAccent | None = None
+    backdrop: CaptionAccent | None = None
 
     def __post_init__(self):
         if self.align not in ("left","center","right") or not .5 <= self.line_height <= 10:
@@ -199,6 +225,73 @@ def _wrapped_lines(text, font, available, native=False):
         if line:
             lines.append((" ".join(line), first, len(line)))
     return lines
+
+
+def _accent_layer(size, a, frame_width, frame_height, cx, cy, bottom, backdrop):
+    """Same normalized mask contract as concat-text; glyphs still use Pillow."""
+    import numpy as np
+    from PIL import Image
+    w, h = max(1, a.width*frame_width), max(1, a.height*frame_height)
+    gap = a.spacing*frame_height
+    x0 = cx+a.offset_x*frame_width
+    y0 = cy+a.offset_y*frame_height if backdrop else bottom+gap+h/2+a.offset_y*frame_height
+    extra = h+gap if not backdrop and a.kind == 2 else 0
+    x1,x2=max(0,int(np.floor(x0-w/2-2))),min(size[0],int(np.ceil(x0+w/2+2)))
+    y1,y2=max(0,int(np.floor(y0-h*.8-2))),min(size[1],int(np.ceil(y0+h*.8+extra+2)))
+    if x2<=x1 or y2<=y1:
+        return None
+    u=(np.arange(x1,x2,dtype=np.float32)[None,:]+.5-x0)/(w/2)
+    v=(np.arange(y1,y2,dtype=np.float32)[:,None]+.5-y0)/(h/2)
+    def smooth(z):
+        t=np.clip(z,0,1)
+        return t*t*(3-2*t)
+    if backdrop:
+        radius=np.sqrt(u*u+v*v)
+        f=max(a.feather,.02)
+        if a.kind==1:
+            mask=np.clip(1-radius,0,1)**(.5+2*f)
+        else:
+            mask=smooth((1-radius)/f)
+            if a.kind==3:
+                mask*=1-.35*np.minimum(radius,1)
+    else:
+        rough=(np.sin(u*47)*.10+np.sin(u*113)*.06)*(2.5 if a.kind==3 else 1)
+        def line(z):
+            return smooth(np.minimum(1-np.abs(u),1-np.abs(z-rough))/(.04+a.feather*.35))
+        mask=line(v)
+        if a.kind==2:
+            mask=np.maximum(mask,line(v-2*(1+gap/h)))
+        if a.kind in (1,2):
+            mask*=.75+.25*np.abs(np.sin(u*197+v*11))
+    rgba=np.empty((y2-y1,x2-x1,4),dtype=np.uint8)
+    rgba[:,:,:3]=a.color[:3]
+    rgba[:,:,3]=np.rint(np.clip(mask*a.opacity*a.color[3],0,255)).astype(np.uint8)
+    return Image.fromarray(rgba), (x1,y1)
+
+
+def _with_accents(texture, style, frame_width, frame_height, words_height):
+    from PIL import Image
+    active=[(a,b) for a,b in ((style.backdrop,True),(style.decoration,False)) if a is not None and a.kind and a.opacity]
+    if not active:
+        return texture
+    # Keep the existing title anchor fixed; symmetric room for local effects.
+    half_w=texture.width/2
+    half_h=texture.height/2
+    for a,b in active:
+        half_w=max(half_w,abs(a.offset_x*frame_width)+a.width*frame_width/2+2)
+        y=a.offset_y*frame_height if b else words_height/2+a.spacing*frame_height+a.height*frame_height/2+a.offset_y*frame_height
+        extra=(a.height+a.spacing)*frame_height if not b and a.kind==2 else 0
+        half_h=max(half_h,abs(y)+a.height*frame_height*.8+extra+2)
+    # Bounded to a frame and clipped naturally by the compositor.
+    w=max(texture.width,min(frame_width,2*int(half_w+1)))
+    h=max(texture.height,min(frame_height,2*int(half_h+1)))
+    out=Image.new("RGBA",(w,h))
+    for a,b in active:
+        layer=_accent_layer(out.size,a,frame_width,frame_height,w/2,h/2,h/2+words_height/2,b)
+        if layer is not None:
+            out.alpha_composite(layer[0],layer[1])
+    out.alpha_composite(texture,((w-texture.width)//2,(h-texture.height)//2))
+    return out
 
 
 def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
@@ -296,6 +389,7 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
         fill_mask.paste(0, highlight_box)
         texture.alpha_composite(color_layer(style.highlight, accent_mask))
     texture.alpha_composite(color_layer(style.fill, fill_mask))
+    texture=_with_accents(texture,style,frame_width,frame_height,(len(lines)-1)*line_height+ascent+descent)
     if style.opacity != 1:
         texture.putalpha(texture.getchannel("A").point(lambda value: round(value * style.opacity)))
     return texture

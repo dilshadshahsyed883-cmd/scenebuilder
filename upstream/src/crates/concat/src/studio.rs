@@ -4547,7 +4547,7 @@ impl Studio {
                     "fontFamily" | "fontSize" | "fontWeight" | "color" |
                     "strokeColor" | "strokeWidth" | "shadow" | "opacity" |
                     "background" | "backgroundRadius" | "backgroundPaddingX" |
-                    "backgroundPaddingY" | "karaoke" | "karaokeColor" |
+                    "backgroundPaddingY" | "decoration" | "backdrop" | "karaoke" | "karaokeColor" |
                     "karaokeBackground" | "maxWidth" | "maxHeight"
                 ));
             }
@@ -6251,6 +6251,22 @@ impl Studio {
                 ClipField::BackgroundPaddingY => {
                     text.background_padding_y = value.clamp(0.0, 0.5);
                 }
+                ClipField::DecorationKind => { text.decoration.get_or_insert_with(model::TextAccent::default).kind = value.round().clamp(0.0,3.0) as u8; }
+                ClipField::DecorationWidth => { text.decoration.get_or_insert_with(model::TextAccent::default).width = value.clamp(0.01,1.0); }
+                ClipField::DecorationHeight => { text.decoration.get_or_insert_with(model::TextAccent::default).height = value.clamp(0.002,1.0); }
+                ClipField::DecorationSpacing => { text.decoration.get_or_insert_with(model::TextAccent::default).spacing = value.clamp(0.0,0.2); }
+                ClipField::DecorationOffsetX => { text.decoration.get_or_insert_with(model::TextAccent::default).offset_x = value.clamp(-0.5,0.5); }
+                ClipField::DecorationOffsetY => { text.decoration.get_or_insert_with(model::TextAccent::default).offset_y = value.clamp(-0.5,0.5); }
+                ClipField::DecorationOpacity => { text.decoration.get_or_insert_with(model::TextAccent::default).opacity = value.clamp(0.0,1.0); }
+                ClipField::DecorationFeather => { text.decoration.get_or_insert_with(model::TextAccent::default).feather = value.clamp(0.0,1.0); }
+                ClipField::BackdropKind => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).kind = value.round().clamp(0.0,3.0) as u8; }
+                ClipField::BackdropWidth => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).width = value.clamp(0.01,1.0); }
+                ClipField::BackdropHeight => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).height = value.clamp(0.002,1.0); }
+                ClipField::BackdropSpacing => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).spacing = value.clamp(0.0,0.2); }
+                ClipField::BackdropOffsetX => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).offset_x = value.clamp(-0.5,0.5); }
+                ClipField::BackdropOffsetY => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).offset_y = value.clamp(-0.5,0.5); }
+                ClipField::BackdropOpacity => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).opacity = value.clamp(0.0,1.0); }
+                ClipField::BackdropFeather => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).feather = value.clamp(0.0,1.0); }
             }
             // A media clip has no text; the placeholder must not linger.
             if clip.kind != model::ClipKind::Text {
@@ -6446,6 +6462,8 @@ impl Studio {
                 ClipTextField::Color => text.color = hex_of(value),
                 ClipTextField::StrokeColor => text.stroke_color = hex_rgba(value),
                 ClipTextField::Background => text.background = hex_with_alpha(value),
+                ClipTextField::DecorationColor => text.decoration.get_or_insert_with(model::TextAccent::default).color=hex_rgba(value),
+                ClipTextField::BackdropColor => text.backdrop.get_or_insert_with(model::TextAccent::backdrop).color=hex_rgba(value),
                 _ => {}
             }
         }
@@ -11480,6 +11498,24 @@ impl Studio {
             plate_radius: text.background_radius as f32,
             plate_padding_x: text.background_padding_x as f32,
             plate_padding_y: text.background_padding_y as f32,
+            decoration_kind: text.decoration.as_ref().map(|a|a.kind).unwrap_or_else(||model::TextAccent::default().kind) as i32,
+            decoration_width: text.decoration.as_ref().map(|a|a.width).unwrap_or_else(||model::TextAccent::default().width) as f32,
+            decoration_height: text.decoration.as_ref().map(|a|a.height).unwrap_or_else(||model::TextAccent::default().height) as f32,
+            decoration_spacing: text.decoration.as_ref().map(|a|a.spacing).unwrap_or_else(||model::TextAccent::default().spacing) as f32,
+            decoration_offset_x: text.decoration.as_ref().map(|a|a.offset_x).unwrap_or_else(||model::TextAccent::default().offset_x) as f32,
+            decoration_offset_y: text.decoration.as_ref().map(|a|a.offset_y).unwrap_or_else(||model::TextAccent::default().offset_y) as f32,
+            decoration_opacity: text.decoration.as_ref().map(|a|a.opacity).unwrap_or_else(||model::TextAccent::default().opacity) as f32,
+            decoration_feather: text.decoration.as_ref().map(|a|a.feather).unwrap_or_else(||model::TextAccent::default().feather) as f32,
+            decoration_color: colour_of(&text.decoration.as_ref().map(|a|a.color.clone()).unwrap_or_else(||model::TextAccent::default().color)),
+            backdrop_kind: text.backdrop.as_ref().map(|a|a.kind).unwrap_or_else(||model::TextAccent::backdrop().kind) as i32,
+            backdrop_width: text.backdrop.as_ref().map(|a|a.width).unwrap_or_else(||model::TextAccent::backdrop().width) as f32,
+            backdrop_height: text.backdrop.as_ref().map(|a|a.height).unwrap_or_else(||model::TextAccent::backdrop().height) as f32,
+            backdrop_spacing: text.backdrop.as_ref().map(|a|a.spacing).unwrap_or_else(||model::TextAccent::backdrop().spacing) as f32,
+            backdrop_offset_x: text.backdrop.as_ref().map(|a|a.offset_x).unwrap_or_else(||model::TextAccent::backdrop().offset_x) as f32,
+            backdrop_offset_y: text.backdrop.as_ref().map(|a|a.offset_y).unwrap_or_else(||model::TextAccent::backdrop().offset_y) as f32,
+            backdrop_opacity: text.backdrop.as_ref().map(|a|a.opacity).unwrap_or_else(||model::TextAccent::backdrop().opacity) as f32,
+            backdrop_feather: text.backdrop.as_ref().map(|a|a.feather).unwrap_or_else(||model::TextAccent::backdrop().feather) as f32,
+            backdrop_color: colour_of(&text.backdrop.as_ref().map(|a|a.color.clone()).unwrap_or_else(||model::TextAccent::backdrop().color)),
             line_height: text.line_height as f32,
             tracking: text.tracking as f32,
             text_width: text.max_width as f32,

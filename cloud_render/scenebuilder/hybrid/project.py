@@ -16,7 +16,7 @@ from .canvas import CanvasBackground, parse_background
 from .viewport import Viewport, parse_viewport
 from .canvas_shapes import Rectangle, RectangleMask, parse_shape, parse_mask
 from .particles import PARTICLE_IDS, ParticleEffect, parse_effect
-from .captions import CaptionStyle, Cue, WordTiming
+from .captions import CaptionAccent, CaptionStyle, Cue, WordTiming
 from .fonts import resolve_font
 from .contract import FrameSpan
 from .filters import FilterSettings
@@ -513,7 +513,7 @@ def _caption(clip, first, end, index, track_rank):
     neutral = {"italic": False, "tracking": 0}
     supported = {"content", "fontFamily", "fontSize", "fontWeight", "color",
                  "opacity", "strokeWidth", "strokeColor", "shadow", "align",
-                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight"}
+                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "decoration", "backdrop"}
     for name, value in style.items():
         if name not in supported and (name not in neutral or value != neutral[name]):
             raise ValueError(f"Unsupported caption styling {name} on clip {ident}")
@@ -640,6 +640,15 @@ def _caption(clip, first, end, index, track_rank):
     max_height = number(style.get("maxHeight", 0), f"caption maxHeight on {ident}")
     if not 0 <= max_width <= 1 or not 0 <= max_height <= 1:
         raise ValueError(f"Unsupported caption styling maxWidth/maxHeight on clip {ident}")
+    def accent(field):
+        value=style.get(field)
+        if value is None:
+            return None
+        if not isinstance(value,dict) or set(value)-{"kind","color","width","height","spacing","offsetX","offsetY","opacity","feather"}:
+            raise ValueError(f"Unsupported native text accent {field} on {ident}")
+        return CaptionAccent(value.get("kind",0), _caption_color(value.get("color","#F6C648"),field,ident),
+                             value.get("width",.3),value.get("height",.018),value.get("spacing",.012),
+                             value.get("offsetX",0),value.get("offsetY",0),value.get("opacity",.9),value.get("feather",.25))
     caption_style = CaptionStyle(font=str(font), font_size=size, fill=fill,
                                  outline=outline, background=background,
                                  highlight=highlight, word_background=word_background,
@@ -649,7 +658,8 @@ def _caption(clip, first, end, index, track_rank):
                                  plate_radius=(round(radius * HEIGHT) if background[3] or word_background[3] else 0),
                                  anchor=(anchor_x, anchor_y), shadow=shadow,
                                  opacity=opacity * clip_opacity, track_rank=track_rank,
-                                 align=align, line_height=line_height, motion=motion)
+                                 align=align, line_height=line_height, motion=motion,
+                                 decoration=accent("decoration"),backdrop=accent("backdrop"))
     return cue, caption_style
 
 
