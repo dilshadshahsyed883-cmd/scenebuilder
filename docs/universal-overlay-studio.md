@@ -17,3 +17,12 @@
 - GUI and Live/Headless MCP source-code share a dedicated bounded overlay library with legacy preference migration, serialized writes and revision-bound MCP save/update/rename/delete/favorite. Existing GUI sessions reload on library edit or restart; MCP catalogue reads the persisted library. Preset, custom and Favorites cards share asynchronous 320×180 native composition thumbnails rendered at a representative midpoint in an isolated scratch session. The cache uses the complete recipe for invalidation; PNG assets retain their original artwork. Failed renders fall back to the existing empty-art card. No active project, timeline, undo history or card layout is modified.
 - Actual Windows/Slint compilation, runtime behavior, save/reopen, GPU ZIP inclusion and GPU alpha/blur rendering need verification. Source commits are not a verified release.
 - No tests, builds, deployment or main-branch merge authorized in this development phase.
+
+## Follow-up integration fixes (source only)
+
+- Saved media overlays preserve frame-quantized relative child start/end fractions, native crop, masks and mask keys, flips, stretch, blend, and bounded GPU-catalogue effect chains. Portable video assets require a muted unretimed source starting at zero; prepare/import them before a revision-bound MCP preset application. Unsupported combinations still refuse explicitly. Shared fade/motion overrides are not combined with staggered authored layers.
+- Independent audio extraction: in Live or Headless MCP call `edit_apply` with `command: {"op":"extractAudio","clipId":"<video-id>"}` and the open project path; save the project normally. This shares the host's physical audio asset extraction path with GUI detachment. Extraction is intentionally outside revision-bound production batches to avoid filesystem writes during dry runs. The extracted audio retains its own media reference, trim, speed, fades and gain; the original video is muted.
+- Full Canvas particles are intentionally composed over the completed frame, including titles, in both desktop and cloud renderers. Clip Only remains confined to the source clip. Do not silently change these scope semantics.
+- Compound parent rendering is not yet complete: transparent isolated SDR compositor support is present, but persistent parent effect state and the recursive GUI/desktop/cloud rendering paths must be integrated before claiming complete parity.
+
+These changes were source-reviewed only; no runtime, build, or GPU verification is asserted.
