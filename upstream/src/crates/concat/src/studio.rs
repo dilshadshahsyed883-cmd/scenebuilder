@@ -925,6 +925,7 @@ pub struct Studio {
     /// about a track that the document does not.
     pub lanes: crate::panes::timeline::TimelinePane,
     pub selection: Vec<String>,
+    compound_edit_scope: Option<String>,
     pub playhead: f32,
     pub playing: bool,
     transport: slint::Timer,
@@ -2461,6 +2462,7 @@ impl Studio {
             waves: RefCell::new(HashMap::new()),
             lanes: crate::panes::timeline::TimelinePane::default(),
             selection: Vec::new(),
+            compound_edit_scope:None,
             playhead: 0.0,
             // ~20px a second: a ten-second cut fits a pane at its default width.
             playing: false,
@@ -2906,6 +2908,11 @@ impl Studio {
             return command;
         }
         let locked_tracks: Vec<_> = self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
+        let command=if !self.production_transaction{
+            if let Some(group)=&self.compound_edit_scope{
+                Command::EditCompoundChildren{group_id:group.clone(),locked_tracks:locked_tracks.clone(),command:Box::new(command)}
+            }else{command}
+        }else{command};
         if locked_tracks.is_empty() { command } else {
             Command::ProtectTrackLocks {timeline_id:self.timeline().id.clone(),locked_tracks,command:Box::new(command)}
         }
@@ -3142,6 +3149,7 @@ impl Studio {
             .map(|clip| clip.id.clone())
             .collect();
         self.selection.retain(|id| survivors.contains(id));
+        if let Some(group)=&self.compound_edit_scope{if !self.timeline().clips.iter().any(|c|concat_project::compound::contains(c,group)){self.compound_edit_scope=None;}}
         self.schedule_autosave();
         self.sync_audio();
         self.request_media_art();
@@ -6025,8 +6033,27 @@ impl Studio {
 
     /// Select persistent group members together. Locks never silently remove
     /// one member from a group movement or deletion.
+    fn scoped_group_selection(&self,ids:&[String])->Vec<String>{
+        if let Some(group)=&self.compound_edit_scope{concat_project::compound::expand_selection(self.timeline(),group,ids)}
+        else{concat_project::drag_edit::expand_groups(self.timeline(),ids)}
+    }
+    fn scoped_clip(&self,c:&Clip)->bool{self.compound_edit_scope.as_ref().is_none_or(|g|concat_project::compound::contains(c,g))}
+    fn scoped_collapsed<'a>(&self,c:&'a Clip)->Option<&'a str>{
+        if let Some(group)=&self.compound_edit_scope{concat_project::compound::visible_child(c,group)}
+        else{concat_project::drag_edit::visible_compound_group(c)}
+    }
+    fn open_compound_scope(&mut self,id:&str){
+        self.flush_commit();self.clip_cancelled();
+        let group=self.clip(id).and_then(|c|self.scoped_collapsed(c).or_else(||if self.compound_edit_scope.is_none(){concat_project::drag_edit::group_of(c)}else{None})).map(str::to_owned);
+        if let Some(group)=group{self.compound_edit_scope=Some(group);self.selection.clear();self.transition_selected=None;self.notify("Editing compound contents; right-click a child to return",false);}
+    }
+    fn exit_compound_scope(&mut self){
+        self.flush_commit();self.clip_cancelled();
+        let parent=self.compound_edit_scope.as_ref().and_then(|g|concat_project::compound::nodes(self.timeline()).ok()?.get(g)?.parent_id.clone());
+        self.compound_edit_scope=parent;self.selection.clear();self.transition_selected=None;
+    }
     pub fn expand_timeline_groups(&mut self) {
-        self.selection=concat_project::drag_edit::expand_groups(self.timeline(),&self.selection);
+        self.selection=self.scoped_group_selection(&self.selection);
     }
     fn change_clip_group(&mut self,grouped:bool){
         self.clip_cancelled();self.expand_timeline_groups();
@@ -6100,7 +6127,7 @@ impl Studio {
             vec![id.to_owned()]
         };
 
-        let pressed_group=concat_project::drag_edit::expand_groups(self.timeline(),&[id.to_owned()]);
+        let pressed_group=self.scoped_group_selection(&[id.to_owned()]);
         if self.spacer_mode {
             if !clip.kind.is_visual(){self.notify("Spacer starts on a visual clip",true);self.clip_cancelled();return;}
             self.selection=self.timeline().clips.iter().filter(|c|c.track_id==clip.track_id&&c.start>=clip.start-1e-6).map(|c|c.id.clone()).collect();
@@ -6188,10 +6215,11 @@ impl Studio {
                 self.drag_feedback=crate::ui::DragFeedbackData {active:true,valid:false,start:(first+shift) as f32,duration:duration as f32,row,label:invalid.clone().unwrap_or_default().into()};
                 if invalid.is_none() {
                     let request=concat_project::drag_edit::DragRequest {moves,
-                        mode:if self.drag_ripple&&!self.spacer_mode {concat_project::drag_edit::DragMode::Ripple}else{concat_project::drag_edit::DragMode::Free},
+                        mode:if self.compound_edit_scope.is_none()&&self.drag_ripple&&!self.spacer_mode {concat_project::drag_edit::DragMode::Ripple}else{concat_project::drag_edit::DragMode::Free},
                         duplicate:self.drag_copy&&!self.spacer_mode,magnetic:self.magnetic()&&!self.spacer_mode,
                         locked_tracks:self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect()};
-                    match concat_project::drag_edit::plan(self.project(),&request) {
+                    let planned=if let Some(group)=&self.compound_edit_scope{concat_project::compound::plan_drag(self.project(),group,&request)}else{concat_project::drag_edit::plan(self.project(),&request)};
+                    match planned {
                         Ok(preview)=>{
                             let fps=self.frame_rate() as f64;
                             self.drag_feedback.valid=true;self.drag_feedback.start=preview.destination_start as f32;
@@ -6312,7 +6340,7 @@ impl Studio {
                         else {self.selection=origins.iter().filter(|o|self.clip(&o.clip).is_some()).map(|o|o.clip.clone()).collect();}
                     }
                 } else if feedback.active {self.notify(feedback.label.as_str(),true);}
-                else if let Some(id)=self.drag_click_deselect.take() {let ids=concat_project::drag_edit::expand_groups(self.timeline(),&[id]);self.selection.retain(|held|!ids.contains(held));}
+                else if let Some(id)=self.drag_click_deselect.take() {let ids=self.scoped_group_selection(&[id]);self.selection.retain(|held|!ids.contains(held));}
                 self.drag_copy=false;self.drag_copy_held=false;self.drag_click_deselect=None;
             }
             Gesture::Trim {
@@ -8852,7 +8880,7 @@ impl Studio {
     /// clip at all when nothing is selected.
     pub fn split_at(&mut self, at: f32, only_selected: bool) {
         let selection = self.selection.clone();
-        if self.timeline().clips.iter().any(|c|concat_project::drag_edit::group_collapsed(c)
+        if self.timeline().clips.iter().any(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_some()
             && (!only_selected||selection.is_empty()||selection.contains(&c.id))
             && c.start<f64::from(at)&&c.start+c.duration>f64::from(at)){
             self.notify("Open the compound clip before splitting its contents",true);return;
@@ -8863,7 +8891,7 @@ impl Studio {
             .clips
             .iter()
             .filter(|clip| {
-                clip.start + f64::from(MIN_DURATION) < at
+                self.scoped_clip(clip)&&clip.start + f64::from(MIN_DURATION) < at
                     && at < clip.start + clip.duration - f64::from(MIN_DURATION)
                     && (!only_selected || selection.is_empty() || selection.contains(&clip.id))
                     && !self.locked(&clip.track_id)
@@ -9706,6 +9734,7 @@ impl Studio {
             self.host.open_projects.release(session.path());
         }
         self.caption_preview.clear();
+        self.compound_edit_scope=None;
         self.session = None;
         self.bulk_motion.clear();
                 self.bulk_effects.clear();
@@ -10285,7 +10314,7 @@ impl Studio {
                 .iter()
                 .map(|timeline| TimelineTabData {
                     id: timeline.id.as_str().into(),
-                    name: timeline.name.as_str().into(),
+                    name: if timeline.id==project.active_timeline_id&&self.compound_edit_scope.is_some(){format!("{} / Compound",timeline.name).into()}else{timeline.name.as_str().into()},
                 })
                 .collect(),
         );
@@ -10320,12 +10349,12 @@ impl Studio {
         let span = self.lanes.published_span();
         let mut compounds=std::collections::HashMap::new();
         for clip in &timeline.clips {
-            if !concat_project::drag_edit::group_collapsed(clip){continue;}
-            let Some(group)=concat_project::drag_edit::visible_compound_group(clip) else {continue;};
+            if !self.scoped_clip(clip){continue;}
+            let Some(group)=self.scoped_collapsed(clip) else {continue;};
             if compounds.contains_key(group){continue;}
             if let Some(anchor)=concat_project::drag_edit::compound_anchor(timeline,group){
                 if timeline.clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,group))
-                    .all(|c|concat_project::drag_edit::visible_compound_group(c)==Some(group)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
+                    .all(|c|self.scoped_collapsed(c)==Some(group)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
                     compounds.insert(group,anchor);
                 }
             }
@@ -10336,13 +10365,14 @@ impl Studio {
                 .clips
                 .iter()
                 .filter(|clip| {
-                    if let Some((anchor,start,duration,_))=concat_project::drag_edit::visible_compound_group(clip).and_then(|g|compounds.get(g)){
+                    if !self.scoped_clip(clip){return false;}
+                    if let Some((anchor,start,duration,_))=self.scoped_collapsed(clip).and_then(|g|compounds.get(g)){
                         return anchor.id==clip.id&&crate::panes::timeline::TimelinePane::shows(span,*start as f32,*duration as f32);
                     }
                     crate::panes::timeline::TimelinePane::shows(span,clip.start as f32,clip.duration as f32)
                 })
                 .map(|clip| {
-                    if let Some((_,start,duration,count))=concat_project::drag_edit::visible_compound_group(clip).and_then(|g|compounds.get(g)){
+                    if let Some((_,start,duration,count))=self.scoped_collapsed(clip).and_then(|g|compounds.get(g)){
                         return ClipData{id:clip.id.as_str().into(),name:format!("Compound Clip ({count})").into(),
                             kind:ClipKind::Filter,row:self.row_of(&clip.track_id),start:*start as f32,duration:*duration as f32,
                             selected:self.selection.iter().any(|id|id==&clip.id),compound:true,..Default::default()};
@@ -12709,12 +12739,14 @@ impl Studio {
             ..Default::default()
         };
 
-        if concat_project::drag_edit::group_collapsed(clip){
+        if self.compound_edit_scope.is_some()&&self.scoped_collapsed(clip).is_some(){return vec![action("enter-compound","Edit Nested Contents".into(),Glyph::Fold,"",!locked),action("exit-compound","Return to Parent Timeline".into(),Glyph::Fold,"",true)];}
+        if self.scoped_collapsed(clip).is_some(){
             if concat_project::drag_edit::visible_compound_group(clip)!=concat_project::drag_edit::group_of(clip){
-                return vec![action("expand-group","Open Nested Compound".into(),Glyph::Fold,"",!locked),
+                return vec![action("enter-compound","Edit Nested Contents".into(),Glyph::Fold,"",!locked),action("expand-group","Open Nested Compound".into(),Glyph::Fold,"",!locked),
                     action("collapse-parent-group","Collapse Parent Compound".into(),Glyph::Fold,"",!locked)];
             }
             return vec![
+                action("enter-compound","Edit Compound Contents".into(),Glyph::Fold,"",!locked),
                 action("expand-group","Open Compound Clip".into(),Glyph::Fold,"",!locked),
                 action("copy",t("common.copy"),Glyph::Copy,"",true),
                 action("duplicate",t("studio.duplicate"),Glyph::Plus,"",!locked),
@@ -12784,7 +12816,9 @@ impl Studio {
                     && (clip.kind == model::ClipKind::Video || clip.kind == model::ClipKind::Image),
             ),
         ];
-        if concat_project::drag_edit::group_of(clip).is_some() {
+        if self.compound_edit_scope.is_some(){rows.insert(0,action("exit-compound","Return to Parent Timeline".into(),Glyph::Fold,"",true));}
+        else if concat_project::drag_edit::group_of(clip).is_some() {
+            rows.insert(0,action("enter-compound","Edit Compound Contents".into(),Glyph::Fold,"",!locked));
             rows.insert(0,action("collapse-group","Create Compound Clip".into(),Glyph::Fold,"",!locked));
         }
         if !cfg!(windows) {
@@ -13099,6 +13133,7 @@ impl Studio {
 
     /// The project's override of the user's default magnetic editing preference.
     pub fn magnetic(&self) -> bool {
+        if self.compound_edit_scope.is_some(){return false;}
         self.timeline().extra.get("magnetic").and_then(serde_json::Value::as_bool)
             .unwrap_or(self.prefs.magnetic)
     }
@@ -13759,7 +13794,9 @@ impl Studio {
         let Some(clip) = self.clip(id).cloned() else {
             return;
         };
-        if concat_project::drag_edit::group_collapsed(&clip)
+        if action=="enter-compound"{self.open_compound_scope(id);return;}
+        if action=="exit-compound"{self.exit_compound_scope();return;}
+        if self.scoped_collapsed(&clip).is_some()
             && !matches!(action,"expand-group"|"collapse-parent-group"|"copy"|"duplicate"|"delete"|"ripple-delete"){
             self.notify("Open the compound clip before editing its contents",true);return;
         }
@@ -13861,7 +13898,7 @@ impl Studio {
             .timeline()
             .clips
             .iter()
-            .filter(|clip| !self.locked(&clip.track_id))
+            .filter(|clip| self.scoped_clip(clip)&&!self.locked(&clip.track_id))
             .map(|clip| clip.id.clone())
             .collect();
     }

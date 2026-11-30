@@ -32,6 +32,7 @@ pub mod placement;
 pub mod planning;
 pub mod naming;
 pub mod drag_edit;
+pub mod compound;
 pub mod caption_preview;
 pub mod gpu_captions;
 pub mod canvas_motion;

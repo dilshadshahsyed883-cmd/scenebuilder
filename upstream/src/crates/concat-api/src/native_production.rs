@@ -1672,16 +1672,19 @@ pub trait NativeEditor {
     }
 
     fn live_native_commands(&mut self, spec:&Value) -> Result<Reply,ApiError> {
-        if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"))) {
+        if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"|"compoundGroupId"))) {
             return Err(invalid("Unknown native command group field"));
         }
         let ids=native_ids(&spec["commands"])?;
+        let compound=spec["compoundGroupId"].as_str();
         let mut destinations=std::collections::BTreeMap::<String,(String,f64)>::new();
         let mut commands=Vec::new();
         {
             let timeline=self.timeline();
             let editable=timeline.tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
-            resolve_native_targets(timeline,self.selection(),&editable,&json!({"clipIds":ids}))?;
+            if let Some(group)=compound{
+                for id in &ids{if !timeline.clip(id).is_some_and(|c|concat_project::compound::contains(c,group)&&editable.contains(c.track_id.as_str())){return Err(refused("Compound child missing, hidden or locked"));}}
+            }else{resolve_native_targets(timeline,self.selection(),&editable,&json!({"clipIds":ids}))?;}
             for raw in spec["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
                 if raw["op"]=="moveClips" {
                     for movement in raw["moves"].as_array().ok_or_else(||invalid("Expected moves"))? {
@@ -1709,7 +1712,9 @@ pub trait NativeEditor {
             }
         }
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        let batch=Command::Batch{commands};
+        let command=if let Some(group)=compound{Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks:self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect(),command:Box::new(batch)}}else{batch};
+        let view=self.apply_result(command).map_err(ApiError::failed)?;
         // The legacy mover can snap to a nearby gap. Refuse a silent
         // relocation; the outer transaction restores every staged edit.
         for (id,(track,start)) in &destinations {

@@ -599,6 +599,8 @@ pub enum Command {
     SetClipGroupCollapsed { clip_ids: Vec<String>, locked_tracks: Vec<String>, collapsed: bool },
     /// Open or collapse one explicit node of a persistent nested compound hierarchy.
     SetNestedClipGroupCollapsed { group_id:String, locked_tracks:Vec<String>, collapsed:bool },
+    /// Edit children of one compound without affecting the outer timeline.
+    EditCompoundChildren { group_id:String, locked_tracks:Vec<String>, command:Box<Command> },
     /// Applies a declarative canvas composition to selected source clips in one undo step.
     ApplyCanvasPreset { config: crate::canvas_preset::Config, targets: Vec<String>, locked_tracks: Vec<String> },
     /// Apply to exactly the targets whose authored conflicts the user confirmed.
@@ -1116,7 +1118,7 @@ impl Command {
                     || c.keys.iter().any(|k| bad([k.at, k.value]) || bad(k.ease.0))
             }),
             Command::Batch { commands } => commands.iter().any(Command::has_non_finite),
-            Command::ProtectCanvasTracks {command,..} | Command::ProtectTrackLocks {command,..} => command.has_non_finite(),
+            Command::ProtectCanvasTracks {command,..} | Command::ProtectTrackLocks {command,..} | Command::EditCompoundChildren {command,..} => command.has_non_finite(),
             Command::InsertMedia { time, .. } => bad([*time]),
             Command::CloseTrackGaps { at, .. } => bad(*at),
             Command::AddMedia { item }
@@ -1412,6 +1414,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         Command::ApplyCanvasPresetConfirmed {config,targets,locked_tracks} =>
             crate::canvas_preset::apply_with_confirmation(project,mint,config,targets,locked_tracks,true),
         Command::DragClips {request} => crate::drag_edit::apply(project,mint,request),
+        Command::EditCompoundChildren {group_id,locked_tracks,command} => crate::compound::apply(project,mint,&group_id,&locked_tracks,*command),
         Command::ApplyCanvasPreset { config, targets, locked_tracks } => crate::canvas_preset::apply(project, mint, config, targets, locked_tracks),
         command @ (Command::InsertMedia { .. } | Command::ReplaceMediaInSlot { .. }
             | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetClipGroupCollapsed { .. } | Command::SetNestedClipGroupCollapsed { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),

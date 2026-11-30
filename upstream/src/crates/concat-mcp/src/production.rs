@@ -328,7 +328,7 @@ pub fn schema(name:&str)->Value{
             choices.push(concat_api::native_production::clip_group_schema());
             choices.push(concat_api::native_production::adjustment_layer_schema());
             choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
-            choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema()},"required":["action","commands"],"additionalProperties":false}));
+            choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema(),"compoundGroupId":{"type":"string","minLength":1,"maxLength":128}},"required":["action","commands"],"additionalProperties":false}));
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
             props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
@@ -622,7 +622,9 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
             let ids=native_command_targets(&op["commands"])?;
             for id in &ids {
-                let c=by_id.get(id.as_str()).ok_or_else(||ApiError::invalid("Native command target must be an existing original picture"))?;
+                let c=if let Some(group)=op["compoundGroupId"].as_str(){
+                    clips.iter().find(|c|c["id"].as_str()==Some(id.as_str())&&(c["concatClipGroup"].as_str()==Some(group)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(group))))).ok_or_else(||ApiError::invalid("Native command target is outside compound"))?
+                }else{*by_id.get(id.as_str()).ok_or_else(||ApiError::invalid("Native command target must be an existing original picture"))?};
                 if c["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {
                     return Err(ApiError::invalid("Native command targets a locked or non-editable track"));
                 }
