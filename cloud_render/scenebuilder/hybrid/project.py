@@ -485,7 +485,7 @@ def _compound_plan(timeline, track_order):
     allowed = {"concat.box-blur", "concat.gaussian-blur", MOTION_BLUR, ANIMATION_BLUR,
                ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *PARTICLE_IDS}
     for ident, style in styles.items():
-        if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask"}:
+        if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask", "motion"}:
             raise ValueError(f"Invalid compound parent style {ident}")
         if ident not in nodes:
             continue
