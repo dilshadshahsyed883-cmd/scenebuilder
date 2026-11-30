@@ -96,6 +96,8 @@ def concat_stage1_plan(project: Path) -> Path:
         timeline = document
     if not isinstance(timeline, dict):
         raise ValueError("CUDA Stage 1: invalid timeline")
+    if timeline.get("concatCompoundStylesV1"):
+        raise ValueError("CUDA Stage 1: styled compounds require cuda-hybrid-v1; refusing flattened output")
     video = timeline.get("video") or document.get("video") or {}
     if (not isinstance(video, dict) or video.get("width") != 1920 or
         video.get("height") != 1080 or video.get("rateNum") != 30 or
