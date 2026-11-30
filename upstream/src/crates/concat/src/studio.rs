@@ -6154,7 +6154,7 @@ impl Studio {
                 self.drag_feedback=crate::ui::DragFeedbackData {active:true,valid:false,start:(first+shift) as f32,duration:duration as f32,row,label:invalid.clone().unwrap_or_default().into()};
                 if invalid.is_none() {
                     let request=concat_project::drag_edit::DragRequest {moves,
-                        mode:if self.compound_edit_scope.is_none()&&self.drag_ripple&&!self.spacer_mode {concat_project::drag_edit::DragMode::Ripple}else{concat_project::drag_edit::DragMode::Free},
+                        mode:if self.drag_ripple&&!self.spacer_mode {concat_project::drag_edit::DragMode::Ripple}else{concat_project::drag_edit::DragMode::Free},
                         duplicate:self.drag_copy&&!self.spacer_mode,magnetic:self.magnetic()&&!self.spacer_mode,
                         locked_tracks:self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect()};
                     let planned=if let Some(group)=&self.compound_edit_scope{concat_project::compound::plan_drag(self.project(),group,&request)}else{concat_project::drag_edit::plan(self.project(),&request)};
