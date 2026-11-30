@@ -1,10 +1,6 @@
-# SceneBuilder
+# Repository documentation
 
-<p align="center"><img src="assets/scenebuilder.svg" width="112" alt="SceneBuilder logo"></p>
-
-**AI-assisted video editing, automated project creation and cloud GPU rendering.**
-
-SceneBuilder is an independently branded modification of the original Concat editor. Original copyright, AGPL licensing and third-party notices remain intact. Existing internal identifiers and project formats are retained for compatibility.
+This repository contains a modification of the original Concat editor. Original copyright, AGPL licensing and third-party notices remain intact. Existing internal identifiers and project formats are retained for compatibility.
 
 The native Windows editor is based on Concat v0.2.8, pinned to [79116bd](https://github.com/jub0t/Concat/commit/79116bd0f9a103c633d888603ad27890e929dbdc). Its editable source, Cargo lockfile, licence and notices are in `upstream/`. The Windows workflow compiles and smoke-tests the edited Rust/Slint application. Download the development bundle from the run's artifacts.
 
