@@ -2141,7 +2141,7 @@ export component MediaPane inherits Rectangle {
     function pick-motion(index: int) {
         if root.animation-phase == 1 { root.animation-in-index = index; }
         if root.animation-phase == 2 { root.animation-out-index = index; }
-        Keyframes.inspect(index);
+        if index < 0 { Keyframes.inspect(-1); } else { Keyframes.inspect(index); }
     }
     property <int> animation-filter: 0;
     changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 2; }
