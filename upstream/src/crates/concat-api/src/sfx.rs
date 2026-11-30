@@ -24,6 +24,8 @@ const SOUNDS:[Sound;6]=[
 fn fail(e:impl std::fmt::Display)->ApiError{ApiError::failed(e.to_string())}
 fn folder(config:&Path)->PathBuf{config.join("sfx-library-v1")}
 fn sound(id:&str)->Result<Sound,ApiError>{SOUNDS.into_iter().find(|s|s.id==id).ok_or_else(||ApiError::invalid("Unknown built-in SFX ID"))}
+/// Recommended gain for a built-in sound, shared by narration planning.
+pub fn default_volume(id:&str)->Option<f64>{sound(id).ok().map(|s|s.gain)}
 fn wav_path(root:&Path,s:Sound)->PathBuf{root.join(format!("{}.wav",s.id))}
 fn favorite_path(root:&Path,s:Sound)->PathBuf{root.join(format!("{}.favorite",s.id))}
 fn regular(path:&Path)->bool{fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink())}
