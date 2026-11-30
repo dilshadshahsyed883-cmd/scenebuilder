@@ -44,7 +44,7 @@ impl State{
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
-        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; caption configuration remains unavailable. Local GPU preflight is not deployed render verification.");}
+        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; caption configuration remains unavailable. Local GPU preflight is not deployed render verification.");}
         Ok(out)
     }
 
@@ -121,6 +121,8 @@ impl State{
                     op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().map_or(1,Vec::len)).sum()},
                 Some("overlay_add")=>{production::validate_overlay_operation(op)?;production::overlay_operation_cost(op)},
                 Some("overlay_group")=>{production::validate_overlay_operation(op)?;512},
+                Some("clip_group")=>512,
+                Some("adjustment_layer_add")=>2,
                 Some("sfx_add")=>2,
                 Some("visual_pacing")=>{production::validate_pacing(op)?;op["spans"].as_array().map_or(0,Vec::len)*3},
                 Some("text_add"|"text_edit"|"text_remove"|"text_group")=>{production::validate_text_operation(op)?;
@@ -146,6 +148,8 @@ impl State{
                     Some("visual_pacing")=>editor.live_visual_pacing(op),
                     Some("overlay_add")=>editor.native_overlay_add(op),
                     Some("overlay_group")=>editor.native_overlay_group(op),
+                    Some("clip_group")=>editor.native_clip_group(op),
+                    Some("adjustment_layer_add")=>editor.native_adjustment_layer_add(op),
                     Some("sfx_add")=>editor.native_sfx_add(op),
                     Some("text_add"|"text_edit"|"text_remove"|"text_group")=>editor.live_text_operation(op),
                     Some("bulk_color")=>editor.live_color_operation(op),

@@ -290,7 +290,8 @@ impl Studio {
                 concat_mcp::production::validate_overlay_operation(op)?;
                 native_work=native_work.saturating_add(concat_mcp::production::overlay_operation_cost(op));
             }
-            if op["action"]=="sfx_add" {native_work=native_work.saturating_add(2);}
+            if op["action"]=="clip_group" {native_work=native_work.saturating_add(512);}
+            if matches!(op["action"].as_str(),Some("sfx_add"|"adjustment_layer_add")) {native_work=native_work.saturating_add(2);}
             if op["action"]=="visual_pacing" {
                 concat_mcp::production::validate_pacing(op)?;
                 native_work=native_work.saturating_add(op["spans"].as_array().map_or(0,Vec::len).saturating_mul(3));
@@ -313,7 +314,7 @@ impl Studio {
             if candidate_bound && !candidate_replay_mode(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "text_group" | "visual_pacing" | "sfx_add" | "overlay_add" | "overlay_group"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "text_group" | "visual_pacing" | "sfx_add" | "overlay_add" | "overlay_group" | "clip_group" | "adjustment_layer_add"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
@@ -347,6 +348,10 @@ impl Studio {
                     concat_api::native_production::NativeEditor::native_overlay_group(self,operation)
                 } else if operation["action"]=="overlay_add" {
                     concat_api::native_production::NativeEditor::native_overlay_add(self,operation)
+                } else if operation["action"]=="clip_group" {
+                    concat_api::native_production::NativeEditor::native_clip_group(self,operation)
+                } else if operation["action"]=="adjustment_layer_add" {
+                    concat_api::native_production::NativeEditor::native_adjustment_layer_add(self,operation)
                 } else if operation["action"]=="sfx_add" {
                     concat_api::native_production::NativeEditor::native_sfx_add(self,operation)
                 } else if operation["action"]=="bulk_color" {

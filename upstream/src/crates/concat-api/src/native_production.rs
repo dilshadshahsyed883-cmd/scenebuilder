@@ -1043,6 +1043,19 @@ pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
     }).collect()
 }
 
+pub fn clip_group_schema()->Value{
+    json!({"type":"object","properties":{"action":{"const":"clip_group"},
+        "mode":{"enum":["group","ungroup"]},"clipIds":{"type":"array","minItems":1,"maxItems":512,
+            "items":{"type":"string","minLength":1,"maxLength":128}}},
+        "required":["action","mode","clipIds"],"additionalProperties":false})
+}
+pub fn adjustment_layer_schema()->Value{
+    json!({"type":"object","properties":{"action":{"const":"adjustment_layer_add"},
+        "start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.034,"maximum":14400},
+        "strength":{"type":"number","minimum":0,"maximum":1},"name":{"type":"string","minLength":1,"maxLength":128},
+        "settings":{"type":"object","minProperties":1,"maxProperties":20}},
+        "required":["action","start","duration"],"additionalProperties":false})
+}
 pub fn overlay_group_schema()->Value{
     let n=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
     json!({"type":"object","properties":{
@@ -1498,6 +1511,61 @@ pub trait NativeEditor {
         let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
+    }
+
+    /// Group arbitrary editable native clips without flattening or changing timing.
+    fn native_clip_group(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let grouped=match op["mode"].as_str(){Some("group")=>true,Some("ungroup")=>false,_=>return Err(invalid("Invalid group mode"))};
+        let raw=op["clipIds"].as_array().filter(|a|(1..=512).contains(&a.len())).ok_or_else(||invalid("Supply clip IDs"))?;
+        let mut ids=Vec::new();
+        for row in raw {
+            let id=row.as_str().ok_or_else(||invalid("Invalid clip ID"))?;
+            if ids.iter().any(|s:&String|s==id)||self.clip(id).is_none(){return Err(invalid("Duplicate or missing clip ID"));}
+            ids.push(id.to_owned());
+        }
+        let ids=concat_project::drag_edit::expand_groups(self.timeline(),&ids);
+        if ids.len()>512 || grouped&&ids.len()<2{return Err(invalid("Group requires 2 to 512 clips"));}
+        for id in &ids {
+            let c=self.clip(id).ok_or_else(||refused("Group member missing"))?;
+            if self.locked(&c.track_id)||!self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible)
+                ||["canvasOwner","concatOverlayMember","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k)){
+                return Err(refused("Group contains protected or noneditable clips"));
+            }
+            if !grouped&&concat_project::drag_edit::group_of(c).is_none(){return Err(refused("Select grouped clips to ungroup"));}
+        }
+        let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+        let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+        let view=self.apply_result(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped}).map_err(ApiError::failed)?;
+        let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
+        reported_view(&before,result,&ids,true)
+    }
+
+    /// Reuse the native adjustment layer, with an explicitly bounded span and strength.
+    fn native_adjustment_layer_add(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let start=number(&op["start"],0.0,14400.0)?;
+        let duration=number(&op["duration"],0.034,14400.0)?;
+        let strength=overlay_num(op,"strength",0.0,1.0,1.0)?;
+        let end=start+duration;
+        let picture_end=self.timeline().clips.iter().filter(|c|matches!(c.kind,ClipKind::Image|ClipKind::Video)&&!c.extra.contains_key("canvasOwner"))
+            .map(|c|c.start+c.duration).fold(0.0_f64,f64::max);
+        if end>picture_end+1e-6{return Err(refused("Adjustment layer must fit within the visual timeline"));}
+        let name=op.get("name").map(|v|v.as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=128)
+            .ok_or_else(||invalid("Invalid layer name"))).transpose()?.unwrap_or("Adjustment Layer");
+        let chain=vec![AppliedFilter::new("concat.adjust")];
+        let effects=if let Some(settings)=op.get("settings"){adjustment_chain(&chain,settings)?}else{chain};
+        let view=self.apply_result(Command::AddLayerClip{track_id:None,start,duration:Some(duration),
+            effect_id:"concat.adjust".into(),name:name.into()}).map_err(ApiError::failed)?;
+        let id=view.created_id.ok_or_else(||refused("Adjustment layer was not created"))?;
+        let c=self.clip(&id).ok_or_else(||refused("Adjustment layer missing"))?;
+        if c.kind!=ClipKind::Layer||(c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6||self.locked(&c.track_id){
+            return Err(refused("Native adjustment layer did not preserve requested span"));
+        }
+        if c.video_effects!=effects||(c.opacity-strength).abs()>1e-6 {
+            self.apply_result(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{video_effects:Some(effects),
+                opacity:Some(strength),..Default::default()}}).map_err(ApiError::failed)?;
+        }
+        Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":1,"createdClipId":id,
+            "start":start,"duration":duration,"strength":strength}})))
     }
 
     /// Place an already-imported sound as an ordinary editable audio clip.
