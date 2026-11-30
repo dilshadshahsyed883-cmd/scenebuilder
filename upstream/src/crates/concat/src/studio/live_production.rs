@@ -15,6 +15,13 @@ fn candidate_replay_mode(spec: &Value) -> bool {
     !matches!(spec["mode"].as_str(), Some("random" | "favorites" | "canvas_random" | "canvas_favorites"))
 }
 
+fn native_replay_random(spec:&Value)->bool {
+    matches!((spec["action"].as_str(),spec["mode"].as_str()),
+        (Some("bulk_animation"),Some("random"|"favorites"|"canvas_random"|"canvas_favorites"))|
+        (Some("bulk_transition"),Some("random"|"favorites"))|
+        (Some("bulk_effects"),Some("random")))
+}
+
 fn candidate_effect_seed(before: &Value, spec: &Value) -> u64 {
     let revision = concat_mcp::production::revision(before);
     let key = spec.to_string();
@@ -409,7 +416,7 @@ impl Studio {
             if native_work>concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
                 return Err(invalid("Native command workload exceeds 2048; split the plan"));
             }
-            if candidate_bound && !candidate_replay_mode(op) {
+            if candidate_bound && !candidate_replay_mode(op) && !native_replay_random(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
             if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "text_group" | "visual_pacing" | "sfx_add" | "overlay_add" | "overlay_group" | "clip_group" | "adjustment_layer_add"))
@@ -456,6 +463,9 @@ impl Studio {
                     self.live_color_operation(operation)
                 } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
                     self.live_text_operation(operation)
+                } else if native_replay_random(operation) {
+                    let prefs=serde_json::json!({"favourites":&self.prefs.favourites,"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"canvasPresetFavourites":&self.prefs.canvas_preset_favourites});
+                    concat_api::native_production::NativeEditor::saved_preset_operation(self,operation,&prefs,std::path::Path::new(""),&[])
                 } else {
                     self.live_production_operation(operation.clone(), candidate_bound)
                 }.map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
