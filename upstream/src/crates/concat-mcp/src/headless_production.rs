@@ -29,9 +29,10 @@ impl State{
         let mut view=api.production_snapshot(path)?;
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
-            let mut entries=native_production::saved_catalogue(args["family"].as_str().ok_or_else(||invalid("Missing family"))?,args["includeSettings"]==true)?;
+            let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
+            let mut entries=if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let prefs=favorite_preferences(api);
-            if let Some(rows)=entries.as_array_mut(){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let query=args["query"].as_str().unwrap_or("").to_lowercase();
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
@@ -45,6 +46,15 @@ impl State{
     }
 
     pub fn mutate(&mut self,api:&mut Api,path:&str,spec:&Value)->Result<Value,ApiError>{
+        if spec["action"]=="sfx_library"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid library action"))?.remove("action");
+            args["path"]=json!(path);checked("sfx_library",&args)?;
+            let view=api.production_snapshot(path)?;
+            if let Some(expected)=args.get("expectedRevision"){if expected.as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Project revision changed"));}}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Local SFX library outside authorized roots"));}
+            return concat_api::sfx::edit_library(&config,&args);
+        }
         if spec["action"]!="batch_edit"{return Err(refused("Use revision-bound batch_edit for headless production"));}
         let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid batch"))?.remove("action");
         args["path"]=json!(path);checked("batch_edit",&args)?;
