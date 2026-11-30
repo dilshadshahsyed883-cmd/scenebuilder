@@ -228,11 +228,33 @@ impl Snapshot {
             Ok(())
         })();
         let ready=copy.is_ok();
+        // Use the same journaled relocation as GUI C Builder. Only actual
+        // selected visual sources are consumed; narration remains in place.
+        // Each pool is independently recoverable, and a failed second pool
+        // must not conceal a successful first pool.
+        let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path))
+            .filter(|p|p.starts_with(&self.media)).collect::<BTreeSet<_>>().into_iter().collect();
+        let intro:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path))
+            .filter(|p|self.intro.as_ref().is_some_and(|root|p.starts_with(root)))
+            .collect::<BTreeSet<_>>().into_iter().collect();
+        let mut moved=0usize;
+        let archive=(||->Result<(),String>{
+            if !ready{return Err("Narration sidecar was not saved; used media left untouched".into());}
+            if !normal.is_empty(){
+                moved+=crate::c_builder_used::relocate_used(&self.media,&project,&normal)?.entries.len();
+            }
+            if let Some(root)=self.intro.as_ref().filter(|_|!intro.is_empty()){
+                moved+=crate::c_builder_used::relocate_used(root,&project,&intro)?.entries.len();
+            }
+            Ok(())
+        })();
+        let archived=archive.is_ok()&&moved==normal.len()+intro.len();
         Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":format!("c{}",shots.len()+1),
             "narrationJson":if ready{Some(json_name)}else{None},"narrationJsonError":copy.err(),
             "introSeconds":p.video_intro_seconds,
             "introFallback":seconds>0&&p.video_intro_seconds==0,"durationSeconds":self.duration,
-            "shotCount":shots.len(),"summary":summary,"verified":true,"sourcesMoved":false}))
+            "shotCount":shots.len(),"summary":summary,"verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,
+            "usedMediaExpectedCount":normal.len()+intro.len(),"usedMediaError":archive.err()}))
     }
 }
 fn intro_plan(mut p:Profile,duration:f64,seconds:u32,ids:&[usize],pool:&[Asset])->Result<(Profile,Vec<Asset>),String>{
