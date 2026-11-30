@@ -52,10 +52,16 @@ fn transcript(path:&Path)->Result<(Value,String),String>{
     let value=serde_json::from_slice(&bytes).map_err(err)?;
     Ok((value,format!("{:x}",Sha256::digest(&bytes))))
 }
+// Share the pure timing parser with speech without linking the speech
+// runtime in the standalone C Builder source-check harness.
+#[allow(dead_code)]
+#[path = "../../concat-speech/src/groq_timing.rs"]
+mod narration_timing;
+
 fn opening(v:&Value, duration:f64)->Result<Value,String>{
     let normalized;
     let v=if v["timeBase"].is_null() && v.get("words").is_some(){
-        normalized=concat_speech::groq::import_raw_words(v,(duration*1000.0).round() as u64)?;
+        normalized=narration_timing::import_raw_words(v,(duration*1000.0).round() as u64)?;
         &normalized
     }else{v};
     let rows=v.get("segments").and_then(Value::as_array)
@@ -183,7 +189,7 @@ impl Snapshot {
             if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
             let mut portable=if value["timeBase"].is_null() && value.get("words").is_some(){
                 let duration_ms=(self.duration*1000.0).round() as u64;
-                let mut converted=concat_speech::groq::import_raw_words(&value,duration_ms)?;
+                let mut converted=narration_timing::import_raw_words(&value,duration_ms)?;
                 converted["timeBase"]=json!("source-clip-playback-ms");
                 converted["durationMs"]=json!(duration_ms);
                 converted

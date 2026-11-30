@@ -76,6 +76,40 @@ pub fn valid_transcript(value: &Value, limit: u64) -> bool {
     true
 }
 
+/// Raw verbose ASR JSON: word timings are seconds from the original,
+/// untrimmed audio. Normalize only overlapping starts, never invent words
+/// or extend their end. Allow one frame of duration rounding.
+pub fn import_raw_words(value:&Value,limit:u64)->Result<Value,String>{
+    if limit==0 || limit>14_400_000 {return Err("Invalid narration duration".into());}
+    if let Some(duration)=value.get("duration") {
+        let seconds=duration.as_f64().filter(|v|v.is_finite()&&*v>0.0)
+            .ok_or("Invalid raw narration duration")?;
+        if (seconds*1000.0-limit as f64).abs()>50.0 {
+            return Err("Raw JSON duration does not match selected narration".into());
+        }
+    }
+    let raw=value["words"].as_array().filter(|w|!w.is_empty()&&w.len()<=100_000)
+        .ok_or("Raw narration requires actual word timestamps")?;
+    let mut words=Vec::with_capacity(raw.len());
+    let mut previous=0u64;
+    for word in raw {
+        let text=word["word"].as_str().or_else(||word["text"].as_str())
+            .map(str::trim).filter(|t|!t.is_empty()&&t.len()<=1024).ok_or("Missing word text")?;
+        let start=word["start"].as_f64().filter(|v|v.is_finite()&&*v>=0.0).ok_or("Invalid word start")?;
+        let end=word["end"].as_f64().filter(|v|v.is_finite()&&*v>start&&*v*1000.0<=limit as f64+50.0).ok_or("Invalid word end")?;
+        let raw_start=(start*1000.0).round() as u64;
+        let a=raw_start.max(previous);
+        let z=((end*1000.0).round() as u64).min(limit);
+        if raw_start.saturating_add(500)<previous||z<=a{return Err("Raw word timing overlaps excessively or has no remaining duration".into());}
+        words.push(json!({"text":text,"startMs":a,"endMs":z}));
+        previous=z;
+    }
+    let mut transcript=make_transcript(&words)?;
+    transcript["timing"]=json!("imported-word-timestamps");
+    if !valid_transcript(&transcript,limit){return Err("Invalid normalized word timings".into());}
+    Ok(transcript)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
