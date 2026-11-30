@@ -13,7 +13,7 @@
 
 ## Remaining limitations and verification
 - A collapsed, nested compound clip is not implemented. Native clip grouping preserves separate editable children and their render lanes.
-- Animated/video overlay backgrounds and standalone transparent-composition export are not implemented. Original background means the underlying footage remains visible.
+- Native imported video backgrounds are source-coded for GUI and Live/Headless batch_edit; video must cover the requested duration, audio is muted, and native transforms/fades/group editing are reused. No automatic looping. Portable custom recipes still reject video layers rather than storing project-specific IDs. Standalone transparent-composition export is not implemented.
 - Custom preset CRUD is GUI-side; both MCP modes can discover and replay recipes. Cards show schematic or PNG previews, not live-rendered composition thumbnails.
 - Actual Windows/Slint compilation, runtime behavior, save/reopen, GPU ZIP inclusion and GPU alpha/blur rendering need verification. Source commits are not a verified release.
 - No tests, builds, deployment or main-branch merge authorized in this development phase.

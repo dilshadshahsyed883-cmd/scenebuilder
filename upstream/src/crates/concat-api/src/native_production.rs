@@ -940,6 +940,7 @@ pub fn overlay_operation_schema()->Value{
     let mut image=common.clone();
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    let mut video=common.clone();video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone()});
     let mut title=common;
     title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
@@ -963,8 +964,9 @@ pub fn overlay_operation_schema()->Value{
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
             {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},
             {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
+            {"type":"object","properties":video,"required":["kind","mediaId"],"additionalProperties":false},
             {"type":"object","properties":blur,"required":["kind","radius"],"additionalProperties":false}]}},
-        "background":{"enum":["original","darkened","solid","image","blurred"]},"backgroundColor":color,
+        "background":{"enum":["original","darkened","solid","image","blurred","video"]},"backgroundColor":color,
         "backgroundBlurRadius":num(1.0,50.0),
         "backgroundMediaId":{"type":"string","minLength":1,"maxLength":128},
         "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0),
@@ -1844,11 +1846,12 @@ pub trait NativeEditor {
                 layers.insert(0,json!({"kind":"shape","name":"Overlay background","shape":"square",
                     "width":1.0,"height":1.0,"fill":fill,"opacity":opacity}));
             },
-            "image"=>{
-                if op.get("backgroundColor").is_some(){return Err(invalid("Image background does not accept a solid color"));}
-                let id=op["backgroundMediaId"].as_str().ok_or_else(||invalid("Choose an imported PNG background"))?;
-                let media=self.project().media_by_id(id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder)
-                    .ok_or_else(||refused("Background image is not imported"))?;
+            "image"|"video"=>{
+                if op.get("backgroundColor").is_some(){return Err(invalid("Media background does not accept a solid color"));}
+                let id=op["backgroundMediaId"].as_str().ok_or_else(||invalid("Choose imported background media"))?;
+                let kind=if background=="video"{model::MediaKind::Video}else{model::MediaKind::Image};
+                let media=self.project().media_by_id(id).filter(|m|m.kind==kind&&!m.placeholder)
+                    .ok_or_else(||refused("Background media is not imported or has the wrong type"))?;
                 let w=media.width.filter(|v|*v>0).ok_or_else(||invalid("Background image width unknown"))?;
                 let h=media.height.filter(|v|*v>0).ok_or_else(||invalid("Background image height unknown"))?;
                 let video=&self.timeline().video;
@@ -1858,7 +1861,7 @@ pub trait NativeEditor {
                 let scale=(aspect/target).max(target/aspect);
                 if scale>8.0{return Err(invalid("Background image aspect is too extreme"));}
                 let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,1.0)?;
-                layers.insert(0,json!({"kind":"image","mediaId":id,"scale":scale,"opacity":opacity}));
+                layers.insert(0,json!({"kind":background,"mediaId":id,"scale":scale,"opacity":opacity}));
             },
             _=>return Err(invalid("Unknown overlay background")),
         }
@@ -1874,6 +1877,18 @@ pub trait NativeEditor {
                     let _=number(&layer["radius"],1.0,50.0)?;
                     if ids.len()!=0{return Err(invalid("Blur must be the bottommost overlay layer"));}
                     Command::AddLayerClip{track_id:None,start,duration:Some(duration),effect_id:"concat.gaussian-blur".into(),name:"Overlay Background Blur".into()}
+                },
+                Some("video")=>{
+                    let media_id=layer["mediaId"].as_str().ok_or_else(||invalid("Choose imported video media"))?;
+                    let media=self.project().media_by_id(media_id).filter(|m|m.kind==model::MediaKind::Video&&!m.placeholder)
+                        .ok_or_else(||refused("Import the overlay video into the project first"))?;
+                    if !media.duration.is_some_and(|d|d.is_finite()&&d+1e-6>=duration){
+                        return Err(refused("Overlay video must be at least as long as the overlay; looping is not automatic"));
+                    }
+                    let media_id=media.id.clone();
+                    let track_id=self.apply_result(Command::AddTrack{bottom:false}).map_err(ApiError::failed)?
+                        .created_id.ok_or_else(||refused("Overlay video track was not created"))?;
+                    Command::AddClip{media_id,track_id,start,ripple:false}
                 },
                 Some("image")=>{
                     let resolved;
@@ -1933,8 +1948,8 @@ pub trait NativeEditor {
             };
             let id=self.apply_result(command).map_err(ApiError::failed)?.created_id
                 .ok_or_else(||refused("Overlay layer creation returned no clip ID"))?;
-            if layer["kind"]=="image" {
-                let actual=self.clip(&id).ok_or_else(||refused("Overlay image missing"))?.duration;
+            if matches!(layer["kind"].as_str(),Some("image"|"video")) {
+                let actual=self.clip(&id).ok_or_else(||refused("Overlay media missing"))?.duration;
                 if (actual-duration).abs()>1e-6 {
                     self.apply_result(Command::TrimClip{clip_id:id.clone(),edge:TrimEdge::End,delta:duration-actual,ripple:false})
                         .map_err(ApiError::failed)?;
@@ -1948,6 +1963,7 @@ pub trait NativeEditor {
             let is_blur=layer["kind"]=="blur";
             let mut commands=Vec::new();
             let mut patch=ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()};
+            if layer["kind"]=="video"{patch.muted=Some(true);}
             if is_blur{
                 let mut effect=AppliedFilter::new("concat.gaussian-blur");
                 effect.params.insert("radius".into(),number(&layer["radius"],1.0,50.0)?);
@@ -2009,7 +2025,7 @@ pub trait NativeEditor {
             return Err(refused("Expected a native shape/text overlay group"));
         }
         for c in &members {
-            if !(matches!(c.kind,ClipKind::Shape|ClipKind::Image) && !c.extra.contains_key("canvasOwner") || is_title(c)
+            if !(matches!(c.kind,ClipKind::Shape|ClipKind::Image|ClipKind::Video) && !c.extra.contains_key("canvasOwner") || is_title(c)
                 ||c.kind==ClipKind::Layer&&c.video_effects.len()==1&&c.video_effects[0].id=="concat.gaussian-blur")
                 || !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
                 return Err(refused("Overlay group contains protected, locked or unrelated clips"));

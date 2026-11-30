@@ -4832,6 +4832,12 @@ impl Studio {
             3=>{let Some(id)=self.selected_png_media() else{self.notify("Select an imported background PNG in Media first",true);return;};
                 op["background"]=serde_json::json!("image");op["backgroundMediaId"]=serde_json::json!(id);
                 op["backgroundOpacity"]=serde_json::json!(opacity);},
+            6=>{
+                let id=if self.media.selected.len()==1{self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&m.kind==model::MediaKind::Video&&!m.placeholder).map(|m|m.id.clone())}else{None};
+                let Some(id)=id else{self.notify("Select one imported background video in Media first",true);return;};
+                op["background"]=serde_json::json!("video");op["backgroundMediaId"]=serde_json::json!(id);
+                op["backgroundOpacity"]=serde_json::json!(opacity);
+            },
             _=>{self.notify("Invalid overlay background",true);return;}
         }
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
