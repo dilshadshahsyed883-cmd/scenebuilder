@@ -4945,6 +4945,7 @@ impl Studio {
         // One native frame at a time, on the existing background worker pool.
         thread_local! {
             static ART: RefCell<HashMap<String,(String,slint::Image)>> = RefCell::new(HashMap::new());
+            static FAILED: RefCell<HashMap<String,(String,std::time::Instant)>> = RefCell::new(HashMap::new());
             static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
         ART.with(|art|art.borrow_mut().retain(|id,_|
@@ -4971,7 +4972,12 @@ impl Studio {
                 .filter(|(key,_)|key==&signature).map(|(_,image)|image.clone())){
                 return image;
             }
-            if self.session.is_some() && !BUSY.with(|busy|busy.replace(true)){
+            let cooling_down=FAILED.with(|failed|{
+                let mut failed=failed.borrow_mut();
+                failed.retain(|_,(_,at)|at.elapsed()<std::time::Duration::from_secs(10));
+                failed.get(id).is_some_and(|(key,_)|key==&signature)
+            });
+            if !cooling_down && self.session.is_some() && !BUSY.with(|busy|busy.replace(true)){
                 let dirs=self.host.dirs.clone();
                 let id=id.to_owned();
                 spawn(move||Self::render_overlay_thumbnail(dirs,recipe),move|studio,app,_,result|{
@@ -4983,8 +4989,14 @@ impl Studio {
                     let image=match result {
                         Ok(pixels)=>slint::Image::from_rgba8(
                             slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&pixels,320,180)),
-                        Err(error)=>{log::warn!("Overlay thumbnail {id}: {error}");slint::Image::default()}
+                        Err(error)=>{
+                            log::warn!("Overlay thumbnail {id}: {error}");
+                            // A transient renderer failure is not a valid cached thumbnail.
+                            FAILED.with(|failed|{failed.borrow_mut().insert(id,(signature,std::time::Instant::now()));});
+                            return;
+                        }
                     };
+                    FAILED.with(|failed|{failed.borrow_mut().remove(&id);});
                     ART.with(|art|{art.borrow_mut().insert(id,(signature,image));});
                     // A same-name preset edit or asynchronous completion
                     // must refresh the card, not merely the inspector.
