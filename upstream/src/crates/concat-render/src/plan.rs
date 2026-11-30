@@ -279,6 +279,9 @@ pub struct PlannedLayer {
     /// this frame. The GPU runs the shader; the CPU runs its kernel for the
     /// package, or draws the picture untreated when it has none.
     pub effects: Vec<ShaderPass>,
+    /// An explicit compound parent already represents a full canvas; its
+    /// effect chain remains on that source rather than lifting to the root.
+    pub effects_are_local:bool,
     /// A matte over the picture, its alpha the coverage, sampled across the
     /// picture whatever its own size: what a cutout leaves. `None` keeps
     /// the picture whole.
@@ -305,6 +308,8 @@ pub struct PlannedLayer {
 pub enum CompoundLayer {
     /// A normal decoded picture.
     Picture(PlannedLayer),
+    /// Adjustment confined to the immediate compound scope.
+    Treatment(PlannedTreatment),
     /// Composite children into a transparent source before applying the parent.
     Group {
         /// Source-free parent layer defining its placement and treatment.
@@ -334,6 +339,7 @@ impl PlannedLayer {
             flip_v: false,
             transform: Transform::default(),
             effects: Vec::new(),
+            effects_are_local:false,
             mask: None,
             shape: None,
             aperture:None,
@@ -871,6 +877,7 @@ pub fn plan_frame(timeline: &Timeline, time: Rational) -> FramePlan {
             flip_v: false,
             transform: clip.transform_at(time),
             effects: Vec::new(),
+            effects_are_local:false,
             mask: None,
             shape: clip.mask_at(time),
             aperture:clip.canvas_frame.map(|frame|frame.aperture()),
