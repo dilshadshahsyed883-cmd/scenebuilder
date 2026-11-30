@@ -1508,6 +1508,34 @@ impl WgpuCompositor {
         self.composites += 1;
         let (width, height) = (plan.width, plan.height);
         let seconds = plan.seconds();
+        // Keep local effects on their fitted pictures. Lift canvas particles
+        // out of picture chains before any fit, crop, mask or transform can
+        // restrict them. A backdrop may repeat a clip's chain; emit it once.
+        let mut canvas_effects = Vec::new();
+        let scoped_plan = if plan.layers.iter().any(|layer|
+            layer.effects.iter().any(ShaderPass::is_canvas_particle))
+        {
+            let mut scoped = plan.clone();
+            let mut seen = std::collections::HashSet::new();
+            for layer in &mut scoped.layers {
+                let collect = layer.source.is_some()
+                    && layer.weight() > 0.0
+                    && layer.effects.iter().any(ShaderPass::is_canvas_particle)
+                    && seen.insert(layer.clip.clone());
+                layer.effects.retain(|pass| {
+                    if pass.is_canvas_particle() {
+                        if collect { canvas_effects.push(pass.clone()); }
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            Some(scoped)
+        } else {
+            None
+        };
+        let plan = scoped_plan.as_ref().unwrap_or(plan);
         let mut treatments: Vec<&PlannedTreatment> = plan.treatments.iter().collect();
         treatments.sort_by_key(|treatment| treatment.track);
         let mut ground: Option<usize> = None;
@@ -1550,6 +1578,15 @@ impl WgpuCompositor {
         }
         for layer in &plan.layers[next..] {
             self.push_layer(&mut draws, &mut vertices, plan, layer);
+        }
+        // The existing shader chain now sees the actual output dimensions,
+        // including any fitted-picture margins and canvas backgrounds.
+        if !canvas_effects.is_empty() {
+            let below = self.render_pooled(width, height, &draws, &vertices, wgpu::Color::BLACK);
+            let treated = self.run_passes(width, height, below, &canvas_effects, seconds, 0.0);
+            draws.clear();
+            vertices.clear();
+            self.push_pooled(&mut draws, &mut vertices, width, height, treated, 1.0);
         }
         (draws, vertices)
     }

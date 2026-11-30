@@ -56,9 +56,25 @@ export component EffectSettings inherits VerticalLayout {
         for p in ParticleBulk.draft-params: Rectangle {
             property <AppliedParamData> data: p;
             property <bool> particle-percent: root.particle && (p.key == "size" || p.key == "opacity" || p.key == "glow");
-            height: knob.preferred-height;
+            height: root.particle && p.key == "scope" ? 32px : knob.preferred-height;
             changed data => { knob.value = self.data.value; }
+            if root.particle && p.key == "scope": HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
+                spacing: 6px;
+                Button {
+                    label: "Clip Only";
+                    enabled: p.value >= 0.5;
+                    clicked => { ParticleBulk.change-param(ParticleBulk.draft-id, p.key, 0.0); }
+                }
+                Button {
+                    label: "Full Canvas";
+                    enabled: p.value < 0.5;
+                    clicked => { ParticleBulk.change-param(ParticleBulk.draft-id, p.key, 1.0); }
+                }
+            }
             knob := Param {
+                visible: !root.particle || p.key != "scope";
                 label: p.label;
                 value: p.value;
                 minimum: p.min;

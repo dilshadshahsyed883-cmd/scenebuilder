@@ -285,7 +285,8 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
         pixels = apply_transform(pixels, transform)
     for settings in clip.filters:
         if isinstance(settings, ParticleEffect):
-            pixels = apply_particles(pixels, settings, index)
+            if not settings.full_canvas:
+                pixels = apply_particles(pixels, settings, index)
         elif isinstance(settings, Adjust):
             pixels = apply_adjust(pixels, settings, index)
         elif isinstance(settings, NativeColorEffect):
@@ -389,6 +390,14 @@ def timeline_frames(plan, temporary, log, profiler=None):
         with profiler.stage("captions", index):
             for renderer in captions:
                 canvas = renderer.apply(canvas, index, RATE)
+        # Canvas scope is independent of the source viewport, crop and
+        # transform. Run the same particle kernel on the composited frame.
+        for _, clip in active:
+            if clip.kind not in ("image", "video") or clip.transform(index).opacity <= 0:
+                continue
+            for settings in clip.filters:
+                if isinstance(settings, ParticleEffect) and settings.full_canvas:
+                    canvas = apply_particles(canvas, settings, index)
         if index and index % 300 == 0:
             log(f"CUDA rendered {index}/{plan.frames} frames")
         yield canvas

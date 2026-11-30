@@ -30,7 +30,7 @@ BOUNDS = {"density":(0.,100.), "size":(.001,.04), "size_variance":(0.,100.),
           "speed":(0.,2.), "direction":(-180.,180.), "seed":(0.,65535.),
           "lifetime":(.2,60.), "fade":(0.,10.), "opacity":(0.,1.),
           "red":(0.,1.), "green":(0.,1.), "blue":(0.,1.), "glow":(0.,2.),
-          "twinkle":(0.,10.), "points":(4.,6.), "start":(0.,86400.), "end":(0.,86400.)}
+          "twinkle":(0.,10.), "points":(4.,6.), "start":(0.,86400.), "end":(0.,86400.), "scope":(0.,1.)}
 
 def defaults(ident):
     for slug,_,_,color,size,density,speed in PRESETS:
@@ -39,14 +39,14 @@ def defaults(ident):
                     "direction":90. if slug in ("snow","rain","confetti") else -90.,
                     "seed":1.,"lifetime":8.,"fade":.7,"opacity":.65,"red":color[0],
                     "green":color[1],"blue":color[2],"glow":.5,"twinkle":2. if slug in ("stars","gold-sparkles","fireflies") else 0.,
-                    "points":4.,"start":0.,"end":86400.}
+                    "points":4.,"start":0.,"end":86400.,"scope":1.}
     raise ValueError("Unknown particle preset")
 
 def _value(key, value):
     lo,hi = BOUNDS[key]
     if type(value) not in (float,int) or not isfinite(value) or not lo <= value <= hi:
         raise ValueError(f"Particle {key} must be within {lo}–{hi}")
-    if key in ("seed","points") and (int(value)!=value or (key=="points" and value not in (4,6))):
+    if key in ("seed","points","scope") and (int(value)!=value or (key=="points" and value not in (4,6))):
         raise ValueError(f"Particle {key} needs an integer supported value")
     return float(value)
 
@@ -57,6 +57,10 @@ class ParticleEffect:
     keys: tuple
     start: float
     duration: float
+    @property
+    def full_canvas(self):
+        return dict(self.params).get("scope", 1.0) == 1.0
+
     def settings(self, frame):
         values=dict(self.params)
         if self.keys:
@@ -83,7 +87,7 @@ def parse_effect(effect, start, duration):
     if not isinstance(raw,dict) or set(raw)-set(BOUNDS): raise ValueError("Unknown particle keyframe parameter")
     keys=[]
     for name,points in raw.items():
-        if name in ("seed","points","start","end"): raise ValueError(f"Particle {name} cannot be keyframed")
+        if name in ("seed","points","start","end","scope"): raise ValueError(f"Particle {name} cannot be keyframed")
         if not isinstance(points,list) or len(points)>2048: raise ValueError("Too many particle keys")
         parsed=[]; seen=set()
         for point in points:

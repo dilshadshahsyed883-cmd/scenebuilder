@@ -1,4 +1,4 @@
-struct Params { density: f32, size: f32, size_variance: f32, speed: f32, direction: f32, seed: f32, lifetime: f32, fade: f32, opacity: f32, red: f32, green: f32, blue: f32, glow: f32, twinkle: f32, points: f32, start: f32, end: f32 }
+struct Params { density: f32, size: f32, size_variance: f32, speed: f32, direction: f32, seed: f32, lifetime: f32, fade: f32, opacity: f32, red: f32, green: f32, blue: f32, glow: f32, twinkle: f32, points: f32, start: f32, end: f32, scope: f32 }
 fn particle_hash(cell: vec2<i32>, seed: f32, salt: u32) -> f32 {
     var h = bitcast<u32>(cell.x)*1664525u + bitcast<u32>(cell.y)*1013904223u + u32(seed)*374761393u + salt*668265263u;
     h = (h ^ (h >> 13u))*1274126177u;
