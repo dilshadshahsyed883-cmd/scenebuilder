@@ -280,11 +280,9 @@ impl Studio {
         let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
         let mut native_work=0usize;
         for op in operations {
-            if op["action"]=="overlay_add" {
-                let contract=concat_api::native_production::overlay_operation_schema();
+            if matches!(op["action"].as_str(),Some("overlay_add"|"overlay_group")) {
                 concat_mcp::production::validate_overlay_operation(op)?;
-                let _=contract;
-                native_work=native_work.saturating_add(200);
+                native_work=native_work.saturating_add(if op["action"]=="overlay_group"{512}else{200});
             }
             if op["action"]=="sfx_add" {native_work=native_work.saturating_add(2);}
             if op["action"]=="visual_pacing" {
@@ -309,7 +307,7 @@ impl Studio {
             if candidate_bound && !candidate_replay_mode(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "text_group" | "visual_pacing" | "sfx_add" | "overlay_add"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "text_group" | "visual_pacing" | "sfx_add" | "overlay_add" | "overlay_group"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
@@ -339,6 +337,8 @@ impl Studio {
                     self.live_native_commands(operation)
                 } else if operation["action"]=="visual_pacing" {
                     self.live_visual_pacing(operation)
+                } else if operation["action"]=="overlay_group" {
+                    concat_api::native_production::NativeEditor::native_overlay_group(self,operation)
                 } else if operation["action"]=="overlay_add" {
                     concat_api::native_production::NativeEditor::native_overlay_add(self,operation)
                 } else if operation["action"]=="sfx_add" {

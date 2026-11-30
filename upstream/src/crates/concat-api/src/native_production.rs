@@ -935,6 +935,16 @@ pub fn overlay_operation_schema()->Value{
         "oneOf":[{"required":["presetId"]},{"required":["layers"]}]})
 }
 
+pub fn overlay_group_schema()->Value{
+    let n=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
+    json!({"type":"object","properties":{
+        "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128},
+        "mode":{"enum":["transform","remove","ungroup"]},
+        "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
+        "rotation":n(-180.0,180.0),"opacityFactor":n(0.0,1.0)},
+        "required":["action","groupId","mode"],"additionalProperties":false})
+}
+
 pub trait NativeEditor {
     /// Deterministic scoped transform/Canvas commands for saved sessions.
     fn saved_preset_operation(&mut self,op:&Value,prefs:&Value,project_dir:&std::path::Path,roots:&[std::path::PathBuf])->Result<Reply,ApiError>{
@@ -1428,6 +1438,14 @@ pub trait NativeEditor {
         let fade_in=overlay_num(op,"fadeIn",0.0,10.0,0.0)?;
         let fade_out=overlay_num(op,"fadeOut",0.0,10.0,0.0)?;
         if fade_in+fade_out>duration-frame {return Err(invalid("Overlay fade intervals overlap"));}
+        for fade in [fade_in,fade_out] {
+            if fade>0.0 && (fade<frame || fade/duration<=model::KEY_EPSILON) {
+                return Err(invalid("Overlay fade too short for native frame/key resolution"));
+            }
+        }
+        if fade_in>0.0 && fade_out>0.0 && (duration-fade_in-fade_out)/duration<=model::KEY_EPSILON {
+            return Err(invalid("Overlay hold too short for native key resolution"));
+        }
         let mut layers=match (op["presetId"].as_str(),op["layers"].as_array()){
             (Some(id),None)=>overlay_preset_layers(id).ok_or_else(||invalid("Unknown overlay preset"))?,
             (None,Some(layers)) if (1..=24).contains(&layers.len())=>layers.clone(),
@@ -1514,6 +1532,82 @@ pub trait NativeEditor {
         }
         Ok(Reply::Document(json!({"productionReport":{"requested":ids.len(),"changed":ids.len(),
             "createdClipIds":ids,"groupId":group,"start":start,"duration":duration}})))
+    }
+
+
+    /// Edit the complete explicitly named native overlay group. A group
+    /// transform uses the frame center as pivot, with pixel-correct aspect
+    /// compensation. Individual layer opacity multiplies existing fade keys.
+    fn native_overlay_group(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let group=op["groupId"].as_str().filter(|s|!s.is_empty()&&s.chars().count()<=128)
+            .ok_or_else(||invalid("Supply an exact overlay group ID"))?;
+        let mode=op["mode"].as_str().ok_or_else(||invalid("Missing overlay group mode"))?;
+        let members:Vec<Clip>=self.timeline().clips.iter()
+            .filter(|c|concat_project::drag_edit::group_of(c)==Some(group))
+            .map(|c|c.as_ref().clone()).collect();
+        if !(2..=25).contains(&members.len())||!members.iter().any(|c|c.kind==ClipKind::Shape){
+            return Err(refused("Expected a native shape/text overlay group"));
+        }
+        for c in &members {
+            if !(c.kind==ClipKind::Shape && !c.extra.contains_key("canvasOwner") || is_title(c))
+                || !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
+                return Err(refused("Overlay group contains protected, locked or unrelated clips"));
+            }
+        }
+        let ids=members.iter().map(|c|c.id.clone()).collect::<Vec<_>>();
+        let fields=["offsetX","offsetY","scaleFactor","rotation","opacityFactor"];
+        let mut commands=Vec::new();
+        match mode{
+            "remove"|"ungroup"=>{
+                if fields.iter().any(|k|op.get(*k).is_some()){return Err(invalid("Remove and ungroup do not accept transforms"));}
+                let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id))
+                    .map(|t|t.id.clone()).collect();
+                commands.push(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped:false});
+                if mode=="remove"{commands.push(Command::RemoveClips{clip_ids:ids.clone(),ripple:false});}
+            },
+            "transform"=>{
+                if !fields.iter().any(|k|op.get(*k).is_some()){return Err(invalid("Supply a group transform"));}
+                let dx=overlay_num(op,"offsetX",-1.0,1.0,0.0)?;
+                let dy=overlay_num(op,"offsetY",-1.0,1.0,0.0)?;
+                let scale=overlay_num(op,"scaleFactor",0.05,8.0,1.0)?;
+                let rotation=overlay_num(op,"rotation",-180.0,180.0,0.0)?;
+                let opacity=overlay_num(op,"opacityFactor",0.0,1.0,1.0)?;
+                let spatial=dx!=0.0||dy!=0.0||scale!=1.0||rotation!=0.0;
+                let video=&self.timeline().video;
+                if video.width==0||video.height==0{return Err(refused("Invalid frame dimensions"));}
+                let ratio=f64::from(video.width)/f64::from(video.height);
+                let (sin,cos)=rotation.to_radians().sin_cos();
+                for c in &members{
+                    if spatial{
+                        if c.keys.iter().any(|k|matches!(k.property,KeyProperty::Scale|KeyProperty::OffsetX|KeyProperty::OffsetY|KeyProperty::Rotation)){
+                            return Err(refused("Spatial group transform would change authored motion; edit those keys explicitly"));
+                        }
+                        let x=(c.offset_x*ratio*cos-c.offset_y*sin)*scale/ratio+dx;
+                        let y=(c.offset_x*ratio*sin+c.offset_y*cos)*scale+dy;
+                        let s=c.scale*scale;
+                        if !(-3.0..=3.0).contains(&x)||!(-3.0..=3.0).contains(&y)||!(0.05..=8.0).contains(&s){
+                            return Err(refused("Group transform exceeds native bounds"));
+                        }
+                        commands.push(Command::SetClipTransform{clip_id:c.id.clone(),scale:Some(s),
+                            offset_x:Some(x),offset_y:Some(y),rotation:Some((c.rotation+rotation+180.0).rem_euclid(360.0)-180.0),
+                            stretch_x:None,stretch_y:None});
+                    }
+                    if opacity!=1.0{
+                        commands.push(Command::UpdateClip{clip_id:c.id.clone(),patch:ClipPatch{opacity:Some(c.opacity*opacity),..Default::default()}});
+                        for k in c.keys.iter().filter(|k|k.property==KeyProperty::Opacity){
+                            commands.push(Command::SetClipKey{clip_id:c.id.clone(),property:KeyProperty::Opacity,at:k.at,
+                                value:k.value*opacity,ease:k.ease.clone()});
+                        }
+                    }
+                }
+            },
+            _=>return Err(invalid("Unknown overlay group mode")),
+        }
+        if commands.is_empty()||commands.len()>512{return Err(invalid("No changes or overlay workload too large"));}
+        let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
+        reported_view(&before,result,&ids,true)
     }
 
     fn live_text_operation(&mut self,op:&Value)->Result<Reply,ApiError>{

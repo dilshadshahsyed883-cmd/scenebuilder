@@ -119,7 +119,8 @@ fn text_operation_schema()->Value {
     ]})
 }
 pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{
-    let contract=concat_api::native_production::overlay_operation_schema();
+    let contract=if op["action"]=="overlay_group"{concat_api::native_production::overlay_group_schema()}
+        else{concat_api::native_production::overlay_operation_schema()};
     crate::schema::check(&contract,op,&contract,"overlay operation")
         .map_err(|_|ApiError::invalid("Invalid overlay operation"))
 }
@@ -286,6 +287,7 @@ pub fn schema(name:&str)->Value{
             choices.push(json!({"type":"object","properties":{"action":{"type":"string","const":"sfx_add"},"mediaId":{"type":"string","minLength":1,"maxLength":128},"trackId":{"type":"string","minLength":1,"maxLength":128},"start":{"type":"number","minimum":0,"maximum":14400},"volume":{"type":"number","minimum":0,"maximum":2}},"required":["action","mediaId","trackId","start","volume"],"additionalProperties":false}));
             choices.push(pacing_schema());
             choices.push(concat_api::native_production::overlay_operation_schema());
+            choices.push(concat_api::native_production::overlay_group_schema());
             choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
             choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema()},"required":["action","commands"],"additionalProperties":false}));
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
@@ -366,7 +368,17 @@ fn compact(view:&Value)->Result<Value,ApiError>{
         if let Some(chain)=c["videoEffects"].as_array(){for e in chain{if let Some(id)=e["id"].as_str(){*effects.entry(id).or_insert(0usize)+=1;}}}
     }
     let tracks:Vec<_>=t["tracks"].as_array().into_iter().flatten().map(|track|json!({"id":track["id"],"visible":track["visible"],"muted":track["muted"],"canvasRole":track["canvasRole"],"originalPictures":track["id"].as_str().and_then(|id|pictures_by_track.get(id)).copied().unwrap_or(0)})).collect();
-    Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
+    let mut grouped=BTreeMap::<&str,Vec<&Value>>::new();
+    for clip in clips {if let Some(group)=clip["concatClipGroup"].as_str(){grouped.entry(group).or_default().push(clip);}}
+    let overlay_groups:Vec<_>=grouped.iter().filter(|(_,members)| (2..=25).contains(&members.len())
+        &&members.iter().any(|c|c["kind"]=="shape")
+        &&members.iter().all(|c|c["kind"]=="shape"&&c.get("canvasOwner").is_none()||custom_text(c)))
+        .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
+            "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
+            "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
+    let overlay_group_count=overlay_groups.len();
+    let overlay_groups:Vec<_>=overlay_groups.into_iter().take(128).collect();
+    Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"overlayGroupCount":overlay_group_count,"overlayGroups":overlay_groups,"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
 }
 fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let kind=args["kind"].as_str().unwrap_or("both");
@@ -478,6 +490,17 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
     let mut operations = Vec::new();
     let mut report = Vec::new();
     for (index, op) in recipe["operations"].as_array().ok_or_else(|| ApiError::invalid("Missing operations"))?.iter().enumerate() {
+        if op["action"]=="overlay_group" {
+            if percent!=100{return Err(ApiError::invalid("Explicit overlay groups require samplePercent 100"));}
+            let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"]==op["groupId"]).collect();
+            if !(2..=25).contains(&members.len())||!members.iter().any(|c|c["kind"]=="shape")
+                ||members.iter().any(|c|!(c["kind"]=="shape"&&c.get("canvasOwner").is_none()||custom_text(c))
+                    ||c["trackId"].as_str().is_none_or(|t|!editable.contains(t))){
+                return Err(ApiError::invalid("Overlay group is missing, protected or not fully editable"));
+            }
+            report.push(json!({"operation":index,"action":"overlay_group","requested":members.len(),"selected":members.len()}));
+            operations.push(op.clone());continue;
+        }
         if op["action"]=="overlay_add" {
             if percent!=100{return Err(ApiError::invalid("Explicit overlays require samplePercent 100"));}
             let count=op["layers"].as_array().map_or(1,Vec::len);
@@ -655,7 +678,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             concat_api::typography::placement(args)?
         },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add"],"overlayCatalogueFamily":"overlay","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
