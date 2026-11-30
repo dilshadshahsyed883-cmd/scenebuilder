@@ -225,6 +225,7 @@ impl Titles {
             self.live.lock().unwrap_or_else(|e| e.into_inner()).begin();
         }
         let timeline = project.active();
+        let compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
         let mut out = Vec::new();
         for original in &timeline.clips {
             let segments = match concat_project::gpu_captions::render_segments(original) {
@@ -280,6 +281,7 @@ impl Titles {
                 clip_id: clip.id.clone(),
                 clip: ExportClip {
                     path: path.to_string_lossy().into_owned(),
+                    compound_path: concat_project::compound::render_path(clip,&compound_specs),
                     hidden: !track.visible,
                     muted: true,
                     volume: 0.0,
