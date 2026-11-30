@@ -723,6 +723,20 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
     if result.is_empty(){return Err(refused("No supported native IN/OUT keys"));}
     Ok(result)
 }
+// Omitted slots retain the independently configured opposite phase.
+// Explicit null removes a slot; an old single-preset animation is not
+// treated as a pair. The caller still checks generated key ownership.
+fn merged_motion_slots(previous:Option<&Value>,patch:&Value)->Result<Value,ApiError>{
+    let input=patch.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Supply an IN or OUT slot"))?;
+    let mut merged=previous.and_then(Value::as_object).cloned().unwrap_or_default();
+    for (key,value) in input{
+        if !matches!(key.as_str(),"in"|"out"){return Err(invalid("Unknown animation slot"));}
+        if value.is_null(){merged.remove(key);}else{merged.insert(key.clone(),value.clone());}
+    }
+    let value=Value::Object(merged);
+    let _:MotionPair=serde_json::from_value(value.clone()).map_err(|e|invalid(&e.to_string()))?;
+    Ok(value)
+}
 fn motion_pair_keys(base:&Clip,pair:&MotionPair,frame:f64)->Result<Vec<model::ClipKey>,ApiError>{
     if pair.entrance.is_none()&&pair.exit.is_none(){return Err(invalid("Select an IN or OUT preset"));}
     let last=(base.duration/frame-1e-9).ceil()-1.0;
@@ -807,19 +821,26 @@ pub trait NativeEditor {
             ("bulk_animation","in_out")=>{
                 if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
                 if op.get("presetIndex").is_some(){return Err(invalid("IN/OUT uses independent slot preset indexes"));}
-                let pair:MotionPair=serde_json::from_value(op.get("settings").cloned().ok_or_else(||invalid("Supply IN/OUT settings"))?)
-                    .map_err(|e|invalid(&e.to_string()))?;
+                let patch=op.get("settings").ok_or_else(||invalid("Supply IN/OUT settings"))?;
                 let frame=1.0/self.timeline().video.rate();
                 for id in &ids{
                     let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
                     let base=concat_project::motion_preset::preset_base(c,std::iter::empty())
                         .ok_or_else(||refused("Manual animation keys are protected"))?;
+                    let owned=concat_project::motion_preset::generated_ownership(c);
+                    let previous=owned.as_ref().and_then(|o|o.recipe.as_ref()).and_then(|r|r.get("slotSettings"));
+                    let merged=merged_motion_slots(previous,patch)?;
+                    let pair:MotionPair=serde_json::from_value(merged.clone()).map_err(|e|invalid(&e.to_string()))?;
+                    if pair.entrance.is_none()&&pair.exit.is_none(){
+                        if previous.is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone()});}
+                        continue;
+                    }
                     let keys=motion_pair_keys(&base,&pair,frame)?;
                     let canvas=pair.entrance.iter().chain(pair.exit.iter()).any(|s|canvas_preset_index(s.preset_index).is_some());
                     // Canvas slots reuse the native motion keys, but never
                     // introduce a new style engine or overwrite authored mask/background.
                     let preset=if canvas{"canvas-motion.in-out"}else{"motion.in-out"};
-                    commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:preset.into(),canvas_style:None,recipe:Some(json!({"version":1,"slotSettings":op["settings"]}))});
+                    commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:preset.into(),canvas_style:None,recipe:Some(json!({"version":1,"slotSettings":merged}))});
                 }
             }
             ("bulk_animation","apply"|"random"|"favorites"|"canvas_random"|"canvas_favorites")=>{
@@ -1293,6 +1314,17 @@ impl NativeEditor for SavedEditor<'_>{
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn partial_motion_edit_preserves_other_slot_and_null_removes_only_one(){
+        let original=json!({"in":{"presetIndex":8,"durationSeconds":0.4},"out":{"presetIndex":41,"durationSeconds":0.6}});
+        let updated=merged_motion_slots(Some(&original),&json!({"in":{"presetIndex":6,"durationSeconds":0.8}})).unwrap();
+        assert_eq!(updated["out"],original["out"]);
+        assert_eq!(updated["in"]["presetIndex"],6);
+        let removed=merged_motion_slots(Some(&updated),&json!({"out":null})).unwrap();
+        assert!(removed.get("out").is_none());
+        assert_eq!(removed["in"],updated["in"]);
+        assert!(merged_motion_slots(Some(&original),&json!({"unknown":null})).is_err());
+    }
     #[test]
     fn independent_motion_slots_use_native_keys_and_neutral_middle(){
         let clip=Clip::blank("c1","T1",ClipKind::Image,"picture",0.0,4.0);
