@@ -563,8 +563,9 @@ pub(super) fn apply(
                     let clip = std::sync::Arc::make_mut(clip);
                     let mut ancestors: Vec<String> = crate::drag_edit::group_ancestors(clip)
                         .into_iter().map(str::to_owned).collect();
-                    clip.extra.remove(crate::drag_edit::COLLAPSED_GROUP_KEY);
+                    let mut collapsed=crate::drag_edit::collapsed_group_ids(clip);
                     let old = clip.extra.remove(crate::drag_edit::GROUP_KEY);
+                    if !grouped{if let Some(g)=old.as_ref().and_then(serde_json::Value::as_str){collapsed.retain(|v|v!=g);}}
                     let next = if let Some(group) = &group {
                         if let Some(previous) = old.as_ref().and_then(serde_json::Value::as_str) {
                             ancestors.push(previous.to_owned());
@@ -575,6 +576,7 @@ pub(super) fn apply(
                         clip.extra.insert(crate::drag_edit::GROUP_KEY.into(),serde_json::Value::String(next));
                     }
                     crate::drag_edit::set_group_ancestors(clip, ancestors);
+                    crate::drag_edit::set_collapsed_group_ids(clip,collapsed);
                     applied |= old.as_ref() != clip.extra.get(crate::drag_edit::GROUP_KEY);
                 }
             }
@@ -584,7 +586,7 @@ pub(super) fn apply(
             }
         }
         Command::SetClipGroupCollapsed { clip_ids, locked_tracks, collapsed } => {
-            use crate::drag_edit::{group_of,expand_groups,compound_anchor,COLLAPSED_GROUP_KEY};
+            use crate::drag_edit::{group_of,expand_groups,compound_anchor,collapsed_group_ids,set_collapsed_group_ids};
             let ids=expand_groups(staged.active(),&clip_ids);
             let mut groups=std::collections::HashSet::new();
             let mut tracks=Vec::new();
@@ -603,10 +605,32 @@ pub(super) fn apply(
             for clip in &mut staged.active_mut().clips {
                 if ids.contains(&clip.id) {
                     let clip=Arc::make_mut(clip);
-                    let old=clip.extra.remove(COLLAPSED_GROUP_KEY);
-                    if collapsed{clip.extra.insert(COLLAPSED_GROUP_KEY.into(),serde_json::Value::Bool(true));}
-                    applied|=old.as_ref()!=clip.extra.get(COLLAPSED_GROUP_KEY);
+                    let old=collapsed_group_ids(clip);
+                    let mut next=old.clone();
+                    if let Some(g)=group_of(clip){next.retain(|v|v!=g);if collapsed{next.push(g.to_owned());}}
+                    applied|=next!=old;set_collapsed_group_ids(clip,next);
                 }
+            }
+            Outcome{created_id:None,applied}
+        }
+        Command::SetNestedClipGroupCollapsed { group_id, locked_tracks, collapsed } => {
+            use crate::drag_edit::{clip_in_group,compound_anchor,collapsed_group_ids,set_collapsed_group_ids};
+            let members=staged.active().clips.iter().filter(|c|clip_in_group(c,&group_id)).collect::<Vec<_>>();
+            if members.len()<2||members.len()>512{return Err(refused("Nested compound requires 2 to 512 members"));}
+            let tracks=members.iter().map(|c|c.track_id.clone()).collect::<Vec<_>>();
+            scope(&staged,&tracks,&locked_tracks)?;
+            if members.iter().any(|c|!staged.active().track(&c.track_id).is_some_and(|t|t.visible)
+                ||["canvasOwner","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))){
+                return Err(refused("Compound contains hidden or protected clips"));
+            }
+            if collapsed&&compound_anchor(staged.active(),&group_id).is_none(){return Err(refused("Compound needs an unobstructed member lane across its span"));}
+            let mut applied=false;
+            for c in &mut staged.active_mut().clips{
+                if !clip_in_group(c,&group_id){continue;}
+                let c=Arc::make_mut(c);
+                let old=collapsed_group_ids(c);let mut next=old.clone();
+                next.retain(|v|v!=&group_id);if collapsed{next.push(group_id.clone());}
+                applied|=next!=old;set_collapsed_group_ids(c,next);
             }
             Outcome{created_id:None,applied}
         }

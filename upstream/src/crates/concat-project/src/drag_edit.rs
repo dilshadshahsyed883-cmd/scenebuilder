@@ -17,18 +17,39 @@ const EPS: f64 = 1e-6;
 const LINKS: [&str; 2] = ["gpuCaptionSource", "canvasOwner"];
 pub const GROUP_KEY: &str = "concatClipGroup";
 pub const COLLAPSED_GROUP_KEY: &str = "concatGroupCollapsed";
-pub fn group_collapsed(clip: &Clip) -> bool {
-    group_of(clip).is_some() && clip.extra.get(COLLAPSED_GROUP_KEY).and_then(serde_json::Value::as_bool)==Some(true)
+/// Collapsed identities are stored per node, not merely on the outer group.
+pub const COLLAPSED_GROUPS_KEY:&str="concatCollapsedGroups";
+pub fn clip_in_group(clip:&Clip,group:&str)->bool{
+    group_of(clip)==Some(group)||group_ancestors(clip).contains(&group)
 }
+pub fn is_group_collapsed(clip:&Clip,group:&str)->bool{
+    clip_in_group(clip,group)&&(clip.extra.get(COLLAPSED_GROUPS_KEY).and_then(serde_json::Value::as_array)
+        .is_some_and(|a|a.iter().any(|v|v.as_str()==Some(group)))
+        ||group_of(clip)==Some(group)&&clip.extra.get(COLLAPSED_GROUP_KEY).and_then(serde_json::Value::as_bool)==Some(true))
+}
+pub fn collapsed_group_ids(clip:&Clip)->Vec<String>{
+    group_ancestors(clip).into_iter().chain(group_of(clip)).filter(|g|is_group_collapsed(clip,g)).map(str::to_owned).collect()
+}
+pub fn set_collapsed_group_ids(clip:&mut Clip,ids:Vec<String>){
+    let ids=ids.into_iter().filter(|g|clip_in_group(clip,g)).collect::<Vec<_>>();
+    let outer=group_of(clip).is_some_and(|g|ids.iter().any(|id|id==g));
+    clip.extra.remove(COLLAPSED_GROUP_KEY);
+    if outer{clip.extra.insert(COLLAPSED_GROUP_KEY.into(),serde_json::Value::Bool(true));}
+    if ids.is_empty(){clip.extra.remove(COLLAPSED_GROUPS_KEY);}else{clip.extra.insert(COLLAPSED_GROUPS_KEY.into(),serde_json::json!(ids));}
+}
+pub fn visible_compound_group(clip:&Clip)->Option<&str>{
+    group_of(clip).filter(|g|is_group_collapsed(clip,g)).or_else(||group_ancestors(clip).into_iter().rev().find(|g|is_group_collapsed(clip,g)))
+}
+pub fn group_collapsed(clip:&Clip)->bool{visible_compound_group(clip).is_some()}
 /// A compound is a view of existing clips, not a flattened render.
 pub fn compound_anchor<'a>(timeline: &'a crate::model::Timeline, group: &str) -> Option<(&'a Clip,f64,f64,usize)> {
-    let members: Vec<_>=timeline.clips.iter().filter(|c|group_of(c)==Some(group)).collect();
+    let members: Vec<_>=timeline.clips.iter().filter(|c|clip_in_group(c,group)).collect();
     if members.len()<2 {return None;}
     let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
     let end=members.iter().map(|c|c.start+c.duration).fold(0.0_f64,f64::max);
     let anchor=members.iter().filter(|c|(c.start-start).abs()<EPS)
         .filter(|c|timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible))
-        .filter(|c|!timeline.clips.iter().any(|other|other.track_id==c.track_id&&group_of(other)!=Some(group)
+        .filter(|c|!timeline.clips.iter().any(|other|other.track_id==c.track_id&&!clip_in_group(other,group)
             &&other.start<end-EPS&&other.start+other.duration>start+EPS))
         .max_by_key(|c|timeline.tracks.iter().position(|t|t.id==c.track_id).unwrap_or(0))?;
     Some((anchor.as_ref(),start,end-start,members.len()))
@@ -50,11 +71,14 @@ pub fn set_group_ancestors(clip: &mut Clip, ancestors: Vec<String>) {
 /// Remap all group identities when copying, including nested child groups.
 pub fn remap_clip_groups(clip: &mut Clip, groups: &mut HashMap<String,String>, mint: &mut IdMint) {
     let mut remap = |old: String| groups.entry(old).or_insert_with(||mint.next("g")).clone();
+    let collapsed=collapsed_group_ids(clip);
     let ancestors: Vec<String> = group_ancestors(clip).into_iter().map(str::to_owned).collect();
     let outer = group_of(clip).map(str::to_owned);
     let ancestors = ancestors.into_iter().map(&mut remap).collect();
     set_group_ancestors(clip, ancestors);
     if let Some(old) = outer { clip.extra.insert(GROUP_KEY.into(), serde_json::json!(remap(old))); }
+    let collapsed=collapsed.into_iter().map(&mut remap).collect();
+    set_collapsed_group_ids(clip,collapsed);
 }
 pub fn expand_groups(timeline: &crate::model::Timeline, ids: &[String]) -> Vec<String> {
     let selected: HashSet<&str> = ids.iter().map(String::as_str).collect();

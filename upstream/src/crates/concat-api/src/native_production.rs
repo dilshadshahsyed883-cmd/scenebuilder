@@ -1226,7 +1226,7 @@ pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
 
 pub fn clip_group_schema()->Value{
     json!({"type":"object","properties":{"action":{"const":"clip_group"},
-        "mode":{"enum":["group","ungroup","collapse","expand"]},"clipIds":{"type":"array","minItems":1,"maxItems":512,
+        "mode":{"enum":["group","ungroup","collapse","expand"]},"groupId":{"type":"string","minLength":1,"maxLength":128},"clipIds":{"type":"array","minItems":1,"maxItems":512,
             "items":{"type":"string","minLength":1,"maxLength":128}}},
         "required":["action","mode","clipIds"],"additionalProperties":false})
 }
@@ -1750,19 +1750,27 @@ pub trait NativeEditor {
             if ids.iter().any(|s:&String|s==id)||self.clip(id).is_none(){return Err(invalid("Duplicate or missing clip ID"));}
             ids.push(id.to_owned());
         }
-        let ids=concat_project::drag_edit::expand_groups(self.timeline(),&ids);
+        let node=op["groupId"].as_str();
+        if node.is_some()&&!matches!(mode,"collapse"|"expand"){return Err(invalid("groupId is for collapse/expand only"));}
+        let ids=if let Some(g)=node{
+            if ids.iter().any(|id|!self.clip(id).is_some_and(|c|concat_project::drag_edit::clip_in_group(c,g))){return Err(invalid("Clip does not belong to compound node"));}
+            self.timeline().clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,g)).map(|c|c.id.clone()).collect()
+        }else{concat_project::drag_edit::expand_groups(self.timeline(),&ids)};
         if ids.len()>512 || grouped&&ids.len()<2{return Err(invalid("Group requires 2 to 512 clips"));}
         for id in &ids {
             let c=self.clip(id).ok_or_else(||refused("Group member missing"))?;
             if self.locked(&c.track_id)||!self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible)
-                ||["canvasOwner","concatOverlayMember","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k)){
+                ||["canvasOwner","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))
+                ||matches!(mode,"group"|"ungroup")&&c.extra.contains_key("concatOverlayMember"){
                 return Err(refused("Group contains protected or noneditable clips"));
             }
             if !grouped&&concat_project::drag_edit::group_of(c).is_none(){return Err(refused("Select grouped clips to ungroup"));}
         }
         let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-        let command=if matches!(mode,"collapse"|"expand"){
+        let command=if let Some(g)=node{
+            Command::SetNestedClipGroupCollapsed{group_id:g.to_owned(),locked_tracks,collapsed:mode=="collapse"}
+        }else if matches!(mode,"collapse"|"expand"){
             Command::SetClipGroupCollapsed{clip_ids:ids.clone(),locked_tracks,collapsed:mode=="collapse"}
         }else{Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped}};
         let view=self.apply_result(command).map_err(ApiError::failed)?;

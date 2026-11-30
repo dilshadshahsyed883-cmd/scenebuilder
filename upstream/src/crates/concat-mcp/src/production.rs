@@ -413,9 +413,12 @@ fn compact(view:&Value)->Result<Value,ApiError>{
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
             "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
-    let clip_groups:Vec<_>=grouped.iter().filter(|(_,members)|members.len()>=2).take(128)
+    let mut hierarchy=grouped.clone();
+    for clip in clips{for g in clip["concatClipGroupAncestors"].as_array().into_iter().flatten().filter_map(Value::as_str){hierarchy.entry(g).or_default().push(clip);}}
+    let clip_groups:Vec<_>=hierarchy.iter().filter(|(_,members)|members.len()>=2).take(128)
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
-            "collapsed":members.iter().all(|c|c["concatGroupCollapsed"]==true),
+            "parentGroupId":members.first().and_then(|c|{let inner=c["concatClipGroupAncestors"].as_array()?;let at=inner.iter().position(|g|g.as_str()==Some(*group))?;inner.get(at+1).or_else(||c.get("concatClipGroup"))}),
+            "collapsed":members.iter().all(|c|c["concatCollapsedGroups"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(*group)))||c["concatClipGroup"].as_str()==Some(*group)&&c["concatGroupCollapsed"]==true),
             "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
     let overlay_group_count=overlay_groups.len();

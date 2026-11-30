@@ -6036,10 +6036,11 @@ impl Studio {
         self.apply(Command::SetClipGroup{clip_ids:ids,locked_tracks,grouped});
     }
     fn set_compound_collapsed(&mut self,collapsed:bool){
-        self.clip_cancelled();self.expand_timeline_groups();
-        let ids=self.selection.clone();
+        self.clip_cancelled();
+        let group=self.selection.first().and_then(|id|self.clip(id)).and_then(|c|if collapsed{concat_project::drag_edit::group_of(c)}else{concat_project::drag_edit::visible_compound_group(c)}).map(str::to_owned);
+        let Some(group_id)=group else{self.notify("Select a compound clip",true);return;};
         let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        self.apply(Command::SetClipGroupCollapsed{clip_ids:ids,locked_tracks,collapsed});
+        self.apply(Command::SetNestedClipGroupCollapsed{group_id,locked_tracks,collapsed});
     }
     fn close_all_track_gaps(&mut self,include_start:bool){
         self.clip_cancelled();
@@ -10320,11 +10321,11 @@ impl Studio {
         let mut compounds=std::collections::HashMap::new();
         for clip in &timeline.clips {
             if !concat_project::drag_edit::group_collapsed(clip){continue;}
-            let Some(group)=concat_project::drag_edit::group_of(clip) else {continue;};
+            let Some(group)=concat_project::drag_edit::visible_compound_group(clip) else {continue;};
             if compounds.contains_key(group){continue;}
             if let Some(anchor)=concat_project::drag_edit::compound_anchor(timeline,group){
-                if timeline.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group))
-                    .all(|c|concat_project::drag_edit::group_collapsed(c)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
+                if timeline.clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,group))
+                    .all(|c|concat_project::drag_edit::visible_compound_group(c)==Some(group)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
                     compounds.insert(group,anchor);
                 }
             }
@@ -10335,13 +10336,13 @@ impl Studio {
                 .clips
                 .iter()
                 .filter(|clip| {
-                    if let Some((anchor,start,duration,_))=concat_project::drag_edit::group_of(clip).and_then(|g|compounds.get(g)){
+                    if let Some((anchor,start,duration,_))=concat_project::drag_edit::visible_compound_group(clip).and_then(|g|compounds.get(g)){
                         return anchor.id==clip.id&&crate::panes::timeline::TimelinePane::shows(span,*start as f32,*duration as f32);
                     }
                     crate::panes::timeline::TimelinePane::shows(span,clip.start as f32,clip.duration as f32)
                 })
                 .map(|clip| {
-                    if let Some((_,start,duration,count))=concat_project::drag_edit::group_of(clip).and_then(|g|compounds.get(g)){
+                    if let Some((_,start,duration,count))=concat_project::drag_edit::visible_compound_group(clip).and_then(|g|compounds.get(g)){
                         return ClipData{id:clip.id.as_str().into(),name:format!("Compound Clip ({count})").into(),
                             kind:ClipKind::Filter,row:self.row_of(&clip.track_id),start:*start as f32,duration:*duration as f32,
                             selected:self.selection.iter().any(|id|id==&clip.id),compound:true,..Default::default()};
@@ -12709,6 +12710,10 @@ impl Studio {
         };
 
         if concat_project::drag_edit::group_collapsed(clip){
+            if concat_project::drag_edit::visible_compound_group(clip)!=concat_project::drag_edit::group_of(clip){
+                return vec![action("expand-group","Open Nested Compound".into(),Glyph::Fold,"",!locked),
+                    action("collapse-parent-group","Collapse Parent Compound".into(),Glyph::Fold,"",!locked)];
+            }
             return vec![
                 action("expand-group","Open Compound Clip".into(),Glyph::Fold,"",!locked),
                 action("copy",t("common.copy"),Glyph::Copy,"",true),
@@ -13755,12 +13760,12 @@ impl Studio {
             return;
         };
         if concat_project::drag_edit::group_collapsed(&clip)
-            && !matches!(action,"expand-group"|"copy"|"duplicate"|"delete"|"ripple-delete"){
+            && !matches!(action,"expand-group"|"collapse-parent-group"|"copy"|"duplicate"|"delete"|"ripple-delete"){
             self.notify("Open the compound clip before editing its contents",true);return;
         }
         match action {
-            "collapse-group"|"expand-group"=>{
-                self.selection=vec![id.to_owned()];self.set_compound_collapsed(action=="collapse-group");
+            "collapse-group"|"expand-group"|"collapse-parent-group"=>{
+                self.selection=vec![id.to_owned()];self.set_compound_collapsed(action!="expand-group");
             }
             "copy" => self.copy_clips(Some(id)),
             "duplicate" => self.duplicate_selected(),
