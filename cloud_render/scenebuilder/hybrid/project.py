@@ -193,7 +193,7 @@ def _validated_timeline(document):
                 continue
             effect_id = effect.get("id")
             if (kind not in ("image", "video", "layer")
-                    or not (effect_id in ("concat.box-blur", MOTION_BLUR)
+                    or not (effect_id in ("concat.box-blur", "concat.gaussian-blur", MOTION_BLUR)
                             or (effect_id == ANIMATION_BLUR and kind in ("image", "video"))
                             or effect_id == ADJUST
                             or (kind != "layer" and effect_id in NATIVE_COLOR_PARAMS)
@@ -484,6 +484,13 @@ def filters_for(clip, start, duration):
             elif ident == ANIMATION_BLUR:
                 settings = AnimationBlur(_native_color_effect(effect, params, start, duration,
                     parameter_range=("strength", 0, 100), default=50))
+            elif ident == "concat.gaussian-blur":
+                if effect.get("keys") or set(params) - {"radius"}:
+                    raise ValueError("Gaussian blur requires a static radius")
+                radius = number(params.get("radius", 10), "radius")
+                if not 1 <= radius <= 50:
+                    raise ValueError("Gaussian blur radius must be in [1, 50]")
+                settings = FilterSettings(gaussian_radius=radius)
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in FILTER_LOOKS:
