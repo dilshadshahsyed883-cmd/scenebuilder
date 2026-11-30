@@ -223,6 +223,7 @@ pub(crate) struct Treatment {
     pub(crate) strength: f32,
     pub(crate) ramp_in: f64,
     pub(crate) ramp_out: f64,
+    pub(crate) compound_path:Vec<concat_project::compound::CompoundRenderSpec>,
 }
 
 impl Treatment {
@@ -309,6 +310,7 @@ pub(crate) fn build_timeline(
                     strength: clip.opacity.clamp(0.0, 1.0) as f32,
                     ramp_in: clip.fade_in.max(0.0),
                     ramp_out: clip.fade_out.max(0.0),
+                    compound_path:clip.compound_path.clone(),
                 });
             }
             continue;
