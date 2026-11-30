@@ -89,10 +89,13 @@ fn detach(project:&mut Project,group:&str,locked:&[String])->Result<Scope,Comman
 fn drag_in_scope(scope:&Scope,request:&DragRequest)->bool{
     !request.moves.is_empty()&&request.moves.iter().all(|m|scope.members.contains(&m.clip_id))
 }
-fn scoped_drag_targets(scope:&Scope,command:&Command)->bool{
+fn scoped_targets(scope:&Scope,command:&Command)->bool{
     match command{
-        Command::Batch{commands}=>commands.iter().all(|c|scoped_drag_targets(scope,c)),
+        Command::Batch{commands}=>commands.iter().all(|c|scoped_targets(scope,c)),
         Command::DragClips{request}=>drag_in_scope(scope,request),
+        Command::MoveClips{moves}=>moves.iter().all(|m|scope.members.contains(&m.clip_id)),
+        Command::TrimClip{clip_id,..}=>scope.members.contains(clip_id),
+        Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}=>!clip_ids.is_empty()&&clip_ids.iter().all(|id|scope.members.contains(id)),
         _=>true,
     }
 }
@@ -100,12 +103,54 @@ fn allowed(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed),
         Command::DragClips{request}=>request.mode==drag_edit::DragMode::Free&&!request.magnetic,
-        Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::SplitClips{..}|Command::RemoveClips{ripple:false,..}|
+        Command::InsertMedia{linked_audio:false,..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
         Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
         Command::ClearClipKeys{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..}|
         Command::ApplyGeneratedMotion{..}|Command::ClearGeneratedMotion{..}|Command::SetClipSpeed{..}|Command::SetClipSpeedCurve{..}|Command::FrameClip{..}=>true,
         _=>false
     }
+}
+// Execute lane-wide operations against only the selected compound's children.
+fn requires_isolation(command:&Command)->bool{
+    match command{
+        Command::Batch{commands}=>commands.iter().any(requires_isolation),
+        Command::InsertMedia{..}|Command::TrimClip{ripple:true,..}|Command::RemoveClips{ripple:true,..}=>true,
+        _=>false,
+    }
+}
+fn validate_insert(project:&Project,scope:&Scope,locked:&[String],command:&Command)->Result<(),CommandError>{
+    match command{
+        Command::Batch{commands}=>{for c in commands{validate_insert(project,scope,locked,c)?;}},
+        Command::InsertMedia{media_id,track_id,tracks,time,..}=>{
+            let media=project.media_by_id(media_id).ok_or(CommandError::MediaGone)?;
+            if !time.is_finite()||*time<scope.start-1e-6||*time>=scope.end{return Err(refused("Insert position is outside the compound span"));}
+            for id in tracks.iter().chain(std::iter::once(track_id)){
+                if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible){return Err(refused("Insert lane is hidden or locked"));}
+            }
+            if media.kind!=crate::model::MediaKind::Audio&&project.active().clips.iter().any(|c|c.track_id==*track_id&&c.kind==crate::model::ClipKind::Audio){return Err(refused("Cannot insert visual media onto a narration lane"));}
+        },
+        _=>{}
+    }
+    Ok(())
+}
+fn isolate(project:&mut Project,scope:&Scope){
+    project.active_mut().clips.retain(|c|scope.members.contains(&c.id));
+}
+fn rejoin(before:&Project,after:&mut Project,scope:&Scope)->Result<(),CommandError>{
+    // Keep original clip ordering and preserve every outside Arc unchanged.
+    let edited=std::mem::take(&mut after.active_mut().clips);
+    let mut by_id=BTreeMap::new();
+    for c in &edited{
+        if by_id.insert(c.id.clone(),c.clone()).is_some()||(!scope.members.contains(&c.id)&&before.active().clip(&c.id).is_some()){return Err(refused("Compound edit generated a conflicting clip ID"));}
+    }
+    let mut merged=Vec::with_capacity(before.active().clips.len()+edited.len());
+    for c in &before.active().clips{
+        if !scope.members.contains(&c.id){merged.push(c.clone());}
+        else if let Some(updated)=by_id.remove(&c.id){merged.push(updated);}
+    }
+    for c in edited{if by_id.remove(&c.id).is_some(){merged.push(c);}}
+    after.active_mut().clips=merged;
+    Ok(())
 }
 fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Result<(),CommandError>{
     if before.media!=after.media||before.fonts!=after.fonts||before.active_timeline_id!=after.active_timeline_id||before.extra!=after.extra
@@ -144,8 +189,17 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
 pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],command:Command)->Result<Outcome,CommandError>{
     if !allowed(&command){return Err(refused("This edit is not available inside a compound; exit the compound first"));}
     let mut staged=project.clone();let scope=detach(&mut staged,group,locked)?;
-    if !scoped_drag_targets(&scope,&command){return Err(refused("Drag source is outside the compound"));}
+    if !scoped_targets(&scope,&command){return Err(refused("Edit source is outside the compound"));}
+    validate_insert(project,&scope,locked,&command)?;
+    let isolated=requires_isolation(&command);
+    if isolated{isolate(&mut staged,&scope);}
+    let original_children=staged.clone();
     let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
+    if isolated{
+        let touched:HashSet<String>=original_children.active().clips.iter().chain(staged.active().clips.iter()).map(|c|c.track_id.clone()).collect();
+        drag_edit::validate_exact_geometry(&original_children,&staged,&touched)?;
+        rejoin(project,&mut staged,&scope)?;
+    }
     restore(project,&mut staged,&scope,locked)?;
     if outcome.applied{*project=staged;*mint=next;}
     Ok(outcome)
