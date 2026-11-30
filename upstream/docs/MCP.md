@@ -176,3 +176,5 @@ Caption backgrounds default to fitting shaped words plus padding; the wrapping/a
 ### Native transition controls
 
 Live and Headless `bulk_transition` support explicit `apply` with optional normalized `intensity` (0–1) and numeric `settings` from `preset_catalogue` (family `transition`, `includeSettings: true`). Available controls are preset-specific; for example, `concat.diagonal-wipe` accepts `direction: 2`, `softness: 1.5`, and `speed: 1.2`. Do not put intensity in settings: the project model stores strength separately. Random, favorites and remove reject explicit overrides. The existing cut eligibility, overlap rules and native project serialization still apply.
+
+Native professional presets: `concat.cross-dissolve` (speed only; no zoom or strength), `concat.dip-to-color` (speed, dip RGB channels 0–1, dip curve strength), `concat.smooth-zoom` (speed and strength), `concat.motion-blur-slide` (speed, strength, softness, direction 0 left/1 right/2 up/3 down), and `concat.blur-dissolve` (speed, strength, softness). Existing Image Blend remains unchanged. These use the same native cut and transition pipeline.

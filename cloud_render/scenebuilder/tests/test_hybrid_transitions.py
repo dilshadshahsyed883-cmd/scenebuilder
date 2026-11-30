@@ -5,7 +5,8 @@ from unittest.mock import patch
 from cloud_render.scenebuilder.hybrid.contract import FrameSpan, cuda
 from cloud_render.scenebuilder.hybrid.project import NativeCut
 from cloud_render.scenebuilder.hybrid.render import native_transition_frame
-from cloud_render.scenebuilder.hybrid.transitions import Transition, render_transition
+from cloud_render.scenebuilder.hybrid.transitions import (Transition, render_transition,
+    PROFESSIONAL_IDS, professional_controls, NATIVE_TRANSITIONS)
 
 
 class TransitionTimingTests(unittest.TestCase):
@@ -24,6 +25,17 @@ class TransitionTimingTests(unittest.TestCase):
                 transition = Transition(kind, FrameSpan(10, 14))
                 self.assertEqual([transition.progress(i) for i in range(9, 16)],
                                  [0, 0, .25, .5, .75, 1, 1])
+
+    def test_professional_ids_and_controls_use_native_cut_contract(self):
+        self.assertEqual(len(PROFESSIONAL_IDS), 5)
+        for ident, kind in PROFESSIONAL_IDS.items():
+            self.assertEqual(NATIVE_TRANSITIONS[ident], kind)
+            self.assertEqual(Transition(kind, FrameSpan(10, 14)).progress(12), .5)
+        self.assertEqual(professional_controls("motion-blur-slide", {"direction": 3, "speed": 2})["direction"], 3)
+        for kind, controls in (("cross-dissolve", {"softness": 1}), ("motion-blur-slide", {"direction": 1.5}),
+                               ("blur-dissolve", {"softness": 5}), ("dip-to-color", {"dip_red": -1})):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                Transition(kind, FrameSpan(10, 14), params=tuple(controls.items()))
 
     def test_native_stage_composites_both_stacks_and_holds_the_outgoing_source(self):
         outgoing = SimpleNamespace(span=FrameSpan(0, 10))
@@ -88,6 +100,26 @@ class TransitionGpuTests(unittest.TestCase):
         self.assertIs(render_transition(self.a, self.b, transition, 11), self.b)
         cp.testing.assert_allclose(self.render_middle("dissolve")[0, 0],
                                    cp.asarray([1, 0, 0, 0.5]), atol=1e-6)
+
+    def test_professional_endpoints_and_pure_dissolve(self):
+        cp = self.cp
+        for kind in PROFESSIONAL_IDS.values():
+            transition = Transition(kind, FrameSpan(10, 14))
+            self.assertIs(render_transition(self.a, self.b, transition, 10), self.a)
+            self.assertIs(render_transition(self.a, self.b, transition, 14), self.b)
+            frame = render_transition(self.a, self.b, transition, 12)
+            self.assertEqual(frame.shape, self.a.shape)
+            self.assertTrue(bool(cp.isfinite(frame).all()))
+        dissolve = Transition("cross-dissolve", FrameSpan(10, 14))
+        cp.testing.assert_allclose(render_transition(self.a, self.b, dissolve, 12)[0, 0],
+                                   cp.asarray([.5, 0, .5, 1]), atol=1e-6)
+        dip = Transition("dip-to-color", FrameSpan(10, 14), params=(("dip_green", 1.),))
+        cp.testing.assert_allclose(render_transition(self.a, self.b, dip, 12)[0, 0],
+                                   cp.asarray([0, 1, 0, 1]), atol=1e-6)
+        slide = Transition("motion-blur-slide", FrameSpan(10, 14), params=(("direction", 1.),))
+        frame = render_transition(self.a, self.b, slide, 12)
+        self.assertGreater(float(frame[0, 0, 2]), float(frame[0, 0, 0]))
+        self.assertGreater(float(frame[0, -1, 0]), float(frame[0, -1, 2]))
 
     def test_fade_middle_is_black(self):
         cp = self.cp

@@ -46,7 +46,12 @@
     "concat.paper-unfold",
     "concat.brush-stroke",
     "concat.page-curl",
-    "concat.clock-wipe"
+    "concat.clock-wipe",
+    "concat.cross-dissolve",
+    "concat.dip-to-color",
+    "concat.smooth-zoom",
+    "concat.motion-blur-slide",
+    "concat.blur-dissolve"
   ],
   "filters": [
     "concat.look.crystal-honey",

@@ -14,10 +14,34 @@ _KINDS = {"dissolve": 0, "fade": 1, "wipe": 2, "slide": 3, "zoom": 4,
           "native-fade-black": 5, "native-fade-white": 6}
 _KINDS.update({slug: index + 7 for slug, index in CAPCUT_KINDS.items()})
 _KINDS.update({slug: index + 100 for slug, index in CREATIVE_KINDS.items()})
+PROFESSIONAL_KINDS = {"cross-dissolve": 200, "dip-to-color": 201, "smooth-zoom": 202,
+                      "motion-blur-slide": 203, "blur-dissolve": 204}
+PROFESSIONAL_IDS = {"concat." + slug: slug for slug in PROFESSIONAL_KINDS}
+_KINDS.update(PROFESSIONAL_KINDS)
+_PRO_DEFAULTS = {"speed": 1., "direction": 0., "softness": 1., "dip_red": 0., "dip_green": 0., "dip_blue": 0.}
+_PRO_BOUNDS = {"speed": (.25, 4.), "direction": (0., 3.), "softness": (.1, 4.),
+               "dip_red": (0., 1.), "dip_green": (0., 1.), "dip_blue": (0., 1.)}
+_PRO_ALLOWED = {"cross-dissolve": {"speed"}, "dip-to-color": {"speed", "dip_red", "dip_green", "dip_blue"},
+                "smooth-zoom": {"speed"}, "motion-blur-slide": {"speed", "direction", "softness"},
+                "blur-dissolve": {"speed", "softness"}}
+
+
+def professional_controls(kind, value):
+    if not isinstance(value, dict) or set(value) - _PRO_ALLOWED[kind]:
+        raise ValueError("Unsupported professional transition controls")
+    out = dict(_PRO_DEFAULTS)
+    for key, v in value.items():
+        lo, hi = _PRO_BOUNDS[key]
+        if type(v) not in (int, float) or not isfinite(v) or not lo <= v <= hi or (key == "direction" and int(v) != v):
+            raise ValueError("Invalid professional transition " + key)
+        out[key] = float(v)
+    return out
+
+
 _DIRECTIONS = {"left": 0, "right": 1, "up": 2, "down": 3}
 NATIVE_FADES = {"concat.fade-black": "native-fade-black",
                 "concat.fade-white": "native-fade-white"}
-NATIVE_TRANSITIONS = {**NATIVE_FADES, **CAPCUT_IDS, **CREATIVE_IDS}
+NATIVE_TRANSITIONS = {**NATIVE_FADES, **CAPCUT_IDS, **CREATIVE_IDS, **PROFESSIONAL_IDS}
 
 
 @dataclass(frozen=True)
@@ -31,12 +55,14 @@ class Transition:
     params: tuple = ()
 
     def __post_init__(self) -> None:
-        if self.params:
+        if type(self.kind) is not str or self.kind not in _KINDS:
+            raise ValueError("Unknown transition kind")
+        if self.kind in PROFESSIONAL_KINDS:
+            professional_controls(self.kind, dict(self.params))
+        elif self.params:
             from .creative_transitions import controls
             if self.kind not in CREATIVE_KINDS or self.kind=="clock-wipe":raise ValueError("Unsupported transition controls")
             controls(dict(self.params))
-        if type(self.kind) is not str or self.kind not in _KINDS:
-            raise ValueError("Unknown transition kind")
         if not isinstance(self.span, FrameSpan):
             raise TypeError("Expected a FrameSpan")
         if type(self.direction) is not str or self.direction not in _DIRECTIONS:
@@ -52,7 +78,7 @@ class Transition:
             raise ValueError("Frame index must be a nonnegative integer")
         if frame_index < self.span.start:
             return 0.0
-        if self.kind in NATIVE_FADES.values() or self.kind in CREATIVE_KINDS:
+        if self.kind in NATIVE_FADES.values() or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS:
             return min((frame_index - self.span.start) / (self.span.end - self.span.start), 1.0)
         last = self.span.end - 1
         if frame_index >= last:
@@ -84,9 +110,33 @@ __device__ __forceinline__ float4 sample_zoom(
     return blend_rgba(top, bottom, sy - y0);
 }
 
+// Professional presets share the same CUDA transition pass and alpha-aware mixer.
+__device__ __forceinline__ float pro_sat(float x) {return fminf(1.f,fmaxf(0.f,x));}
+__device__ __forceinline__ float4 sample_uv(const float4* src,float u,float v,int w,int h) {
+    float x=fminf(w-1.f,fmaxf(0.f,u*w-.5f)),y=fminf(h-1.f,fmaxf(0.f,v*h-.5f));
+    int x0=(int)floorf(x),y0=(int)floorf(y),x1=min(w-1,x0+1),y1=min(h-1,y0+1);
+    return blend_rgba(blend_rgba(src[(long long)y0*w+x0],src[(long long)y0*w+x1],x-x0),
+                      blend_rgba(src[(long long)y1*w+x0],src[(long long)y1*w+x1],x-x0),y-y0);
+}
+__device__ __forceinline__ float4 pro_blur(const float4* src,float u,float v,float dx,float dy,int w,int h) {
+    float4 a=blend_rgba(sample_uv(src,u+dx,v,w,h),sample_uv(src,u-dx,v,w,h),.5f);
+    float4 b=blend_rgba(sample_uv(src,u,v+dy,w,h),sample_uv(src,u,v-dy,w,h),.5f);
+    return blend_rgba(sample_uv(src,u,v,w,h),blend_rgba(a,b,.5f),.6f);
+}
+__device__ __forceinline__ float4 pro_slide(const float4* a,const float4* b,float u,float v,float shift,float edge,int direction,int w,int h) {
+    float dx=1.f,dy=0.f,axis=u;
+    if(direction==1){dx=-1.f;axis=1.f-u;}
+    else if(direction==2){dx=0.f;dy=1.f;axis=v;}
+    else if(direction==3){dx=0.f;dy=-1.f;axis=1.f-v;}
+    return blend_rgba(sample_uv(a,u+dx*shift,v+dy*shift,w,h),
+                      sample_uv(b,u+dx*(shift-1.f),v+dy*(shift-1.f),w,h),
+                      pro_sat((axis+shift-1.f)/edge+.5f));
+}
+
 extern "C" __global__ void transition_rgba(
     const float4* outgoing, const float4* incoming, float4* output,
-    int width, int height, int kind, int direction, float progress, float intensity
+    int width, int height, int kind, int direction, float progress, float intensity,
+    float speed, float softness, float dip_red, float dip_green, float dip_blue
 ) {
     const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (long long)width * height) return;
@@ -95,7 +145,29 @@ extern "C" __global__ void transition_rgba(
     const bool toward_start = (direction & 1) == 0;
     const int axis = horizontal ? x : y;
     const int extent = horizontal ? width : height;
-    if (kind == 0) {
+    if (kind >= 200 && kind <= 204) {
+        float p=powf(pro_sat(progress),1.f/speed),k=pro_sat(intensity);
+        float t=p*p*(3.f-2.f*p),peak=4.f*p*(1.f-p);
+        float u=(x+.5f)/width,v=(y+.5f)/height;
+        if(kind==200) output[i]=blend_rgba(outgoing[i],incoming[i],p);
+        else if(kind==201) {
+            float4 base=blend_rgba(outgoing[i],incoming[i],p);
+            float amount=powf(1.f-fabsf(2.f*p-1.f),1.f+3.f*(1.f-k));
+            output[i]=make_float4(base.x+(dip_red-base.x)*amount,base.y+(dip_green-base.y)*amount,
+                                  base.z+(dip_blue-base.z)*amount,base.w);
+        } else if(kind==202) {
+            output[i]=blend_rgba(sample_zoom(outgoing,x,y,width,height,1.f+.45f*k*t),
+                                 sample_zoom(incoming,x,y,width,height,1.f+.45f*k*(1.f-t)),t);
+        } else if(kind==203) {
+            float r=.035f*k*softness*peak,edge=fmaxf(.0001f,r*.35f);
+            float4 a=pro_slide(outgoing,incoming,u,v,pro_sat(t-r),edge,direction,width,height);
+            float4 b=pro_slide(outgoing,incoming,u,v,pro_sat(t+r),edge,direction,width,height);
+            output[i]=blend_rgba(pro_slide(outgoing,incoming,u,v,t,edge,direction,width,height),blend_rgba(a,b,.5f),.6f);
+        } else {
+            float r=.018f*k*softness*peak,dy=r*width/height;
+            output[i]=blend_rgba(pro_blur(outgoing,u,v,r,dy,width,height),pro_blur(incoming,u,v,r,dy,width,height),p);
+        }
+    } else if (kind == 0) {
         output[i] = blend_rgba(outgoing[i], incoming[i], progress);
     } else if (kind == 1) {
         const float4 black = make_float4(0, 0, 0, 1);
@@ -164,6 +236,10 @@ def render_transition(outgoing, incoming, transition: Transition, frame_index: i
         return render_capcut_transition(source, destination, transition.kind, progress,
                                         transition.intensity)
 
+    professional = transition.kind in PROFESSIONAL_KINDS
+    cfg = professional_controls(transition.kind, dict(transition.params)) if professional else _PRO_DEFAULTS
+    direction = int(cfg["direction"]) if professional else _DIRECTIONS[transition.direction]
+    strength = transition.intensity if transition.intensity is not None else (.7 if professional else 1.)
     cp = cuda()
     height, width, _ = source.shape
     output = cp.empty(source.shape, dtype=cp.float32)
@@ -173,8 +249,9 @@ def render_transition(outgoing, incoming, transition: Transition, frame_index: i
         (
             cp.ascontiguousarray(source), cp.ascontiguousarray(destination),
             output, cp.int32(width), cp.int32(height), cp.int32(_KINDS[transition.kind]),
-            cp.int32(_DIRECTIONS[transition.direction]), cp.float32(progress),
-            cp.float32(transition.intensity if transition.intensity is not None else 1.0),
+            cp.int32(direction), cp.float32(progress), cp.float32(strength),
+            cp.float32(cfg["speed"]), cp.float32(cfg["softness"]),
+            cp.float32(cfg["dip_red"]), cp.float32(cfg["dip_green"]), cp.float32(cfg["dip_blue"]),
         ),
     )
     return output

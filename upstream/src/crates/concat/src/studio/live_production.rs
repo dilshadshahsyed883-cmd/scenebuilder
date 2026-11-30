@@ -179,7 +179,7 @@ impl Studio {
                         "tool":if transition {"bulk_transition"} else {"bulk_effects"},
                         "mode":if transition {"apply"} else if particle {"particle"} else if explicit {"apply"} else if random {"random"} else {"gui_only"},
                         "explicitPresetSupported":explicit,"customSettingsSupported":explicit,"randomPool":transition || random});
-                    if transition {entry["intensityRange"]=json!([0.0,1.0]);}
+                    if transition && id!="concat.cross-dissolve" {entry["intensityRange"]=json!([0.0,1.0]);}
                     if settings {
                         entry["parameters"] = json!(package.manifest.params.iter().map(|p|json!({"key":&p.key,"label":&p.label,
                             "min":p.min,"max":p.max,"default":p.default,"step":p.step,"unit":&p.unit,

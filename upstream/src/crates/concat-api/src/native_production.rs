@@ -446,6 +446,7 @@ pub fn transition_overrides(id: &str, settings: Option<&Value>, intensity: Optio
     let package = concat_effects::Catalogue::builtin().get(id)
         .filter(|p| p.id()==id && p.kind()==concat_effects::manifest::Kind::Transition && gpu_catalogue_has("transitions",id))
         .ok_or_else(|| invalid("Unknown or unsupported GPU transition preset"))?;
+    if id=="concat.cross-dissolve" && intensity.is_some() {return Err(invalid("Pure Cross Dissolve has no intensity control"));}
     let intensity = intensity.map(|v| v.as_f64().filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
         .ok_or_else(|| invalid("Transition intensity must be 0..1"))).transpose()?;
     let mut params = std::collections::BTreeMap::new();
@@ -675,7 +676,7 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                 let id=p.id();let particle=id.starts_with("concat.particles-");
                 if !gpu_catalogue_has(if transition{"transitions"}else{"video_effects"},id)||(family=="particle"&&!particle)||(family=="effect"&&particle){continue;}
                 let mut row=json!({"id":id,"name":p.manifest.effect.name,"tool":if transition{"bulk_transition"}else{"bulk_effects"},"mode":if particle{"particle"}else{"apply"}});
-                if transition { row["customSettingsSupported"]=json!(true); row["intensityRange"]=json!([0.0,1.0]); }
+                if transition { row["customSettingsSupported"]=json!(true); if id!="concat.cross-dissolve"{row["intensityRange"]=json!([0.0,1.0]);} }
                 if settings{row["parameters"]=json!(p.manifest.params.iter().map(|p|json!({"key":p.key,"min":p.min,"max":p.max,"default":p.default,"label":p.label,"values":p.values,"scalarOverrideSupported":!p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity")})).collect::<Vec<_>>());}
                 rows.push(row);
             }
@@ -1411,6 +1412,9 @@ mod tests{
         }
         assert!(transition_overrides("concat.image-blend",Some(&settings),None).is_err());
         assert!(transition_overrides("concat.diagonal-wipe",None,Some(&json!(1.1))).is_err());
+        assert!(transition_overrides("concat.cross-dissolve",Some(&json!({"speed":1.2})),None).is_ok());
+        assert!(transition_overrides("concat.cross-dissolve",None,Some(&json!(0.5))).is_err());
+        assert!(transition_overrides("concat.dip-to-color",Some(&json!({"dip_green":0.8})),None).is_ok());
     }
     #[test]
     fn headless_adaptive_config_requires_real_palette_before_apply(){

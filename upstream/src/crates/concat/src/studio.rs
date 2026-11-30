@@ -11392,6 +11392,7 @@ impl Studio {
                 }
             ) as f32,
             intensity_supported: transition.id.starts_with("concat.")
+                && transition.id!="concat.cross-dissolve"
                 && gpu_catalogue_has("transitions", &transition.id),
             into: clip.name.as_str().into(),
         }
