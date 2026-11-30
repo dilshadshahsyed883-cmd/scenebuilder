@@ -150,6 +150,11 @@ impl Tunnel {
     /// or a changed Automation endpoint. The runtime's own retry mechanism
     /// handles network loss; unexpected process exit gets bounded retries.
     pub fn start(&mut self, binary: &str, id: &str, key: String, address: SocketAddr, token: &str, config_dir: &Path, grant: Arc<std::sync::atomic::AtomicU64>) -> Result<(), String> {
+        self.start_mode(binary, id, key, config_dir, Some((address, token, grant)))
+    }
+
+    fn start_mode(&mut self, binary: &str, id: &str, key: String, config_dir: &Path,
+        live: Option<(SocketAddr, &str, Arc<std::sync::atomic::AtomicU64>)>) -> Result<(), String> {
         if self.status().active {
             return Err("A ChatGPT tunnel is already running".into());
         }
@@ -157,7 +162,7 @@ impl Tunnel {
         if !cfg!(windows) {
             return Err("Built-in ChatGPT tunnel management is available on Windows".into());
         }
-        if !address.ip().is_loopback() || token.is_empty() {
+        if live.as_ref().is_some_and(|(address, token, _)| !address.ip().is_loopback() || token.is_empty()) {
             return Err("Enable authenticated loopback Automation and Live AI editing first".into());
         }
         let binary = PathBuf::from(binary.trim());
@@ -179,7 +184,7 @@ impl Tunnel {
         if exe.canonicalize().ok().as_ref() == Some(&binary) {
             return Err("Select OpenAI tunnel-client.exe, not Concat.exe".into());
         }
-        let command = mcp_command(&exe)?;
+        let command = mcp_command(&exe, live.is_none())?;
         let nonce = concat_server::mint_token().map_err(|_| "Cannot allocate tunnel runtime directory")?;
         let run_dir = config_dir.join(format!("chatgpt-tunnel-{nonce}"));
         std::fs::create_dir(&run_dir).map_err(|_| "Cannot create tunnel runtime directory")?;
@@ -197,7 +202,8 @@ impl Tunnel {
         }
         self.saved = Some(profile);
         let settings = Launch {
-            binary, id: id.to_owned(), key, address, token: token.to_owned(), command, run_dir, grant,
+            binary, id: id.to_owned(), key, command, run_dir,
+            live: live.map(|(address, token, grant)| (address, token.to_owned(), grant)),
         };
         let (send, receive) = mpsc::channel();
         let status = Arc::clone(&self.status);
@@ -222,6 +228,25 @@ impl Tunnel {
     }
 }
 
+/// Explicitly launched separate process; no GUI, local live grant or GUI
+/// shutdown dependency. The existing OS job owns and cleans up descendants.
+pub(crate) fn run_saved_headless() -> Result<(), String> {
+    let mut tunnel = Tunnel::default();
+    let binary = tunnel.saved_binary();
+    let id = tunnel.saved_id().to_owned();
+    if id.is_empty() {
+        return Err("Save a ChatGPT connection profile in Concat Settings first".into());
+    }
+    let dirs = concat_host::AppDirs::locate().map_err(|_| "Cannot locate Concat configuration")?;
+    std::fs::create_dir_all(&dirs.config).map_err(|_| "Cannot create Concat configuration directory")?;
+    tunnel.start_mode(&binary, &id, String::new(), &dirs.config, None)?;
+    // Keep the stop sender alive while the supervisor runs.
+    if let Some(worker) = tunnel.worker.take() {
+        worker.join().map_err(|_| "Headless tunnel supervisor stopped unexpectedly")?;
+    }
+    Err(tunnel.status().message)
+}
+
 impl Drop for Tunnel {
     fn drop(&mut self) { self.stop(); }
 }
@@ -244,7 +269,7 @@ fn valid_id(id: &str) -> bool {
     })
 }
 
-fn mcp_command(exe: &Path) -> Result<String, String> {
+fn mcp_command(exe: &Path, headless: bool) -> Result<String, String> {
     let path = exe.to_str().ok_or("Concat path is not valid Unicode")?;
     // The tunnel client parses a command string into argv, not a shell.
     // The official parser consumes a backslash escape inside double
@@ -252,30 +277,35 @@ fn mcp_command(exe: &Path) -> Result<String, String> {
     if path.contains(['"', '\r', '\n', '\0', '$', '\x60']) {
         return Err("Concat path contains unsupported command characters".into());
     }
-    Ok(format!("\"{}\" --mcp live", path.replace('\\', "\\\\")))
+    let mode = if headless { "headless" } else { "live" };
+    Ok(format!("\"{}\" --mcp {mode}", path.replace('\\', "\\\\")))
 }
 
 struct Launch {
     binary: PathBuf,
     id: String,
     key: String,
-    address: SocketAddr,
-    token: String,
     command: String,
     run_dir: PathBuf,
-    grant: Arc<std::sync::atomic::AtomicU64>,
+    live: Option<(SocketAddr, String, Arc<std::sync::atomic::AtomicU64>)>,
 }
 
 impl Drop for Launch {
     fn drop(&mut self) {
         // Once the owned supervisor is gone, write authority must not
         // survive its failure. A previously revoked grant stays revoked.
-        crate::host::downgrade_live_access(&self.grant);
+        self.downgrade_live();
         let _ = std::fs::remove_dir_all(&self.run_dir);
     }
 }
 
 impl Launch {
+    fn downgrade_live(&self) {
+        if let Some((_, _, grant)) = &self.live {
+            crate::host::downgrade_live_access(grant);
+        }
+    }
+
     fn spawn(&self) -> std::io::Result<Child> {
         let mut cmd = Command::new(&self.binary);
         // Isolate inherited configuration and unrelated API credentials.
@@ -286,9 +316,11 @@ impl Launch {
             "NUMBER_OF_PROCESSORS"] {
             if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
         }
+        if let Some((address, token, _)) = &self.live {
+            cmd.env("CONCAT_API_ADDRESS", address.to_string())
+                .env("CONCAT_API_TOKEN", token);
+        }
         cmd.env("CONTROL_PLANE_API_KEY", &self.key)
-            .env("CONCAT_API_ADDRESS", self.address.to_string())
-            .env("CONCAT_API_TOKEN", &self.token)
             .arg("run").arg("--config").arg(self.run_dir.join("config.yaml"))
             .arg("--control-plane.tunnel-id").arg(&self.id)
             .arg("--mcp.command").arg(&self.command)
@@ -405,7 +437,7 @@ fn supervise(settings: Launch, stop: mpsc::Receiver<()>, status: Arc<Mutex<Statu
         // A replacement stdio process must not inherit write authority for
         // requests queued under the previous transport. Read access remains;
         // the user can explicitly enable editing again after recovery.
-        crate::host::downgrade_live_access(&settings.grant);
+        settings.downgrade_live();
         failures += 1;
         if failures >= MAX_RESTARTS {
             set(&status, false, false, "Tunnel stopped after repeated exits; check official client, key and tunnel permissions");
@@ -491,11 +523,15 @@ mod tests {
         assert_eq!(decoded.key.as_deref(), Some("old-key"));
     }
     #[test]
+    fn headless_command_is_explicit_and_does_not_fall_back_to_live() {
+        assert_eq!(mcp_command(Path::new("concat.exe"), true).unwrap(), "\"concat.exe\" --mcp headless");
+    }
+    #[test]
     fn validates_tunnel_id_and_quotes_windows_path() {
         assert!(valid_id("tunnel_0123ab"));
         assert!(!valid_id("tunnel_"));
         assert!(!valid_id("tunnel_test --other"));
-        assert_eq!(mcp_command(Path::new(r"C:\Program Files\Concat\concat.exe")).unwrap(),
+        assert_eq!(mcp_command(Path::new(r"C:\Program Files\Concat\concat.exe"), false).unwrap(),
             "\"C:\\\\Program Files\\\\Concat\\\\concat.exe\" --mcp live");
     }
 }

@@ -60,6 +60,11 @@ mod cloud_gpu;
 mod grading;
 mod host;
 mod chatgpt_tunnel;
+
+/// Run a saved ChatGPT tunnel without opening an editor window.
+pub fn run_chatgpt_headless() -> Result<(), String> {
+    chatgpt_tunnel::run_saved_headless()
+}
 mod i18n;
 /// The iPhone's pickers and its way to Photos; see the module.
 #[cfg(target_os = "ios")]

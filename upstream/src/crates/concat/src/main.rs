@@ -58,6 +58,13 @@ fn main() -> Result<(), slint::PlatformError> {
             slint::PlatformError::Other(error)
         });
     }
+    if launch == Ok(Launch::ChatGptHeadless) {
+        let _ = concat_host::logs::open_console(None);
+        return concat::run_chatgpt_headless().map_err(|error| {
+            log::error!("headless tunnel: {error}");
+            slint::PlatformError::Other(error)
+        });
+    }
     // A desktop's console is its standard error, which a packaged build
     // has wired to nowhere; hence the file underneath it.
     concat::open_logging(None);
@@ -78,6 +85,6 @@ fn main() -> Result<(), slint::PlatformError> {
             log::error!("smoke: could not start: {error}");
         }),
         // Answered above, before the log was opened.
-        Launch::Version | Launch::WhisperCpu | Launch::Mcp(_) => Ok(()),
+        Launch::Version | Launch::WhisperCpu | Launch::Mcp(_) | Launch::ChatGptHeadless => Ok(()),
     }
 }

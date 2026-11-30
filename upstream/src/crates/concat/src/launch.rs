@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: concat [--project <PROJECT_DIRECTORY> | --mcp [auto|window|live|headless] | --version | --smoke | --whisper-cpu]";
+const USAGE: &str = "usage: concat [--project <PROJECT_DIRECTORY> | --mcp [auto|window|live|headless] | --chatgpt-headless | --version | --smoke | --whisper-cpu]";
 
 /// What one run of the binary was asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +35,8 @@ pub enum Launch {
     /// instruction the CPU lacks would crash here, not at somebody's first
     /// transcription (#388).
     WhisperCpu,
+    /// Own a saved ChatGPT tunnel in a separate, GUI-independent process.
+    ChatGptHeadless,
 }
 
 /// No arguments preserves the launch screen; a project names its directory.
@@ -49,6 +51,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String>
         Launch::Smoke
     } else if option == "--whisper-cpu" {
         Launch::WhisperCpu
+    } else if option == "--chatgpt-headless" {
+        Launch::ChatGptHeadless
     } else if option == "--mcp" {
         match args.next() {
             None => Launch::Mcp(None),
@@ -108,6 +112,12 @@ mod tests {
         ] {
             assert!(parse_strs(&args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn chatgpt_headless_requires_explicit_flag_without_arguments() {
+        assert_eq!(parse_strs(&["--chatgpt-headless"]).unwrap(), Launch::ChatGptHeadless);
+        assert!(parse_strs(&["--chatgpt-headless", "--mcp"]).is_err());
     }
 
     #[test]
