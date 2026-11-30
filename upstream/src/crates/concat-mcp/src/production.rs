@@ -87,7 +87,7 @@ fn text_operation_schema()->Value {
         "offsetY":{"type":"number","minimum":-0.5,"maximum":0.5},"opacity":{"type":"number","minimum":0,"maximum":1},
         "feather":{"type":"number","minimum":0,"maximum":1}},"additionalProperties":false});
     let style=json!({"type":"object","minProperties":1,"properties":{
-        "decoration":accent,"backdrop":accent,
+        "decoration":accent,"backdrop":accent,"backgroundFit":{"type":"boolean"},
         "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
         "fontSize":{"type":"number","minimum":0.01,"maximum":1},"fontWeight":{"type":"number","minimum":100,"maximum":900},
         "italic":{"type":"boolean"},"color":{"type":"string"},"align":{"enum":["left","center","right"]},

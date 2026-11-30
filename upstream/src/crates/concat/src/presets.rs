@@ -119,6 +119,7 @@ impl PresetStyle {
     fn over(self, name: &str) -> TextStyle {
         let base = TextStyle::default();
         TextStyle {
+            decoration:None, backdrop:None, background_fit:true,
             content: self.content.unwrap_or_else(|| name.to_owned()),
             font_family: self
                 .font_family

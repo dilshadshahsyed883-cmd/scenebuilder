@@ -87,6 +87,15 @@ class CaptionTimingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(accent,feather=2)
 
+    def test_fit_background_is_not_the_wrap_box(self):
+        cue=Cue(1,0,1000,"Hi")
+        style=CaptionStyle(font_size=24,anchor=(.5,.5),margin=0,padding=5,
+                           max_width=500,background=(255,0,0,255),background_fit=True)
+        image=_glyph_texture(cue,None,style,640,360)
+        left,_,right,_=image.getchannel("A").getbbox()
+        self.assertLess(right-left,150)
+        self.assertEqual(image.width,500)
+
     def test_wraps_text_and_validates_style(self):
         cue = Cue(1, 0, 1000, "ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT")
         style = CaptionStyle(font_size=14, margin=6, padding=4)

@@ -509,7 +509,7 @@ fn key_of(project: &Project, painting: Painting<'_>, width: u32, height: u32) ->
     // files are not mistaken for current ones. 3: left- and right-aligned
     // blocks moved to their anchors. 4: the sidecar gained each word's box,
     // for a per-word reveal effect to read back.
-    bytes.extend_from_slice(&5u32.to_le_bytes());
+    bytes.extend_from_slice(&6u32.to_le_bytes());
     crate::media::fnv1a(&bytes)
 }
 
@@ -590,6 +590,7 @@ fn title_style(style: &TextStyle) -> TitleStyle {
     };
     TitleStyle {
         decoration:style.decoration.as_ref().map(accent),
+        background_fit:style.background_fit,
         backdrop:style.backdrop.as_ref().map(accent),
         content: style.content.clone(),
         font_family: style.font_family.clone(),

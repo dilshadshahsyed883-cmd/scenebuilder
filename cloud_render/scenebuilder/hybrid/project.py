@@ -513,7 +513,7 @@ def _caption(clip, first, end, index, track_rank):
     neutral = {"italic": False, "tracking": 0}
     supported = {"content", "fontFamily", "fontSize", "fontWeight", "color",
                  "opacity", "strokeWidth", "strokeColor", "shadow", "align",
-                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "decoration", "backdrop"}
+                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "decoration", "backdrop", "backgroundFit"}
     for name, value in style.items():
         if name not in supported and (name not in neutral or value != neutral[name]):
             raise ValueError(f"Unsupported caption styling {name} on clip {ident}")
@@ -659,7 +659,8 @@ def _caption(clip, first, end, index, track_rank):
                                  anchor=(anchor_x, anchor_y), shadow=shadow,
                                  opacity=opacity * clip_opacity, track_rank=track_rank,
                                  align=align, line_height=line_height, motion=motion,
-                                 decoration=accent("decoration"),backdrop=accent("backdrop"))
+                                 decoration=accent("decoration"),backdrop=accent("backdrop"),
+                                 background_fit=style.get("backgroundFit",True))
     return cue, caption_style
 
 

@@ -62,6 +62,7 @@ pub enum Align {
 #[derive(Clone, PartialEq, Debug)]
 pub struct TitleStyle {
     pub decoration: Option<Accent>,
+    pub background_fit: bool,
     pub backdrop: Option<Accent>,
     /// The words, newlines included.
     pub content: String,
@@ -1451,12 +1452,12 @@ fn paint(
     // sized axis is exact - a box asked for at 400 by 120 is 400 by 120,
     // plate and all - so the air is only added on an axis the words size.
     let plate = colour(&style.background);
-    let pad_x = if plate.is_some() && max_w <= 0.0 {
+    let pad_x = if plate.is_some() && (max_w <= 0.0 || style.background_fit) {
         (style.background_padding_x.max(0.0) as f32) * frame_h
     } else {
         0.0
     };
-    let pad_y = if plate.is_some() && max_h <= 0.0 {
+    let pad_y = if plate.is_some() && (max_h <= 0.0 || style.background_fit) {
         (style.background_padding_y.max(0.0) as f32) * frame_h
     } else {
         0.0
@@ -1468,7 +1469,7 @@ fn paint(
     // whole width for a centred block, half of it for one anchored at the
     // centre and growing one way - less the plate's air on either side.
     let wrap_w = if max_w > 0.0 {
-        max_w
+        (max_w-2.0*pad_x).max(em)
     } else {
         let room = match style.align {
             Align::Center => width as f32,
@@ -1512,12 +1513,12 @@ fn paint(
     // and by the words where it does not; never smaller than the words,
     // so a word no line can hold is still whole.
     let box_w = if max_w > 0.0 {
-        max_w.max(words_w)
+        (max_w-2.0*pad_x).max(words_w)
     } else {
         words_w
     };
     let box_h = if max_h > 0.0 {
-        max_h.max(words_h)
+        (max_h-2.0*pad_y).max(words_h)
     } else {
         words_h
     };
@@ -1587,9 +1588,13 @@ fn paint(
     if let Some(a)=&style.backdrop{paint_accent(&mut canvas,a,cx,cy,bottom,true);}
     if let Some(a)=&style.decoration{paint_accent(&mut canvas,a,cx,cy,bottom,false);}
 
-    // The solid plate sits over local backdrop effects.
+    // Fixed wrapping/alignment bounds remain independent of the visible plate.
+    let (plate_x,plate_y,plate_w,plate_h)=if style.background_fit{
+        let indent=match style.align{Align::Left=>0.0,Align::Center=>(box_w-words_w)/2.0,Align::Right=>box_w-words_w};
+        (left+indent-pad_x,top-pad_y,words_w+2.0*pad_x,words_h+2.0*pad_y)
+    }else{(outer_left,(frame_h-outer_h)/2.0,outer_w,outer_h)};
     if let Some(fill) = plate
-        && let Some(rect) = Rect::from_xywh(outer_left, (frame_h - outer_h) / 2.0, outer_w, outer_h)
+        && let Some(rect) = Rect::from_xywh(plate_x,plate_y,plate_w,plate_h)
     {
         paint.set_color(fill);
         let radius = (style.background_radius.max(0.0) as f32) * frame_h;
@@ -2084,6 +2089,7 @@ mod tests {
     fn style(content: &str) -> TitleStyle {
         TitleStyle {
             decoration:None,
+            background_fit:false,
             backdrop:None,
             content: content.to_owned(),
             font_family: "\"No Such Family\"".to_owned(),
@@ -2277,6 +2283,18 @@ mod tests {
             "the words are centred in the box: rows {top}..{bottom}"
         );
         assert!(top > 108 && bottom < 251, "and inside it");
+    }
+
+    #[test]
+    fn automatic_background_fits_words_inside_wide_wrap_box(){
+        let fonts=Fonts::new();let mut plated=style("hi");
+        plated.background="#000000ff".into();plated.shadow=false;plated.background_fit=true;
+        plated.max_width=0.8;plated.max_height=0.4;plated.background_radius=0.0;
+        let rendered=render(&fonts,&plated,640,360).unwrap();
+        let (left,right)=painted_span(&rendered.png);
+        assert!(right-left<200,"plate must hug short text, not 512px wrap box");
+        assert_eq!(rendered.block_width,512);
+        assert!(left>200&&right<440);
     }
 
     /// The plate's corners follow the style's radius: square at zero, and

@@ -1618,6 +1618,8 @@ impl TextAccent {
 pub struct TextStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoration: Option<TextAccent>,
+    /// Fit solid backgrounds to shaped words plus padding, not the wrap box.
+    pub background_fit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<TextAccent>,
     /// The words themselves, newlines included. The clip's display name is
@@ -1734,6 +1736,7 @@ impl Default for TextStyle {
     fn default() -> Self {
         Self {
             decoration:None,
+            background_fit:true,
             backdrop:None,
             content: "Your text".to_owned(),
             font_family: "\"Cabinet Grotesk\"".to_owned(),

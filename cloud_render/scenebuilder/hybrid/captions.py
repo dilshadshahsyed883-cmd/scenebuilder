@@ -159,6 +159,7 @@ class CaptionStyle:
     line_height: float = 1.2
     # Hashable (constants, keyed tracks, first frame, end frame).
     motion: tuple | None = None
+    background_fit: bool = False
     decoration: CaptionAccent | None = None
     backdrop: CaptionAccent | None = None
 
@@ -336,8 +337,16 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
 
     texture = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     if style.background[3]:
+        plate_box=(0,0,width-1,height-1)
+        if style.background_fit:
+            natural_w=max(right-left for left,_,right,_ in boxes)
+            text_x=pad_x if style.align=="left" else width-pad_x-natural_w if style.align=="right" else (width-natural_w)//2
+            text_y=pad_y+vertical_extra
+            plate_box=(max(0,text_x-px),max(0,text_y-py),
+                       min(width-1,text_x+natural_w+px-1),
+                       min(height-1,text_y+(len(lines)-1)*line_height+ascent+descent+py-1))
         ImageDraw.Draw(texture).rounded_rectangle(
-            (0, 0, width - 1, height - 1),
+            plate_box,
             radius=min(style.plate_radius, width // 2, height // 2),
             fill=style.background,
         )
