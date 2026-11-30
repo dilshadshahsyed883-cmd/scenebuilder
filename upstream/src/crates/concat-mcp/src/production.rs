@@ -35,6 +35,7 @@ fn native_commands_schema() -> Value {
     let clip=json!({"type":"string","minLength":1,"maxLength":128});
     let moves=json!({"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}});
     json!({"type":"array","minItems":1,"maxItems":MAX_NATIVE_COMMANDS,"items":{"oneOf":[
+        {"type":"object","properties":{"op":{"const":"setCompoundStyle"},"groupId":clip,"style":{"oneOf":[{"type":"null"},{"type":"object","properties":{"scale":{"type":"number"},"offsetX":{"type":"number"},"offsetY":{"type":"number"},"rotation":{"type":"number"},"stretchX":{"type":"number"},"stretchY":{"type":"number"},"opacity":{"type":"number"},"keys":{"type":"array","maxItems":2048,"items":{"type":"object"}},"effects":{"type":"array","maxItems":128,"items":{"type":"object"}}},"additionalProperties":false}]}},"required":["op","groupId","style"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"setClipKey"},"clipId":clip,"property":property,"at":at,"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}},"required":["op","clipId","property","at","value"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"clearClipKey"},"clipId":clip,"property":property,"at":at},"required":["op","clipId","property","at"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"setEffectKey"},"clipId":clip,"entry":{"type":"integer","minimum":0,"maximum":255},"key":clip,"at":at,"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}},"required":["op","clipId","entry","key","at","value"],"additionalProperties":false},
@@ -54,8 +55,15 @@ pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
     let contract=native_commands_schema();
     crate::schema::check(&contract,commands,&contract,"commands")
         .map_err(|_|ApiError::invalid("Invalid or unsupported native command"))?;
+    let rows=commands.as_array().ok_or_else(||ApiError::invalid("Expected commands"))?;
+    if rows.iter().any(|c|c["op"]=="setCompoundStyle") {
+        if rows.len()!=1 {return Err(ApiError::invalid("Parent style must be a separate native command group"));}
+        let style:Option<concat_project::compound::CompoundStyle>=serde_json::from_value(rows[0]["style"].clone()).map_err(|e|ApiError::invalid(e.to_string()))?;
+        if let Some(style)=style {style.validate().map_err(|e|ApiError::invalid(e.to_string()))?;}
+        return Ok(vec![]);
+    }
     let mut ids=std::collections::BTreeSet::new();
-    for command in commands.as_array().ok_or_else(||ApiError::invalid("Expected commands"))? {
+    for command in rows {
         if command["op"]=="insertMedia"{continue;}
         if matches!(command["op"].as_str(),Some("moveClips"|"dragClips")) {
             let mut seen=HashSet::new();
@@ -445,6 +453,9 @@ fn compact_page(view:&Value,offset:usize,limit:usize)->Result<Value,ApiError>{
     let clip_groups:Vec<_>=hierarchy.iter().filter(|(_,members)|members.len()>=2).skip(offset).take(limit)
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
             "parentGroupId":members.first().and_then(|c|{let inner=c["concatClipGroupAncestors"].as_array()?;let at=inner.iter().position(|g|g.as_str()==Some(*group))?;inner.get(at+1).or_else(||c.get("concatClipGroup"))}),
+            "parentStyle":t["concatCompoundStylesV1"][*group],
+            "parentCompositing":!t["concatCompoundStylesV1"][*group].is_null(),
+            "editable":members.iter().all(|c|view["editableTrackIds"].as_array().is_some_and(|ids|ids.contains(&c["trackId"]))),
             "collapsed":members.iter().all(|c|c["concatCollapsedGroups"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(*group)))||c["concatClipGroup"].as_str()==Some(*group)&&c["concatGroupCollapsed"]==true),
             "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
@@ -655,6 +666,14 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
             let ids=native_command_targets(&op["commands"])?;
             let commands=op["commands"].as_array().expect("validated commands");
+            if commands[0]["op"]=="setCompoundStyle" {
+                if op.get("compoundGroupId").is_some(){return Err(ApiError::invalid("Parent edit cannot use child scope"));}
+                let group=commands[0]["groupId"].as_str().ok_or_else(||ApiError::invalid("Missing parent ID"))?;
+                let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"].as_str()==Some(group)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(group)))).collect();
+                if !(2..=512).contains(&members.len())||members.iter().any(|c|c["trackId"].as_str().is_none_or(|t|!editable.contains(t))) {return Err(ApiError::invalid("Parent missing or contains a locked or hidden track"));}
+                report.push(json!({"operation":index,"action":op["action"],"requested":1,"selected":1}));
+                operations.push(op.clone());continue;
+            }
             let creation=commands.iter().any(|c|c["op"]=="insertMedia"||c["op"]=="dragClips");
             if creation&&(op["compoundGroupId"].as_str().is_none()||commands.len()!=1){return Err(ApiError::invalid("Compound insertion or duplication must be a separate scoped native command"));}
             for id in &ids {
@@ -798,7 +817,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             concat_api::typography::placement(args)?
         },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","groupDiscovery":{"tool":"project_summary","offset":"groupOffset","limit":"groupLimit","next":"nextGroupOffset"},"clipDiscovery":{"tool":"clips_select","compoundScope":"compoundGroupId","kinds":["image","video","both","text","audio","shape","layer","overlay","any"]},"timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"audioExtraction":{"tool":"edit_apply","command":{"op":"extractAudio","clipId":"<video clip id>"},"independent":true,"physicalAsset":true,"batchSupported":false},"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","groupDiscovery":{"tool":"project_summary","offset":"groupOffset","limit":"groupLimit","next":"nextGroupOffset"},"compoundParentEditing":{"tool":"batch_edit","action":"native_commands","op":"setCompoundStyle","target":"groupId","style":"Complete CompoundStyle object; null disables, empty object resets to identity","keyframeTime":"normalized parent progress 0..1"},"clipDiscovery":{"tool":"clips_select","compoundScope":"compoundGroupId","kinds":["image","video","both","text","audio","shape","layer","overlay","any"]},"timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"audioExtraction":{"tool":"edit_apply","command":{"op":"extractAudio","clipId":"<video clip id>"},"independent":true,"physicalAsset":true,"batchSupported":false},"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
