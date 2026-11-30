@@ -487,7 +487,8 @@ fn check_live_access(state: u64, request: &concat_api::Request) -> Result<(), co
     }
     match request {
         Request::ProjectList | Request::ProjectOpen { .. } |
-        Request::ProjectGet { .. } | Request::ProjectDocument { .. } | Request::LiveInspect { .. } => Ok(()),
+        Request::ProjectGet { .. } | Request::ProjectDocument { .. } | Request::LiveInspect { .. } |
+        Request::PreviewFrame { output: None, .. } => Ok(()),
         Request::ProjectSave { name: None, .. } | Request::ProjectSetVideo { .. } |
         Request::EditApply { .. } | Request::LiveBulk { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
         Request::MediaImport { .. } if level == LIVE_EDIT => Ok(()),
@@ -596,7 +597,7 @@ pub(crate) fn live_request(
             } else if epoch != project_epoch() {
                 Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
             } else if let Ok(mut studio) = shell.studio.try_borrow_mut() {
-                let inspection = matches!(&request, Request::LiveInspect { .. });
+                let inspection = matches!(&request, Request::LiveInspect { .. } | Request::PreviewFrame { .. });
                 let result = studio.live_request(request);
                 if result.is_ok() && !inspection {
                     studio.refresh_art();
@@ -1052,6 +1053,12 @@ mod live_access_tests {
         }
         assert!(check_live_access(LIVE_REVOKED, &home_list).is_err());
         assert!(check_live_access(LIVE_READ, &home_list).is_ok());
+        let frame=Request::PreviewFrame{path:"project".into(),time:0.0,output:None,width:Some(640),height:Some(360)};
+        assert!(check_live_access(LIVE_READ,&frame).is_ok());
+        assert!(check_live_access(LIVE_REVOKED,&frame).is_err());
+        let file=Request::PreviewFrame{path:"project".into(),time:0.0,output:Some("frame.png".into()),width:None,height:None};
+        assert!(check_live_access(LIVE_READ,&file).is_err());
+        assert!(check_live_access(LIVE_EDIT,&file).is_err());
         assert!(check_live_access(LIVE_EDIT, &edit).is_ok());
         assert!(check_live_access(LIVE_EDIT, &Request::MediaProbe { path: "file".into() }).is_err());
         assert!(check_live_access(LIVE_EDIT, &Request::ProjectSave { path: "project".into(), name: Some("renamed".into()) }).is_err());

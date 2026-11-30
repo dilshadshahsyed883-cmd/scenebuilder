@@ -481,7 +481,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "preview_frame",
             title: "Preview a frame",
-            description: "Renders the true composited frame at `time` seconds on an open project's timeline and returns it as an image to look at - titles, effects and transforms included. Without `width` and `height` it fits within 1280 pixels; give both for another size (8192 at most). With `output` (a .png path) it is written there instead.",
+            description: "Renders the true composited frame at `time` seconds on an open project's timeline and returns it as an image to look at - titles, effects and transforms included. Live and headless. Default fits within 1280 pixels; live is inline-only and bounded to 1280 per side. Headless supports larger sizes (8192 at most) or writing a PNG with output.",
             read_only: true,
             destructive: false,
             idempotent: true,

@@ -2997,9 +2997,9 @@ impl Studio {
             Request::ProjectOpen { path } | Request::ProjectGet { path } | Request::LiveInspect { path, .. } |
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
-            Request::EditUndo { path } | Request::EditRedo { path } => path,
+            Request::EditUndo { path } | Request::EditRedo { path } | Request::PreviewFrame { path, .. } => path,
             _ => return Err(ApiError::new(ErrorCode::Refused,
-                "Live mode only edits the open GUI project. Use the GUI for project creation, closing, preview rendering and export.")),
+                "Live mode only edits the open GUI project. Use the GUI for project creation, closing and export.")),
         };
         let session = self.session.as_ref().ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Open a project in Concat first"))?;
         // Use the exact path from project_list; do not resolve a remote path.
@@ -3021,6 +3021,13 @@ impl Studio {
             || self.gesture.blocks_live_edit() || self.confirm.is_some() || self.cb_home || self.export.open
         {
             return Err(ApiError::new(ErrorCode::Busy, "Finish the current GUI gesture, playback, recording or dialog before live editing"));
+        }
+        if let Request::PreviewFrame {time,output,width,height,..} = &request {
+            if output.is_some() { return Err(ApiError::new(ErrorCode::Refused,"Live preview is inline only")); }
+            if width.is_some()!=height.is_some(){return Err(ApiError::invalid("Supply both preview dimensions"));}
+            let session=self.session.as_ref().ok_or_else(||ApiError::new(ErrorCode::NotOpen,"Project closed"))?;
+            return concat_api::live_session_picture(session,&self.host.titles,&self.host.monitor,*time,
+                (*width).zip(*height)).map(Reply::Picture);
         }
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
         match request {

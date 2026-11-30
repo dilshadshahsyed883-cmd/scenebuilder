@@ -927,14 +927,7 @@ impl Api {
         size: Option<(u32, u32)>,
     ) -> Result<Picture, ApiError> {
         let (width, height, pixels) = self.pixels(path, time, size)?;
-        let mut png = Vec::new();
-        encode_png(&mut png, width, height, &pixels)
-            .map_err(|error| ApiError::failed(format!("could not encode the frame: {error}")))?;
-        Ok(Picture {
-            width,
-            height,
-            png: base64::engine::general_purpose::STANDARD.encode(png),
-        })
+        picture_from_pixels(width, height, &pixels)
     }
 
     /// The composited RGBA frame at `time`.
@@ -945,27 +938,7 @@ impl Api {
         size: Option<(u32, u32)>,
     ) -> Result<(u32, u32, Vec<u8>), ApiError> {
         let session = self.session(path)?;
-        let settings = session.settings();
-        let (width, height) = size.unwrap_or((settings.width, settings.height));
-        let (width, height) = checked_size(width, height)?;
-        let mut clips = session.flattened_clips();
-        clips.extend(self.title_clips(session, width, height));
-        let pixels = self
-            .monitor
-            .frame(
-                Arc::new(clips),
-                &settings,
-                FrameSpec {
-                    time,
-                    width,
-                    height,
-                    moving: false,
-                    proxy: false,
-                    color_space: session.video().color_space,
-                },
-            )
-            .map_err(ApiError::failed)?;
-        Ok((width, height, pixels))
+        composite_session_pixels(session, &self.titles, &self.monitor, time, size)
     }
 
     fn session(&self, path: &str) -> Result<&Session, ApiError> {
@@ -1174,6 +1147,43 @@ impl Drop for Api {
             self.open.release(key);
         }
     }
+}
+
+/// Shared native monitor path: never open a second copy of a live project.
+fn composite_session_pixels(session: &Session, titles: &Titles, monitor: &Monitor,
+    time: f64, size: Option<(u32, u32)>) -> Result<(u32, u32, Vec<u8>), ApiError> {
+    if !time.is_finite() || time < 0.0 { return Err(ApiError::invalid("Invalid preview time")); }
+    let settings = session.settings();
+    let (width, height) = size.unwrap_or((settings.width, settings.height));
+    let (width, height) = checked_size(width, height)?;
+    let mut clips = session.flattened_clips();
+    clips.extend(titles.clips(session.project(), width, height).into_iter().map(|title| title.clip));
+    let pixels = monitor.frame(Arc::new(clips), &settings, FrameSpec {
+        time, width, height, moving:false, proxy:false, color_space:session.video().color_space,
+    }).map_err(ApiError::failed)?;
+    Ok((width,height,pixels))
+}
+
+fn picture_from_pixels(width:u32,height:u32,pixels:&[u8])->Result<Picture,ApiError>{
+    let mut png=Vec::new();
+    encode_png(&mut png,width,height,pixels)
+        .map_err(|error|ApiError::failed(format!("could not encode the frame: {error}")))?;
+    Ok(Picture{width,height,png:base64::engine::general_purpose::STANDARD.encode(png)})
+}
+
+/// Bounded read-only live preview of the committed in-memory edit.
+/// GUI caller retains ownership; no export, save, playhead or selection changes.
+pub fn live_session_picture(session:&Session,titles:&Titles,monitor:&Monitor,
+    time:f64,size:Option<(u32,u32)>)->Result<Picture,ApiError>{
+    let settings=session.settings();
+    let (w,h)=size.unwrap_or_else(||{
+        let scale=(1280.0/f64::from(settings.width.max(settings.height).max(1))).min(1.0);
+        ((f64::from(settings.width)*scale).round().max(1.0) as u32,
+         (f64::from(settings.height)*scale).round().max(1.0) as u32)
+    });
+    if w>1280||h>1280{return Err(ApiError::invalid("Live preview is limited to 1280 pixels per side"));}
+    let (w,h,pixels)=composite_session_pixels(session,titles,monitor,time,Some((w,h)))?;
+    picture_from_pixels(w,h,&pixels)
 }
 
 /// A frame size a caller may ask for, or why not.
