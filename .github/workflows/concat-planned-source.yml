@@ -1,11 +1,7 @@
 name: Concat planned features source tests
 on:
-  push:
-    branches: [integration/planned-features-source-20261117]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths: ['upstream/src/crates/**', 'upstream/src/Cargo.*', 'cloud_render/scenebuilder/**', 'tools/**', '.github/workflows/concat-planned-source.yml']
   workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:

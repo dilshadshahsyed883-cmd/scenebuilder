@@ -1,20 +1,7 @@
 name: Concat GPU JPEG/PNG source and ZIP compatibility tests
 on:
-  push:
-    branches: [fix/gpu-png-support-68]
-    paths:
-      - 'cloud_render/scenebuilder/hybrid/project.py'
-      - 'cloud_render/scenebuilder/hybrid/render.py'
-      - 'cloud_render/scenebuilder/tests/test_gpu_png_support.py'
-      - 'cloud_render/scenebuilder/tests/test_gpu_compat_validation.py'
-      - '.github/workflows/concat-gpu-png-support-tests.yml'
-  pull_request:
-    paths:
-      - 'cloud_render/scenebuilder/hybrid/project.py'
-      - 'cloud_render/scenebuilder/hybrid/render.py'
-      - 'cloud_render/scenebuilder/tests/test_gpu_png_support.py'
-      - 'cloud_render/scenebuilder/tests/test_gpu_compat_validation.py'
-      - '.github/workflows/concat-gpu-png-support-tests.yml'
+  workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

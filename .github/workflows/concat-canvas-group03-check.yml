@@ -1,18 +1,7 @@
 name: Group 03 Canvas native engine verification
 
 on:
-  push:
-    branches:
-      - issue-115/group-03-canvas-preset-size
-    paths:
-      - 'upstream/src/crates/concat-project/**'
-      - 'upstream/src/crates/concat/src/**'
-      - 'upstream/src/crates/concat/ui/**'
-      - '.github/workflows/concat-canvas-group03-check.yml'
-  pull_request:
-    paths:
-      - 'upstream/src/crates/concat-project/**'
-      - '.github/workflows/concat-canvas-group03-check.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

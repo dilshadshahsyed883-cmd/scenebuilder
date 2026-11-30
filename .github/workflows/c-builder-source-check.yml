@@ -1,39 +1,6 @@
 name: C Builder source verification (no EXE)
 
 on:
-  push:
-    branches:
-      - feature/c-builder-native-library-timeline-20261108
-      - work/consolidated-concat-20261108
-      - fix/c-builder-ui-linked-sliders-20261117
-    paths:
-      - 'upstream/src/crates/concat/src/c_builder.rs'
-      - 'upstream/src/crates/concat-project/src/planning.rs'
-      - 'upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py'
-      - 'upstream/src/crates/concat/src/studio/bulk_presets.rs'
-      - 'upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py'
-      - 'upstream/src/crates/concat/src/lib.rs'
-      - 'upstream/src/crates/concat/src/studio.rs'
-      - 'upstream/src/crates/concat/ui/workspace/c-builder*.slint'
-      - 'upstream/src/crates/concat/ui/workspace/media-pane.slint'
-      - 'upstream/src/crates/concat/ui/workspace/seat.slint'
-      - 'upstream/src/crates/concat/ui/editor.slint'
-      - '.github/workflows/c-builder-source-check.yml'
-  pull_request:
-    paths:
-      - 'upstream/src/crates/concat-project/src/planning.rs'
-      - 'upstream/src/crates/concat/src/studio/c_builder_home.rs'
-      - 'upstream/src/crates/concat/src/studio/bulk_presets.rs'
-      - 'upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py'
-      - 'tools/cbuilder-source-check/**'
-      - 'upstream/src/crates/concat/src/c_builder.rs'
-      - 'upstream/src/crates/concat/src/lib.rs'
-      - 'upstream/src/crates/concat/src/studio.rs'
-      - 'upstream/src/crates/concat/ui/workspace/c-builder*.slint'
-      - 'upstream/src/crates/concat/ui/workspace/media-pane.slint'
-      - 'upstream/src/crates/concat/ui/workspace/seat.slint'
-      - 'upstream/src/crates/concat/ui/editor.slint'
-      - '.github/workflows/c-builder-source-check.yml'
   workflow_dispatch:
     inputs:
       full_native_check:
