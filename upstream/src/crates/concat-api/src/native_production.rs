@@ -859,9 +859,10 @@ fn timed_animation_keys(base:&Clip,preset:MotionKind,frame:f64,seconds:f64,
 // All additions run in the caller's existing exclusive production checkpoint.
 pub fn overlay_catalogue(settings: bool) -> Value {
     let defs = [("newspaper", "Newspaper Quote"), ("lower-third", "Lower Third"),
-        ("minimal-quote", "Minimal Quote"), ("news-headline", "News Headline")];
+        ("minimal-quote", "Minimal Quote"), ("news-headline", "News Headline"),
+        ("shape-highlight", "Marker Highlight"), ("shape-circle", "Circle Highlight"), ("shape-arrow", "Pointer Arrow"), ("shape-line", "Underline"), ("shape-callout", "Callout")];
     json!(defs.iter().map(|(id,name)| {
-        let mut row=json!({"id":id,"name":name,"family":"overlay","category":"Editorial",
+        let mut row=json!({"id":id,"name":name,"family":"overlay","category":if id.starts_with("shape-") {"Shapes"} else {"Editorial"},
             "tool":"batch_edit","action":"overlay_add","editable":true});
         if settings { row["layers"]=overlay_preset_layers(id).unwrap_or_default(); }
         row
@@ -893,6 +894,17 @@ fn overlay_preset_layers(id: &str) -> Option<Vec<Value>> {
             rect("Headline panel",0.90,0.20,"#171717",0.32),
             rect("Headline stripe",0.90,0.012,"#c93232",0.225),
             text("NEWS HEADLINE",0.05,"#ffffff",0.32)],
+        "shape-highlight"=>vec![rect("Marker highlight",0.4,0.055,"#ffdc0066",0.0)],
+        "shape-circle"=>vec![json!({"kind":"shape","name":"Circle highlight","shape":"circle",
+            "width":0.0,"height":0.0,"fill":"","stroke":"#ffda22","strokeWidth":0.008,"size":0.35})],
+        "shape-arrow"=>vec![json!({"kind":"shape","name":"Pointer arrow","shape":"arrow",
+            "width":0.0,"height":0.0,"fill":"#ffda22","strokeWidth":0.012,"size":0.35})],
+        "shape-line"=>vec![json!({"kind":"shape","name":"Underline","shape":"line",
+            "width":0.0,"height":0.0,"fill":"#ffda22","strokeWidth":0.006,"size":0.5})],
+        "shape-callout"=>vec![
+            json!({"kind":"shape","name":"Callout panel","shape":"square","width":0.44,"height":0.13,
+                "fill":"#171717ee","stroke":"#ffda22","strokeWidth":0.003,"cornerRadius":0.018}),
+            text("CALLOUT",0.045,"#ffffff",0.0)],
         _=>return None,
     })
 }
@@ -943,7 +955,7 @@ pub fn overlay_operation_schema()->Value{
     title["decoration"]=accent.clone();title["backdrop"]=accent;
     json!({"type":"object","properties":{
         "action":{"const":"overlay_add"},"start":num(0.0,14400.0),"duration":num(0.034,14400.0),
-        "presetId":{"enum":["newspaper","lower-third","minimal-quote","news-headline"]},
+        "presetId":{"enum":["newspaper","lower-third","minimal-quote","news-headline","shape-highlight","shape-circle","shape-arrow","shape-line","shape-callout"]},
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
             {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},

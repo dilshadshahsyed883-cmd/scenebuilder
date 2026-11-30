@@ -1,4 +1,4 @@
-"""Native rounded rectangles and source masks, composited entirely on CUDA.
+"""Native shape figures and rectangular source masks, composited entirely on CUDA.
 
 Small numeric reference functions are deterministic geometry fixtures, never
 pixel/video fallbacks. Unsupported native shape/mask families fail validation.
@@ -33,13 +33,20 @@ class Rectangle:
     fill: tuple
     stroke: tuple
     stroke_width: float
+    kind: str = "square"
+    size: float = .35
+    stroke_present: bool = False
+
+
+SHAPE_KINDS = ("square", "circle", "triangle", "parallelogram", "trapezoid", "line", "arrow")
 
 
 def parse_shape(spec):
     if not isinstance(spec, dict) or set(spec)-{'kind','size','width','height','cornerRadius','fill','stroke','strokeWidth'}:
         raise ValueError("Unsupported GPU canvas shape parameters")
-    if spec.get('kind','square') != 'square':
-        raise ValueError("GPU canvas supports rectangle shape layers only")
+    kind = spec.get('kind','square')
+    if kind not in SHAPE_KINDS:
+        raise ValueError("Unsupported GPU canvas shape kind")
     size = number(spec.get('size',.35),'shape size',.01,2)
     width = number(spec.get('width',0),'shape width',0,2)
     height = number(spec.get('height',0),'shape height',0,2)
@@ -49,7 +56,7 @@ def parse_shape(spec):
     rule = number(spec.get('strokeWidth',.012),'shape strokeWidth',0,.5)
     # Width=0 is the existing native square's frame-height size.
     return Rectangle(width if width else size*1080/1920, height if height else size,
-                     radius,fill,stroke,rule)
+                     radius,fill,stroke,rule,kind,size,bool(spec.get("stroke","")))
 
 
 @dataclass(frozen=True)
@@ -105,12 +112,50 @@ __device__ float rounded_distance(float x,float y,float hw,float hh,float radius
 __device__ float smooth(float low,float high,float value) {
     float t=fminf(fmaxf((value-low)/(high-low),0.f),1.f);return t*t*(3.f-2.f*t);
 }
+__device__ float segment_distance(float x,float y,float ax,float ay,float bx,float by) {
+    float dx=bx-ax,dy=by-ay;
+    float t=fminf(1.f,fmaxf(0.f,((x-ax)*dx+(y-ay)*dy)/fmaxf(dx*dx+dy*dy,1e-12f)));
+    return hypotf(x-ax-t*dx,y-ay-t*dy);
+}
+__device__ float polygon_distance(float x,float y,const float* vx,const float* vy,int n) {
+    float d=1e20f; bool inside=false;
+    for(int i=0,j=n-1;i<n;j=i++) {
+        d=fminf(d,segment_distance(x,y,vx[j],vy[j],vx[i],vy[i]));
+        if((vy[i]>y)!=(vy[j]>y) && x<(vx[j]-vx[i])*(y-vy[i])/(vy[j]-vy[i])+vx[i]) inside=!inside;
+    }
+    return inside?-d:d;
+}
 extern "C" __global__ void canvas_rectangle(float4* out,int w,int h,float fw,float fh,float radius,
-    float fr,float fg,float fb,float fa,float sr,float sg,float sb,float sa,float stroke) {
+    float fr,float fg,float fb,float fa,float sr,float sg,float sb,float sa,float stroke,
+    int kind,float size,int stroke_present) {
     long long i=(long long)blockIdx.x*blockDim.x+threadIdx.x;if(i>=(long long)w*h)return;
-    float d=rounded_distance((int)(i%w)+.5f-w*.5f,(int)(i/w)+.5f-h*.5f,fw*w*.5f,fh*h*.5f,radius*h);
+    float x=(int)(i%w)+.5f-w*.5f,y=(int)(i/w)+.5f-h*.5f;
+    float side=size*h,half=side*.5f,pxstroke=stroke>0.f?fmaxf(stroke*h,1.f):0.f;
+    float d=rounded_distance(x,y,fw*w*.5f,fh*h*.5f,radius*h);
+    if(kind==1) d=hypotf(x,y)-half;
+    else if(kind>=2&&kind<=4) {
+        float hh=side*(kind==2?.866f:.6f)*.5f,lean=side*.2f;
+        float vx[4],vy[4];int n=4;
+        if(kind==2){vx[0]=0;vy[0]=-hh;vx[1]=half;vy[1]=hh;vx[2]=-half;vy[2]=hh;n=3;}
+        else {vx[0]=-half+lean;vy[0]=-hh;vx[1]=kind==3?half:half-lean;vy[1]=-hh;
+              vx[2]=kind==3?half-lean:half;vy[2]=hh;vx[3]=-half;vy[3]=hh;}
+        d=polygon_distance(x,y,vx,vy,n);
+    }
+    if(kind>=5) {
+        if(pxstroke<=0.f){out[i]=make_float4(0,0,0,0);return;}
+        float tip=half-pxstroke*.5f;
+        float dist=segment_distance(x,y,-tip,0,tip,0);
+        if(kind==6){
+            float arm=fmaxf(pxstroke*4.f,side*.18f)*.5f;
+            dist=fminf(dist,segment_distance(x,y,tip-arm,-arm,tip,0));
+            dist=fminf(dist,segment_distance(x,y,tip,0,tip-arm,arm));
+        }
+        float a=(1.f-smooth(-.5f,.5f,dist-pxstroke*.5f))*(stroke_present?sa:fa);
+        out[i]=a>0.f?make_float4(stroke_present?sr:fr,stroke_present?sg:fg,stroke_present?sb:fb,a):make_float4(0,0,0,0);
+        return;
+    }
     float fill=(1.f-smooth(-.5f,.5f,d))*fa;
-    float rule=stroke>0.f&&sa>0.f?(1.f-smooth(-.5f,.5f,fabsf(d)-fmaxf(stroke*h,1.f)*.5f))*sa:0.f;
+    float rule=stroke>0.f&&sa>0.f?(1.f-smooth(-.5f,.5f,fabsf(d)-pxstroke*.5f))*sa:0.f;
     float alpha=rule+fill*(1-rule);
     out[i]=alpha>0.f?make_float4((sr*rule+fr*fill*(1-rule))/alpha,(sg*rule+fg*fill*(1-rule))/alpha,
         (sb*rule+fb*fill*(1-rule))/alpha,alpha):make_float4(0,0,0,0);
@@ -136,7 +181,8 @@ def render_shape(shape, width, height):
     cp=cuda();out=cp.empty((height,width,4),dtype=cp.float32)
     _shape_kernel()(((width*height+255)//256,),(256,),
         (out,cp.int32(width),cp.int32(height),*(cp.float32(x) for x in
-         (shape.width,shape.height,shape.radius,*shape.fill,*shape.stroke,shape.stroke_width))))
+         (shape.width,shape.height,shape.radius,*shape.fill,*shape.stroke,shape.stroke_width)),
+         cp.int32(SHAPE_KINDS.index(shape.kind)),cp.float32(shape.size),cp.int32(shape.stroke_present)))
     return out
 
 

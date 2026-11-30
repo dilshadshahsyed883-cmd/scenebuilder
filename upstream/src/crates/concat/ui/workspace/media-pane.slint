@@ -3245,6 +3245,11 @@ export component MediaPane inherits Rectangle {
                         Button { label: "Lower Third"; clicked => { OverlayControls.preset = "lower-third"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Lower Third"; LibraryFocus.selected-id = "lower-third"; } }
                         Button { label: "Minimal Quote"; clicked => { OverlayControls.preset = "minimal-quote"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Minimal Quote"; LibraryFocus.selected-id = "minimal-quote"; } }
                         Button { label: "News Headline"; clicked => { OverlayControls.preset = "news-headline"; LibraryFocus.page = 14; LibraryFocus.selected-name = "News Headline"; LibraryFocus.selected-id = "news-headline"; } }
+                        Button { label: "Marker Highlight"; clicked => { OverlayControls.preset = "shape-highlight"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Marker Highlight"; LibraryFocus.selected-id = "shape-highlight"; } }
+                        Button { label: "Circle Highlight"; clicked => { OverlayControls.preset = "shape-circle"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Circle Highlight"; LibraryFocus.selected-id = "shape-circle"; } }
+                        Button { label: "Pointer Arrow"; clicked => { OverlayControls.preset = "shape-arrow"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Pointer Arrow"; LibraryFocus.selected-id = "shape-arrow"; } }
+                        Button { label: "Underline"; clicked => { OverlayControls.preset = "shape-line"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Underline"; LibraryFocus.selected-id = "shape-line"; } }
+                        Button { label: "Callout"; clicked => { OverlayControls.preset = "shape-callout"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Callout"; LibraryFocus.selected-id = "shape-callout"; } }
                     }
                     if root.overlay-section == 1: VerticalLayout {
                         spacing: 8px;
