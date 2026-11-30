@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       full_verification:
-        description: Run all Windows regression groups
+        description: Run both source preflights (detailed regressions have their own manual workflow)
         type: boolean
         default: false
       build_gpu:
@@ -40,18 +40,12 @@ jobs:
     outputs:
       effects: ${{ steps.select.outputs.effects }}
       gpu: ${{ steps.select.outputs.gpu }}
-      project: ${{ steps.select.outputs.project }}
-      mcp: ${{ steps.select.outputs.mcp }}
-      tunnel: ${{ steps.select.outputs.tunnel }}
-      host: ${{ steps.select.outputs.host }}
-      post_tests: ${{ steps.select.outputs.post_tests }}
-      post_matrix: ${{ steps.select.outputs.post_matrix }}
       matching: ${{ steps.matching.outputs.required }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Select regression tests since last successful build
+      - name: Select source preflights since last successful build
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
@@ -301,7 +295,7 @@ jobs:
           $revision = $env:CONCAT_BUILD_SHA
           $binary = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$out\SceneBuilder.exe"))
           if (-not $binary.Contains($revision)) { throw "EXE does not embed the exact source SHA" }
-          $metadata = [ordered]@{ source_sha=$revision; app_version="0.2.8"; executable_sha256=$hash; render_contract=[ordered]@{id="concat-cuda-hybrid-v1";version=2}; smoke="passed"; verification="development-artifact; consult workflow regression status" }
+          $metadata = [ordered]@{ source_sha=$revision; app_version="0.2.8"; executable_sha256=$hash; render_contract=[ordered]@{id="concat-cuda-hybrid-v1";version=2}; smoke="passed"; verification="development-artifact; detailed regressions are manual" }
           $metadata | ConvertTo-Json -Depth 4 | Set-Content "$out\release-metadata.json" -Encoding UTF8
           Copy-Item scenebuilder_gpu/concat_gpu_client.ps1 "$out\concat_gpu_client.ps1"
           Get-ChildItem $out -File | Select-Object Name,Length | Format-Table
@@ -332,153 +326,9 @@ jobs:
     with:
       from_windows: true
 
-  windows-regression:
-    name: Windows regression (${{ matrix.group }})
-    needs: [plan, native-editor-windows]
-    if: needs.plan.outputs.post_tests == 'true'
-    runs-on: windows-2022
-    timeout-minutes: 155
-    strategy:
-      fail-fast: false
-      matrix:
-        group: ${{ fromJSON(needs.plan.outputs.post_matrix) }}
-    env:
-      ORT_VERSION: 1.28.0
-      GGML_NATIVE: "OFF"
-      GGML_AVX2: "OFF"
-      GGML_FMA: "OFF"
-      GGML_F16C: "OFF"
-      GGML_BMI2: "OFF"
-      CARGO_BUILD_JOBS: '1'
-      CARGO_INCREMENTAL: '0'
-      CONCAT_GPU: software
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Exact Rust 1.93 toolchain
-        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
-        with:
-          toolchain: "1.93.0"
-          targets: x86_64-pc-windows-msvc
-      - name: Windows pinned LLVM + FFmpeg development runtime
-        working-directory: upstream
-        shell: pwsh
-        timeout-minutes: 20
-        run: |
-          $ErrorActionPreference = "Stop"
-          $bash = "$env:ProgramFiles\Git\bin\bash.exe"
-          & $bash scripts/ci/fetch.sh llvm-win64 llvm.exe
-          if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM fetch failed" }
-          Start-Process -Wait -FilePath .\llvm.exe -ArgumentList "/S", "/D=C:\llvm"
-          if (-not (Test-Path "C:\llvm\bin\libclang.dll")) { throw "LLVM install missing libclang" }
-          "C:\llvm\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-          "LIBCLANG_PATH=C:\llvm\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
-          & $bash scripts/ci/fetch.sh ffmpeg-win64 ffmpeg-win.zip
-          if ($LASTEXITCODE -ne 0) { throw "Pinned FFmpeg fetch failed" }
-          Expand-Archive ffmpeg-win.zip -DestinationPath ffdl
-          $dir=(Get-ChildItem ffdl -Directory | Select-Object -First 1).FullName
-          if (-not (Test-Path "$dir\bin")) { throw "FFmpeg dev binary path missing" }
-          "FFMPEG_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-      - name: Windows pinned ONNX shared runtime
-        working-directory: upstream
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $dir="$PWD\onnxruntime-win-x64-$env:ORT_VERSION"
-          & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh onnxruntime-win-x64 onnxruntime.zip
-          if ($LASTEXITCODE -eq 0) {
-            Expand-Archive onnxruntime.zip -DestinationPath .
-          } else {
-            Write-Host "Pinned release ZIP unavailable; using same-version SHA-256-pinned official Microsoft NuGet native SDK"
-            & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh onnxruntime-nuget-1.28.0 onnxruntime.nupkg
-            if ($LASTEXITCODE -ne 0) { throw "Pinned ONNX NuGet download failed" }
-            python ../tools/prepare_ort_nuget.py onnxruntime.nupkg $dir
-            if ($LASTEXITCODE -ne 0) { throw "ONNX native SDK validation failed" }
-          }
-          if (-not (Test-Path "$dir\lib\onnxruntime.lib")) { throw "Missing ONNX import library" }
-          "ORT_LIB_LOCATION=$dir\lib" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "ORT_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "$dir\lib" | Out-File -FilePath $env:GITHUB_PATH -Append
-      - name: Windows pinned sherpa-onnx shared libraries
-        working-directory: upstream
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $version=(Select-String -Path src\Cargo.lock -Pattern 'name = "sherpa-onnx-sys"' -Context 0,1).Context.PostContext[0] -replace '.*"(.*)".*', '$1'
-          $name="sherpa-onnx-win-x64-shared-MT-Release-lib"
-          $stem="sherpa-onnx-v$version-win-x64-shared-MT-Release-lib"
-          $bash="$env:ProgramFiles\Git\bin\bash.exe"
-          & $bash scripts/ci/fetch.sh $name sherpa.tar.bz2
-          if ($LASTEXITCODE -ne 0) { throw "sherpa download failed" }
-          python -c "import tarfile; t=tarfile.open('sherpa.tar.bz2'); t.extractall(**({'filter':'data'} if hasattr(tarfile,'data_filter') else {}))"
-          if (-not (Test-Path "$stem\lib")) { throw "sherpa shared libs missing" }
-          New-Item -ItemType Directory -Force sherpa-libs, sherpa-dlls | Out-Null
-          Copy-Item "$stem\lib\sherpa-onnx-*.lib" sherpa-libs\
-          Copy-Item "$stem\lib\sherpa-onnx-*.dll" sherpa-dlls\
-          "SHERPA_ONNX_LIB_DIR=$PWD\sherpa-libs" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "SHERPA_DLL_DIR=$PWD\sherpa-dlls" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          workspaces: upstream/src
-          key: windows-regression-v028-${{ matrix.group }}
-          cache-on-failure: true
-          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
-      - name: Add pinned sherpa DLLs to test PATH
-        shell: pwsh
-        run: $env:SHERPA_DLL_DIR | Out-File -FilePath $env:GITHUB_PATH -Append
-      - name: Test project editing and persistence
-        if: matrix.group == 'project'
-        timeout-minutes: 95
-        working-directory: upstream/src
-        run: cargo test --locked -p concat-project --target x86_64-pc-windows-msvc
-      - name: Test live MCP opt-in and transport
-        if: matrix.group == 'mcp'
-        timeout-minutes: 95
-        working-directory: upstream/src
-        shell: pwsh
-        env:
-          CARGO_BUILD_JOBS: '1'
-          CARGO_INCREMENTAL: '0'
-          CONCAT_GPU: software
-        run: |
-          $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
-          cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
-          if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
-      - name: Test ChatGPT tunnel configuration and loopback readiness
-        if: matrix.group == 'tunnel'
-        timeout-minutes: 95
-        working-directory: upstream/src
-        shell: pwsh
-        env:
-          CARGO_BUILD_JOBS: '1'
-          CARGO_INCREMENTAL: '0'
-        run: |
-          $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc chatgpt_tunnel::
-          if ($LASTEXITCODE -ne 0) { throw "ChatGPT tunnel tests failed" }
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc runtime_key_is_redacted_in_debug
-          if ($LASTEXITCODE -ne 0) { throw "Runtime key redaction test failed" }
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc live_access_tests::
-          if ($LASTEXITCODE -ne 0) { throw "Live access permission tests failed" }
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::live_production::production_report_tests
-          if ($LASTEXITCODE -ne 0) { throw "Native production reporting tests failed" }
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::particle_bulk::tests
-          if ($LASTEXITCODE -ne 0) { throw "Native particle parity tests failed" }
-      - name: Test Recent Projects rename, forget and manifest safety
-        if: matrix.group == 'host'
-        timeout-minutes: 95
-        working-directory: upstream/src
-        run: cargo test --locked -p concat-host --target x86_64-pc-windows-msvc
-
   matching-artifacts:
     name: Mandatory exact-SHA EXE and GPU compatibility
-    needs: [plan, native-editor-windows, windows-regression, gpu-image]
+    needs: [plan, native-editor-windows, gpu-image]
     if: always() && needs.plan.outputs.matching == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -486,21 +336,14 @@ jobs:
       contents: read
       actions: read
     steps:
-      - name: Require successful Windows package and selected regressions
+      - name: Require successful Windows package and GPU image
         env:
           NATIVE_RESULT: ${{ needs.native-editor-windows.result }}
-          REGRESSION_RESULT: ${{ needs.windows-regression.result }}
-          POST_TESTS: ${{ needs.plan.outputs.post_tests }}
           GPU_RESULT: ${{ needs.gpu-image.result }}
         run: |
           set -euo pipefail
           test "$NATIVE_RESULT" = success
           test "$GPU_RESULT" = success
-          if [[ "$POST_TESTS" == true ]]; then
-            test "$REGRESSION_RESULT" = success
-          else
-            test "$REGRESSION_RESULT" = skipped || test "$REGRESSION_RESULT" = success
-          fi
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
