@@ -4849,41 +4849,142 @@ impl Studio {
         }
     }
 
-    fn overlay_cards(&self,section:i32,query:&str)->Vec<CatalogueEntryData>{
-        // Decode the embedded PNGs once on the editor thread. This cache is
-        // UI-only; project rendering uses the native image clips.
-        thread_local! {
-            static ART: std::cell::RefCell<std::collections::HashMap<String,slint::Image>> =
-                std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Build thumbnails in a throwaway native session, never in the user's
+    /// timeline. Titles/shapes and the final compositing use the same engine
+    /// as the editor/export, including portable PNGs, opacity and motion keys.
+    fn render_overlay_thumbnail(dirs: concat_host::AppDirs, mut op: serde_json::Value)
+        -> Result<Vec<u8>,String>
+    {
+        use concat_api::native_production::{NativeEditor,SavedEditor};
+        use concat_host::preview::{FrameSpec,Monitor};
+        use std::path::PathBuf;
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); }
         }
-        let preview=|id:&str|->slint::Image{
-            ART.with(|art|{
-                let mut art=art.borrow_mut();
-                art.entry(id.to_owned()).or_insert_with(||{
-                    let image=if let Some(png)=id.strip_prefix("png:"){
-                        concat_project::overlay_assets::builtin_png(png)
-                            .and_then(|bytes|image::load_from_memory(bytes).ok()).map(|i|i.to_rgba8())
-                    }else{
-                        // Schematic preview for the four composition layouts.
-                        let mut pixels=image::RgbaImage::from_pixel(256,144,image::Rgba([32,34,38,255]));
-                        let mut rect=|x:u32,y:u32,w:u32,h:u32,color:[u8;4]|{
-                            for yy in y..(y+h).min(144){for xx in x..(x+w).min(256){pixels.put_pixel(xx,yy,image::Rgba(color));}}
-                        };
-                        match id{
-                            "newspaper"=>{rect(22,25,212,94,[236,229,210,255]);rect(45,36,166,8,[30,30,30,255]);rect(45,54,166,1,[40,40,40,255]);rect(67,64,122,4,[98,93,83,255]);rect(46,82,164,6,[28,28,28,255]);rect(89,99,78,2,[232,175,34,255]);},
-                            "lower-third"=>{rect(32,110,192,23,[18,18,18,255]);rect(58,119,140,5,[255,255,255,255]);},
-                            "minimal-quote"=>{rect(24,44,208,56,[18,18,18,255]);rect(44,58,168,6,[255,255,255,255]);rect(85,84,86,3,[233,189,81,255]);},
-                            "news-headline"=>{rect(14,105,228,29,[23,23,23,255]);rect(14,103,228,2,[201,50,50,255]);rect(34,117,188,6,[255,255,255,255]);},
-                            _=>return slint::Image::default(),
-                        }
-                        Some(pixels)
+        const W:u32=320;
+        const H:u32=180;
+        let duration=op["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0)
+            .ok_or("Invalid thumbnail duration")?;
+        op["start"]=serde_json::json!(0.0);
+        // Only the shared, portable recipe format is accepted; never open
+        // project-specific media references from the library.
+        if op.get("backgroundMediaId").is_some(){return Err("Non-portable thumbnail background".into());}
+        let root=dirs.data.join("overlay-thumbnail-scratch");
+        std::fs::create_dir_all(&root).map_err(|e|e.to_string())?;
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e|e.to_string())?.as_nanos();
+        let folder=root.join(format!("{}-{stamp}",std::process::id()));
+        std::fs::create_dir(&folder).map_err(|e|e.to_string())?;
+        let scratch=Scratch(folder);
+        let settings=concat_project::DocumentSettings{
+            name:"Overlay thumbnail".into(),width:1920,height:1080,rate_num:30,rate_den:1,
+        };
+        let mut session=Session::open(scratch.0.to_str().ok_or("Invalid scratch path")?,settings)?;
+        if let Some(layers)=op["layers"].as_array_mut(){
+            let mut imported=HashMap::<String,String>::new();
+            for layer in layers {
+                if layer.get("mediaId").is_some()||layer["kind"]=="video"{
+                    return Err("Non-portable thumbnail layer".into());
+                }
+                if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
+                    let id=if let Some(id)=imported.get(&asset){id.clone()}else{
+                        let (file,width,height)=concat_api::native_production::materialize_portable_overlay_asset(
+                            &dirs.config,&scratch.0,&asset).map_err(|e|e.message)?;
+                        let id=session.apply(Command::AddMedia{item:concat_project::commands::NewMedia{
+                            path:file.to_string_lossy().into_owned(),name:"Overlay PNG".into(),
+                            duration:None,kind:model::MediaKind::Image,width:Some(width),height:Some(height),
+                            frame_rate:None,frame_rate_fraction:None,video_codec:Some("png".into()),
+                            audio_codec:None,has_audio:false,audio_tracks:Vec::new(),origin:None,
+                            color_space:Default::default(),
+                        }})?.created_id.ok_or("Thumbnail PNG import failed")?;
+                        imported.insert(asset,id.clone());id
                     };
-                    image.map(|pixels|{
-                        let buffer=slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(pixels.as_raw(),pixels.width(),pixels.height());
+                    layer.as_object_mut().ok_or("Invalid thumbnail layer")?.remove("assetId");
+                    layer["mediaId"]=serde_json::json!(id);
+                }
+            }
+        }
+        // A neutral native sample backing keeps white and dark artwork visible.
+        // It is not a part of the preset or the user's project.
+        session.apply(Command::AddShapeClip{track_id:None,above:true,start:0.0,duration:Some(duration),
+            style:Some(model::ShapeStyle{kind:model::ShapeKind::parse("square").ok_or("Missing square shape")?,
+                width:1.0,height:1.0,fill:"#626770".into(),..Default::default()}),
+            name:"Thumbnail sample background".into()})?;
+        let editable=session.project().active().tracks.iter().map(|t|t.id.clone()).collect();
+        SavedEditor{session:&mut session,editable}.native_overlay_add(&op).map_err(|e|e.message)?;
+        // Use an isolated title cache as well: thumbnail work must not evict
+        // or sweep the open editor's title artifacts.
+        let titles=concat_host::Titles::new(&concat_host::AppDirs::under(&scratch.0));
+        let mut clips=session.flattened_clips();
+        let painted=titles.clips(session.project(),W,H);
+        let expected=session.project().active().clips.iter().filter(|c|
+            matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape)).count();
+        if painted.len()<expected{return Err("A thumbnail text/shape layer could not be rendered".into());}
+        clips.extend(painted.into_iter().map(|t|t.clip));
+        let monitor=Monitor::isolated(32*1024*1024,8);
+        let time=((duration*0.5*30.0).floor()/30.0).min((duration-1.0/30.0).max(0.0));
+        let pixels=monitor.frame(Arc::new(clips),&session.settings(),FrameSpec{
+            time,width:W,height:H,moving:false,proxy:false,color_space:session.video().color_space,
+        })?;
+        if pixels.len()!=W as usize*H as usize*4{return Err("Unexpected thumbnail frame size".into());}
+        Ok(pixels)
+    }
+
+    fn overlay_cards(&self,section:i32,query:&str)->Vec<CatalogueEntryData>{
+        // The UI cache is indexed by stable ID and complete recipe; changing
+        // a recipe invalidates the old image even when its name is unchanged.
+        // One native frame at a time, on the existing background worker pool.
+        thread_local! {
+            static ART: RefCell<HashMap<String,(String,slint::Image)>> = RefCell::new(HashMap::new());
+            static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        ART.with(|art|art.borrow_mut().retain(|id,_|
+            !id.starts_with("custom:")||self.prefs.overlay_presets.contains_key(&id[7..])));
+        let preview=|id:&str|->slint::Image{
+            if let Some(png)=id.strip_prefix("png:"){
+                return ART.with(|art|art.borrow_mut().entry(id.to_owned()).or_insert_with(||{
+                    let image=concat_project::overlay_assets::builtin_png(png)
+                        .and_then(|bytes|image::load_from_memory(bytes).ok()).map(|i|i.to_rgba8());
+                    let image=image.map(|pixels|{
+                        let buffer=slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                            pixels.as_raw(),pixels.width(),pixels.height());
                         slint::Image::from_rgba8(buffer)
-                    }).unwrap_or_default()
-                }).clone()
-            })
+                    }).unwrap_or_default();
+                    (String::new(),image)
+                }).1.clone());
+            }
+            let recipe=if let Some(name)=id.strip_prefix("custom:"){
+                let Some(recipe)=self.prefs.overlay_presets.get(name)else{return slint::Image::default();};
+                recipe.clone()
+            }else{serde_json::json!({"action":"overlay_add","presetId":id,"start":0.0,"duration":5.0})};
+            let signature=recipe.to_string();
+            if let Some(image)=ART.with(|art|art.borrow().get(id)
+                .filter(|(key,_)|key==&signature).map(|(_,image)|image.clone())){
+                return image;
+            }
+            if self.session.is_some() && !BUSY.with(|busy|busy.replace(true)){
+                let dirs=self.host.dirs.clone();
+                let id=id.to_owned();
+                spawn(move||Self::render_overlay_thumbnail(dirs,recipe),move|studio,app,_,result|{
+                    BUSY.with(|busy|busy.set(false));
+                    let current=if let Some(name)=id.strip_prefix("custom:"){
+                        studio.prefs.overlay_presets.get(name).map(|r|r.to_string())
+                    }else{Some(signature.clone())};
+                    if current.as_deref()!=Some(signature.as_str()){return;}
+                    let image=match result {
+                        Ok(pixels)=>slint::Image::from_rgba8(
+                            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&pixels,320,180)),
+                        Err(error)=>{log::warn!("Overlay thumbnail {id}: {error}");slint::Image::default()}
+                    };
+                    ART.with(|art|{art.borrow_mut().insert(id,(signature,image));});
+                    // A same-name preset edit or asynchronous completion
+                    // must refresh the card, not merely the inspector.
+                    app.global::<crate::ui::OverlayControls>().set_entries(ModelRc::new(
+                        VecModel::<CatalogueEntryData>::default()));
+                });
+            }
+            slint::Image::default()
         };
         let q=query.trim().to_lowercase();let mut rows=Vec::new();
         let mut push=|id:String,name:String,category:String,kind:i32|{
@@ -4892,7 +4993,7 @@ impl Studio {
             if !q.is_empty()&&![&id,&name,&category].iter().any(|s|s.to_lowercase().contains(&q)){return;}
             rows.push(CatalogueEntryData{id:id.as_str().into(),name:name.into(),category:category.into(),group:kind,
                 description:if kind==1{"Transparent PNG asset".into()}else{"Editable native composition".into()},
-                art:if kind==2{slint::Image::default()}else{preview(&id)},favourite});
+                art:preview(&id),favourite});
         };
         let catalogue=concat_api::native_production::overlay_catalogue(false);
         if let Some(items)=catalogue.as_array(){
@@ -10345,7 +10446,7 @@ impl Studio {
         overlays.set_favourites(ModelRc::new(VecModel::from(self.prefs.overlay_favourites.iter().map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
         let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str());
         let current=overlays.get_entries();
-        if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite)){
+        if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.art!=c.art)){
             overlays.set_entries(ModelRc::new(VecModel::from(cards)));
         }
         self.publish_animation_timing(app);
