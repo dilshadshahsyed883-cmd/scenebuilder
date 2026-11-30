@@ -302,6 +302,12 @@ pub fn plan(project: &Project, request: &DragRequest) -> Result<DragPreview, Com
     calculate(project, &mut mint, request)
 }
 
+// A scoped preview must retain the full project's ID namespace, even when
+// its edit snapshot contains only the selected compound's children.
+pub(crate) fn plan_with_mint(project:&Project,request:&DragRequest,mint:&mut IdMint)->Result<DragPreview,CommandError>{
+    calculate(project,mint,request)
+}
+
 /// Commit one validated drag atomically, including ID allocation. The editor
 /// wraps this in its normal snapshot, giving one Undo/Redo transaction.
 pub fn apply(
