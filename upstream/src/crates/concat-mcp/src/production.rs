@@ -39,8 +39,8 @@ fn native_commands_schema() -> Value {
         {"type":"object","properties":{"op":{"const":"moveClips"},"moves":{"type":"array","minItems":1,"maxItems":1024,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}}},"required":["op","moves"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"extractAudio"},"clipId":clip},"required":["op","clipId"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"splitClips"},"clipIds":{"type":"array","minItems":1,"maxItems":512,"items":clip},"time":{"type":"number","minimum":0}},"required":["op","clipIds","time"],"additionalProperties":false},
-        {"type":"object","properties":{"op":{"const":"removeClips"},"clipIds":{"type":"array","minItems":1,"maxItems":512,"items":clip},"ripple":{"const":false}},"required":["op","clipIds"],"additionalProperties":false},
-        {"type":"object","properties":{"op":{"const":"trimClip"},"clipId":clip,"edge":{"type":"string","enum":["start","end"]},"delta":{"type":"number"},"ripple":{"const":false}},"required":["op","clipId","edge","delta"],"additionalProperties":false}
+        {"type":"object","properties":{"op":{"const":"removeClips"},"clipIds":{"type":"array","minItems":1,"maxItems":512,"items":clip},"ripple":{"type":"boolean"}},"required":["op","clipIds"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"trimClip"},"clipId":clip,"edge":{"type":"string","enum":["start","end"]},"delta":{"type":"number"},"ripple":{"type":"boolean"}},"required":["op","clipId","edge","delta"],"additionalProperties":false}
     ]}})
 }
 pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
@@ -639,7 +639,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                 }
             }
             for command in op["commands"].as_array().expect("validated commands") {
-                if matches!(command["op"].as_str(),Some("splitClips"|"removeClips"))&&op["compoundGroupId"].as_str().is_none(){return Err(ApiError::invalid("Split and remove require an explicit compound scope"));}
+                if (matches!(command["op"].as_str(),Some("splitClips"|"removeClips"))||(command["op"]=="trimClip"&&command["ripple"]==true))&&op["compoundGroupId"].as_str().is_none(){return Err(ApiError::invalid("Split, remove and ripple trim require an explicit compound scope"));}
                 if command["op"]=="moveClips" {
                     for movement in command["moves"].as_array().expect("validated moves") {
                         if movement["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {
