@@ -709,7 +709,18 @@ pub fn same_path(left: &str, right: &str) -> bool {
         };
         path.trim_end_matches(['/', '\\']).to_owned()
     }
-    spelled(left).eq_ignore_ascii_case(&spelled(right))
+    if spelled(left).eq_ignore_ascii_case(&spelled(right)) {
+        return true;
+    }
+    // On Windows a temporary directory, file picker or canonicalize() can
+    // spell the same existing directory with a short (8.3) name, junction,
+    // or long name. Resolve both when lexical normalization is insufficient.
+    // Missing/disconnected folders retain their remembered lexical identity.
+    #[cfg(windows)]
+    if let (Ok(a), Ok(b)) = (Path::new(left).canonicalize(), Path::new(right).canonicalize()) {
+        return spelled(&a.to_string_lossy()).eq_ignore_ascii_case(&spelled(&b.to_string_lossy()));
+    }
+    false
 }
 
 /// Turns a project name into something a filesystem will accept. Also used
@@ -790,6 +801,7 @@ mod tests {
         let mut older = ordinary.clone();
         older.path = Path::new(&ordinary.path).canonicalize().unwrap().to_string_lossy().into_owned();
         older.opened_at = 1;
+        assert!(same_path(&older.path, &ordinary.path), "canonical and ordinary paths must identify the same folder: {} vs {}", older.path, ordinary.path);
         let mut newer = ordinary.clone();
         newer.opened_at = 2;
         let mut missing = ordinary.clone();
