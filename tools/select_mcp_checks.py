@@ -32,7 +32,7 @@ def self_test():
         ([MCP + "src/schema.rs", "upstream/src/crates/concat/src/studio.rs"], (False, False)),
         ([MCP + "Cargo.toml"], (False, False)),
         ([MCP + "src/schema.rs", "upstream/src/Cargo.lock"], (False, False)),
-        ([MCP + "src/schema.rs", "cloud_render/concat/hybrid/project.py"], (False, False)),
+        ([MCP + "src/schema.rs", "cloud_render/scenebuilder/hybrid/project.py"], (False, False)),
         (["tools/select_mcp_checks.py"], (False, True)),
         (list(CI), (False, True)),
         (["tools/select_mcp_checks.py", MCP + "src/schema.rs"], (False, False)),

@@ -303,7 +303,7 @@ jobs:
           if (-not $binary.Contains($revision)) { throw "EXE does not embed the exact source SHA" }
           $metadata = [ordered]@{ source_sha=$revision; app_version="0.2.8"; executable_sha256=$hash; render_contract=[ordered]@{id="concat-cuda-hybrid-v1";version=2}; smoke="passed"; verification="development-artifact; consult workflow regression status" }
           $metadata | ConvertTo-Json -Depth 4 | Set-Content "$out\release-metadata.json" -Encoding UTF8
-          Copy-Item concat_gpu/concat_gpu_client.ps1 "$out\concat_gpu_client.ps1"
+          Copy-Item scenebuilder_gpu/concat_gpu_client.ps1 "$out\concat_gpu_client.ps1"
           Get-ChildItem $out -File | Select-Object Name,Length | Format-Table
       - name: Upload development EXE immediately after package smoke and SHA checks
         uses: actions/upload-artifact@v4

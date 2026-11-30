@@ -2,17 +2,17 @@ name: Concat Web Admin security checks
 on:
   pull_request:
     paths:
-      - 'concat-web/**'
+      - 'scenebuilder-web/**'
       - '.github/workflows/concat-web-*.yml'
   push:
     branches: [main]
     paths:
-      - 'concat-web/**'
+      - 'scenebuilder-web/**'
       - '.github/workflows/concat-web-*.yml'
   workflow_dispatch:
 defaults:
   run:
-    working-directory: concat-web
+    working-directory: scenebuilder-web
 
 permissions:
   contents: read

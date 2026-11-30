@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths:
       - 'upstream/src/crates/concat/src/concat_gpu_client.ps1'
-      - 'concat_gpu/concat_gpu_client.ps1'
+      - 'scenebuilder_gpu/concat_gpu_client.ps1'
       - 'upstream/src/crates/concat/tests/test_groq_zip_reuse.ps1'
       - '.github/workflows/concat-groq-targeted.yml'
   workflow_dispatch:
@@ -25,7 +25,7 @@ jobs:
         shell: pwsh
         run: |
           $source = "upstream/src/crates/concat/src/concat_gpu_client.ps1"
-          $mirror = "concat_gpu/concat_gpu_client.ps1"
+          $mirror = "scenebuilder_gpu/concat_gpu_client.ps1"
           if ((Get-FileHash $source).Hash -ne (Get-FileHash $mirror).Hash) { throw "GPU client mirror drift" }
           powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File upstream/src/crates/concat/tests/test_groq_zip_reuse.ps1
           if ($LASTEXITCODE -ne 0) { throw "Groq ZIP regression failed" }

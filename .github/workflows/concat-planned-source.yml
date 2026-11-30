@@ -4,7 +4,7 @@ on:
     branches: [integration/planned-features-source-20261117]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths: ['upstream/src/crates/**', 'upstream/src/Cargo.*', 'cloud_render/concat/**', 'tools/**', '.github/workflows/concat-planned-source.yml']
+    paths: ['upstream/src/crates/**', 'upstream/src/Cargo.*', 'cloud_render/scenebuilder/**', 'tools/**', '.github/workflows/concat-planned-source.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -64,7 +64,7 @@ jobs:
         with:
           python-version: '3.12'
       - if: steps.scope.outputs.ui_only != 'true'
-        run: python -m pip install -r cloud_render/concat/hybrid/requirements-captions.txt numpy==2.2.6
+        run: python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt numpy==2.2.6
       - name: Rust project, compatibility and undo tests
         if: steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
@@ -103,8 +103,8 @@ jobs:
         env:
           CONCAT_MOTION_EXPAND: ${{ github.workspace }}/upstream/src/target/debug/concat-motion-expand
         run: |
-          python -m compileall -q cloud_render/concat
-          python -m unittest discover -v -s cloud_render/concat/tests
+          python -m compileall -q cloud_render/scenebuilder
+          python -m unittest discover -v -s cloud_render/scenebuilder/tests
       - name: animation UI contract
         if: steps.scope.outputs.animation == 'true'
         run: python upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py

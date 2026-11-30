@@ -102,7 +102,13 @@ def main():
         if args.image:
             receipt = pinned_image_preflight(sys.stdin.buffer, args.image)
         else:
-            from cloud_render.concat.hybrid.project import validate_gpu_manifest
+            # Previously approved immutable worker images retain their old module path.
+            try:
+                from cloud_render.scenebuilder.hybrid.project import validate_gpu_manifest
+            except ModuleNotFoundError as exc:
+                if exc.name not in ("cloud_render", "cloud_render.scenebuilder"):
+                    raise
+                from cloud_render.concat.hybrid.project import validate_gpu_manifest
             receipt = preflight(sys.stdin.buffer, validate_gpu_manifest)
     except Exception as exc:
         # Do not print a false pass on missing worker modules, invalid input,

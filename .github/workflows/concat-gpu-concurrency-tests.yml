@@ -3,9 +3,9 @@ name: Concat Salad single-replica concurrency tests
 on:
   pull_request:
     paths:
-      - 'cloud_render/concat/gpu/worker.py'
-      - 'cloud_render/concat/tests/test_gpu_render_concurrency.py'
-      - 'cloud_render/concat/tests/test_gpu_worker.py'
+      - 'cloud_render/scenebuilder/gpu/worker.py'
+      - 'cloud_render/scenebuilder/tests/test_gpu_render_concurrency.py'
+      - 'cloud_render/scenebuilder/tests/test_gpu_worker.py'
       - '.github/workflows/concat-gpu-concurrency-tests.yml'
   workflow_dispatch:
 
@@ -22,6 +22,6 @@ jobs:
         with:
           python-version: '3.12'
       - name: Check Python syntax
-        run: python -m py_compile cloud_render/concat/gpu/worker.py cloud_render/concat/tests/test_gpu_render_concurrency.py
+        run: python -m py_compile cloud_render/scenebuilder/gpu/worker.py cloud_render/scenebuilder/tests/test_gpu_render_concurrency.py
       - name: Run serial and parallel worker regressions
-        run: python -m unittest cloud_render.concat.tests.test_gpu_render_concurrency cloud_render.concat.tests.test_gpu_worker -v
+        run: python -m unittest cloud_render.scenebuilder.tests.test_gpu_render_concurrency cloud_render.scenebuilder.tests.test_gpu_worker -v

@@ -10,9 +10,9 @@ on:
   push:
     branches: [main, issue-109-editor-consistency]
     paths:
-      - 'cloud_render/concat/gpu/asr_alignment.py'
-      - 'cloud_render/concat/hybrid/render.py'
-      - 'cloud_render/concat/tests/test_hybrid_last_frame_hold.py'
+      - 'cloud_render/scenebuilder/gpu/asr_alignment.py'
+      - 'cloud_render/scenebuilder/hybrid/render.py'
+      - 'cloud_render/scenebuilder/tests/test_hybrid_last_frame_hold.py'
       - 'tools/release_image_smoke.py'
       - '.github/release-requests/gpu-build-only.txt'
 
@@ -39,12 +39,12 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/scenebuilder-gpu-candidate:${GITHUB_SHA}"
           docker build --build-arg SOURCE_SHA="$GITHUB_SHA" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -f cloud_render/concat/gpu/Dockerfile -t "$image" .
-          docker run --rm --entrypoint python3 "$image" -c "from cloud_render.concat.gpu.worker import RenderWorker; from cloud_render.concat.hybrid.project import validate_gpu_manifest; print('Cuda worker and compatibility validator import PASS')"
+            -f cloud_render/scenebuilder/gpu/Dockerfile -t "$image" .
+          docker run --rm --entrypoint python3 "$image" -c "from cloud_render.scenebuilder.gpu.worker import RenderWorker; from cloud_render.scenebuilder.hybrid.project import validate_gpu_manifest; print('Cuda worker and compatibility validator import PASS')"
           docker run --rm --entrypoint python3 -e EXPECTED_SOURCE_SHA="$GITHUB_SHA" -v "$PWD:/src:ro" "$image" /src/tools/release_image_smoke.py > image-smoke.json
           # Test the installed authenticated output endpoint before publishing.
           # The fixture renderer is offline; this does not claim real GPU acceptance.
-          docker run --rm --entrypoint python3 -v "$PWD:/src:ro" "$image" -c "import sys,unittest; sys.path.append('/src'); suite=unittest.defaultTestLoader.loadTestsFromName('cloud_render.concat.tests.test_gpu_worker.WorkerTests.test_http_auth_health_and_ingest'); result=unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun == 1 else 1)"
+          docker run --rm --entrypoint python3 -v "$PWD:/src:ro" "$image" -c "import sys,unittest; sys.path.append('/src'); suite=unittest.defaultTestLoader.loadTestsFromName('cloud_render.scenebuilder.tests.test_gpu_worker.WorkerTests.test_http_auth_health_and_ingest'); result=unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun == 1 else 1)"
           docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image" | grep -Fx "$GITHUB_SHA"
           export SMOKE_TOKEN="$(openssl rand -hex 32)"
           docker run -d --name concat-release-smoke -p 127.0.0.1:18080:8080 -e RENDERER_API_TOKEN="$SMOKE_TOKEN" "$image"

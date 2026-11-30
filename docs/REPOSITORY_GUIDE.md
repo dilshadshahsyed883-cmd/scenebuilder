@@ -9,8 +9,8 @@ Rust/Slint desktop editor plus project-bundle and GPU-rendering components. A Wi
 | Path | Purpose |
 | --- | --- |
 | [`upstream/`](../upstream/) | Pinned upstream editor, Rust workspace and licence notices |
-| [`concat_gpu/`](../concat_gpu/) | Desktop GPU client integration |
-| [`cloud_render/concat/`](../cloud_render/concat/) | Bundle, rendering and worker implementation |
+| [`scenebuilder_gpu/`](../scenebuilder_gpu/) | Desktop GPU client integration |
+| [`cloud_render/scenebuilder/`](../cloud_render/scenebuilder/) | Bundle, rendering and worker implementation |
 | [`.github/workflows/concat-linux.yml`](../.github/workflows/concat-linux.yml) | Linux source and compatibility checks |
 | [`.github/workflows/concat-windows.yml`](../.github/workflows/concat-windows.yml) | Windows packaging and downloadable Actions artifact only |
 

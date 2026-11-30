@@ -571,7 +571,7 @@ fn gpu_catalogue_ids(category: &str) -> &[serde_json::Value] {
     static PROFILE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     let profile = PROFILE.get_or_init(|| {
         serde_json::from_str(include_str!(
-            "../../../../../cloud_render/concat/hybrid/gpu_ui_capabilities.json"
+            "../../../../../cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json"
         ))
         .expect("GPU compatibility catalogue must be valid JSON")
     });

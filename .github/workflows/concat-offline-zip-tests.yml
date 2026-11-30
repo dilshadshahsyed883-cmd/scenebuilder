@@ -16,7 +16,7 @@ on:
       - 'upstream/src/crates/concat/tests/test_render_contract.ps1'
       - 'upstream/src/crates/concat/tests/test_gpu_caption_queue_controls.ps1'
       - 'upstream/src/crates/concat/tests/test_friendly_names.ps1'
-      - 'concat_gpu/concat_gpu_client.ps1'
+      - 'scenebuilder_gpu/concat_gpu_client.ps1'
       - '.github/workflows/concat-offline-zip-tests.yml'
   pull_request:
     paths:
@@ -30,7 +30,7 @@ on:
       - 'upstream/src/crates/concat/tests/test_render_contract.ps1'
       - 'upstream/src/crates/concat/tests/test_gpu_caption_queue_controls.ps1'
       - 'upstream/src/crates/concat/tests/test_friendly_names.ps1'
-      - 'concat_gpu/concat_gpu_client.ps1'
+      - 'scenebuilder_gpu/concat_gpu_client.ps1'
       - '.github/workflows/concat-offline-zip-tests.yml'
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
         shell: pwsh
         run: |
           $source = "upstream/src/crates/concat/src/concat_gpu_client.ps1"
-          $mirror = "concat_gpu/concat_gpu_client.ps1"
+          $mirror = "scenebuilder_gpu/concat_gpu_client.ps1"
           if ((Get-FileHash $source).Hash -ne (Get-FileHash $mirror).Hash) {
             throw "Embedded GPU PowerShell clients drifted apart"
           }

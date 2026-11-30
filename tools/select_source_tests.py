@@ -30,7 +30,7 @@ CONTRACTS = {
     },
 }
 ALL = set(CONTRACTS)
-IGNORED = ("docs/", "upstream/docs/", "concat-web/", ".github/release-requests/")
+IGNORED = ("docs/", "upstream/docs/", "scenebuilder-web/", ".github/release-requests/")
 
 def classify(paths):
     relevant = [p for p in paths if not p.startswith(IGNORED)
@@ -59,7 +59,7 @@ def self_test():
         ([UI + "workspace/media-pane.slint"], (True, {"animation", "layout", "builder"})),
         ([UI + "theme/dark.slint"], (True, ALL)),
         ([UI + "start.slint", ROOT + "src/studio.rs"], (False, ALL)),
-        (["cloud_render/concat/gpu/worker.py"], (False, ALL)),
+        (["cloud_render/scenebuilder/gpu/worker.py"], (False, ALL)),
         (["upstream/src/Cargo.lock"], (False, ALL)),
         ([UI + "start.slint", "docs/README.md"], (True, {"home"})),
         ([UI + "assets/image.png"], (False, ALL)),

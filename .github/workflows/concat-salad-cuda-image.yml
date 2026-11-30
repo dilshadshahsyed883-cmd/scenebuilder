@@ -20,11 +20,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Build CUDA/NVENC Salad candidate
-        run: docker build -f cloud_render/concat/gpu/Dockerfile -t scenebuilder-salad-cuda:ci .
+        run: docker build -f cloud_render/scenebuilder/gpu/Dockerfile -t scenebuilder-salad-cuda:ci .
       - name: Smoke worker import without NVIDIA GPU
         run: |
           docker run --rm --entrypoint python3 scenebuilder-salad-cuda:ci -c \
-            'from cloud_render.concat.gpu.worker import RenderWorker; print("Salad worker import PASS")'
+            'from cloud_render.scenebuilder.gpu.worker import RenderWorker; print("Salad worker import PASS")'
       - name: Authenticate to GitHub Packages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:

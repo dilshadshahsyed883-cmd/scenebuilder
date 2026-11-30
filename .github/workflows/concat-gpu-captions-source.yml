@@ -3,10 +3,10 @@ on:
   push:
     branches: ['feat/gpu-captions-final']
     paths:
-      - 'cloud_render/concat/gpu/caption_jobs.py'
-      - 'cloud_render/concat/gpu/worker.py'
-      - 'cloud_render/concat/gpu/Dockerfile'
-      - 'cloud_render/concat/tests/test_gpu_caption_jobs.py'
+      - 'cloud_render/scenebuilder/gpu/caption_jobs.py'
+      - 'cloud_render/scenebuilder/gpu/worker.py'
+      - 'cloud_render/scenebuilder/gpu/Dockerfile'
+      - 'cloud_render/scenebuilder/tests/test_gpu_caption_jobs.py'
       - '.github/workflows/concat-gpu-captions-source.yml'
   workflow_dispatch:
 permissions:
@@ -23,6 +23,6 @@ jobs:
       - name: Install CPU-only deterministic test dependencies
         run: python -m pip install Pillow==12.0.0 numpy==2.2.6
       - name: Check source syntax
-        run: python -m py_compile cloud_render/concat/gpu/caption_jobs.py cloud_render/concat/gpu/worker.py cloud_render/concat/tests/test_gpu_caption_jobs.py
+        run: python -m py_compile cloud_render/scenebuilder/gpu/caption_jobs.py cloud_render/scenebuilder/gpu/worker.py cloud_render/scenebuilder/tests/test_gpu_caption_jobs.py
       - name: Run mocked ASR, caption renderer and worker API tests (no Docker or GPU)
-        run: python -m unittest -v cloud_render.concat.tests.test_gpu_caption_jobs cloud_render.concat.tests.test_gpu_worker
+        run: python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_caption_jobs cloud_render.scenebuilder.tests.test_gpu_worker

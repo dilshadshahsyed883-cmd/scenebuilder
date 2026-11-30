@@ -8,12 +8,12 @@ function classify(paths,full=false){
   const add=(...groups)=>groups.forEach(g=>selected.add(g));
   if(full)return all;
   for(const p of paths){
-    if(/^(README\.md|CONTRIBUTING\.md|docs\/|upstream\/docs\/|concat-web\/|\.github\/release-requests\/)/.test(p))continue;
+    if(/^(README\.md|CONTRIBUTING\.md|docs\/|upstream\/docs\/|scenebuilder-web\/|\.github\/release-requests\/)/.test(p))continue;
     if(/^upstream\/src\/crates\/concat-effects\//.test(p)){add("effects","project");continue}
     if(/^upstream\/src\/crates\/concat-project\//.test(p)){add("project","host","mcp");if(/gpu_captions|motion_wire|model\.rs|canvas_motion|physics_motion/.test(p))add("gpu","effects");continue}
     if(/^upstream\/src\/crates\/concat-host\//.test(p)){add("host","project","mcp");continue}
     if(/^upstream\/src\/crates\/concat-(api|mcp)\//.test(p)){add("mcp","tunnel");continue}
-    if(/^(concat_gpu\/|cloud_render\/concat\/)/.test(p)){add("gpu");continue}
+    if(/^(scenebuilder_gpu\/|cloud_render\/scenebuilder\/)/.test(p)){add("gpu");continue}
     const prefix="upstream/src/crates/concat/";
     if(p.startsWith(prefix)){
       const f=p.slice(prefix.length);
@@ -35,7 +35,7 @@ const cases=[
   ],
   [
     [
-      "concat-web/main.py",
+      "scenebuilder-web/main.py",
       ".github/release-requests/windows-build-only.txt"
     ],
     []
@@ -117,7 +117,7 @@ const cases=[
   [
     [
       "upstream/src/crates/concat/src/chatgpt_tunnel.rs",
-      "concat_gpu/concat_gpu_client.ps1"
+      "scenebuilder_gpu/concat_gpu_client.ps1"
     ],
     [
       "gpu",

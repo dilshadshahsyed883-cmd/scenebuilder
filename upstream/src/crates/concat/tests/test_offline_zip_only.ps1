@@ -122,7 +122,7 @@ try {
     # Media are transfer fixtures; no rendering/decoding or GPU is involved.
     $repoRoot=(Resolve-Path (Join-Path $PSScriptRoot "../../../../..")).ProviderPath
     $restored=Join-Path $temp "WorkerRestore"
-    & python -c "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[3]); from cloud_render.concat.project_bundle import restore; restore(Path(sys.argv[1]), Path(sys.argv[2]))" $target $restored $repoRoot
+    & python -c "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[3]); from cloud_render.scenebuilder.project_bundle import restore; restore(Path(sys.argv[1]), Path(sys.argv[2]))" $target $restored $repoRoot
     if ($LASTEXITCODE -ne 0 -or
         (Get-FileHash -LiteralPath (Join-Path $restored "concat.json.original")).Hash -ne $sourceHashes[$manifest]) {
         throw "Worker could not restore the actual Windows ZIP or changed its source manifest"

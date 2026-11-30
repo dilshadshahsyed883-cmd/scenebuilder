@@ -19,9 +19,9 @@ The upstream editor retains its AGPL-3.0-or-later licence and third-party notice
 | Component | Canonical source | Verification |
 | --- | --- | --- |
 | Windows editor | `upstream/src/` | Rust tests and frozen Windows smoke in `.github/workflows/concat-windows.yml` |
-| Project bundle and GPU worker | `cloud_render/concat/` | `.github/workflows/concat-linux.yml` and component tests |
-| Concat Web | `concat-web/` | Independent Web essential/security CI; manual VPS deployment only. See [Web README](concat-web/README.md). |
-| Desktop GPU client | `concat_gpu/` | Offline packaging and queue-contract checks in the Windows workflow |
+| Project bundle and GPU worker | `cloud_render/scenebuilder/` | `.github/workflows/concat-linux.yml` and component tests |
+| Concat Web | `scenebuilder-web/` | Independent Web essential/security CI; manual VPS deployment only. See [Web README](scenebuilder-web/README.md). |
+| Desktop GPU client | `scenebuilder_gpu/` | Offline packaging and queue-contract checks in the Windows workflow |
 
 **Windows builds are artifact-only by default (including main).** Download `SceneBuilder-Windows-x64-dev` from Actions immediately after selected source preflights and the native build with mandatory smoke/checksum checks succeed. Selected detailed Windows regressions run in independent jobs afterward; a pending or failed regression does not invalidate the download but the artifact is not verified stable. Retry using Re-run failed jobs, not Re-run all jobs, to avoid repeating successful compilation. Unrelated heavy regression groups are skipped by default; manual dispatch `full_verification` runs all groups. Missing baseline or uncertain/shared changes select all groups. It contains the EXE, required DLLs, SHA256SUMS and exact source-SHA metadata, and expires after 3 days. No automatic GitHub Release or tag is created; a GPU candidate is not required for the desktop download. Release publication requires separate explicit owner approval and, for a matched EXE/GPU release, the same-SHA verification gate. A successful build or container startup is not real-GPU acceptance. Preserve `upstream/LICENSE` and third-party notices when distributing the editor.
 
@@ -29,6 +29,6 @@ The upstream editor retains its AGPL-3.0-or-later licence and third-party notice
 
 See the [repository guide](docs/REPOSITORY_GUIDE.md) for source ownership, validation and release/storage policy, and [CONTRIBUTING.md](CONTRIBUTING.md) for changes and review.
 
-Web-only changes trigger only the Web verification workflows. Use the Windows workflow's manual dispatch on main, or a commit touching `.github/release-requests/windows-build-only.txt`, for an EXE-only build. Use the historical shared request paths only when both Windows and GPU candidate builds are explicitly requested; Web deployment packages only `concat-web/` and retains the existing service and runtime state. The former standalone Web repository is retained for rollback during migration.
+Web-only changes trigger only the Web verification workflows. Use the Windows workflow's manual dispatch on main, or a commit touching `.github/release-requests/windows-build-only.txt`, for an EXE-only build. Use the historical shared request paths only when both Windows and GPU candidate builds are explicitly requested; Web deployment packages only `scenebuilder-web/` and retains the existing service and runtime state. The former standalone Web repository is retained for rollback during migration.
 
-Web releases use a reviewed Web CI-verified main-line commit with identical `concat-web/` tree and Web workflow definitions to current main. Unrelated EXE/GPU commits or build status cannot block Web deployment; changes to Web inputs require fresh Web CI.
+Web releases use a reviewed Web CI-verified main-line commit with identical `scenebuilder-web/` tree and Web workflow definitions to current main. Unrelated EXE/GPU commits or build status cannot block Web deployment; changes to Web inputs require fresh Web CI.
