@@ -19,7 +19,7 @@ fn favorite_preferences(api:&Api)->Value{
     let mut bytes=Vec::new();
     if file.take(1024*1024+1).read_to_end(&mut bytes).is_err()||bytes.len()>1024*1024{return json!({});}
     let Ok(value)=serde_json::from_slice::<Value>(&bytes) else{return json!({});};
-    json!({"favourites":value["favourites"],"physicsMotionFavourites":value["physicsMotionFavourites"],"canvasPresetFavourites":value["canvasPresetFavourites"]})
+    json!({"favourites":value["favourites"],"physicsMotionFavourites":value["physicsMotionFavourites"],"canvasPresetFavourites":value["canvasPresetFavourites"],"overlayPresets":value["overlayPresets"],"overlayFavourites":value["overlayFavourites"]})
 }
 #[derive(Default)]
 pub struct State;
@@ -30,7 +30,7 @@ impl State{
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            let mut entries=if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
+            let mut entries=if family=="overlay-asset"{native_production::overlay_asset_catalogue()?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
                 json!(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(args["includeSettings"]==true)).collect::<Vec<_>>())
             }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let prefs=favorite_preferences(api);
@@ -79,6 +79,15 @@ impl State{
             let source=args["sourceClipId"].as_str().and_then(|id|project.active().clip(id));
             return concat_api::caption_presets::edit(&config,&args,source);
         }
+        if spec["action"]=="overlay_asset_prepare"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid asset action"))?.remove("action");
+            args["path"]=json!(path);checked("overlay_asset_prepare",&args)?;
+            let view=api.production_snapshot(path)?;
+            if let Some(expected)=args.get("expectedRevision"){if expected.as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Project revision changed"));}}
+            let project=std::path::Path::new(path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|project.starts_with(root)){return Err(refused("Overlay project outside authorized roots"));}
+            return native_production::prepare_overlay_asset(&project,&args);
+        }
         if spec["action"]=="sfx_library"{
             let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid library action"))?.remove("action");
             args["path"]=json!(path);checked("sfx_library",&args)?;
@@ -110,7 +119,7 @@ impl State{
             let cost=match op["action"].as_str(){
                 Some("native_commands")=>{production::native_command_targets(&op["commands"])?;
                     op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().map_or(1,Vec::len)).sum()},
-                Some("overlay_add")=>{production::validate_overlay_operation(op)?;200},
+                Some("overlay_add")=>{production::validate_overlay_operation(op)?;production::overlay_operation_cost(op)},
                 Some("overlay_group")=>{production::validate_overlay_operation(op)?;512},
                 Some("sfx_add")=>2,
                 Some("visual_pacing")=>{production::validate_pacing(op)?;op["spans"].as_array().map_or(0,Vec::len)*3},

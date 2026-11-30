@@ -4716,35 +4716,11 @@ impl Studio {
     }
 
     fn place_builtin_overlay_inner(&mut self, id: &str) -> Result<(), String> {
-        use std::io::Write;
-        use concat_project::overlay_assets::{builtin_catalog, builtin_png};
-        let bytes = builtin_png(id).ok_or("Unknown built-in overlay")?;
+        use concat_project::overlay_assets::{builtin_catalog, materialize};
         let info = builtin_catalog().map_err(|e| e.to_string())?
             .into_iter().find(|a| a.id == id).ok_or("Missing overlay metadata")?;
         let project = self.session.as_ref().ok_or("No project is open")?;
-        let dir = std::path::Path::new(project.path()).join("overlay-assets");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        if std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?.file_type().is_symlink() {
-            return Err("Overlay asset directory is a symbolic link".into());
-        }
-        let file = dir.join(format!("{id}.png"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
-            Ok(mut handle) => {
-                if let Err(e) = handle.write_all(bytes).and_then(|_| handle.sync_all()) {
-                    drop(handle);
-                    let _ = std::fs::remove_file(&file);
-                    return Err(e.to_string());
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let meta = std::fs::symlink_metadata(&file).map_err(|e| e.to_string())?;
-                if !meta.is_file() || meta.file_type().is_symlink()
-                    || std::fs::read(&file).map_err(|e| e.to_string())? != bytes {
-                    return Err("Existing overlay asset differs from the built-in asset; refusing overwrite".into());
-                }
-            }
-            Err(e) => return Err(e.to_string()),
-        }
+        let file=materialize(std::path::Path::new(project.path()),id)?;
         let path = file.to_string_lossy().into_owned();
         let existing = self.project().media.iter().find(|m| m.path == path).map(|m| m.id.clone());
         let media_id = match existing {

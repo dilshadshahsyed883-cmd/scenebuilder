@@ -118,6 +118,11 @@ fn text_operation_schema()->Value {
         {"type":"object","properties":{"action":{"type":"string","const":"text_group"},"clipIds":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["action","clipIds"],"additionalProperties":false}
     ]})
 }
+/// Bound the actual native work, including user-provided layer keyframes.
+pub fn overlay_operation_cost(op:&Value)->usize {
+    if op["action"]=="overlay_group"{return 512;}
+    op["layers"].as_array().map_or(200,|layers|layers.iter().map(|l|10usize.saturating_add(l["keys"].as_array().map_or(0,Vec::len))).sum::<usize>().saturating_add(12))
+}
 pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{
     let contract=if op["action"]=="overlay_group"{concat_api::native_production::overlay_group_schema()}
         else{concat_api::native_production::overlay_operation_schema()};
@@ -249,7 +254,7 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx","overlay"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx","overlay","overlay-asset"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
         "caption_preset_library"=>{
             props["mode"]=json!({"type":"string","enum":["save","rename","update","delete","apply"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
@@ -260,6 +265,7 @@ pub fn schema(name:&str)->Value{
             props["expectedRevision"]=json!({"type":"string","minLength":1,"maxLength":64});
             required.extend(["mode","confirm","expectedRevision"]);
         },
+        "overlay_asset_prepare"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["confirm"]=json!({"const":true});required.extend(["id","confirm"]);},
         "sfx_library"=>{props["mode"]=json!({"type":"string","enum":["prepare","favorite"]});props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["favorite"]=json!({"type":"boolean"});props["confirm"]=json!({"type":"boolean","enum":[true]});required.extend(["mode","id","confirm"]);},
         "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "editing_capabilities"=>{},
@@ -677,7 +683,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             concat_api::typography::placement(args)?
         },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
@@ -716,6 +722,11 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
     }
     if name=="caption_preset_library"{
         if !matches!(backend.describe()["mode"].as_str(),Some("live"|"headless")){return Err(ApiError::new(ErrorCode::Refused,"Custom caption presets require live or headless mode"));}
+        let contract=schema(name);crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        return backend.call(request);
+    }
+    if name=="overlay_asset_prepare" {
+        if !matches!(backend.describe()["mode"].as_str(),Some("live"|"headless")){return Err(ApiError::new(ErrorCode::Refused,"Overlay assets require live or headless mode"));}
         let contract=schema(name);crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
         return backend.call(request);
     }

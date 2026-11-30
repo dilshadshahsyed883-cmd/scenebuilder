@@ -110,6 +110,7 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
+            "overlay-asset" => {entries=concat_api::native_production::overlay_asset_catalogue()?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;},
             "overlay" => {
                 entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?;
                 let custom=serde_json::to_value(&self.prefs.overlay_presets).map_err(|e|ApiError::failed(e.to_string()))?;
@@ -287,7 +288,7 @@ impl Studio {
         for op in operations {
             if matches!(op["action"].as_str(),Some("overlay_add"|"overlay_group")) {
                 concat_mcp::production::validate_overlay_operation(op)?;
-                native_work=native_work.saturating_add(if op["action"]=="overlay_group"{512}else{200});
+                native_work=native_work.saturating_add(concat_mcp::production::overlay_operation_cost(op));
             }
             if op["action"]=="sfx_add" {native_work=native_work.saturating_add(2);}
             if op["action"]=="visual_pacing" {
@@ -461,6 +462,16 @@ impl Studio {
             let result=concat_api::caption_presets::edit(&self.host.dirs.config,&spec,source)?;
             self.reload_custom_caption_presets();
             return Ok(Reply::Document(result));
+        }
+        if action=="overlay_asset_prepare"{
+            if self.production_transaction{return Err(refused("Prepare overlay assets outside timeline batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"id"|"confirm"|"expectedRevision")){return Err(invalid("Unknown PNG preparation field"));}
+            if let Some(expected)=spec.get("expectedRevision"){
+                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed"));}
+            }
+            let session=self.session.as_ref().ok_or_else(||refused("Project closed"))?;
+            return concat_api::native_production::prepare_overlay_asset(std::path::Path::new(session.path()),&spec).map(Reply::Document);
         }
         if action=="sfx_library"{
             if self.production_transaction{return Err(refused("Prepare local sounds outside timeline batch transactions"));}

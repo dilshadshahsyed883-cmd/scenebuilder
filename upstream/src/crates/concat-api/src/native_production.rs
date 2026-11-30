@@ -1003,6 +1003,24 @@ pub fn overlay_snapshot(project:&Project,group:&str)->Result<Value,ApiError>{
 }
 
 /// Discover saved recipes without requiring a separate rendering or edit path.
+/// Discover built-in PNGs separately from composition recipes.
+pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
+    let assets=concat_project::overlay_assets::builtin_catalog().map_err(|e|ApiError::failed(e.to_string()))?;
+    Ok(json!(assets.into_iter().map(|a|json!({"id":a.id,"name":a.name,"category":a.category,"family":"overlay-asset",
+        "width":a.width,"height":a.height,"license":a.license,"prepareTool":"overlay_asset_prepare",
+        "placementAction":"overlay_add","layerKind":"image"})).collect::<Vec<_>>()))
+}
+
+/// Asset preparation does not edit the timeline or import media. It must run
+/// outside dry runs so the user can explicitly import a known path afterward.
+pub fn prepare_overlay_asset(project:&std::path::Path,spec:&Value)->Result<Value,ApiError>{
+    if spec["confirm"]!=true{return Err(invalid("Confirm local PNG preparation"));}
+    let id=spec["id"].as_str().ok_or_else(||invalid("Missing overlay asset ID"))?;
+    let path=concat_project::overlay_assets::materialize(project,id).map_err(ApiError::failed)?;
+    Ok(json!({"id":id,"path":path,"prepared":true,"timelineChanged":false,
+        "next":"Import this PNG as media, then use its mediaId in an overlay_add image layer."}))
+}
+
 pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
     recipes.as_object().into_iter().flatten().map(|(name,recipe)|{
         let mut row=json!({"id":format!("custom:{name}"),"name":name,"family":"overlay","category":"Custom",
