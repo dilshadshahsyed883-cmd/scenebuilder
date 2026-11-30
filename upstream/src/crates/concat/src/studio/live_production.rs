@@ -123,7 +123,7 @@ impl Studio {
         let ops = recipe["operations"].as_array().ok_or("Invalid recipe")?;
         Ok((recipe["samplePercent"].as_i64().unwrap_or(100) as i32,
             ops.iter().any(|op| op["action"] == "bulk_animation"),
-            ops.iter().any(|op| op["action"] == "bulk_effects")))
+            ops.iter().any(|op| matches!(op["action"].as_str(),Some("bulk_effects"|"bulk_color"|"bulk_transition"|"bulk_canvas"|"bulk_adjustment")))))
     }
 
     fn configured_smart_recipe(&self, name: &str, percent: i32, motion: bool, effects: bool) -> Result<Value, String> {
@@ -132,7 +132,7 @@ impl Studio {
         recipe["samplePercent"] = serde_json::json!(percent);
         let ops = recipe["operations"].as_array_mut().ok_or("Invalid template operations")?;
         ops.retain(|op| match op["action"].as_str() {
-            Some("bulk_animation") => motion, Some("bulk_effects") => effects, _ => true,
+            Some("bulk_animation") => motion, Some("bulk_effects"|"bulk_color"|"bulk_transition"|"bulk_canvas"|"bulk_adjustment") => effects, _ => true,
         });
         if ops.is_empty() { return Err("Enable at least one available operation".into()); }
         Ok(recipe)

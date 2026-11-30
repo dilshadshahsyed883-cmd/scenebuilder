@@ -282,7 +282,7 @@ pub fn schema(name:&str)->Value{
         },
         "recipe_plan"=>{
             props["expectedRevision"]=json!({"type":"string","description":"Optional revision from narration_read or project_summary; reject stale analysis."});
-            props["recipe"]=json!({"type":"object","properties":{"version":{"type":"integer","enum":[1]},"name":{"type":"string","minLength":1,"maxLength":128},"operations":{"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"type":"object"},"description":"Operations use the batch_edit schema; validated before planning."},"samplePercent":{"type":"integer","minimum":1,"maximum":100},"seed":{"type":"string","minLength":1,"maxLength":128}},"required":["version","name","operations","seed"],"additionalProperties":false});
+            props["recipe"]=json!({"type":"object","properties":{"version":{"type":"integer","enum":[1]},"name":{"type":"string","minLength":1,"maxLength":128},"operations":{"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"type":"object"},"description":"Operations use the batch_edit schema; validated before planning."},"samplePercent":{"type":"integer","minimum":1,"maximum":100},"adaptive":{"type":"boolean","description":"For reusable recipes, skip absent media kinds and ineligible incoming cut targets; retain locked-target protection."},"seed":{"type":"string","minLength":1,"maxLength":128}},"required":["version","name","operations","seed"],"additionalProperties":false});
             required.push("recipe");
         }
         "batch_edit"=>{
@@ -490,6 +490,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
         .map_err(|_|ApiError::invalid("Recipe operation does not satisfy batch_edit schema"))?;
     let seed = recipe["seed"].as_str().ok_or_else(|| ApiError::invalid("Missing seed"))?;
     let percent = recipe["samplePercent"].as_u64().unwrap_or(100) as usize;
+    let adaptive = recipe["adaptive"] == true;
     let editable: HashSet<_> = view["editableTrackIds"].as_array()
         .ok_or_else(|| ApiError::invalid("Recipe planning requires live editable-track inspection"))?
         .iter().filter_map(Value::as_str).collect();
@@ -631,7 +632,26 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                 return Err(ApiError::invalid("Recipe target contains locked or non-editable tracks"));
             }
         }
-        if ids.is_empty() { return Err(ApiError::invalid("Recipe operation has no targets")); }
+        // A reusable recipe can omit a missing media family. For cuts, only
+        // adjacent original picture seams are eligible, not the first clip.
+        // The native editor still validates collisions, frame room and media.
+        if adaptive && op["action"] == "bulk_transition" && mode == "apply" {
+            ids.retain(|id| {
+                let incoming = by_id[id.as_str()];
+                let mut lane:Vec<_> = clips.iter().filter(|c| c["trackId"] == incoming["trackId"]).collect();
+                lane.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
+                lane.windows(2).any(|pair| pair[1]["id"] == incoming["id"] && original(pair[0])
+                    && (clip_end(pair[0])-num(incoming,"start")).abs() < 0.5/30.0
+                    && num(pair[0],"duration").min(num(incoming,"duration")) >= 0.1)
+            });
+        }
+        if ids.is_empty() {
+            if adaptive && op.get("target").is_some() {
+                report.push(json!({"operation":index,"action":op["action"],"requested":0,"selected":0,"skipped":"No eligible scoped targets"}));
+                continue;
+            }
+            return Err(ApiError::invalid("Recipe operation has no targets"));
+        }
         let requested = ids.len();
         ids.sort_by(|a,b| recipe_rank(seed,index,a).cmp(&recipe_rank(seed,index,b)).then_with(|| a.cmp(b)));
         ids.truncate((requested * percent).div_ceil(100));
@@ -643,7 +663,8 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
         fields.insert("clipIds".to_owned(),json!(ids));
         operations.push(resolved);
     }
-    let batch = json!({"path":args["path"],"expectedRevision":revision(&view["project"]),"requireAll":true,"dryRun":true,"operations":operations});
+    if operations.is_empty() { return Err(ApiError::invalid("No eligible operations in recipe")); }
+    let batch = json!({"path":args["path"],"expectedRevision":revision(&view["project"]),"requireAll":!adaptive,"dryRun":true,"operations":operations});
     let batch_schema = schema("batch_edit");
     crate::schema::check(&batch_schema,&batch,&batch_schema,"batch_edit")
         .map_err(|_| ApiError::invalid("Resolved recipe does not satisfy native batch schema"))?;

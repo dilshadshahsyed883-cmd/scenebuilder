@@ -938,14 +938,14 @@ export component ConfigPane inherits Rectangle {
                         if Editor.smart-template-selected == "": Text { text: "Choose a Smart Editing template in the Library."; color: Theme.fg-muted; wrap: word-wrap; }
                         if Editor.smart-template-selected != "": VerticalLayout {
                             spacing: 6px;
-                            Text { text: "Original images only"; color: Theme.fg-muted; wrap: word-wrap; }
+                            Text { text: "Original image / video scope, according to recipe"; color: Theme.fg-muted; wrap: word-wrap; }
                             SegmentedControl {
                                 options: ["25%", "50%", "100%"];
                                 current: Editor.smart-template-sample <= 25 ? 0 : Editor.smart-template-sample <= 50 ? 1 : 2;
                                 changed(index) => { Editor.smart-template-sample = index == 0 ? 25 : index == 1 ? 50 : 100; }
                             }
                             Button { label: Editor.smart-template-motion ? "Image Animation: On" : "Image Animation: Off"; clicked => { Editor.smart-template-motion = !Editor.smart-template-motion; } }
-                            Button { label: Editor.smart-template-effects ? "Color / Effects: On" : "Color / Effects: Off"; clicked => { Editor.smart-template-effects = !Editor.smart-template-effects; } }
+                            Button { label: Editor.smart-template-effects ? "Style / Effects: On" : "Style / Effects: Off"; clicked => { Editor.smart-template-effects = !Editor.smart-template-effects; } }
                             Button { label: "Apply Template"; clicked => { Editor.library-apply-smart-template(Editor.smart-template-selected, Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
                             Button { label: "Toggle Favorite"; clicked => { Editor.library-edit-smart-template("favorite", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
                             SearchField { text <=> Editor.smart-template-custom-name; placeholder: "Custom template name"; edited(value) => { Editor.smart-template-custom-name = value; } }
