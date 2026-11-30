@@ -133,6 +133,10 @@ fn native_ids(commands:&Value)->Result<Vec<String>,ApiError>{
             for row in command["moves"].as_array().ok_or_else(||invalid("Missing moves"))?{
                 ids.insert(row["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?.to_owned());
             }
+        }else if matches!(command["op"].as_str(),Some("splitClips"|"removeClips")){
+            let list=command["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=512).ok_or_else(||invalid("Expected 1–512 compound child IDs"))?;
+            let mut seen=std::collections::HashSet::new();
+            for value in list{let id=value.as_str().ok_or_else(||invalid("Missing clip ID"))?;if !seen.insert(id){return Err(invalid("Duplicate clip ID"));}ids.insert(id.to_owned());}
         }else{ids.insert(command["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?.to_owned());}
     }
     if ids.is_empty()||ids.len()>1024{return Err(invalid("Invalid native target count"));}
@@ -1677,6 +1681,7 @@ pub trait NativeEditor {
         }
         let ids=native_ids(&spec["commands"])?;
         let compound=spec["compoundGroupId"].as_str();
+        if spec.get("compoundGroupId").is_some()&&compound.is_none_or(|id|id.is_empty()||id.len()>128){return Err(invalid("Invalid compound scope"));}
         let mut destinations=std::collections::BTreeMap::<String,(String,f64)>::new();
         let mut commands=Vec::new();
         {
@@ -1705,7 +1710,9 @@ pub trait NativeEditor {
                         return Err(refused("Extraction source missing or exceeds 16 audio streams"));
                     }
                 }
-                if !matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::ExtractAudio{..}) {
+                let scoped_only=matches!(&command,Command::SplitClips{..}|Command::RemoveClips{ripple:false,..});
+                if scoped_only&&compound.is_none(){return Err(refused("Split and remove require an explicit compound scope"));}
+                if !scoped_only&&!matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::ExtractAudio{..}) {
                     return Err(invalid("Unsupported native command"));
                 }
                 commands.push(command);
