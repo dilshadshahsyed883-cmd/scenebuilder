@@ -3727,6 +3727,41 @@ impl Compositor for WgpuCompositor {
 }
 
 impl WgpuCompositor {
+    /// Flatten one explicit compound render tree from the leaves upwards.
+    /// Each parent is drawn as one RGBA source, so its opacity and effects
+    /// are evaluated once, after its children have been composited.
+    pub fn resolve_compound_layers(
+        &mut self, base:&FramePlan, tree:&[crate::plan::CompoundLayer],
+    )->Option<Vec<PlannedLayer>>{
+        fn descend(
+            gpu:&mut WgpuCompositor,base:&FramePlan,tree:&[crate::plan::CompoundLayer],
+            depth:usize,budget:&mut usize,
+        )->Option<Vec<PlannedLayer>>{
+            if depth>16{return None;}
+            let mut layers=Vec::with_capacity(tree.len());
+            for node in tree{
+                *budget=budget.checked_sub(1)?;
+                match node{
+                    crate::plan::CompoundLayer::Picture(layer)=>layers.push(layer.clone()),
+                    crate::plan::CompoundLayer::Group{parent,children}=>{
+                        if parent.source.is_some(){return None;}
+                        let child_layers=descend(gpu,base,children,depth+1,budget)?;
+                        let mut sub=FramePlan::empty(base.width,base.height);
+                        sub.time=base.time;sub.output=base.output;sub.layers=child_layers;
+                        let surface=gpu.render_isolated_rgba(&sub)?;
+                        let mut layer=parent.clone();
+                        layer.source=Some(std::sync::Arc::new(surface));
+                        layers.push(layer);
+                    }
+                }
+            }
+            layers.sort_by_key(|layer|layer.track);
+            Some(layers)
+        }
+        let mut budget=4096usize;
+        descend(self,base,tree,0,&mut budget)
+    }
+
     /// Draw a normal-blend SDR subcomposition as straight RGBA, not opaque
     /// black. Unsupported stack-wide treatments and blend modes are refused
     /// until their alpha-aware semantics are implemented.
