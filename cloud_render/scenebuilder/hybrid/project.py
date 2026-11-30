@@ -179,8 +179,12 @@ def _validated_timeline(document):
             raise ValueError(f"GPU clip {ident} has too many animation keyframes (2048 maximum)")
         for key in keys:
             prop = key.get("property") if isinstance(key, dict) else None
+            if prop == "volume" and kind in ("audio", "video"):
+                continue
             if kind not in ("image", "video", "layer", "shape", "text") or not isinstance(prop, str) or prop not in KEYS:
                 raise ValueError(f"Unsupported GPU keyframe {prop} on clip {ident}")
+        if kind in ("audio", "video"):
+            _volume_keys(clip)
         effects = clip.get("videoEffects") or []
         if not isinstance(effects, list):
             raise ValueError(f"Invalid GPU effects on clip {ident}")
@@ -300,6 +304,11 @@ class MotionBlur:
 
 
 @dataclass(frozen=True)
+class GaussianBlur:
+    radius: NativeColorEffect
+
+
+@dataclass(frozen=True)
 class AnimationBlur:
     strength: NativeColorEffect
 
@@ -314,7 +323,7 @@ class Picture:
     speed: float
     constants: dict
     keys: dict = field(default_factory=dict)
-    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect | MotionBlur | AnimationBlur, ...] = ()
+    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect | MotionBlur | AnimationBlur | GaussianBlur, ...] = ()
     transition: Transition | None = None
     outgoing: Picture | None = None
     flip_h: bool = False
@@ -356,6 +365,9 @@ class Sound:
     volume: float
     fade_in: float
     fade_out: float
+    volume_keys: tuple = ()
+    key_start: float = 0.0
+    key_duration: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -485,12 +497,10 @@ def filters_for(clip, start, duration):
                 settings = AnimationBlur(_native_color_effect(effect, params, start, duration,
                     parameter_range=("strength", 0, 100), default=50))
             elif ident == "concat.gaussian-blur":
-                if effect.get("keys") or set(params) - {"radius"}:
-                    raise ValueError("Gaussian blur requires a static radius")
-                radius = number(params.get("radius", 10), "radius")
-                if not 1 <= radius <= 50:
-                    raise ValueError("Gaussian blur radius must be in [1, 50]")
-                settings = FilterSettings(gaussian_radius=radius)
+                radius = _native_color_effect(effect, params, start, duration,
+                    parameter_range=("radius", 1, 50), default=10)
+                settings = (GaussianBlur(radius) if radius.keys else
+                            FilterSettings(gaussian_radius=radius.value))
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in FILTER_LOOKS:
@@ -508,6 +518,29 @@ def filters_for(clip, start, duration):
         else:
             filters.append(settings)
     return tuple(filters)
+
+
+def _volume_keys(clip):
+    """Native volume keys replace the constant gain; ease belongs to the next key."""
+    points = {}
+    for key in clip.get("keys") or ():
+        if key.get("property") != "volume":
+            continue
+        at = number(key.get("at"), "volume key position")
+        value = number(key.get("value"), "volume key gain")
+        if not 0 <= at <= 1 or value < 0 or at in points:
+            raise ValueError("Invalid or duplicate volume key")
+        curve = key.get("ease")
+        if isinstance(curve, str):
+            if curve not in ("linear", *EASE):
+                raise ValueError("Invalid volume key easing")
+            curve = EASE.get(curve)
+        elif curve is not None:
+            if not isinstance(curve, (tuple, list)) or len(curve) != 4:
+                raise ValueError("Invalid volume key easing")
+            curve = tuple(number(p, "volume key easing") for p in curve)
+        points[at] = (at, value, curve or (0, 0, 1, 1))
+    return tuple(sorted(points.values()))
 
 
 def _media_path(item):
@@ -751,7 +784,8 @@ def _plan_project(document, timeline, resolve_media):
             sounds[ident] = Sound(resolve_media(item), first, source, (end-first)/FPS, speed,
                                   clip.get("audioStream"), number(clip.get("volume", 1), "volume"),
                                   positive_time(clip.get("fadeIn", 0), "fade in"),
-                                  positive_time(clip.get("fadeOut", 0), "fade out"))
+                                  positive_time(clip.get("fadeOut", 0), "fade out"),
+                                  _volume_keys(clip), start, duration)
         if not visible:
             continue
         if kind == "text":
@@ -766,6 +800,8 @@ def _plan_project(document, timeline, resolve_media):
         constants["stretch_y"] = number(clip.get("stretchY", 1), "stretchY")
         keys = {}
         for key in clip.get("keys") or ():
+            if kind == "video" and key.get("property") == "volume":
+                continue
             name = KEYS.get(key.get("property"))
             if name is None:
                 raise ValueError(f"Unsupported GPU key {key.get('property')} on {ident}")
