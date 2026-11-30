@@ -840,6 +840,57 @@ fn motion_pair_keys(base:&Clip,pair:&MotionPair,frame:f64)->Result<Vec<model::Cl
     Ok(keys)
 }
 
+/// Parent animation uses the same native generators, slots and ownership as
+/// ordinary clips, but writes only the persisted compound appearance.
+pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,duration:f64,frame:f64,size:(u32,u32),raw:&Value)->Result<concat_project::compound::CompoundStyle,ApiError>{
+    let mut target=style.motion_target(duration).map_err(|e|refused(&e.to_string()))?;
+    let expected=target.keys.clone();
+    let mode=raw["mode"].as_str().ok_or_else(||invalid("Missing parent motion mode"))?;
+    if mode=="clear"{
+        if concat_project::motion_preset::generated_ownership(&target).is_none(){return Err(refused("No intact generated parent motion; authored keys are protected"));}
+        concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;
+    }else{
+        let base=concat_project::motion_preset::preset_base(&target,std::iter::empty()).ok_or_else(||refused("Authored parent keys are protected"))?.into_owned();
+        if mode=="slots"{
+            let previous=concat_project::motion_preset::generated_ownership(&target).and_then(|o|o.recipe).and_then(|r|r.get("slotSettings").cloned());
+            let merged=merged_motion_slots(previous.as_ref(),raw.get("settings").ok_or_else(||invalid("Supply IN/OUT settings"))?)?;
+            let pair:MotionPair=serde_json::from_value(merged.clone()).map_err(|e|invalid(&e.to_string()))?;
+            if pair.entrance.is_none()&&pair.exit.is_none(){
+                if previous.is_some(){concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;}
+                else{return Err(refused("No parent animation slots to clear"));}
+            }else{
+                let keys=motion_pair_keys(&base,&pair,frame)?;
+                concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,"motion.in-out".into(),None,Some(json!({"version":1,"slotSettings":merged}))).map_err(|e|refused(&e.to_string()))?;
+            }
+        }else if mode=="preset"{
+            let index=match (raw.get("presetId"),raw.get("presetIndex")){
+                (Some(id),None)=>(0..59).find(|i|animation_favourite_id(*i)==id.as_str()).ok_or_else(||invalid("Unknown parent animation preset ID"))?,
+                (None,Some(index))=>index.as_i64().and_then(|i|i32::try_from(i).ok()).ok_or_else(||invalid("Invalid parent preset index"))?,
+                _=>return Err(invalid("Specify exactly one presetId or presetIndex")),
+            };
+            let preset=slot_preset(index).ok_or_else(||invalid("Unknown parent animation preset"))?;
+            let canvas=matches!(preset,MotionKind::Canvas(_));
+            let mut settings=concat_project::animation_settings::Settings::default();
+            // A parent is a transparent surface, not an independent canvas
+            // background. Do not manufacture opaque background fill.
+            settings.canvas.blur=0.0;
+            if let Some(value)=raw.get("settings"){settings=animation_override(settings,value,canvas)?;}
+            if canvas&&settings.canvas.blur!=0.0{return Err(refused("Canvas background blur is child-only; use a parent Gaussian Blur effect instead"));}
+            let keys=match preset{
+                MotionKind::Basic(p)=>{let mut c=settings.physics;if settings.canvas.auto_fit{c.duration=1.0;c.speed=1.0;}p.keys_with(&base,frame,c.strength,c.duration,c.speed).map(|r|r.0)},
+                MotionKind::Physics(p)=>{let mut c=settings.physics;if settings.canvas.auto_fit{c.duration=1.0;}p.keys_with(&base,frame,c).map(|r|r.0)},
+                MotionKind::Canvas(p)=>p.keys(&base,frame,settings.canvas),
+            }.map_err(|_|refused("Native preset cannot generate compound motion"))?;
+            let mask=if canvas&&settings.corners>0.0{concat_project::canvas_motion::rounded_mask(size.0,size.1,settings.corners)}else{None};
+            let canvas_style=canvas.then_some((0.0,mask));
+            concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,motion_id(preset).into(),canvas_style,Some(json!({"version":1,"presetIndex":index,"settings":settings}))).map_err(|e|refused(&e.to_string()))?;
+        }else{return Err(invalid("Unknown parent motion mode"));}
+    }
+    let mut next=style.clone();next.update_from_target(target);
+    next.validate().map_err(|e|refused(&e.to_string()))?;
+    Ok(next)
+}
+
 /// Explicit single-preset seconds use the existing native generators on a
 /// frame-aligned sub-window. The rest of the clip holds the resulting pose.
 fn timed_animation_keys(base:&Clip,preset:MotionKind,frame:f64,seconds:f64,
@@ -1858,16 +1909,37 @@ pub trait NativeEditor {
         }
         let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
         // Parent appearance is an explicit group target, never a child edit.
-        if raw_commands.iter().any(|c|c["op"]=="setCompoundStyle") {
+        if raw_commands.iter().any(|c|matches!(c["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"))) {
             if raw_commands.len()!=1 || spec.get("compoundGroupId").is_some() {
                 return Err(invalid("Use one parent style command per native group, without child scope"));
             }
             let raw=&raw_commands[0];
-            if !raw.as_object().is_some_and(|o|o.len()==3 && o.contains_key("op") && o.contains_key("groupId") && o.contains_key("style")) {
-                return Err(invalid("Expected groupId and style; null disables parent compositing"));
-            }
+            if !raw.is_object(){return Err(invalid("Expected compound parent command"));}
             let group_id=raw["groupId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid compound parent ID"))?.to_owned();
-            let style:Option<concat_project::compound::CompoundStyle>=serde_json::from_value(raw["style"].clone()).map_err(|e|invalid(&format!("Invalid parent style: {e}")))?;
+            let current=concat_project::compound::parent_styles(self.timeline()).map_err(|e|refused(&e.to_string()))?.get(&group_id).cloned();
+            let style:Option<concat_project::compound::CompoundStyle>=match raw["op"].as_str(){
+                Some("setCompoundStyle")=>{
+                    if !raw.as_object().is_some_and(|o|o.len()==3&&o.contains_key("style")){return Err(invalid("Expected groupId and style; null disables parent compositing"));}
+                    serde_json::from_value(raw["style"].clone()).map_err(|e|invalid(&format!("Invalid parent style: {e}")))?
+                },
+                Some("applyCompoundMotion")=>{
+                    let node=concat_project::compound::nodes(self.timeline()).map_err(|e|refused(&e.to_string()))?.remove(&group_id).ok_or_else(||refused("Compound parent not found"))?;
+                    let video=&self.timeline().video;
+                    Some(compound_motion_style(&current.clone().unwrap_or_default(),node.duration,1.0/video.rate(),(video.width,video.height),raw)?)
+                },
+                Some("applyCompoundEffect")=>{
+                    let mut style=current.clone().unwrap_or_default();
+                    let id=raw["presetId"].as_str().ok_or_else(||invalid("Missing effect preset ID"))?;
+                    if raw["mode"]=="remove"{style.effects.retain(|e|e.id!=id);}
+                    else if raw["mode"]=="apply"{
+                        let settings=effect_overrides(id,raw.get("settings"))?;
+                        let mut entry=AppliedFilter::new(id);entry.params=settings;
+                        model::upsert_effect(&mut style.effects,entry);
+                    }else{return Err(invalid("Unknown parent effect mode"));}
+                    Some(style)
+                },
+                _=>return Err(invalid("Unsupported compound parent command")),
+            };
             if let Some(style)=&style {style.validate().map_err(|e|ApiError::failed(e.to_string()))?;}
             let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
             let before=concat_project::compound::parent_styles(self.timeline()).map_err(|e|ApiError::failed(e.to_string()))?.get(&group_id).cloned();
