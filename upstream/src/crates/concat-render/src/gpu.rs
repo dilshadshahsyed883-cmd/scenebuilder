@@ -356,6 +356,17 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(clipped, vec3<f32>(1.0 / 2.4)), colour.a);
 }
 
+// An isolated SDR surface is composited in premultiplied linear light.
+ // Recover straight RGB before encoding; never divide the gamma-encoded value.
+@fragment
+fn fs_resolve_rgba(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
+    let alpha = clamp(colour.a, 0.0, 1.0);
+    if (alpha <= 1e-6) { return vec4<f32>(0.0); }
+    let straight = clamp(colour.rgb / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(pow(straight, vec3<f32>(1.0 / 2.4)), alpha);
+}
+
 // An HDR file: the light on Rec. 2020's primaries, encoded HLG or PQ, and
 // handed back as sixteen-bit integers for the encoder, opaque.
 fn to_2020(rgb: vec3<f32>) -> vec3<f32> {
@@ -710,6 +721,7 @@ pub struct WgpuCompositor {
     /// is for an SDR timeline, and rolled off for an HDR one on an SDR
     /// screen.
     resolve_pipeline: wgpu::RenderPipeline,
+    resolve_rgba_pipeline: wgpu::RenderPipeline,
     tone_mapped_pipeline: wgpu::RenderPipeline,
     /// What the plan being drawn is output in (`FramePlan::output`): taken
     /// up by `prepare`, and read by the uploads and the resolve after it.
@@ -1271,6 +1283,7 @@ impl WgpuCompositor {
         };
         let upload_pipeline = copy_into(work, "fs_upload");
         let resolve_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve");
+        let resolve_rgba_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_rgba");
         let tone_mapped_pipeline =
             copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_tone_mapped");
         let hdr_pipelines = ["fs_resolve_hlg", "fs_resolve_pq"]
@@ -1375,6 +1388,7 @@ impl WgpuCompositor {
             ground_pipelines,
             upload_pipeline,
             resolve_pipeline,
+            resolve_rgba_pipeline,
             tone_mapped_pipeline,
             output: concat_core::frame::Signal::Sdr,
             hdr_pipelines,
@@ -3510,6 +3524,10 @@ impl WgpuCompositor {
     /// map's own result is what decides, not the poll's: a poll can return
     /// without the map having been served.
     fn read_back(&mut self) -> Option<Frame> {
+        self.read_back_alpha(false)
+    }
+
+    fn read_back_alpha(&mut self, preserve_alpha:bool) -> Option<Frame> {
         let deep = self.delivering_hdr();
         let target = if deep {
             self.deep_target.as_ref()?
@@ -3570,8 +3588,8 @@ impl WgpuCompositor {
             }
             // The output goes to a screen or an encoder; neither has anything
             // to show through, and blending may have left alpha short of one.
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel[3] = 255;
+            if !preserve_alpha {
+                for pixel in pixels.chunks_exact_mut(4) { pixel[3] = 255; }
             }
         }
         target.staging.unmap();
@@ -3601,7 +3619,7 @@ impl Compositor for WgpuCompositor {
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let (draws, vertices) = self.prepare(plan);
         self.write_vertices(&vertices);
-        let frame = self.render_and_read(plan.width, plan.height, &draws);
+        let frame = self.render_and_read(plan.width, plan.height, &draws, false);
         let refused = pollster::block_on(validation.pop());
         let exhausted = pollster::block_on(memory.pop());
         let errors = [exhausted, refused].into_iter().flatten();
@@ -3709,17 +3727,45 @@ impl Compositor for WgpuCompositor {
 }
 
 impl WgpuCompositor {
+    /// Draw a normal-blend SDR subcomposition as straight RGBA, not opaque
+    /// black. Unsupported stack-wide treatments and blend modes are refused
+    /// until their alpha-aware semantics are implemented.
+    pub fn render_isolated_rgba(&mut self,plan:&FramePlan)->Option<Frame>{
+        if self.dead || plan.output!=concat_core::frame::Signal::Sdr
+            || !plan.treatments.is_empty() || plan.layers.iter().any(|l|
+                l.blend!=Blend::Normal || l.effects.iter().any(ShaderPass::is_canvas_particle)){
+            return None;
+        }
+        let uncaught=self.uncaught.load(std::sync::atomic::Ordering::Relaxed);
+        let memory=self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (draws,vertices)=self.prepare(plan);
+        self.write_vertices(&vertices);
+        let frame=self.render_and_read(plan.width,plan.height,&draws,true);
+        let refused=pollster::block_on(validation.pop());
+        let exhausted=pollster::block_on(memory.pop());
+        if refused.is_some()||exhausted.is_some()||frame.is_none()
+            ||self.uncaught.load(std::sync::atomic::Ordering::Relaxed)!=uncaught {
+            self.dead=true;
+            return None;
+        }
+        frame
+    }
+
     /// Draws into the readback target and copies it out: one submit, one
     /// wait. `None` when the device did not deliver the pixels.
-    fn render_and_read(&mut self, width: u32, height: u32, draws: &[Draw]) -> Option<Frame> {
+    fn render_and_read(&mut self, width: u32, height: u32, draws: &[Draw], transparent:bool) -> Option<Frame> {
         let (canvas, canvas_texture, canvas_view) = self.canvas(width, height);
         self.target(width, height);
         let target = self.current_target();
         let view = target
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self.encode(&canvas_view, &canvas_texture, draws, wgpu::Color::BLACK);
-        self.resolve(&mut encoder, (width, height), canvas, &view);
+        let clear=if transparent {wgpu::Color::TRANSPARENT}else{wgpu::Color::BLACK};
+        let mut encoder = self.encode(&canvas_view, &canvas_texture, draws, clear);
+        if transparent {
+            Self::copy(&mut encoder,&self.resolve_rgba_pipeline,&self.pool[&(width,height)][canvas].bind_group,&view);
+        }else{self.resolve(&mut encoder, (width, height), canvas, &view);}
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.texture,
@@ -3743,7 +3789,7 @@ impl WgpuCompositor {
         );
         self.queue.submit([encoder.finish()]);
         self.retire();
-        self.read_back()
+        self.read_back_alpha(transparent)
     }
 }
 
