@@ -46,9 +46,8 @@ pub(super) fn apply_with_locks(
             let mut touched=HashSet::new();
             for mut copy in copies {
                 copy.id = ids[&copy.id].clone();
-                if let Some(group)=crate::drag_edit::group_of(&copy).map(str::to_owned) {
-                    let fresh=groups.entry(group).or_insert_with(||mint.next("g")).clone();
-                    copy.extra.insert(crate::drag_edit::GROUP_KEY.into(),serde_json::Value::String(fresh));
+                if crate::drag_edit::group_of(&copy).is_some() {
+                    crate::drag_edit::remap_clip_groups(&mut copy,&mut groups,mint);
                     touched.insert(copy.track_id.clone());
                 } else {
                     copy.start = staged.active().nearest_free_start(&copy.track_id, copy.start.max(0.0), copy.duration, &[]);

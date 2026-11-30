@@ -19,6 +19,26 @@ pub const GROUP_KEY: &str = "concatClipGroup";
 pub fn group_of(clip: &Clip) -> Option<&str> {
     clip.extra.get(GROUP_KEY).and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
 }
+/// Inner group IDs, earliest ancestor first and immediate parent last.
+pub const GROUP_ANCESTORS_KEY: &str = "concatClipGroupAncestors";
+pub fn group_ancestors(clip: &Clip) -> Vec<&str> {
+    clip.extra.get(GROUP_ANCESTORS_KEY).and_then(serde_json::Value::as_array)
+        .into_iter().flatten().filter_map(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty()).collect()
+}
+pub fn set_group_ancestors(clip: &mut Clip, ancestors: Vec<String>) {
+    if ancestors.is_empty() { clip.extra.remove(GROUP_ANCESTORS_KEY); }
+    else { clip.extra.insert(GROUP_ANCESTORS_KEY.into(), serde_json::json!(ancestors)); }
+}
+/// Remap all group identities when copying, including nested child groups.
+pub fn remap_clip_groups(clip: &mut Clip, groups: &mut HashMap<String,String>, mint: &mut IdMint) {
+    let mut remap = |old: String| groups.entry(old).or_insert_with(||mint.next("g")).clone();
+    let ancestors: Vec<String> = group_ancestors(clip).into_iter().map(str::to_owned).collect();
+    let outer = group_of(clip).map(str::to_owned);
+    let ancestors = ancestors.into_iter().map(&mut remap).collect();
+    set_group_ancestors(clip, ancestors);
+    if let Some(old) = outer { clip.extra.insert(GROUP_KEY.into(), serde_json::json!(remap(old))); }
+}
 pub fn expand_groups(timeline: &crate::model::Timeline, ids: &[String]) -> Vec<String> {
     let selected: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let groups: HashSet<&str> = timeline.clips.iter().filter(|c| selected.contains(c.id.as_str())).filter_map(|c| group_of(c)).collect();
@@ -575,10 +595,7 @@ fn calculate(
         if request.duplicate {
             clip.id = remap[&clip.id].clone();
             remap_parent(&mut clip, &remap);
-            if let Some(group)=group_of(original) {
-                let fresh=copied_groups.entry(group.to_owned()).or_insert_with(||mint.next("g")).clone();
-                clip.extra.insert(GROUP_KEY.into(),serde_json::Value::String(fresh));
-            }
+            remap_clip_groups(&mut clip,&mut copied_groups,mint);
         }
         clip.track_id = target.track_id.clone();
         clip.start = destination_start + (target.start - requested_start);

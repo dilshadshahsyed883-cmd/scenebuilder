@@ -545,18 +545,35 @@ pub(super) fn apply(
                 return Ok(Outcome::default());
             }
             scope(&staged, &tracks, &locked_tracks)?;
+            if grouped {
+                let members: Vec<_> = staged.active().clips.iter().filter(|c| ids.contains(&c.id)).collect();
+                let first = members.first().and_then(|c|crate::drag_edit::group_of(c));
+                // Re-grouping exactly one existing group is a no-op.
+                if first.is_some() && members.iter().all(|c|crate::drag_edit::group_of(c)==first) {
+                    return Ok(Outcome::default());
+                }
+                if members.iter().any(|c|crate::drag_edit::group_ancestors(c).len()>=16) {
+                    return Err(refused("Clip group nesting limit is 16"));
+                }
+            }
             let group = grouped.then(|| mint.next("g"));
             let mut applied = false;
             for clip in &mut staged.active_mut().clips {
                 if ids.contains(&clip.id) {
                     let clip = std::sync::Arc::make_mut(clip);
+                    let mut ancestors: Vec<String> = crate::drag_edit::group_ancestors(clip)
+                        .into_iter().map(str::to_owned).collect();
                     let old = clip.extra.remove(crate::drag_edit::GROUP_KEY);
-                    if let Some(group) = &group {
-                        clip.extra.insert(
-                            crate::drag_edit::GROUP_KEY.into(),
-                            serde_json::Value::String(group.clone()),
-                        );
+                    let next = if let Some(group) = &group {
+                        if let Some(previous) = old.as_ref().and_then(serde_json::Value::as_str) {
+                            ancestors.push(previous.to_owned());
+                        }
+                        Some(group.clone())
+                    } else if old.is_some() { ancestors.pop() } else { None };
+                    if let Some(next) = next {
+                        clip.extra.insert(crate::drag_edit::GROUP_KEY.into(),serde_json::Value::String(next));
                     }
+                    crate::drag_edit::set_group_ancestors(clip, ancestors);
                     applied |= old.as_ref() != clip.extra.get(crate::drag_edit::GROUP_KEY);
                 }
             }
@@ -1549,6 +1566,24 @@ mod safety_tests {
             assert_eq!(c.start, 2.0 * i as f64);
             assert_eq!(c.duration, 2.0);
         }
+    }
+    #[test]
+    fn nested_groups_restore_inner_group_after_ungroup() {
+        let mut p=Project::new();
+        for i in 0..3 {
+            p.active_mut().clips.push(Arc::new(Clip::blank(format!("c{i}"),"T1",ClipKind::Image,"still",i as f64*2.0,2.0)));
+        }
+        let mut mint=IdMint::default();mint.adopt_project(&p);
+        let set=|ids:Vec<String>,grouped|Command::SetClipGroup{clip_ids:ids,locked_tracks:vec![],grouped};
+        apply(&mut p,&mut mint,set(vec!["c0".into(),"c1".into()],true)).unwrap();
+        let inner=crate::drag_edit::group_of(p.active().clip("c0").unwrap()).unwrap().to_owned();
+        apply(&mut p,&mut mint,set(vec!["c0".into(),"c2".into()],true)).unwrap();
+        assert_eq!(crate::drag_edit::expand_groups(p.active(),&["c2".into()]).len(),3);
+        assert_ne!(crate::drag_edit::group_of(p.active().clip("c0").unwrap()),Some(inner.as_str()));
+        apply(&mut p,&mut mint,set(vec!["c2".into()],false)).unwrap();
+        assert_eq!(crate::drag_edit::group_of(p.active().clip("c0").unwrap()),Some(inner.as_str()));
+        assert_eq!(crate::drag_edit::group_of(p.active().clip("c1").unwrap()),Some(inner.as_str()));
+        assert_eq!(crate::drag_edit::group_of(p.active().clip("c2").unwrap()),None);
     }
     #[test]
     fn selected_gap_and_many_clips_are_non_destructive() {

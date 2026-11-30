@@ -1028,6 +1028,7 @@ impl IdMint {
             for clip in &timeline.clips {
                 self.adopt(&clip.id);
                 if let Some(group)=crate::drag_edit::group_of(clip){self.adopt(group);}
+                for group in crate::drag_edit::group_ancestors(clip){self.adopt(group);}
             }
         }
     }
