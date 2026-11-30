@@ -484,6 +484,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         app.set_speech_sample_details(ModelRc::from(models.speech_sample_details.clone()));
         app.global::<Sounds>()
             .set_mine(ModelRc::from(models.sounds_mine.clone()));
+        app.global::<Sounds>().set_builtin_sfx(ModelRc::from(models.sounds_builtin.clone()));
         app.global::<Sounds>()
             .set_voices_saved(ModelRc::from(models.voices_saved.clone()));
         app.global::<Sounds>()
@@ -2035,6 +2036,15 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         // startup.
         sounds.on_load_concat(on_window!(|state| {
             state.handle(Msg::Sounds(SoundsMsg::LoadConcat));
+        }));
+        sounds.on_builtin_filter(on_window!(|state, query: SharedString, category:i32| {
+            state.handle(Msg::Sounds(SoundsMsg::BuiltinFilter(query.to_string(),category)));
+        }));
+        sounds.on_builtin_favorite(on_window!(|state, id: SharedString| {
+            state.handle(Msg::Sounds(SoundsMsg::BuiltinFavorite(id.to_string())));
+        }));
+        sounds.on_builtin_gain(on_window!(|state, gain:f32| {
+            state.handle(Msg::Sounds(SoundsMsg::BuiltinGain(gain)));
         }));
         sounds.on_concat_category_changed(on_window!(|state, index: i32| {
             state.handle(Msg::Sounds(SoundsMsg::ConcatCategory(index)));
