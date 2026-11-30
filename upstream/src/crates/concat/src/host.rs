@@ -397,6 +397,16 @@ pub fn pick_files_then(
     filter: Option<(String, &'static [&'static str])>,
     then: impl FnOnce(&mut Studio, &App, &Models, Vec<std::path::PathBuf>) + Send + 'static,
 ) {
+    pick_files_then_in(title, filter, None, then);
+}
+
+/// File picker with an optional desktop starting directory.
+pub fn pick_files_then_in(
+    title: String,
+    filter: Option<(String, &'static [&'static str])>,
+    directory: Option<std::path::PathBuf>,
+    then: impl FnOnce(&mut Studio, &App, &Models, Vec<std::path::PathBuf>) + Send + 'static,
+) {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         let _ = slint::invoke_from_event_loop(move || {
             let filter = filter.as_ref().map(|(name, list)| (name.as_str(), *list));
@@ -410,7 +420,7 @@ pub fn pick_files_then(
         after_dialog(
             move || {
                 let filter = filter.as_ref().map(|(name, list)| (name.as_str(), *list));
-                crate::platform::pick_files(&title, filter)
+                crate::platform::pick_files_in(&title, filter, directory.as_deref())
             },
             then,
         );

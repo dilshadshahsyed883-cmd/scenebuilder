@@ -1153,8 +1153,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_cb_project_name_edited(on_window!(|studio,name:SharedString|{studio.c_builder.edit_project_name(&name);}));
     editor.on_cb_reset_project_name(on_window!(|studio|{studio.c_builder.reset_project_name();}));
     editor.on_cb_choose_narration(|| {
-        host::pick_files_then("C Builder - Narration".into(),
-            Some(("Audio".into(), &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"])),
+        #[cfg(windows)]
+        let narration_dir=dirs::desktop_dir().map(|p|p.join("Scene builder").join("Narration"));
+        #[cfg(not(windows))]
+        let narration_dir=None;
+        host::pick_files_then_in("C Builder - Narration".into(),
+            Some(("Audio".into(), &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"])), narration_dir,
             |studio, _, _, paths| {
                 let Some(path) = paths.into_iter().next() else { return; };
                 if studio.c_builder.scanning { return; }

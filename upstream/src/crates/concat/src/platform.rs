@@ -1028,9 +1028,15 @@ pub fn save_file(
 /// Asks for files. `filter` names a family and its extensions, and limits
 /// the dialog to them.
 pub fn pick_files(title: &str, filter: Option<(&str, &[&str])>) -> Option<Vec<PathBuf>> {
+    pick_files_in(title, filter, None)
+}
+
+/// File picker with an optional starting directory.
+pub fn pick_files_in(title: &str, filter: Option<(&str, &[&str])>, directory: Option<&std::path::Path>) -> Option<Vec<PathBuf>> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let mut dialog = rfd::FileDialog::new().set_title(title);
+        if let Some(directory) = directory.filter(|p|p.is_dir()) { dialog = dialog.set_directory(directory); }
         if let Some((name, extensions)) = filter {
             dialog = dialog.add_filter(name, extensions);
         }
@@ -1038,7 +1044,7 @@ pub fn pick_files(title: &str, filter: Option<(&str, &[&str])>) -> Option<Vec<Pa
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = (title, filter);
+        let _ = (title, filter, directory);
         None
     }
 }

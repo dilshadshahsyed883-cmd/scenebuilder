@@ -2383,7 +2383,11 @@ impl Studio {
         let prefs = Preferences::load(&host.dirs);
         let mut start = crate::panes::start::StartPane::default();
         if let Some(location) = prefs.project_location() {
-            start.location = location.to_owned();
+            #[cfg(windows)]
+            let legacy_default=dirs::desktop_dir().is_some_and(|desktop| projects::same_path(location,&desktop.join("Concat").to_string_lossy()));
+            #[cfg(not(windows))]
+            let legacy_default=false;
+            if !legacy_default { start.location = location.to_owned(); }
         }
         // The remembered log level, unless this run's environment named
         // one: CONCAT_LOG is the louder ask.

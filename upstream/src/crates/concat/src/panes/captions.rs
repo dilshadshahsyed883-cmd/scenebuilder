@@ -820,8 +820,12 @@ impl CaptionsPane {
             candidates.push(dir.join(format!("{stem}.json")));
         }
         if let Ok(audio)=Path::new(&audio).canonicalize(){
-            if let Some(root)=dirs::desktop_dir().and_then(|p|p.join("Alexa Media").join("Narration").canonicalize().ok()){
-                if audio.parent()==Some(root.as_path()) {candidates.push(audio.with_extension("json"));}
+            if let Some(desktop)=dirs::desktop_dir(){
+                for library in ["Scene builder", "Alexa Media"] {
+                    if let Ok(root)=desktop.join(library).join("Narration").canonicalize(){
+                        if audio.parent()==Some(root.as_path()) {candidates.push(audio.with_extension("json"));}
+                    }
+                }
             }
         }
         for path in candidates {
