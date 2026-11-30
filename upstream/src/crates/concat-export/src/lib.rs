@@ -2023,19 +2023,27 @@ fn resolve_compound_plan(
     }
     fn descend(rows:&[(&PlannedLayer,&[CompoundRenderSpec])],depth:usize,time:Rational)->Result<Vec<CompoundLayer>,String>{
         if depth>16{return Err("Compound render depth exceeds 16".into());}
-        let mut out=Vec::new();let mut seen=std::collections::HashSet::new();let mut i=0;
-        while i<rows.len(){
-            let Some(spec)=rows[i].1.get(depth)else{out.push(CompoundLayer::Picture(rows[i].0.clone()));i+=1;continue;};
-            if !seen.insert(spec.id.as_str()){return Err("Compound visual layers interleave with an outside layer".into());}
-            let mut end=i+1;
-            while end<rows.len()&&rows[end].1.get(depth).is_some_and(|v|v.id==spec.id){
-                if rows[end].1.get(depth)!=Some(spec){return Err("Conflicting compound parent descriptors".into());}
-                end+=1;
-            }
-            out.push(CompoundLayer::Group{parent:parent_layer(spec,time)?,children:descend(&rows[i..end],depth+1,time)?});
-            i=end;
+        let mut out=Vec::new();
+        let mut groups:BTreeMap<&str,(&CompoundRenderSpec,Vec<(&PlannedLayer,&[CompoundRenderSpec])>,usize)>=BTreeMap::new();
+        for (ordinal,&(layer,path)) in rows.iter().enumerate(){
+            let Some(spec)=path.get(depth)else{
+                out.push((layer.track,layer.clip_start.as_f64(),ordinal,CompoundLayer::Picture(layer.clone())));
+                continue;
+            };
+            let entry=groups.entry(spec.id.as_str()).or_insert_with(||(spec,Vec::new(),ordinal));
+            if entry.0!=spec{return Err("Conflicting compound parent descriptors".into());}
+            entry.1.push((layer,path));
         }
-        Ok(out)
+        // Like the cloud planner, an enabled parent is an atomic picture
+        // at the highest member lane. Outside lanes are never consumed
+        // into its intermediate surface, even if they interleave.
+        for (_, (spec,children,ordinal)) in groups{
+            let parent=parent_layer(spec,time)?;
+            out.push((spec.track,spec.origin,ordinal,CompoundLayer::Group{
+                parent,children:descend(&children,depth+1,time)?}));
+        }
+        out.sort_by(|a,b|a.0.cmp(&b.0).then_with(||a.1.total_cmp(&b.1)).then_with(||a.2.cmp(&b.2)));
+        Ok(out.into_iter().map(|(_,_,_,layer)|layer).collect())
     }
     let rows:Vec<_>=plan.layers.iter().map(|l|(l,paths.get(&l.clip).map_or(&[][..],Vec::as_slice))).collect();
     let tree=descend(&rows,0,plan.time)?;
