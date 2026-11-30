@@ -5,6 +5,7 @@ import { CatalogueEntryData } from "../inspector/clip-inspector.slint";
 
 export global OverlayControls {
     in-out property <string> preset: "newspaper";
+    in-out property <string> preset-label: "Newspaper";
     in-out property <float> duration: 5;
     in-out property <int> background-mode: 0;
     in-out property <string> background-color: "#000000";
@@ -43,7 +44,7 @@ export global OverlayControls {
 
 export component OverlayInspector inherits VerticalLayout {
     spacing: 6px;
-    Text { text: "New overlay: " + OverlayControls.preset; color: Theme.fg; wrap: word-wrap; }
+    Text { text: "New overlay: " + OverlayControls.preset-label; color: Theme.fg; wrap: word-wrap; }
     Button { label: "Toggle Preset Favorite"; clicked => { OverlayControls.library-edit("favorite",OverlayControls.preset,""); } }
     Text { text: "Select a preset in the library, configure it, then apply at the playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
     Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }
