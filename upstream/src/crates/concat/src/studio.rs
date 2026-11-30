@@ -4658,6 +4658,11 @@ impl Studio {
 
     fn import_portable_overlay_asset(&mut self,id:&str)->Result<String,String>{
         let project=self.session.as_ref().ok_or("No project is open")?;
+        if id.starts_with("video-"){
+            let item=concat_api::native_production::materialize_portable_overlay_video(&self.host.dirs.config,std::path::Path::new(project.path()),id).map_err(|e|e.message)?;
+            if let Some(existing)=self.project().media.iter().find(|m|m.path==item.path){return Ok(existing.id.clone());}
+            return self.apply_result(Command::AddMedia{item})?.created_id.ok_or("Overlay video was not imported".into());
+        }
         let (file,width,height)=concat_api::native_production::materialize_portable_overlay_asset(
             &self.host.dirs.config,std::path::Path::new(project.path()),id).map_err(|e|e.message)?;
         let name=concat_project::overlay_assets::builtin_catalog().ok().and_then(|v|v.into_iter().find(|a|a.id==id).map(|a|a.name))
@@ -4819,11 +4824,15 @@ impl Studio {
         if let Some(layers)=op["layers"].as_array_mut(){
             let mut imported=HashMap::<String,String>::new();
             for layer in layers {
-                if layer.get("mediaId").is_some()||layer["kind"]=="video"{
+                if layer.get("mediaId").is_some(){
                     return Err("Non-portable thumbnail layer".into());
                 }
                 if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
-                    let id=if let Some(id)=imported.get(&asset){id.clone()}else{
+                    let id=if let Some(id)=imported.get(&asset){id.clone()}else if layer["kind"]=="video"{
+                        let item=concat_api::native_production::materialize_portable_overlay_video(&dirs.config,&scratch.0,&asset).map_err(|e|e.message)?;
+                        let id=session.apply(Command::AddMedia{item})?.created_id.ok_or("Thumbnail video import failed")?;
+                        imported.insert(asset,id.clone());id
+                    }else{
                         let (file,width,height)=concat_api::native_production::materialize_portable_overlay_asset(
                             &dirs.config,&scratch.0,&asset).map_err(|e|e.message)?;
                         let id=session.apply(Command::AddMedia{item:concat_project::commands::NewMedia{
