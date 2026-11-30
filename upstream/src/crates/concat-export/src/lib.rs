@@ -1832,10 +1832,8 @@ fn render_picture(
         // The plan is kept for a second drawing: a frame drawn on a device
         // that died under it is black, and is drawn again on the device
         // that takes over. The copy is cheap - the pictures are shared.
-        if !compound_paths.is_empty()&&(effect_offset!=Rational::ZERO||transitions.iter().any(|span|span.covers(time))){
-            return Err("Compound selection export and active packaged transitions require further integration".into());
-        }
-        let resolved_plan=resolve_compound_plan(&mut compositor,&frame_plan,&compound_paths)?;
+        validate_compound_transitions(&frame_plan,&compound_paths,&transitions)?;
+        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,effect_offset)?;
         let mut composed = composite_treated(
             &mut EffectClock {
                 inner: &mut compositor,
@@ -1855,7 +1853,7 @@ fn render_picture(
                 time.as_f64(),
             );
             compositor = recovered(losses, hdr)?;
-            let resolved_plan=resolve_compound_plan(&mut compositor,&frame_plan,&compound_paths)?;
+            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,effect_offset)?;
             composed = composite_treated(
                 &mut EffectClock {
                     inner: &mut compositor,
@@ -1988,6 +1986,44 @@ impl Compositor for EffectClock<'_> {
 /// Convert the active, decoded flat layers to explicit parent nodes. The
 /// original group metadata remains separate from the pixels and source clips.
 type CompoundPaths=HashMap<ClipId,Vec<concat_project::compound::CompoundRenderSpec>>;
+
+/// Resolve isolated surfaces on the original document clock, just like
+/// EffectClock. Selection exports retain original compound origins.
+fn resolve_compound_at(
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,offset:Rational,
+)->Result<FramePlan,String>{
+    if offset==Rational::ZERO||paths.is_empty(){return resolve_compound_plan(compositor,plan,paths);}
+    let mut global=plan.clone();
+    global.time=global.time+offset;
+    for layer in &mut global.layers{layer.clip_start=layer.clip_start+offset;}
+    let mut resolved=resolve_compound_plan(compositor,&global,paths)?;
+    resolved.time=plan.time;
+    for layer in &mut resolved.layers{layer.clip_start=layer.clip_start-offset;}
+    Ok(resolved)
+}
+
+/// A cut outside the compound's active track range is safe on the final
+/// timeline. Internal/cross-boundary packaged cuts need an isolated shader.
+fn validate_compound_transitions(
+    plan:&FramePlan,paths:&CompoundPaths,transitions:&[TransitionSpan],
+)->Result<(),String>{
+    let mut groups:HashMap<&str,(usize,usize)>=HashMap::new();
+    for layer in &plan.layers{
+        if let Some(root)=paths.get(&layer.clip).and_then(|p|p.first()){
+            let rank=root.track.checked_mul(2).ok_or("Invalid compound track")?;
+            let range=groups.entry(root.id.as_str()).or_insert((layer.track.min(rank),rank.max(layer.track)));
+            range.0=range.0.min(layer.track);
+            range.1=range.1.max(layer.track);
+        }
+    }
+    for span in transitions.iter().filter(|span|span.covers(plan.time)){
+        let outgoing=span.to_track.saturating_sub(1);
+        if groups.values().any(|&(low,high)|low<=span.to_track&&high>=outgoing){
+            return Err("Packaged transitions inside or across compounds require isolated alpha-aware transition rendering".into());
+        }
+    }
+    Ok(())
+}
 fn resolve_compound_plan(
     compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,
 )->Result<FramePlan,String>{
@@ -2011,7 +2047,9 @@ fn resolve_compound_plan(
         clip.animation=animation_of(&keys);
         clip.mask=style.mask.as_ref().map(|mask|mask.engine());
         let mut parent=PlannedLayer::picture(concat_render::detached_clip(),Arc::new(Frame::transparent(1,1)));
-        parent.source=None;parent.clip_start=start;parent.track=spec.track;
+        parent.source=None;parent.clip_start=start;
+        // Native transition planning reserves an odd lane above each original lane.
+        parent.track=spec.track.checked_mul(2).ok_or("Invalid compound track")?;
         parent.transform=clip.transform_at(time);parent.opacity=clip.opacity_at(time);
         parent.shape=clip.mask_at(time);
         let at=spec.progress_at(time.as_f64());
@@ -2038,8 +2076,9 @@ fn resolve_compound_plan(
         // at the highest member lane. Outside lanes are never consumed
         // into its intermediate surface, even if they interleave.
         for (_, (spec,children,ordinal)) in groups{
-            let parent=parent_layer(spec,time)?;
-            out.push((spec.track,spec.origin,ordinal,CompoundLayer::Group{
+            let mut parent=parent_layer(spec,time)?;
+            parent.track=parent.track.max(children.iter().map(|row|row.0.track).max().unwrap_or(0));
+            out.push((parent.track,spec.origin,ordinal,CompoundLayer::Group{
                 parent,children:descend(&children,depth+1,time)?}));
         }
         out.sort_by(|a,b|a.0.cmp(&b.0).then_with(||a.1.total_cmp(&b.1)).then_with(||a.2.cmp(&b.2)));
@@ -2265,9 +2304,7 @@ impl PreviewSources {
     /// Draw the actual preview, reporting unsupported compound combinations
     /// instead of silently exporting flat children.
     pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
-        if !self.compound_paths.is_empty()&&self.transitions.iter().any(|span|span.covers(self.plan.time)){
-            return Err("Active packaged transitions with compounds are not yet supported".into());
-        }
+        validate_compound_transitions(&self.plan,&self.compound_paths,&self.transitions)?;
         let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths)?;
         Ok(composite_treated(compositor,plan,&self.treatments,&self.transitions))
     }
