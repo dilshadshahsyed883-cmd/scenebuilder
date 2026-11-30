@@ -9,7 +9,12 @@ const LIMIT:usize=8*1024*1024;
 const RECEIPT_LIMIT:usize=8192;
 const SCRIPT:&str=r#"
 import hashlib,json,sys
-from cloud_render.scenebuilder.hybrid.project import validate_gpu_manifest
+try:
+    from cloud_render.scenebuilder.hybrid.project import validate_gpu_manifest
+except ModuleNotFoundError as exc:
+    if exc.name not in ("cloud_render", "cloud_render.scenebuilder"):
+        raise
+    from cloud_render.concat.hybrid.project import validate_gpu_manifest
 raw=sys.stdin.buffer.read(8*1024*1024+1)
 if len(raw)>8*1024*1024: raise ValueError("manifest too large")
 validate_gpu_manifest(json.loads(raw))
@@ -110,6 +115,7 @@ mod tests {
         let hash="a".repeat(64);
         let image=format!("ghcr.io/example/concat@sha256:{hash}");
         assert!(pinned(&image));
+        assert!(pinned(&format!("ghcr.io/example/scenebuilder-gpu-candidate@sha256:{hash}")));
         assert!(!pinned("concat:latest"));
         assert!(!pinned(&format!("-bad@sha256:{hash}")));
         let id=format!("sha256:{}","b".repeat(64));
