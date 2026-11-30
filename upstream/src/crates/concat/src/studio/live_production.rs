@@ -388,7 +388,7 @@ impl Studio {
         if require_gpu && !dry_run && (expected_candidate.is_none() || spec["expectedRevision"].as_str().is_none()) {
             return Err(refused("GPU-gated commit requires the original and dry-run candidate revisions"));
         }
-        let parent_edit=operations.iter().any(|op|op["action"]=="native_commands"&&op["commands"].as_array().is_some_and(|rows|rows.iter().any(|row|row["op"]=="setCompoundStyle")));
+        let parent_edit=operations.iter().any(|op|op["action"]=="native_commands"&&op["commands"].as_array().is_some_and(|rows|rows.iter().any(|row|matches!(row["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect")))));
         if parent_edit&&!dry_run&&(expected_candidate.is_none()||spec["expectedRevision"].as_str().is_none()){
             return Err(refused("Compound parent commit requires the original revision and dry-run candidate revision"));
         }
