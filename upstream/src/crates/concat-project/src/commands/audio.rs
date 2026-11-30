@@ -117,6 +117,10 @@ pub(super) fn apply_with_locks(
                 sound.video_effects = Vec::new();
                 sound.transition_in = None;
                 sound.detached_from = (!independent).then(||clip_id.clone());
+                if independent {
+                    // Provenance only; the host materializes this into an independent audio asset.
+                    sound.extra.insert("detachedAudioSource".into(), serde_json::Value::String(clip_id.clone()));
+                }
                 sound.muted = None;
                 sound.audio_stream = stream;
                 first_sound.get_or_insert_with(|| sound.id.clone());
