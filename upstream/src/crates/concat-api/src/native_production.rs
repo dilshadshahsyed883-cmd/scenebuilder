@@ -154,11 +154,20 @@ fn title_style(base:&TextStyle,patch:&Value)->Result<TextStyle,ApiError>{
             }
         }
         if matches!(key.as_str(),"decoration"|"backdrop") && !entry.is_null(){
-            let accent:concat_project::model::TextAccent=serde_json::from_value(entry.clone()).map_err(|_|invalid("Invalid title accent"))?;
+            let existing=if key=="decoration"{base.decoration.clone().unwrap_or_default()}
+                else{base.backdrop.clone().unwrap_or_else(concat_project::model::TextAccent::backdrop)};
+            let mut merged=serde_json::to_value(existing).map_err(|e|ApiError::failed(e.to_string()))?;
+            for (field,setting) in entry.as_object().ok_or_else(||invalid("Expected title accent object"))?{
+                if merged.get(field).is_none(){return Err(invalid("Unknown title accent control"));}
+                merged[field]=setting.clone();
+            }
+            let accent:concat_project::model::TextAccent=serde_json::from_value(merged.clone()).map_err(|_|invalid("Invalid title accent"))?;
             let color=&accent.color;
             if !(matches!(color.len(),7|9)&&color.starts_with('#')&&color[1..].bytes().all(|b|b.is_ascii_hexdigit())){
                 return Err(invalid("Use #RRGGBB or #RRGGBBAA for title accent"));
             }
+            value[key]=merged;
+            continue;
         }
         if key=="content" && entry.as_str().is_none_or(|s|s.trim().is_empty()){
             return Err(invalid("Text cannot be blank"));
