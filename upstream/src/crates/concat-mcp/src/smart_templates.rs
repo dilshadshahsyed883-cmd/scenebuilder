@@ -2,7 +2,7 @@
 //! Shared portable editing-template storage; native recipes remain the only editing engine.
 use concat_api::ApiError;
 use serde_json::{Value,json};
-use std::{collections::BTreeMap,fs,io::Write,path::{Path,PathBuf}};
+use std::{collections::BTreeMap,fs,io::Write,path::Path};
 const FILE:&str="smart-templates-v1.json";
 const LIMIT:usize=128;
 const MAX:usize=4*1024*1024;
@@ -63,8 +63,9 @@ pub fn catalogue(config:&Path,settings:bool)->Result<Vec<Value>,ApiError>{
         if settings{row["recipe"]=recipe.clone();}rows.push(row);
     }Ok(rows)
 }
-struct Lock(PathBuf);
-impl Drop for Lock{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
+// Hold an OS advisory lock for the whole read/modify/write transaction.
+// The lock file is persistent: removing it would race with other processes.
+// The operating system releases the lock on process exit, including crashes.
 fn persist(config:&Path,lib:&Library)->Result<(),ApiError>{
     let bytes=serde_json::to_vec_pretty(&json!({"templates":&lib.templates,"favourites":&lib.favourites})).map_err(fail)?;
     if bytes.len()>MAX{return Err(invalid("Editing-template library exceeds size limit"));}
@@ -79,9 +80,12 @@ pub fn edit(config:&Path,spec:&Value)->Result<Value,ApiError>{
     if spec["confirm"]!=true{return Err(invalid("Confirm editing-template library change"));}
     fs::create_dir_all(config).map_err(fail)?;
     let config=config.canonicalize().map_err(fail)?;
-    let lock=config.join(".smart-templates-v1.lock");
-    let f=fs::OpenOptions::new().create_new(true).write(true).open(&lock).map_err(|_|invalid("Editing-template library busy or interrupted write lock"))?;
-    drop(f);let _guard=Lock(lock);
+    let lock=config.join(".smart-templates-v1.lock.os");
+    if let Ok(meta)=fs::symlink_metadata(&lock){
+        if !meta.is_file()||meta.file_type().is_symlink(){return Err(invalid("Unsafe preset library lock"));}
+    }
+    let _guard=fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&lock).map_err(fail)?;
+    _guard.try_lock().map_err(|_|invalid("Preset library is busy; retry after the current write"))?;
     let mut lib=load(&config)?;let built=builtins()?;
     let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing template mode"))?;
     let id=spec["id"].as_str().unwrap_or("");let new=spec["name"].as_str().unwrap_or("");let mut result=id.to_owned();
