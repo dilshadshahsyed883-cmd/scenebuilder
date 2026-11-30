@@ -344,11 +344,18 @@ def timeline_frames(plan, temporary, log, profiler=None):
     events = iter(groupby(starts, key=lambda row: row[0]))
     event = next(events, None)
     active = []
+    # Independent tracks may have overlapping transition spans. Consume the
+    # start events once and keep at most one active cut per track.
     cuts = iter(plan.native_cuts)
-    cut = next(cuts, None)
+    upcoming = next(cuts, None)
+    active_cuts = {}
     for index in range(plan.frames):
-        if cut and index >= cut.transition.span.end:
-            cut = next(cuts, None)
+        active_cuts = {rank: cut for rank, cut in active_cuts.items()
+                       if index < cut.transition.span.end}
+        while upcoming is not None and upcoming.transition.span.start <= index:
+            if upcoming.transition.span.contains(index):
+                active_cuts[upcoming.rank] = upcoming
+            upcoming = next(cuts, None)
         active = [item for item in active if item[1].span.end > index]
         if event is not None and event[0] == index:
             active.extend((rank, clip) for _, rank, clip in event[1])
@@ -357,8 +364,12 @@ def timeline_frames(plan, temporary, log, profiler=None):
         with profiler.stage("scene_build", index):
             layers = []
             for rank, clip in active:
-                if (cut and rank == cut.rank and cut.transition.span.contains(index)
-                        and (clip is cut.incoming or clip is cut.outgoing)):
+                cut = active_cuts.get(rank)
+                # The incoming clip owns the cut. Never composite it twice
+                # if the outgoing clip is also present in the active stack.
+                if cut and clip is cut.outgoing:
+                    continue
+                if cut and clip is cut.incoming:
                     layers = [Layer(native_transition_frame(
                         sources, layers, cut, index, plan.background_rank))]
                     continue
