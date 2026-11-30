@@ -80,7 +80,14 @@ pub fn validate_pacing(op:&Value)->Result<(),ApiError>{
 }
 
 fn text_operation_schema()->Value {
+    let accent=json!({"type":["object","null"],"properties":{
+        "kind":{"type":"integer","minimum":0,"maximum":3},"color":{"type":"string"},
+        "width":{"type":"number","minimum":0.01,"maximum":1},"height":{"type":"number","minimum":0.002,"maximum":1},
+        "spacing":{"type":"number","minimum":0,"maximum":0.2},"offsetX":{"type":"number","minimum":-0.5,"maximum":0.5},
+        "offsetY":{"type":"number","minimum":-0.5,"maximum":0.5},"opacity":{"type":"number","minimum":0,"maximum":1},
+        "feather":{"type":"number","minimum":0,"maximum":1}},"additionalProperties":false});
     let style=json!({"type":"object","minProperties":1,"properties":{
+        "decoration":accent,"backdrop":accent,
         "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
         "fontSize":{"type":"number","minimum":0.01,"maximum":1},"fontWeight":{"type":"number","minimum":100,"maximum":900},
         "italic":{"type":"boolean"},"color":{"type":"string"},"align":{"enum":["left","center","right"]},
@@ -213,7 +220,7 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","sfx"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
         "sfx_library"=>{props["mode"]=json!({"type":"string","enum":["prepare","favorite"]});props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["favorite"]=json!({"type":"boolean"});props["confirm"]=json!({"type":"boolean","enum":[true]});required.extend(["mode","id","confirm"]);},
         "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "editing_capabilities"=>{},
@@ -603,7 +610,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             concat_api::typography::placement(args)?
         },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"textPlacementPlan":"text_placement_plan","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"textPlacementPlan":"text_placement_plan","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));

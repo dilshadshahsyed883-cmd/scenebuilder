@@ -88,6 +88,21 @@ pub fn catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
             ]);}
             rows.push(row);
         },
+        "text-decoration"|"text-backdrop"=>{
+            let backdrop=family=="text-backdrop";
+            let presets=if backdrop{["soft-gradient","feathered-shadow","localized-vignette"]}else{["textured-underline","double-brush-stroke","rough-underline"]};
+            for (index,id) in presets.iter().enumerate(){
+                let mut row=json!({"id":id,"name":id,"family":family,"tool":"batch_edit","action":"text_edit",
+                    "note":"Local title effect; adjust normalized width, height/thickness, spacing, offsetX/Y, opacity, feather and color. Null clears the effect."});
+                if settings{
+                    let mut a=if backdrop{concat_project::model::TextAccent::backdrop()}else{concat_project::model::TextAccent::default()};
+                    a.kind=index as u8+1;
+                    let field=if backdrop{"backdrop"}else{"decoration"};
+                    row["style"]=json!({(field):a});
+                }
+                rows.push(row);
+            }
+        },
         "text-hierarchy"=>{
             for (id,name,primary_font,primary_weight,primary_size,secondary_font,secondary_size) in [
                 ("editorial","Editorial headline","Montserrat",800,0.075,"Inter",0.034),

@@ -61,6 +61,8 @@ pub enum Align {
 /// the document.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TitleStyle {
+    pub decoration: Option<Accent>,
+    pub backdrop: Option<Accent>,
     /// The words, newlines included.
     pub content: String,
     /// CSS-style family name; quotes are tolerated and stripped.
@@ -104,6 +106,65 @@ pub struct TitleStyle {
     /// own. With a height the block is a box that tall, at least, and the
     /// words sit centred in it.
     pub max_height: f64,
+}
+
+/// Native title painter accent, in the document's normalized units.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Accent {
+    pub kind:u8, pub color:String, pub width:f64, pub height:f64, pub spacing:f64,
+    pub offset_x:f64, pub offset_y:f64, pub opacity:f64, pub feather:f64,
+}
+
+// Render one bounded local alpha mask directly into the existing title canvas.
+// The worker's existing Pillow title painter uses the same normalized mask contract.
+fn paint_accent(canvas:&mut Pixmap,a:&Accent,cx:f32,cy:f32,bottom:f32,backdrop:bool){
+    if !(1..=3).contains(&a.kind)||a.opacity<=0.0{return;}
+    let Some(color)=colour(&a.color) else{return;};
+    let fw=canvas.width() as f32;let fh=canvas.height() as f32;
+    let w=(a.width as f32*fw).max(1.0);let h=(a.height as f32*fh).max(1.0);
+    let gap=(a.spacing as f32*fh).max(0.0);
+    let x0=cx+a.offset_x as f32*fw;
+    let y0=if backdrop{cy+a.offset_y as f32*fh}else{bottom+gap+h*0.5+a.offset_y as f32*fh};
+    let feather=(a.feather as f32).clamp(0.0,1.0);
+    let extra=if !backdrop&&a.kind==2{h+gap}else{0.0};
+    let lo_x=(x0-w*0.5-2.0).floor().max(0.0) as u32;
+    let hi_x=(x0+w*0.5+2.0).ceil().min(fw).max(0.0) as u32;
+    let lo_y=(y0-h*0.8-2.0).floor().max(0.0) as u32;
+    let hi_y=(y0+h*0.8+extra+2.0).ceil().min(fh).max(0.0) as u32;
+    let stride=canvas.width() as usize*4;
+    let rgba=[color.red(),color.green(),color.blue()];
+    let data=canvas.data_mut();
+    for y in lo_y..hi_y{for x in lo_x..hi_x{
+        let u=(x as f32+0.5-x0)/(w*0.5);
+        let v=(y as f32+0.5-y0)/(h*0.5);
+        let smooth=|z:f32|{let t=z.clamp(0.0,1.0);t*t*(3.0-2.0*t)};
+        let mask=if backdrop{
+            let radius=(u*u+v*v).sqrt();
+            let f=feather.max(0.02);
+            match a.kind{
+                1=>(1.0-radius).clamp(0.0,1.0).powf(0.5+2.0*f),
+                2=>smooth((1.0-radius)/f),
+                _=>smooth((1.0-radius)/f)*(1.0-0.35*radius.min(1.0)),
+            }
+        }else{
+            let wave=(u*47.0).sin()*0.10+(u*113.0).sin()*0.06;
+            let rough=if a.kind==3{wave*2.5}else{wave};
+            let line=|z:f32|{
+                let edge=(1.0-u.abs()).min(1.0-(z-rough).abs());
+                smooth(edge/(0.04+feather*0.35))
+            };
+            let first=line(v);
+            let shape=if a.kind==2{first.max(line(v-2.0*(1.0+gap/h)))}else{first};
+            let texture=if a.kind==1||a.kind==2{0.75+0.25*(u*197.0+v*11.0).sin().abs()}else{1.0};
+            shape*texture
+        };
+        let alpha=(mask*a.opacity as f32*color.alpha()).clamp(0.0,1.0);
+        if alpha<=0.0{continue;}
+        let i=y as usize*stride+x as usize*4;
+        // Pixmap pixels are premultiplied RGBA, source-over.
+        for k in 0..3{data[i+k]=(rgba[k]*alpha*255.0+f32::from(data[i+k])*(1.0-alpha)).round().clamp(0.0,255.0) as u8;}
+        data[i+3]=(alpha*255.0+f32::from(data[i+3])*(1.0-alpha)).round().clamp(0.0,255.0) as u8;
+    }}
 }
 
 /// One word's box in canvas pixels, top-left origin, in reading order
@@ -1519,7 +1580,14 @@ fn paint(
         ..Paint::default()
     };
 
-    // The plate, first and under everything: the whole box.
+    // Local effects follow the text block, not the whole video.
+    let cx=outer_left+outer_w/2.0;
+    let cy=frame_h/2.0;
+    let bottom=top+words_h;
+    if let Some(a)=&style.backdrop{paint_accent(&mut canvas,a,cx,cy,bottom,true);}
+    if let Some(a)=&style.decoration{paint_accent(&mut canvas,a,cx,cy,bottom,false);}
+
+    // The solid plate sits over local backdrop effects.
     if let Some(fill) = plate
         && let Some(rect) = Rect::from_xywh(outer_left, (frame_h - outer_h) / 2.0, outer_w, outer_h)
     {
@@ -2015,6 +2083,8 @@ mod tests {
 
     fn style(content: &str) -> TitleStyle {
         TitleStyle {
+            decoration:None,
+            backdrop:None,
             content: content.to_owned(),
             font_family: "\"No Such Family\"".to_owned(),
             font_size: 0.09,

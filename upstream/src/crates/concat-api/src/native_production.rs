@@ -153,6 +153,13 @@ fn title_style(base:&TextStyle,patch:&Value)->Result<TextStyle,ApiError>{
                 return Err(invalid("Use #RRGGBB or #RRGGBBAA"));
             }
         }
+        if matches!(key.as_str(),"decoration"|"backdrop") && !entry.is_null(){
+            let accent:concat_project::model::TextAccent=serde_json::from_value(entry.clone()).map_err(|_|invalid("Invalid title accent"))?;
+            let color=&accent.color;
+            if !(matches!(color.len(),7|9)&&color.starts_with('#')&&color[1..].bytes().all(|b|b.is_ascii_hexdigit())){
+                return Err(invalid("Use #RRGGBB or #RRGGBBAA for title accent"));
+            }
+        }
         if key=="content" && entry.as_str().is_none_or(|s|s.trim().is_empty()){
             return Err(invalid("Text cannot be blank"));
         }
@@ -588,7 +595,7 @@ pub fn gpu_catalogue_has(category: &str, id: &str) -> bool {
 pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
     let mut rows=Vec::new();
     match family{
-        "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"=>return crate::typography::catalogue(family,settings),
+        "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"|"text-decoration"|"text-backdrop"=>return crate::typography::catalogue(family,settings),
         "adjustment"=>return adjustment_catalogue(),
         "animation"=>for i in 0..=58{
             if let Some(id)=animation_favourite_id(i){

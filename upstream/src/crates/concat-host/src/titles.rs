@@ -229,7 +229,17 @@ impl Titles {
         for original in &timeline.clips {
             let segments = match concat_project::gpu_captions::render_segments(original) {
                 Ok(segments) => segments,
-                Err(error) => { log::warn!("caption {}: {error}", original.id); continue; }
+                Err(error) => {
+                    // A broken word-level annotation must not erase an otherwise
+                    // valid phrase. Keep the original timing and plain glyphs.
+                    log::warn!("caption {}: {error}; rendering plain title", original.id);
+                    let mut fallback=original.as_ref().clone();
+                    if let Some(style)=fallback.text.as_mut(){
+                        style.karaoke=false;style.karaoke_word=None;
+                        style.karaoke_words.clear();style.karaoke_background.clear();
+                    }
+                    vec![fallback]
+                }
             };
             for clip in &segments {
             let (text, shape);
@@ -449,8 +459,9 @@ impl Titles {
         let fonts = held.get_or_insert_with(Fonts::new);
         let mut loaded = self.loaded_files.lock().unwrap_or_else(|e| e.into_inner());
         for font in &project.fonts {
-            if !font.path.is_empty() && loaded.insert(font.path.clone()) {
-                fonts.add_file(Path::new(&font.path));
+            if !font.path.is_empty() && !loaded.contains(&font.path)
+                && fonts.add_file(Path::new(&font.path)) {
+                loaded.insert(font.path.clone());
             }
         }
         fonts
@@ -498,7 +509,7 @@ fn key_of(project: &Project, painting: Painting<'_>, width: u32, height: u32) ->
     // files are not mistaken for current ones. 3: left- and right-aligned
     // blocks moved to their anchors. 4: the sidecar gained each word's box,
     // for a per-word reveal effect to read back.
-    bytes.extend_from_slice(&4u32.to_le_bytes());
+    bytes.extend_from_slice(&5u32.to_le_bytes());
     crate::media::fnv1a(&bytes)
 }
 
@@ -573,7 +584,13 @@ fn reveal_of(words: &[WordRect], width: u32, height: u32) -> Arc<RevealMap> {
 
 /// The document's style, field for field, in the painter's terms.
 fn title_style(style: &TextStyle) -> TitleStyle {
+    let accent=|a:&concat_project::model::TextAccent|concat_text::Accent{
+        kind:a.kind,color:a.color.clone(),width:a.width,height:a.height,spacing:a.spacing,
+        offset_x:a.offset_x,offset_y:a.offset_y,opacity:a.opacity,feather:a.feather,
+    };
     TitleStyle {
+        decoration:style.decoration.as_ref().map(accent),
+        backdrop:style.backdrop.as_ref().map(accent),
         content: style.content.clone(),
         font_family: style.font_family.clone(),
         font_size: style.font_size,

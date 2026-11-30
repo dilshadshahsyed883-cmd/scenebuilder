@@ -109,7 +109,7 @@ impl Studio {
         let mut entries = Vec::new();
         match family {
             "sfx" => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
-            "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy" => {
+            "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"|"text-decoration"|"text-backdrop" => {
                 entries=concat_api::typography::catalogue(family,settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
             },
             "adjustment" => {
