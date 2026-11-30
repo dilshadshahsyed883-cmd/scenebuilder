@@ -2,7 +2,7 @@
 Initial foundation: embedded original transparent PNG starter assets, stable IDs,
 and a typed engine registry. No third-party assets are included.
 ## Remaining work
-- GUI overlay panel with preview, search, favorites, custom PNG import and reusable presets.
+- Consolidate Filters, Color, Particles and Overlays into the existing Effects panel, as four full-name entries in its left vertical sidebar, in that order. Remove the redundant top-level Filters entry only after its full functionality is preserved in Effects > Filters. Do not add a separate top-level Overlays tab. Each section has its own search, preview and favorites where applicable. Overlays contains Presets, PNG Assets, Custom and Favorites; keep the existing card grid and right-side inspector conventions. The inspector exposes editable children, background, transform, opacity, and group IN/OUT animation. Preserve existing filter and particle controls, batch application and saved favorites.
 - Arbitrary reference-driven ordered shapes, text, media, textures and icons; not fixed quote-only layouts.
 - Editable grouped overlays with child access, group transforms, opacity, IN/OUT animation and atomic undo.
 - Background modes: unchanged, darkened, blurred, solid, gradient, texture, custom media and transparent.
