@@ -140,7 +140,9 @@ pub fn schema(name:&str)->Value{
         }
         if name=="narration_import" {
             props["confirmImport"]=json!({"type":"boolean","enum":[true]});
-            props["filename"]=json!({"type":"string","minLength":1,"maxLength":240,"description":"Optional .captions.json filename in the open project directory."});
+            props["filename"]=json!({"type":"string","minLength":1,"maxLength":240,"description":"Optional raw or portable JSON filename in the project directory; otherwise detect matching sidecar."});
+            props["applyCaptions"]=json!({"type":"boolean","description":"Create editable native captions from local words; default false."});
+            props["presetId"]=json!({"type":"string","description":"Native caption preset; default karaoke-highlight."});
             required.push("confirmImport");
         }
         if name=="narration_export" {

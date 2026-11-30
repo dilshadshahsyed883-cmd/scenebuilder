@@ -411,14 +411,19 @@ impl Studio {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
         if action=="narration_import" {
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmImport"|"filename")) {
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmImport"|"filename"|"applyCaptions"|"presetId")) {
                 return Err(invalid("Unknown narration import field"));
             }
             if spec["confirmImport"].as_bool()!=Some(true){return Err(refused("Explicit local transcript import approval required"));}
             let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify sourceClipId"))?;
             let filename=match spec.get("filename"){Some(v)=>Some(v.as_str().ok_or_else(||invalid("Invalid filename"))?),None=>None};
             let mut pane=std::mem::take(&mut self.captions);
-            let result=pane.narration_import(self,source,filename);
+            let apply=spec["applyCaptions"].as_bool().unwrap_or(false);
+            let preset=spec["presetId"].as_str();
+            let result=pane.narration_import(self,source,filename).and_then(|mut imported|{
+                if apply {pane.apply_imported_captions(self,source,preset)?;imported["captionsApplied"]=json!(true);}
+                Ok(imported)
+            });
             self.captions=pane;
             return result.map(Reply::Document).map_err(ApiError::failed);
         }

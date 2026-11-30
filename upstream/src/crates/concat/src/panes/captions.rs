@@ -402,7 +402,10 @@ impl CaptionsPane {
                     studio.notify("Project changed; import cancelled",true);return;
                 }
                 match self.narration_import_path(studio,&source,&path) {
-                    Ok(_)=>studio.notify("Narration JSON imported for intelligent editing",false),
+                    Ok(_)=>match self.apply_imported_captions(studio,&source,None) {
+                        Ok(_)=>studio.notify("Local JSON imported — editable karaoke captions created",false),
+                        Err(error)=>studio.notify(&error,true),
+                    },
                     Err(error)=>studio.notify(&error,true),
                 }
             }
@@ -744,12 +747,17 @@ impl CaptionsPane {
         if clip.speed_curve.is_some()||!clip.duration.is_finite()||clip.duration<=0.0||clip.duration>14400.0{
             return Err("Unsupported narration playback duration or speed curve".into());
         }
+        if filename.is_none() {
+            if let Some(path)=Self::matching_json(studio,clip)? {
+                return self.narration_import_path(studio,source,&path);
+            }
+        }
         let default_name=format!("{}.captions.json",file_stem(studio));
         let filename=filename.unwrap_or(&default_name);
-        if filename.len()>240||!filename.ends_with(".captions.json")
+        if filename.len()>240||!filename.to_ascii_lowercase().ends_with(".json")
             || filename.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'))
             || filename.starts_with('.') {
-            return Err("Choose a .captions.json filename in the open project folder".into());
+            return Err("Choose a JSON filename in the open project folder".into());
         }
         let path=Path::new(session.path()).join(filename);
         self.narration_import_path(studio,source,&path)
@@ -767,8 +775,8 @@ impl CaptionsPane {
             return Err("Unsupported narration playback duration or speed curve".into());
         }
         let filename=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid JSON filename")?;
-        if !filename.to_ascii_lowercase().ends_with(".captions.json") {
-            return Err("Choose a .captions.json file".into());
+        if !filename.to_ascii_lowercase().ends_with(".json") {
+            return Err("Choose a narration JSON file".into());
         }
         let dir=PathBuf::from(session.path());
         let meta=std::fs::symlink_metadata(path).map_err(|e|format!("Cannot read caption JSON: {e}"))?;
@@ -782,6 +790,9 @@ impl CaptionsPane {
         file.take(MAX+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
         if bytes.len() as u64>MAX{return Err("Caption JSON exceeds 32 MiB".into());}
         let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|format!("Invalid caption JSON: {e}"))?;
+        if value["timeBase"].is_null() && (clip.source_start!=0.0 || clip.speed!=1.0) {
+            return Err("Raw JSON requires untrimmed normal-speed audio".into());
+        }
         let transcript=concat_speech::groq::import_transcript(&value,(clip.duration*1000.0).round() as u64)?;
         let media=studio.project().media_by_id(&clip.media_id).ok_or("Narration media missing")?;
         let request=concat_speech::groq::Request{
@@ -795,6 +806,43 @@ impl CaptionsPane {
             imported:true,..GroqState::default()};
         Ok(serde_json::json!({"imported":true,"filename":filename,"sourceClipId":source,
             "cueCount":count,"transcriptReady":true,"apiCalled":false,"gpuCacheWritten":false}))
+    }
+
+    /// Only project-local sidecars and the exact narration media sibling in
+    /// the configured shared narration folder are automatically considered.
+    fn matching_json(studio:&Studio,clip:&concat_project::model::Clip)->Result<Option<PathBuf>,String>{
+        let session=studio.session.as_ref().ok_or("No project is open")?;
+        let dir=PathBuf::from(session.path());
+        let media=studio.project().media_by_id(&clip.media_id).ok_or("Narration media missing")?;
+        let audio=source_path(&dir,&media.path);
+        let mut candidates=vec![dir.join(format!("{}.captions.json",file_stem(studio))),dir.join("narration.captions.json")];
+        if let Some(stem)=Path::new(&audio).file_stem().and_then(|s|s.to_str()){
+            candidates.push(dir.join(format!("{stem}.json")));
+        }
+        if let Ok(audio)=Path::new(&audio).canonicalize(){
+            if let Some(root)=dirs::desktop_dir().and_then(|p|p.join("Alexa Media").join("Narration").canonicalize().ok()){
+                if audio.parent()==Some(root.as_path()) {candidates.push(audio.with_extension("json"));}
+            }
+        }
+        for path in candidates {
+            match std::fs::symlink_metadata(&path){
+                Ok(_)=>return Ok(Some(path)),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>return Err(format!("Cannot inspect local narration JSON: {e}")),
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn apply_imported_captions(&mut self,studio:&mut Studio,source:&str,preset:Option<&str>)->Result<serde_json::Value,String>{
+        let request=self.groq_state.request.as_ref().filter(|r|r.source_id==source).ok_or("Import matching narration first")?;
+        if !self.groq_source_matches(studio,request){return Err("Narration changed after import".into());}
+        let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
+        let start=(studio.clip(source).ok_or("Narration clip missing")?.start*1000.0).round() as u64;
+        let artifact=concat_speech::groq::local_caption_artifact(transcript,source,start,preset);
+        studio.apply_result(Command::ImportGpuCaptions{artifact})?;
+        self.groq_state.apply_captions=true;
+        Ok(serde_json::json!({"captionsApplied":true,"apiCalled":false,"sourceClipId":source}))
     }
 
     pub(crate) fn start_groq(&mut self, studio: &mut Studio, explicit: Option<String>, apply_captions:bool) -> Result<(),String> {
@@ -815,6 +863,13 @@ impl CaptionsPane {
             }
         };
         if clip.speed_curve.is_some(){return Err("Variable-speed narration is unsupported for timed captions".into());}
+        if let Some(local)=Self::matching_json(studio,clip)? {
+            let source=clip.id.clone();
+            self.narration_import_path(studio,&source,&local)?;
+            if apply_captions {self.apply_imported_captions(studio,&source,None)?;}
+            studio.notify("Existing narration JSON reused — no Groq upload",false);
+            return Ok(());
+        }
         let media=studio.project().media_by_id(&clip.media_id).ok_or("Narration media is missing")?;
         let request=concat_speech::groq::Request{
             path:source_path(&dir,&media.path),project_dir:dir,source_id:clip.id.clone(),

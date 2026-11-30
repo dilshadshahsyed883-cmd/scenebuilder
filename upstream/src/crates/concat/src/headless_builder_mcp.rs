@@ -248,12 +248,18 @@ impl SharedBuilder {
             if self.groq.is_some(){return Err(denied("Finish or cancel the active narration job before importing"));}
             if args["confirmImport"]!=true{return Err(denied("Confirm local narration import"));}
             let filename=args["filename"].as_str().unwrap_or(&default_name);
-            if filename.len()>240||filename.starts_with('.')||!filename.ends_with(".captions.json")||
+            if filename.len()>240||filename.starts_with('.')||!filename.to_ascii_lowercase().ends_with(".json")||
                 filename.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|')){
-                return Err(ApiError::invalid("Choose a project-local .captions.json filename"));
+                return Err(ApiError::invalid("Choose a project-local JSON filename"));
             }
             let mut local=dir.join(filename);
             let mut builder_sidecar=false;
+            if args.get("filename").is_none() && matches!(std::fs::symlink_metadata(&local),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
+                if let Some(stem)=fingerprint["path"].as_str().and_then(|p|std::path::Path::new(p).file_stem()).and_then(|s|s.to_str()){
+                    let candidate=dir.join(format!("{stem}.json"));
+                    if !matches!(std::fs::symlink_metadata(&candidate),Err(e) if e.kind()==std::io::ErrorKind::NotFound){local=candidate;}
+                }
+            }
             if args.get("filename").is_none()
                 && matches!(std::fs::symlink_metadata(&local),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
                 let candidate=dir.join("narration.captions.json");
@@ -301,7 +307,8 @@ impl SharedBuilder {
                 if fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
                     return Err(denied("Raw narration JSON requires untrimmed normal-speed narration"));
                 }
-                shared_segments(&value,duration).map_err(ApiError::invalid)?
+                if value.get("words").is_some(){concat_speech::groq::import_raw_words(&value,duration).map_err(ApiError::invalid)?}
+                else{shared_segments(&value,duration).map_err(ApiError::invalid)?}
             }else if value["timing"]=="segment-timestamps"{
                 if value["timeBase"]!="source-clip-playback-ms"||value["durationMs"].as_u64()!=Some(duration){
                     return Err(ApiError::invalid("Segment JSON does not match narration duration"));
@@ -309,10 +316,16 @@ impl SharedBuilder {
                 shared_segments(&value,duration).map_err(ApiError::invalid)?
             }else{concat_speech::groq::import_transcript(&value,duration).map_err(ApiError::invalid)?};
             let count=transcript["cues"].as_array().map_or(0,Vec::len);
+            let apply=args["applyCaptions"]==true;
+            if apply{
+                let artifact=concat_speech::groq::local_caption_artifact(&transcript,source,start,args["presetId"].as_str());
+                self.inner.call(Request::EditApply{path:path.to_owned(),command:Box::new(concat_project::Command::ImportGpuCaptions{artifact})})?;
+            }
+            let revision=if apply {let current=self.inner.call(Request::ProjectGet{path:path.to_owned()})?;concat_mcp::production::revision(&current["project"])}else{revision};
             self.groq_terminal=None;
             self.narration=Some(LocalNarration{dir,source:source.to_owned(),fingerprint,transcript});
             return Ok(json!({"imported":true,"transcriptReady":true,"cueCount":count,"sourceClipId":source,
-                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"revision":revision}));
+                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"captionsApplied":apply,"revision":revision}));
         }
         let n=self.narration.as_ref().filter(|n|n.dir==dir&&n.source==source&&n.fingerprint==fingerprint)
             .ok_or_else(||denied("Import narration JSON again; no matching local transcript"))?;

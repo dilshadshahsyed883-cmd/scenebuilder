@@ -53,6 +53,11 @@ fn transcript(path:&Path)->Result<(Value,String),String>{
     Ok((value,format!("{:x}",Sha256::digest(&bytes))))
 }
 fn opening(v:&Value, duration:f64)->Result<Value,String>{
+    let normalized;
+    let v=if v["timeBase"].is_null() && v.get("words").is_some(){
+        normalized=concat_speech::groq::import_raw_words(v,(duration*1000.0).round() as u64)?;
+        &normalized
+    }else{v};
     let rows=v.get("segments").and_then(Value::as_array)
         .or_else(||v.get("cues").and_then(Value::as_array))
         .or_else(||v.as_array()).ok_or("Expected timestamped narration segments or cues")?;
@@ -176,7 +181,13 @@ impl Snapshot {
         let copy=(||->Result<(),String>{
             let (value,hash)=transcript(&self.json_path)?;
             if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
-            let mut portable=if value["timeBase"].is_null(){
+            let mut portable=if value["timeBase"].is_null() && value.get("words").is_some(){
+                let duration_ms=(self.duration*1000.0).round() as u64;
+                let mut converted=concat_speech::groq::import_raw_words(&value,duration_ms)?;
+                converted["timeBase"]=json!("source-clip-playback-ms");
+                converted["durationMs"]=json!(duration_ms);
+                converted
+            }else if value["timeBase"].is_null(){
                 let rows=value.get("segments").or_else(||value.get("cues")).or_else(||value.is_array().then_some(&value))
                     .and_then(Value::as_array).ok_or("Expected timed narration segments")?;
                 if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
