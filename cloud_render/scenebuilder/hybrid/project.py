@@ -120,7 +120,7 @@ def _validated_timeline(document):
     media_items = index_by_id(media, "media")
     index_by_id(clips, "clip")
     unsupported_fields = ("cutout", "stabilize", "enhanced",
-                          "speedCurve", "transitionOut")
+                          "transitionOut")
     if not clips:
         raise ValueError("Active timeline has no clips to render")
     for clip in clips:
@@ -168,7 +168,13 @@ def _validated_timeline(document):
             if value != 1 and kind not in ("image", "video"):
                 raise ValueError(f"Unsupported GPU {field} for {kind} on clip {ident}")
         if clip.get("filters"):
-            raise ValueError(f"Unsupported GPU audio/legacy filters on clip {ident}")
+            if kind not in ("audio", "video"):
+                raise ValueError(f"Unsupported audio filters on {kind} clip {ident}")
+            audio_filter_chain(clip)
+        if clip.get("speedCurve"):
+            if kind not in ("audio", "video"):
+                raise ValueError(f"Unsupported speed curve on {kind} clip {ident}")
+            speed_points(clip)
         owner = clip.get("generatedMotionV1")
         if isinstance(owner, dict) and "parameterOnly" in owner:
             raise ValueError(f"Unexpanded parameterized motion on clip {ident}")
@@ -336,6 +342,13 @@ class Picture:
     viewport: Viewport | None = None
     crop: tuple[float, float, float, float] | None = None
     blend: str = "normal"
+    speed_curve: tuple = ()
+
+    def source_offset(self, frames):
+        length = self.span.end - self.span.start
+        if not self.speed_curve:
+            return frames * self.speed / FPS
+        return length / FPS * speed_consumed(self.speed_curve, frames / length)
 
     def transform(self, index):
         fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
@@ -368,6 +381,8 @@ class Sound:
     volume_keys: tuple = ()
     key_start: float = 0.0
     key_duration: float = 0.0
+    filter_chain: str = ""
+    speed_curve: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -518,6 +533,113 @@ def filters_for(clip, start, duration):
         else:
             filters.append(settings)
     return tuple(filters)
+
+
+def audio_filter_chain(clip):
+    """Compile only known native catalogue filters; never accept raw FFmpeg syntax."""
+    filters = clip.get("filters") or []
+    if not isinstance(filters, list) or len(filters) > 64:
+        raise ValueError("Invalid GPU audio filter list")
+    specs = {
+        "echo": {"delay": (.05, 1, .25), "decay": (.1, .9, .4)},
+        "denoise": {"strength": (0, 100, 50)},
+        "bass": {"gain": (0, 12, 5)},
+        "treble": {"gain": (0, 12, 4)},
+        "telephone": {"drive": (0, 10, 3)},
+        "pitch": {"semitones": (-12, 12, 0)},
+        "robot": {"depth": (1, 10, 5)},
+        "radio": {"noise": (0, 100, 30)},
+        "chipmunk": {"pitch": (3, 12, 7)},
+        "deep": {"pitch": (-8, -1, -3), "body": (0, 8, 3)},
+        "room": {"size": (0, 100, 40)},
+        "hall": {"size": (0, 100, 50)},
+        "loudness": {"target": (-30, -12, -23)},
+    }
+    result = []
+    for effect in filters:
+        if not isinstance(effect, dict):
+            raise ValueError("Invalid audio filter")
+        if effect.get("enabled", True) is False:
+            continue
+        ident = effect.get("id")
+        name = ident.removeprefix("concat.") if isinstance(ident, str) else None
+        if name not in specs or effect.get("keys"):
+            raise ValueError(f"Unsupported GPU audio filter or animated parameter: {ident}")
+        params = effect.get("params", {})
+        if not isinstance(params, dict) or set(params) - specs[name].keys():
+            raise ValueError(f"Invalid audio filter parameters: {ident}")
+        p = {key: number(params.get(key, default), key)
+             for key, (low, high, default) in specs[name].items()}
+        if any(not low <= p[key] <= high for key, (low, high, _) in specs[name].items()):
+            raise ValueError(f"Audio filter parameter outside native range: {ident}")
+        if name == "echo":
+            chain = f"aecho=0.8:0.85:{floor(p['delay'] * 1000 + .5)}:{p['decay']:.2f}"
+        elif name == "denoise":
+            strength = p["strength"] / 100
+            chain = f"afftdn=nf={-20 - strength * 30:.1f}:nr={6 + strength * 30:.1f}"
+        elif name in ("bass", "treble"):
+            freq, width = (110, .6) if name == "bass" else (9000, .7)
+            chain = f"{name}=g={p['gain']:.2f}:f={freq}:w={width},alimiter=limit=0.95"
+        elif name == "telephone":
+            chain = f"highpass=f=400,lowpass=f=3400,equalizer=f=1600:t=q:w=1.4:g={3+p['drive']/2:.2f},alimiter=limit=0.92"
+        elif name in ("pitch", "chipmunk", "deep"):
+            ratio = 2 ** (p.get("semitones", p.get("pitch", 0)) / 12)
+            chain = f"aresample=48000,asetrate={48000*ratio:.6f},aresample=48000,atempo={1/ratio:.8f}"
+            if name == "chipmunk":
+                chain += ",highpass=f=120,alimiter=limit=0.94"
+            if name == "deep":
+                chain += f",highpass=f=55,equalizer=f=140:t=q:w=1.0:g={p['body']:.2f},equalizer=f=2600:t=q:w=0.9:g=-1.2,alimiter=limit=0.94:attack=5:release=60"
+        elif name == "robot":
+            chain = f"aphaser=type=t:speed={.4+p['depth']/10*1.6:.2f}:decay=0.6,flanger=delay=2:depth=4:speed=0.8,equalizer=f=1800:t=q:w=1.2:g=3,alimiter=limit=0.94"
+        elif name == "radio":
+            bits = floor(16-p["noise"]/100*12+.5)
+            chain = f"highpass=f=300,lowpass=f=3400,acrusher=bits={bits}:mode=log:mix=0.6,alimiter=limit=0.9"
+        elif name in ("room", "hall"):
+            scale = (.4 + p["size"]/100*1.6) if name == "room" else (.5 + p["size"]/100*1.5)
+            delays, decays, out = ((23,41,67,97), "0.320|0.240|0.170|0.110", "0.88") if name == "room" else ((60,110,180,270), "0.5|0.4|0.3|0.2", "0.85")
+            chain = "aecho=0.8:" + out + ":" + "|".join(str(floor(d*scale+.5)) for d in delays) + ":" + decays
+        else:
+            chain = f"loudnorm=I={p['target']:.1f}:TP=-1.5:LRA=11"
+        result.append(chain)
+    return ",".join(result)
+
+
+def speed_points(clip):
+    raw = clip.get("speedCurve") or []
+    if not isinstance(raw, list) or len(raw) > 2048:
+        raise ValueError("Invalid GPU speed curve")
+    points = []
+    for row in raw:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid GPU speed point")
+        at, speed = number(row.get("at"), "speed position"), number(row.get("speed"), "speed")
+        if not 0 <= at <= 1 or not .0625 <= speed <= 16:
+            raise ValueError("Speed curve outside native bounds")
+        points.append((at, speed))
+    points.sort(key=lambda row: row[0])
+    if any(a[0] == b[0] for a,b in zip(points,points[1:])):
+        raise ValueError("Duplicate speed curve position")
+    if points and points[0][0] > 0:
+        points.insert(0, (0., points[0][1]))
+    if points and points[-1][0] < 1:
+        points.append((1., points[-1][1]))
+    return tuple(points)
+
+
+def speed_consumed(points, fraction):
+    """Area under the native piecewise-linear speed curve."""
+    if fraction < 0:
+        return fraction * points[0][1]
+    area = 0.
+    for (x0,v0),(x1,v1) in zip(points,points[1:]):
+        if fraction <= x0:
+            break
+        end = min(x1, fraction)
+        v = v0 + (v1-v0)*(end-x0)/(x1-x0)
+        area += (end-x0)*(v0+v)/2
+        if fraction <= x1:
+            return area
+    return area + max(0.,fraction-1)*points[-1][1]
 
 
 def _volume_keys(clip):
@@ -785,7 +907,8 @@ def _plan_project(document, timeline, resolve_media):
                                   clip.get("audioStream"), number(clip.get("volume", 1), "volume"),
                                   positive_time(clip.get("fadeIn", 0), "fade in"),
                                   positive_time(clip.get("fadeOut", 0), "fade out"),
-                                  _volume_keys(clip), start, duration)
+                                  _volume_keys(clip), start, duration,
+                                  audio_filter_chain(clip), speed_points(clip))
         if not visible:
             continue
         if kind == "text":
@@ -821,7 +944,8 @@ def _plan_project(document, timeline, resolve_media):
                           canvas_backdrop=clip.get("canvasRole") == "backdrop",
                           canvas_companion="canvasOwner" in clip,
                           viewport=parse_viewport(clip["canvasViewportV1"]) if "canvasViewportV1" in clip else None,
-                          crop=parse_crop(clip.get("crop"), ident), blend=clip.get("blend", "") or "normal")
+                          crop=parse_crop(clip.get("crop"), ident), blend=clip.get("blend", "") or "normal",
+                          speed_curve=speed_points(clip))
         lanes[clip["trackId"]].append(picture)
         media_durations[ident] = item.get("duration")
         if clip.get("transitionIn"):
@@ -846,6 +970,8 @@ def _plan_project(document, timeline, resolve_media):
                 raise ValueError(f"GPU transition intensity is unsupported for {ident}")
             if previous.span.end != span.start or "layer" in (incoming.kind, previous.kind):
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
+            if previous.speed_curve or incoming.speed_curve:
+                raise ValueError("GPU transitions on variable-speed video require native handle planning")
             if ident in NATIVE_TRANSITIONS:
                 cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id], intensity)
                 parameters=spec.get("params",{})
