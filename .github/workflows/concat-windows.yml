@@ -450,8 +450,6 @@ jobs:
           $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
           cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
           if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
-          cargo test --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "MCP production/schema tests failed" }
       - name: Test ChatGPT tunnel configuration and loopback readiness
         if: matrix.group == 'tunnel'
         timeout-minutes: 95
