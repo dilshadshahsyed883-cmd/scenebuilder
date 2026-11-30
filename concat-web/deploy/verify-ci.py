@@ -2,7 +2,7 @@
 import json
 import sys
 
-REPO = "dilshadshahsyed883-cmd/concat"
+REPO = "dilshadshahsyed883-cmd/scenebuilder"
 WORKFLOWS = {"concat-web-foundation-ci.yml", "concat-web-admin-security-ci.yml"}
 
 def verified(payload, sha, workflow):
