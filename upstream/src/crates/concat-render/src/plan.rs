@@ -310,6 +310,12 @@ pub enum CompoundLayer {
     Picture(PlannedLayer),
     /// Adjustment confined to the immediate compound scope.
     Treatment(PlannedTreatment),
+    /// A packaged transition confined to this immediate scope. The existing
+    /// shader combines transparent stages before the parent is evaluated.
+    ScopedTransition {
+        track: usize,
+        pass: concat_core::shader::TransitionPass,
+    },
     /// Composite children into a transparent source before applying the parent.
     Group {
         /// Source-free parent layer defining its placement and treatment.
