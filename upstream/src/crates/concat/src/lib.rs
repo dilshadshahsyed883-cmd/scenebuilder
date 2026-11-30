@@ -1736,6 +1736,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             result
         });
         keys.invoke_restore_current();
+        keys.on_apply_motion_pair(on_lanes!(|state, in_index:i32, in_seconds:f32, out_index:i32, out_seconds:f32, images:bool, videos:bool, selected_only:bool, play:bool| {
+            state.apply_motion_pair(in_index,in_seconds,out_index,out_seconds,images,videos,selected_only,play);
+        }));
         keys.on_clear_generated_motion(on_lanes!(|state,images:bool,videos:bool,selected_only:bool| {
             state.clear_generated_motion_bulk(images,videos,selected_only);
         }));
