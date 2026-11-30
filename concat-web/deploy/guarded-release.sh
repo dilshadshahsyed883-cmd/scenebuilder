@@ -260,8 +260,8 @@ fi
 # Per-release venv and installed application are isolated from shared dependencies.
 chown -R concatweb:concatweb "$RELEASE"
 runuser -u concatweb -- python3 -m venv --without-pip "$RELEASE/.venv"
-BASE_SITE="$("$RUNTIME/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
-RELEASE_SITE="$("$RELEASE/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+BASE_SITE="$(runuser -u concatweb -- "$RUNTIME/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+RELEASE_SITE="$(runuser -u concatweb -- "$RELEASE/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 [[ "$BASE_SITE" == "$RUNTIME/"* && "$RELEASE_SITE" == "$RELEASE/.venv/"* && -d "$BASE_SITE" && -d "$RELEASE_SITE" ]] || fail 'Unexpected runtime site-packages'
 printf '%s\n' "$BASE_SITE" > "$RELEASE_SITE/shared-dependencies.pth"
 chmod 0644 "$RELEASE_SITE/shared-dependencies.pth"
