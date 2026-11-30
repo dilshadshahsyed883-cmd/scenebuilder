@@ -330,11 +330,15 @@ def native_transition_frame(sources, layers, cut, index, background_rank=None, *
     outgoing_layers = [*layers, *picture_layers(
         sources, cut.outgoing, outgoing_index, with_canvas=uses_canvas, tail=True,
         placement_index=cut.outgoing.span.end if held else None)]
+    isolated = background[3] == 0
     incoming_layers = picture_layers(sources, cut.incoming, index,
-                                     with_canvas=uses_canvas, force_opacity=True)
+                                     with_canvas=uses_canvas, force_opacity=not isolated)
     canvas = dict(width=WIDTH, height=HEIGHT, background=background)
     outgoing_stack = composite(outgoing_layers, **canvas)
-    incoming_stack = composite([*outgoing_layers, *incoming_layers], **canvas)
+    # A transparent child cut needs two independent alpha surfaces. Keeping
+    # the outgoing clip below the incoming one would fill its transparent
+    # pixels and then make them pop to transparency at the end of the cut.
+    incoming_stack = composite([*(layers if isolated else outgoing_layers), *incoming_layers], **canvas)
     return render_transition(outgoing_stack, incoming_stack, cut.transition, index)
 
 
@@ -421,11 +425,11 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         return render_scope(scope,index,active_cuts,variant_entries,boundaries,
                                             selected_entries=sorted(rows,key=lambda item:(item[0],item[1])),
                                             overrides=variant_overrides)
-                    old = variant(cut.outgoing,old_path,True)
-                    new = variant(cut.incoming,new_path,False)
                     canvas_args = dict(width=WIDTH,height=HEIGHT,background=background)
+                    old = variant(cut.outgoing,old_path,True)
                     outgoing_stack = composite([*layers,Layer(old)],**canvas_args)
                     del old
+                    new = variant(cut.incoming,new_path,False)
                     incoming_stack = composite([*layers,Layer(new)],**canvas_args)
                     del new
                     layers = [Layer(render_transition(outgoing_stack,incoming_stack,cut.transition,index))]
@@ -473,7 +477,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                             else:
                                 effect=filter_picture(effect,settings)
                         opacity = clip.transform(index).opacity
-                        if scope:
+                        if background[3] == 0:
                             # A treatment replaces/mixes the isolated stack;
                             # source-over of the same translucent content
                             # would incorrectly increase its alpha.
@@ -513,7 +517,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                                clip.transition, index)
                     clip_layers[-1] = Layer(pixels)
                 layers.extend(clip_layers)
-                if scope and len(layers) > 2:
+                if background[3] == 0 and len(layers) > 2:
                     layers = [Layer(composite(layers, width=WIDTH, height=HEIGHT,
                                               background=background))]
             while caption_rank is not None:
