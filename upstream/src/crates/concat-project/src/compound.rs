@@ -86,10 +86,20 @@ fn detach(project:&mut Project,group:&str,locked:&[String])->Result<Scope,Comman
     }
     Ok(scope)
 }
+fn drag_in_scope(scope:&Scope,request:&DragRequest)->bool{
+    !request.moves.is_empty()&&request.moves.iter().all(|m|scope.members.contains(&m.clip_id))
+}
+fn scoped_drag_targets(scope:&Scope,command:&Command)->bool{
+    match command{
+        Command::Batch{commands}=>commands.iter().all(|c|scoped_drag_targets(scope,c)),
+        Command::DragClips{request}=>drag_in_scope(scope,request),
+        _=>true,
+    }
+}
 fn allowed(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed),
-        Command::DragClips{request}=>!request.duplicate&&request.mode==drag_edit::DragMode::Free&&!request.magnetic,
+        Command::DragClips{request}=>request.mode==drag_edit::DragMode::Free&&!request.magnetic,
         Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::SplitClips{..}|Command::RemoveClips{ripple:false,..}|
         Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
         Command::ClearClipKeys{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..}|
@@ -118,6 +128,7 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
         touched.insert(c.id.clone());remaining+=1;
     }
     if remaining<2{return Err(refused("Keep at least two clips in a compound; ungroup first"));}
+    if remaining>512{return Err(refused("Compound exceeds 512 clips"));}
     // Geometry is checked by the native edit; enforce no new collisions with
     // external clips even when a legacy operation would silently overlap.
     for c in after.active().clips.iter().filter(|c|touched.contains(&c.id)){
@@ -133,14 +144,16 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
 pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],command:Command)->Result<Outcome,CommandError>{
     if !allowed(&command){return Err(refused("This edit is not available inside a compound; exit the compound first"));}
     let mut staged=project.clone();let scope=detach(&mut staged,group,locked)?;
+    if !scoped_drag_targets(&scope,&command){return Err(refused("Drag source is outside the compound"));}
     let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
     restore(project,&mut staged,&scope,locked)?;
     if outcome.applied{*project=staged;*mint=next;}
     Ok(outcome)
 }
 pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragPreview,CommandError>{
-    if request.duplicate||request.magnetic||request.mode!=drag_edit::DragMode::Free{return Err(refused("Compound editing uses free non-ripple drag"));}
+    if request.magnetic||request.mode!=drag_edit::DragMode::Free{return Err(refused("Compound editing uses free non-ripple drag"));}
     let mut staged=project.clone();let scope=detach(&mut staged,group,&request.locked_tracks)?;
+    if !drag_in_scope(&scope,request){return Err(refused("Drag source is outside the compound"));}
     let mut preview=drag_edit::plan(&staged,request)?;
     restore(project,&mut preview.project,&scope,&request.locked_tracks)?;
     Ok(preview)
