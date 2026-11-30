@@ -1710,8 +1710,8 @@ pub trait NativeEditor {
                         return Err(refused("Extraction source missing or exceeds 16 audio streams"));
                     }
                 }
-                let scoped_only=matches!(&command,Command::SplitClips{..}|Command::RemoveClips{ripple:false,..});
-                if scoped_only&&compound.is_none(){return Err(refused("Split and remove require an explicit compound scope"));}
+                let scoped_only=matches!(&command,Command::SplitClips{..}|Command::RemoveClips{..}|Command::TrimClip{ripple:true,..});
+                if scoped_only&&compound.is_none(){return Err(refused("Split, remove and ripple trim require an explicit compound scope"));}
                 if !scoped_only&&!matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::ExtractAudio{..}) {
                     return Err(invalid("Unsupported native command"));
                 }
