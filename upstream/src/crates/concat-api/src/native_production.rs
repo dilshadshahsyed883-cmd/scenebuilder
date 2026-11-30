@@ -1893,7 +1893,13 @@ pub trait NativeEditor {
                 if let Command::InsertMedia{track_id,tracks,linked_audio,..}=&command{
                     if *linked_audio||!editable.contains(track_id.as_str())||tracks.iter().any(|t|!editable.contains(t.as_str())){return Err(refused("Compound insert requires visible unlocked lanes"));}
                 }
-                let scoped_only=matches!(&command,Command::InsertMedia{..}|Command::DragClips{..}|Command::SplitClips{..}|Command::RemoveClips{..}|Command::TrimClip{ripple:true,..}|Command::SetClipTransform{..}|Command::SetClipSpeed{..});
+                if let Command::SetEffectKey{clip_id,entry,key,value,..}=&command{
+                    let link=timeline.clip(clip_id).and_then(|c|c.video_effects.get(*entry)).ok_or_else(||invalid("Effect entry not found"))?;
+                    let mut settings=json!({});
+                    settings[key.as_str()]=json!(*value);
+                    effect_overrides(&link.id,Some(&settings))?;
+                }
+                let scoped_only=matches!(&command,Command::InsertMedia{..}|Command::DragClips{..}|Command::SplitClips{..}|Command::RemoveClips{..}|Command::TrimClip{ripple:true,..}|Command::SetClipTransform{..}|Command::SetClipSpeed{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..});
                 if scoped_only&&compound.is_none(){return Err(refused("This native command requires an explicit compound scope"));}
                 if !scoped_only&&!matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::ExtractAudio{..}) {
                     return Err(invalid("Unsupported native command"));
