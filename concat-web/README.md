@@ -111,7 +111,7 @@ GPU image; public HTTPS cutover requires separate checks and authorization.
 ```bash
 SHA='<exact-reviewed-40-hex-main-SHA>'
 WORK=$(mktemp -d)
-sudo git clone --no-checkout --single-branch --branch main https://github.com/dilshadshahsyed883-cmd/concat.git "$WORK" &&
+sudo git clone --no-checkout --single-branch --branch main https://github.com/dilshadshahsyed883-cmd/scenebuilder.git "$WORK" &&
 sudo git -C "$WORK" checkout --detach "$SHA" &&
 [ "$(sudo git -C "$WORK" rev-parse HEAD)" = "$SHA" ] &&
 sudo bash "$WORK/concat-web/deploy/manual-integration-release.sh" "$SHA" preflight
