@@ -18,12 +18,12 @@ PROFESSIONAL_KINDS = {"cross-dissolve": 200, "dip-to-color": 201, "smooth-zoom":
                       "motion-blur-slide": 203, "blur-dissolve": 204}
 PROFESSIONAL_IDS = {"concat." + slug: slug for slug in PROFESSIONAL_KINDS}
 _KINDS.update(PROFESSIONAL_KINDS)
-_PRO_DEFAULTS = {"speed": 1., "direction": 0., "softness": 1., "dip_red": 0., "dip_green": 0., "dip_blue": 0.}
+_PRO_DEFAULTS = {"speed": 1., "direction": 0., "softness": 1., "dip_red": 0., "dip_green": 0., "dip_blue": 0., "strength": 60.}
 _PRO_BOUNDS = {"speed": (.25, 4.), "direction": (0., 3.), "softness": (.1, 4.),
-               "dip_red": (0., 1.), "dip_green": (0., 1.), "dip_blue": (0., 1.)}
+               "dip_red": (0., 1.), "dip_green": (0., 1.), "dip_blue": (0., 1.), "strength": (0., 100.)}
 _PRO_ALLOWED = {"cross-dissolve": {"speed"}, "dip-to-color": {"speed", "dip_red", "dip_green", "dip_blue"},
                 "smooth-zoom": {"speed"}, "motion-blur-slide": {"speed", "direction", "softness"},
-                "blur-dissolve": {"speed", "softness"}}
+                "blur-dissolve": {"speed", "softness", "strength"}}
 
 
 def professional_controls(kind, value):
@@ -118,10 +118,32 @@ __device__ __forceinline__ float4 sample_uv(const float4* src,float u,float v,in
     return blend_rgba(blend_rgba(src[(long long)y0*w+x0],src[(long long)y0*w+x1],x-x0),
                       blend_rgba(src[(long long)y1*w+x0],src[(long long)y1*w+x1],x-x0),y-y0);
 }
+// Existing Blur Dissolve is a nine-tap scene-linear filter with radius in pixels.
+__device__ __forceinline__ float linear_channel(float x) {
+    return x<=.04045f ? x/12.92f : powf((x+.055f)/1.055f,2.4f);
+}
+__device__ __forceinline__ float display_channel(float x) {
+    return x<=.0031308f ? x*12.92f : 1.055f*powf(x,1.f/2.4f)-.055f;
+}
+__device__ __forceinline__ float4 pro_linear_pixel(float4 a) {
+    return make_float4(linear_channel(a.x),linear_channel(a.y),linear_channel(a.z),a.w);
+}
+__device__ __forceinline__ float4 pro_lerp(float4 a,float4 b,float t) {
+    return make_float4(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t,a.w+(b.w-a.w)*t);
+}
+__device__ __forceinline__ float4 pro_linear_sample(const float4* src,float u,float v,int w,int h) {
+    float x=fminf(w-1.f,fmaxf(0.f,u*w-.5f)),y=fminf(h-1.f,fmaxf(0.f,v*h-.5f));
+    int x0=(int)floorf(x),y0=(int)floorf(y),x1=min(w-1,x0+1),y1=min(h-1,y0+1);
+    return pro_lerp(pro_lerp(pro_linear_pixel(src[(long long)y0*w+x0]),pro_linear_pixel(src[(long long)y0*w+x1]),x-x0),
+                    pro_lerp(pro_linear_pixel(src[(long long)y1*w+x0]),pro_linear_pixel(src[(long long)y1*w+x1]),x-x0),y-y0);
+}
 __device__ __forceinline__ float4 pro_blur(const float4* src,float u,float v,float dx,float dy,int w,int h) {
-    float4 a=blend_rgba(sample_uv(src,u+dx,v,w,h),sample_uv(src,u-dx,v,w,h),.5f);
-    float4 b=blend_rgba(sample_uv(src,u,v+dy,w,h),sample_uv(src,u,v-dy,w,h),.5f);
-    return blend_rgba(sample_uv(src,u,v,w,h),blend_rgba(a,b,.5f),.6f);
+    float4 sum=make_float4(0.f,0.f,0.f,0.f);
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        float4 c=pro_linear_sample(src,u+x*dx,v+y*dy,w,h);
+        sum.x+=c.x;sum.y+=c.y;sum.z+=c.z;sum.w+=c.w;
+    }
+    return make_float4(sum.x/9.f,sum.y/9.f,sum.z/9.f,sum.w/9.f);
 }
 __device__ __forceinline__ float4 pro_slide(const float4* a,const float4* b,float u,float v,float shift,float edge,int direction,int w,int h) {
     float dx=1.f,dy=0.f,axis=u;
@@ -136,7 +158,7 @@ __device__ __forceinline__ float4 pro_slide(const float4* a,const float4* b,floa
 extern "C" __global__ void transition_rgba(
     const float4* outgoing, const float4* incoming, float4* output,
     int width, int height, int kind, int direction, float progress, float intensity,
-    float speed, float softness, float dip_red, float dip_green, float dip_blue
+    float speed, float softness, float dip_red, float dip_green, float dip_blue, float strength
 ) {
     const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (long long)width * height) return;
@@ -164,8 +186,10 @@ extern "C" __global__ void transition_rgba(
             float4 b=pro_slide(outgoing,incoming,u,v,pro_sat(t+r),edge,direction,width,height);
             output[i]=blend_rgba(pro_slide(outgoing,incoming,u,v,t,edge,direction,width,height),blend_rgba(a,b,.5f),.6f);
         } else {
-            float r=.018f*k*softness*peak,dy=r*width/height;
-            output[i]=blend_rgba(pro_blur(outgoing,u,v,r,dy,width,height),pro_blur(incoming,u,v,r,dy,width,height),p);
+            float radius=(1.f-fabsf(2.f*p-1.f))*strength*.3f*softness;
+            float4 mixed=pro_lerp(pro_blur(outgoing,u,v,radius/width,radius/height,width,height),
+                                  pro_blur(incoming,u,v,radius/width,radius/height,width,height),p);
+            output[i]=make_float4(display_channel(mixed.x),display_channel(mixed.y),display_channel(mixed.z),mixed.w);
         }
     } else if (kind == 0) {
         output[i] = blend_rgba(outgoing[i], incoming[i], progress);
@@ -251,7 +275,7 @@ def render_transition(outgoing, incoming, transition: Transition, frame_index: i
             output, cp.int32(width), cp.int32(height), cp.int32(_KINDS[transition.kind]),
             cp.int32(direction), cp.float32(progress), cp.float32(strength),
             cp.float32(cfg["speed"]), cp.float32(cfg["softness"]),
-            cp.float32(cfg["dip_red"]), cp.float32(cfg["dip_green"]), cp.float32(cfg["dip_blue"]),
+            cp.float32(cfg["dip_red"]), cp.float32(cfg["dip_green"]), cp.float32(cfg["dip_blue"]), cp.float32(cfg["strength"]),
         ),
     )
     return output

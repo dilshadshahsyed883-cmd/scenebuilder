@@ -32,6 +32,8 @@ class TransitionTimingTests(unittest.TestCase):
             self.assertEqual(NATIVE_TRANSITIONS[ident], kind)
             self.assertEqual(Transition(kind, FrameSpan(10, 14)).progress(12), .5)
         self.assertEqual(professional_controls("motion-blur-slide", {"direction": 3, "speed": 2})["direction"], 3)
+        self.assertEqual(professional_controls("blur-dissolve", {})["strength"], 60.)
+        self.assertEqual(professional_controls("blur-dissolve", {"strength": 0})["strength"], 0.)
         for kind, controls in (("cross-dissolve", {"softness": 1}), ("motion-blur-slide", {"direction": 1.5}),
                                ("blur-dissolve", {"softness": 5}), ("dip-to-color", {"dip_red": -1})):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
