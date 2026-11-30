@@ -990,16 +990,20 @@ def _plan_project(document, timeline, resolve_media):
     for ident, spec in pending.items():
         raise ValueError(f"GPU transition {spec.get('id')} lacks an adjacent clip on {ident}")
     native_cuts.sort(key=lambda cut: cut.transition.span.start)
-    for first, second in zip(native_cuts, native_cuts[1:]):
-        if first.transition.span.end > second.transition.span.start:
-            raise ValueError(f"GPU transition on {second.incoming.id} overlaps another transition")
+    last_by_rank = {}
+    for cut in native_cuts:
+        previous_cut = last_by_rank.get(cut.rank)
+        if previous_cut and previous_cut.transition.span.end > cut.transition.span.start:
+            raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition on its track")
+        last_by_rank[cut.rank] = cut
     for cut in native_cuts:
         previous = cut.outgoing.transition
         if previous and previous.span.end > cut.transition.span.start:
             raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition")
         _native_cut_audio(sounds, cut)
-    if not any(clip.path for lane in sorted_lanes for clip in lane):
-        raise ValueError("The active timeline contains no visible video or images")
+    if not captions and not any(clip.kind in ("image", "video", "shape")
+                                for lane in sorted_lanes for clip in lane):
+        raise ValueError("The active timeline contains no visible video, images, shapes or text")
     # The worker composites captions above its picture stack. A caption
     # underneath a concurrent picture/layer would otherwise render on top.
     for rank, span, ident, _ in captions:
