@@ -278,9 +278,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $out="dist\Concat-0.2.8-GPU-Windows-x64"
+          $out="dist\SceneBuilder-0.2.8-GPU-Windows-x64"
           New-Item -ItemType Directory -Force $out | Out-Null
-          Copy-Item "upstream\src\target\x86_64-pc-windows-msvc\quick\concat.exe" "$out\concat.exe"
+          Copy-Item "upstream\src\target\x86_64-pc-windows-msvc\quick\concat.exe" "$out\SceneBuilder.exe"
           Copy-Item "$env:FFMPEG_DIR\bin\*.dll" $out
           Copy-Item "$env:SHERPA_DLL_DIR\*.dll" $out
           Copy-Item "$env:ORT_DIR\lib\*.dll" $out
@@ -294,12 +294,12 @@ jobs:
           Copy-Item "$($crt.FullName)\*.dll" $out
           $env:CONCAT_GPU = "software"
           & ".\upstream\scripts\ci\smoke-windows.ps1" -Bundle $out
-          python tools/test_concat_mcp_exe.py "$out\concat.exe"
+          python tools/test_concat_mcp_exe.py "$out\SceneBuilder.exe"
           if ($LASTEXITCODE -ne 0) { throw "Packaged Concat MCP smoke failed" }
-          $hash = (Get-FileHash "$out\concat.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  concat.exe" | Set-Content -LiteralPath "$out\SHA256SUMS" -Encoding ascii
+          $hash = (Get-FileHash "$out\SceneBuilder.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  SceneBuilder.exe" | Set-Content -LiteralPath "$out\SHA256SUMS" -Encoding ascii
           $revision = $env:CONCAT_BUILD_SHA
-          $binary = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$out\concat.exe"))
+          $binary = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$out\SceneBuilder.exe"))
           if (-not $binary.Contains($revision)) { throw "EXE does not embed the exact source SHA" }
           $metadata = [ordered]@{ source_sha=$revision; app_version="0.2.8"; executable_sha256=$hash; render_contract=[ordered]@{id="concat-cuda-hybrid-v1";version=2}; smoke="passed"; verification="development-artifact; consult workflow regression status" }
           $metadata | ConvertTo-Json -Depth 4 | Set-Content "$out\release-metadata.json" -Encoding UTF8
@@ -308,16 +308,16 @@ jobs:
       - name: Upload development EXE immediately after package smoke and SHA checks
         uses: actions/upload-artifact@v4
         with:
-          name: Concat-Windows-x64-dev
-          path: dist/Concat-0.2.8-GPU-Windows-x64/
+          name: SceneBuilder-Windows-x64-dev
+          path: dist/SceneBuilder-0.2.8-GPU-Windows-x64/
           if-no-files-found: error
           retention-days: 3
       - name: Upload exact Windows compatibility metadata
         if: needs.plan.outputs.matching == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Concat-Windows-compatibility-metadata
-          path: dist/Concat-0.2.8-GPU-Windows-x64/release-metadata.json
+          name: SceneBuilder-Windows-compatibility-metadata
+          path: dist/SceneBuilder-0.2.8-GPU-Windows-x64/release-metadata.json
           if-no-files-found: error
           retention-days: 3
 
@@ -508,17 +508,17 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: Concat-Windows-compatibility-metadata
+          name: SceneBuilder-Windows-compatibility-metadata
           path: windows-metadata
       - uses: actions/download-artifact@v4
         with:
-          name: Concat-Salad-image-reference
+          name: SceneBuilder-Salad-image-reference
           path: gpu-metadata
       - name: Require matching GPU smoke, immutable digest and render contract
         run: python3 tools/verify_matching_release.py windows-metadata/release-metadata.json gpu-metadata/image-reference.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Concat-matching-compatibility
+          name: SceneBuilder-matching-compatibility
           path: matching-release.json
           if-no-files-found: error
           retention-days: 3

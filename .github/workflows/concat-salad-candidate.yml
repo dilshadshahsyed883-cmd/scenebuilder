@@ -36,7 +36,7 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/concat-gpu-candidate:${GITHUB_SHA}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/scenebuilder-gpu-candidate:${GITHUB_SHA}"
           docker build --build-arg SOURCE_SHA="$GITHUB_SHA" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -f cloud_render/concat/gpu/Dockerfile -t "$image" .
@@ -63,7 +63,7 @@ jobs:
         # Optional report upload must not invalidate a successfully published image.
         continue-on-error: ${{ !inputs.from_windows }}
         with:
-          name: Concat-Salad-image-reference
+          name: SceneBuilder-Salad-image-reference
           retention-days: 1
           path: |
             image-reference.txt
