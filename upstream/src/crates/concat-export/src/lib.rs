@@ -1648,6 +1648,7 @@ fn render_picture(
         stabilized,
         highlight: _,
         backdrops,
+        compound_paths,
     } = build_timeline(request, rate, visible, transitions);
 
     let options = EncodeOptions {
@@ -1831,12 +1832,16 @@ fn render_picture(
         // The plan is kept for a second drawing: a frame drawn on a device
         // that died under it is black, and is drawn again on the device
         // that takes over. The copy is cheap - the pictures are shared.
+        if !compound_paths.is_empty()&&(effect_offset!=Rational::ZERO||transitions.iter().any(|span|span.covers(time))){
+            return Err("Compound selection export and active packaged transitions require further integration".into());
+        }
+        let resolved_plan=resolve_compound_plan(&mut compositor,&frame_plan,&compound_paths)?;
         let mut composed = composite_treated(
             &mut EffectClock {
                 inner: &mut compositor,
                 offset: effect_offset,
             },
-            frame_plan.clone(),
+            resolved_plan,
             &treatments,
             &transitions,
         );
@@ -1850,12 +1855,13 @@ fn render_picture(
                 time.as_f64(),
             );
             compositor = recovered(losses, hdr)?;
+            let resolved_plan=resolve_compound_plan(&mut compositor,&frame_plan,&compound_paths)?;
             composed = composite_treated(
                 &mut EffectClock {
                     inner: &mut compositor,
                     offset: effect_offset,
                 },
-                frame_plan.clone(),
+                resolved_plan,
                 &treatments,
                 &transitions,
             );
@@ -1977,6 +1983,63 @@ impl Compositor for EffectClock<'_> {
             pass,
         )
     }
+}
+
+/// Convert the active, decoded flat layers to explicit parent nodes. The
+/// original group metadata remains separate from the pixels and source clips.
+type CompoundPaths=HashMap<ClipId,Vec<concat_project::compound::CompoundRenderSpec>>;
+fn resolve_compound_plan(
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,
+)->Result<FramePlan,String>{
+    use concat_render::plan::CompoundLayer;
+    use concat_project::compound::CompoundRenderSpec;
+    use concat_project::model::KeyProperty;
+    if paths.is_empty()||!plan.layers.iter().any(|l|paths.contains_key(&l.clip)){return Ok(plan.clone());}
+    if plan.output!=Signal::Sdr{return Err("Compound rendering currently requires SDR".into());}
+    fn parent_layer(spec:&CompoundRenderSpec,time:Rational)->Result<PlannedLayer,String>{
+        spec.style.validate().map_err(|e|e.to_string())?;
+        let start=Rational::approximate(spec.origin).ok_or("Invalid compound start")?;
+        let duration=Rational::approximate(spec.duration).filter(|d|*d>Rational::ZERO).ok_or("Invalid compound duration")?;
+        let mut clip=Clip::new(MediaRef::new(""),start,duration);
+        let style=&spec.style;
+        let base=|prop:KeyProperty,value:f64,neutral:f64|if style.keys.iter().any(|k|k.property==prop){neutral}else{value};
+        clip.transform=Transform{scale:base(KeyProperty::Scale,style.scale,1.0),offset_x:base(KeyProperty::OffsetX,style.offset_x,0.0),
+            offset_y:base(KeyProperty::OffsetY,style.offset_y,0.0),rotation:base(KeyProperty::Rotation,style.rotation,0.0),
+            stretch_x:style.stretch_x,stretch_y:style.stretch_y};
+        clip.opacity=base(KeyProperty::Opacity,style.opacity,1.0) as f32;
+        let keys:Vec<_>=style.keys.iter().map(|k|ExportKey{property:k.property.name().to_owned(),at:k.at,value:k.value,ease:k.ease.sane().0}).collect();
+        clip.animation=animation_of(&keys);
+        let mut parent=PlannedLayer::picture(concat_render::detached_clip(),Arc::new(Frame::transparent(1,1)));
+        parent.source=None;parent.clip_start=start;parent.track=spec.track;
+        parent.transform=clip.transform_at(time);parent.opacity=clip.opacity_at(time);
+        let at=((time-start).as_f64()/duration.as_f64()).clamp(0.0,1.0);
+        let effects=resolve::shaded(&style.effects);
+        if effects.len()!=style.effects.iter().filter(|e|e.enabled).count(){return Err("Unsupported compound parent effect".into());}
+        parent.effects=Catalogue::builtin().shader_passes_at(&effects,at,None);
+        if parent.effects.iter().any(ShaderPass::is_canvas_particle){return Err("Compound parent canvas particles are not supported".into());}
+        Ok(parent)
+    }
+    fn descend(rows:&[(&PlannedLayer,&[CompoundRenderSpec])],depth:usize,time:Rational)->Result<Vec<CompoundLayer>,String>{
+        if depth>16{return Err("Compound render depth exceeds 16".into());}
+        let mut out=Vec::new();let mut seen=std::collections::HashSet::new();let mut i=0;
+        while i<rows.len(){
+            let Some(spec)=rows[i].1.get(depth)else{out.push(CompoundLayer::Picture(rows[i].0.clone()));i+=1;continue;};
+            if !seen.insert(spec.id.as_str()){return Err("Compound visual layers interleave with an outside layer".into());}
+            let mut end=i+1;
+            while end<rows.len()&&rows[end].1.get(depth).is_some_and(|v|v.id==spec.id){
+                if rows[end].1.get(depth)!=Some(spec){return Err("Conflicting compound parent descriptors".into());}
+                end+=1;
+            }
+            out.push(CompoundLayer::Group{parent:parent_layer(spec,time)?,children:descend(&rows[i..end],depth+1,time)?});
+            i=end;
+        }
+        Ok(out)
+    }
+    let rows:Vec<_>=plan.layers.iter().map(|l|(l,paths.get(&l.clip).map_or(&[][..],Vec::as_slice))).collect();
+    let tree=descend(&rows,0,plan.time)?;
+    let mut result=plan.clone();
+    result.layers=compositor.resolve_compounds(plan,&tree).ok_or_else(||"Compound RGBA composition refused or failed".to_owned())?;
+    Ok(result)
 }
 
 /// Draws `plan` with every treatment live at its instant applied to the
@@ -2144,7 +2207,7 @@ pub fn preview_frame(
     // The window composites on its own device through `preview_sources`;
     // this is the API's and the command line's frame, on the shared
     // headless compositor.
-    headless(|gpu| sources.composite(gpu).into_pixels())
+    sources.pixels()
 }
 
 /// The paused monitor's frame, described but not yet drawn: the plan
@@ -2152,6 +2215,7 @@ pub fn preview_frame(
 /// it where it is shown.
 pub struct PreviewSources {
     plan: FramePlan,
+    compound_paths: CompoundPaths,
     treatments: Vec<Treatment>,
     transitions: Vec<TransitionSpan>,
 }
@@ -2170,7 +2234,7 @@ impl PreviewSources {
     /// [`PreviewSources::composite`]: a live transition is a two-input
     /// combine a plain `FramePlan` has no way to describe.
     pub fn needs_cpu(&self) -> bool {
-        self.transitions
+        !self.compound_paths.is_empty()||self.transitions
             .iter()
             .any(|span| span.covers(self.plan.time))
     }
@@ -2182,18 +2246,26 @@ impl PreviewSources {
 
     /// The frame, treatments and transitions included, drawn with `compositor`.
     pub fn composite(&self, compositor: &mut dyn Compositor) -> Frame {
-        composite_treated(
-            compositor,
-            self.plan.clone(),
-            &self.treatments,
-            &self.transitions,
-        )
+        self.try_composite(compositor).unwrap_or_else(|error|{
+            log::error!("Preview compound composition: {error}");
+            Frame::black(self.plan.width,self.plan.height)
+        })
+    }
+
+    /// Draw the actual preview, reporting unsupported compound combinations
+    /// instead of silently exporting flat children.
+    pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
+        if !self.compound_paths.is_empty()&&self.transitions.iter().any(|span|span.covers(self.plan.time)){
+            return Err("Active packaged transitions with compounds are not yet supported".into());
+        }
+        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths)?;
+        Ok(composite_treated(compositor,plan,&self.treatments,&self.transitions))
     }
 
     /// The frame as raw RGBA, drawn on the shared headless compositor: the
     /// monitor's picture where the window has no device of its own.
     pub fn pixels(&self) -> Result<Vec<u8>, String> {
-        headless(|gpu| self.composite(gpu).into_pixels())
+        headless(|gpu|self.try_composite(gpu).map(Frame::into_pixels))?
     }
 
     /// The frame drawn whole on the GPU and kept there, when what stops
@@ -2208,6 +2280,7 @@ impl PreviewSources {
         gpu: &mut concat_render::WgpuCompositor,
     ) -> Option<concat_render::wgpu::Texture> {
         let time = self.plan.time;
+        if !self.compound_paths.is_empty(){return None;}
         if self
             .treatments
             .iter()
@@ -2289,6 +2362,7 @@ pub fn preview_sources_of(
         stabilized,
         highlight,
         backdrops,
+        compound_paths,
     } = &plan.built;
     let highlight = *highlight;
     let time = quantise(seconds, rate);
@@ -2377,6 +2451,7 @@ pub fn preview_sources_of(
         .sort_by_key(|treatment| treatment.track);
     Ok(PreviewSources {
         plan: frame_plan,
+        compound_paths: compound_paths.clone(),
         treatments: treatments.clone(),
         transitions: transitions.clone(),
     })
