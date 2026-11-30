@@ -87,15 +87,25 @@ fn opening(v:&Value, duration:f64)->Result<Value,String>{
     Ok(json!(out))
 }
 // Older headless projects referenced library files in place. Never move
-// a source that an existing Desktop/Concat project still references.
+// a source that an existing project in either the new or legacy folder still references.
 fn existing_sources(desktop:&Path)->Result<BTreeSet<PathBuf>,String>{
     let mut sources=BTreeSet::new();
-    let output=desktop.join("Concat");
-    match fs::symlink_metadata(&output){
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(sources),
-        Err(e)=>return Err(err(e)),Ok(_)=>{}
+    let mut outputs=Vec::new();
+    for (parent,name) in [(desktop.to_path_buf(),"Concat"),(desktop.join("Scene builder"),"Projects")] {
+        if name=="Projects" {
+            match fs::symlink_metadata(&parent) {
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
+                Err(e)=>return Err(err(e)),Ok(_)=>{}
+            }
+        }
+        let parent=if name=="Projects"{direct_dir(desktop,"Scene builder")?}else{parent};
+        match fs::symlink_metadata(parent.join(name)) {
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
+            Err(e)=>return Err(err(e)),Ok(_)=>{}
+        }
+        outputs.push(direct_dir(&parent,name)?);
     }
-    let output=direct_dir(desktop,"Concat")?;
+    for output in outputs {
     for entry in fs::read_dir(&output).map_err(err)?{
         let entry=entry.map_err(err)?;
         if !entry.file_type().map_err(err)?.is_dir(){continue;}
@@ -124,6 +134,7 @@ fn existing_sources(desktop:&Path)->Result<BTreeSet<PathBuf>,String>{
                 }
             }
         }
+    }
     }
     Ok(sources)
 }
@@ -154,7 +165,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn inspect(desktop:&Path,story:Option<&str>)->Result<(Option<Self>,Value),String>{
         let desktop=desktop.canonicalize().map_err(err)?;
-        let library=direct_dir(&desktop,"Alexa Media")?;
+        let library=direct_dir(&desktop,"Scene builder")?;
         let media=direct_dir(&library,"clips")?;
         let narr=direct_dir(&library,"Narration")?;
         let names=stories(&narr)?;
@@ -226,9 +237,10 @@ impl Snapshot {
         if shots.iter().any(|s|protected.contains(Path::new(&s.asset.path))){
             return Err("Existing project now references a selected source; inspect again".into());
         }
-        let output=self.desktop.join("Concat");
+        let library=direct_dir(&self.desktop,"Scene builder")?;
+        let output=library.join("Projects");
         match fs::create_dir(&output){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
-        let output=direct_dir(&self.desktop,"Concat")?;
+        let output=direct_dir(&library,"Projects")?;
         let project=c_builder::write_native_with_profile(&shots,&self.narration,self.duration,&output,&self.story,Some(&p))?;
         // Keep the existing JSON alongside the generated project; import it
         // explicitly for the selected narration clip. Never modify the source.
@@ -355,6 +367,13 @@ mod tests{
         fs::write(old.join("concat.json"),serde_json::to_vec(&json!({"media":[{"path":media}]})).unwrap()).unwrap();
         assert!(existing_sources(&desktop).unwrap().contains(&media.canonicalize().unwrap()));
         assert!(media.is_file());
+        let current=desktop.join("Scene builder").join("Projects").join("current");
+        fs::create_dir_all(&current).unwrap();
+        let new_media=desktop.join("new.jpg");fs::write(&new_media,b"new").unwrap();
+        fs::write(current.join("concat.json"),serde_json::to_vec(&json!({"media":[{"path":new_media}]})).unwrap()).unwrap();
+        let protected=existing_sources(&desktop).unwrap();
+        assert!(protected.contains(&media.canonicalize().unwrap()));
+        assert!(protected.contains(&new_media.canonicalize().unwrap()));
     }
     #[test] fn exact_selected_intro_and_body_use_existing_engine(){
         let body=vec![asset("/body.jpg","image")];

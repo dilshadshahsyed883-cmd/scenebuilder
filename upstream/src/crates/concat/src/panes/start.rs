@@ -216,6 +216,9 @@ fn location_on(os: &str, desktop: Option<PathBuf>, home: impl Fn(&str) -> String
     match os {
         "android" => home("Concat"),
         "ios" => home("Documents/Concat"),
+        "windows" => desktop
+            .map(|desktop| desktop.join("Scene builder").join("Projects").to_string_lossy().into_owned())
+            .unwrap_or_else(|| home("Desktop/Scene builder/Projects")),
         _ => desktop
             .map(|desktop| desktop.join("Concat").to_string_lossy().into_owned())
             .unwrap_or_else(|| home("Desktop/Concat")),
@@ -637,6 +640,7 @@ mod tests {
             Path::new("/desk").join("Concat")
         );
         assert_eq!(location_on("linux", None, home), "/home/Desktop/Concat");
+        assert_eq!(PathBuf::from(location_on("windows", desktop(), home)), Path::new("/desk").join("Scene builder").join("Projects"));
     }
 
     /// The next untitled name skips every folder already there, and starts

@@ -371,7 +371,7 @@ impl SharedBuilder {
             if let Some(media)=fingerprint["path"].as_str().map(PathBuf::from){
                 if let Some(stem)=media.file_stem().and_then(|s|s.to_str()){candidates.push(dir.join(format!("{stem}.json")));}
                 if let Ok(desktop)=self.desktop(){
-                    let root=desktop.join("Alexa Media").join("Narration");
+                    let root=desktop.join("Scene builder").join("Narration");
                     if let Ok(root)=self.allowed_path(&root){
                         if media.parent()==Some(root.as_path())&&media.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("mp3")){
                             candidates.push(media.with_extension("json"));
@@ -419,7 +419,7 @@ impl SharedBuilder {
                 if fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
                     return Err(denied("Shared narration JSON requires untrimmed normal-speed narration"));
                 }
-                let root=self.allowed_path(&self.desktop()?.join("Alexa Media").join("Narration"))?;
+                let root=self.allowed_path(&self.desktop()?.join("Scene builder").join("Narration"))?;
                 let media=PathBuf::from(fingerprint["path"].as_str().ok_or_else(||denied("Missing audio path"))?);
                 if media.parent()!=Some(root.as_path())||!media.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("mp3")){
                     return Err(denied("No project-local export or matching shared MP3 narration"));

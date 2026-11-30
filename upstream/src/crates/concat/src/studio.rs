@@ -2401,7 +2401,12 @@ impl Studio {
         i18n::select(prefs.locale.as_deref().unwrap_or(i18n::ENGLISH), &host.dirs);
         let languages = i18n::languages(&host.dirs);
         let text_presets = presets::all(&host.dirs);
-        let cb_output_folder=if start.location.trim().is_empty() {host.dirs.data.join("C Builder Projects").to_string_lossy().into_owned()}else{start.location.clone()};
+        // Prefer the dedicated Windows workspace when present; do not move existing projects.
+        #[cfg(windows)]
+        let shared_workspace=dirs::desktop_dir().map(|p|p.join("Scene builder")).filter(|p|p.is_dir());
+        #[cfg(not(windows))]
+        let shared_workspace:Option<std::path::PathBuf>=None;
+        let cb_output_folder=if let Some(root)=&shared_workspace {root.join("Projects").to_string_lossy().into_owned()}else if start.location.trim().is_empty() {host.dirs.data.join("C Builder Projects").to_string_lossy().into_owned()}else{start.location.clone()};
         let recents = projects::recents_in_folders(&host.dirs.config, &[
             crate::panes::start::default_location().into(),
             start.location.clone().into(), cb_output_folder.clone().into(),
@@ -2412,8 +2417,8 @@ impl Studio {
         let transition_draft_intensity = prefs.transition_default_intensity
             .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
             .or(Some(0.7));
-        let cb_saved_folder=prefs.c_builder_media_folder.clone().unwrap_or_default();
-        let cb_saved_intro_folder=prefs.c_builder_intro_folder.clone().unwrap_or_default();
+        let cb_saved_folder=shared_workspace.as_ref().map(|p|p.join("clips")).filter(|p|p.is_dir()).map(|p|p.to_string_lossy().into_owned()).or_else(||prefs.c_builder_media_folder.clone()).unwrap_or_default();
+        let cb_saved_intro_folder=shared_workspace.as_ref().map(|p|p.join("intro")).filter(|p|p.is_dir()).map(|p|p.to_string_lossy().into_owned()).or_else(||prefs.c_builder_intro_folder.clone()).unwrap_or_default();
         let cb_saved_planning=serde_json::to_string_pretty(&crate::c_builder::load_planning_settings(&host.dirs.config)).unwrap_or_default();
         let mut studio = Self {
             prefs,

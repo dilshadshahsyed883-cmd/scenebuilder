@@ -2875,9 +2875,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                                 let folder = dirs::desktop_dir()
                                     .ok_or_else(|| "Could not locate the Desktop folder.".to_string())
                                     .and_then(|desktop| {
-                                        let folder = desktop.join("Concat");
+                                        let folder = desktop.join("Scene builder").join("Projects");
                                         std::fs::create_dir_all(&folder)
-                                            .map_err(|error| format!("Could not create Desktop/Concat: {error}"))?;
+                                            .map_err(|error| format!("Could not create Scene builder/Projects: {error}"))?;
                                         Ok(folder)
                                     });
                                 match folder {
