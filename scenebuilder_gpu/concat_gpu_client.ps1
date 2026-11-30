@@ -21,6 +21,18 @@ $ProgressPreference = "SilentlyContinue"
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+# Rust canonicalize() returns verbatim Windows paths; Windows PowerShell 5.1
+# FileSystem provider cannot reliably resolve those drive/UNC prefixes.
+function Convert-ConcatFilesystemPath([string]$path) {
+    if ($path.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        return ('\\' + $path.Substring(8))
+    }
+    if ($path -match '^\\\\\?\\[A-Za-z]:\\') {
+        return $path.Substring(4)
+    }
+    return $path
+}
+
 function SHA-Bytes([byte[]]$bytes) {
     $h=[Security.Cryptography.SHA256]::Create()
     try { return ([BitConverter]::ToString($h.ComputeHash($bytes))).Replace("-","").ToLowerInvariant() }
@@ -175,6 +187,9 @@ function Verify-OfflineBundle([string]$zip) {
 }
 
 function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
+    $dir=Convert-ConcatFilesystemPath $dir
+    $zip=Convert-ConcatFilesystemPath $zip
+    if ($snapshot) {$snapshot=Convert-ConcatFilesystemPath $snapshot}
     $manifest=Join-Path $dir "concat.json"
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { $manifest=Join-Path $dir "wolfcut.json" }
     if ($snapshot) {$manifest=$snapshot}
@@ -192,10 +207,10 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     $total=[long]0
     for ($i=0;$i -lt $media.Count;$i++) {
         Check-OfflineCancel
-        $raw=[string]$media[$i].path
+        $raw=Convert-ConcatFilesystemPath ([string]$media[$i].path)
         if (-not $raw) { continue }
         $candidate=if ([IO.Path]::IsPathRooted($raw)) {$raw} else {Join-Path $dir $raw}
-        $source=(Resolve-Path -LiteralPath $candidate -ErrorAction Stop).ProviderPath
+        $source=Convert-ConcatFilesystemPath ((Resolve-Path -LiteralPath $candidate -ErrorAction Stop).ProviderPath)
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing input media" }
         if (-not $lookup.ContainsKey($source)) {
             $ext=[IO.Path]::GetExtension($source).ToLowerInvariant()
@@ -713,6 +728,9 @@ function Invoke-QueueControl([string]$operation,[string]$job,[string]$domain,$he
 }
 
 if ($DefineOnly) {return}
+$ProjectDir=Convert-ConcatFilesystemPath $ProjectDir
+$BundlePath=Convert-ConcatFilesystemPath $BundlePath
+$CancelFile=Convert-ConcatFilesystemPath $CancelFile
 if ($BundleOnly) {
     if (!$BundlePath) {throw "Offline bundle test requires -BundlePath"}
     Concat-Bundle (Resolve-Path -LiteralPath $ProjectDir).ProviderPath $BundlePath
