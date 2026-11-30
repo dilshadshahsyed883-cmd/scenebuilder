@@ -23,6 +23,12 @@ pub fn builtin_png(id: &str) -> Option<&'static [u8]> {
         "handdrawn-arrow" => Some(include_bytes!("../overlay-assets/handdrawn-arrow.png")),
         "corner-frame" => Some(include_bytes!("../overlay-assets/corner-frame.png")),
         "soft-vignette" => Some(include_bytes!("../overlay-assets/soft-vignette.png")),
+        "marker-underline" => Some(include_bytes!("../overlay-assets/marker-underline.png")),
+        "highlight-circle" => Some(include_bytes!("../overlay-assets/highlight-circle.png")),
+        "film-frame" => Some(include_bytes!("../overlay-assets/film-frame.png")),
+        "dust-grain" => Some(include_bytes!("../overlay-assets/dust-grain.png")),
+        "film-scratches" => Some(include_bytes!("../overlay-assets/film-scratches.png")),
+        "warm-glow" => Some(include_bytes!("../overlay-assets/warm-glow.png")),
         _ => None,
     }
 }
