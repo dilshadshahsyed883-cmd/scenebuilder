@@ -38,7 +38,7 @@ pub(super) fn apply(
             };
             let mut applied = false;
             if let Some(member) = patch.overlay_member {
-                if member && (!matches!(clip.kind, crate::model::ClipKind::Image | crate::model::ClipKind::Shape | crate::model::ClipKind::Text)
+                if member && (!matches!(clip.kind, crate::model::ClipKind::Image | crate::model::ClipKind::Shape | crate::model::ClipKind::Text | crate::model::ClipKind::Layer)
                     || clip.extra.contains_key("canvasOwner") || clip.extra.contains_key("gpuCaptionSource") || clip.extra.contains_key("captionWords")) {
                     return Err(CommandError::UnsafeEdit { reason:"Protected clip cannot become an overlay member".into() });
                 }

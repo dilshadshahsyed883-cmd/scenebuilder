@@ -4815,6 +4815,9 @@ impl Studio {
             0=>{},
             1|2=>{op["background"]=serde_json::json!(if background==1{"darkened"}else{"solid"});
                 op["backgroundColor"]=serde_json::json!(color);op["backgroundOpacity"]=serde_json::json!(opacity);},
+            4=>{op["background"]=serde_json::json!("blurred");
+                let Ok(radius)=color.parse::<f64>()else{self.notify("Enter a blur radius between 1 and 50",true);return;};
+                op["backgroundBlurRadius"]=serde_json::json!(radius);op["backgroundOpacity"]=serde_json::json!(opacity);},
             3=>{let Some(id)=self.selected_png_media() else{self.notify("Select an imported background PNG in Media first",true);return;};
                 op["background"]=serde_json::json!("image");op["backgroundMediaId"]=serde_json::json!(id);
                 op["backgroundOpacity"]=serde_json::json!(opacity);},
@@ -4930,7 +4933,7 @@ impl Studio {
         if self.selection.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=Some(group)){return None;}
         let members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
         if !(2..=25).contains(&members.len())
-            ||members.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||!matches!(c.kind,model::ClipKind::Shape|model::ClipKind::Text|model::ClipKind::Image)
+            ||members.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||!matches!(c.kind,model::ClipKind::Shape|model::ClipKind::Text|model::ClipKind::Image|model::ClipKind::Layer)
                 ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)){
             return None;
         }

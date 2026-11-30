@@ -939,6 +939,7 @@ pub fn overlay_operation_schema()->Value{
     let mut image=common.clone();
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone()});
     let mut title=common;
     title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
     title["fontFamily"]=json!({"type":"string","minLength":1,"maxLength":128});
@@ -960,8 +961,10 @@ pub fn overlay_operation_schema()->Value{
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
             {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},
-            {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false}]}},
-        "background":{"enum":["original","darkened","solid","image"]},"backgroundColor":color,
+            {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
+            {"type":"object","properties":blur,"required":["kind","radius"],"additionalProperties":false}]}},
+        "background":{"enum":["original","darkened","solid","image","blurred"]},"backgroundColor":color,
+        "backgroundBlurRadius":num(1.0,50.0),
         "backgroundMediaId":{"type":"string","minLength":1,"maxLength":128},
         "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0),
         "motionIn":{"enum":["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"]},
@@ -985,7 +988,7 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
             ||(c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6
             ||c.flip_h||c.flip_v||c.stretch_x!=1.0||c.stretch_y!=1.0
             ||!c.blend.is_empty()&&c.blend!="normal"||c.crop.is_some()||c.mask.is_some()
-            ||!c.video_effects.is_empty()||c.transition_in.is_some(){
+            ||(c.kind!=ClipKind::Layer&&!c.video_effects.is_empty())||c.transition_in.is_some(){
             return Err(refused("Overlay has unsupported or staggered layer properties; preserve it in the project"));
         }
         let mut layer=match c.kind{
@@ -1004,6 +1007,14 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
                 }
                 out["textOpacity"]=style["opacity"].clone();out
             },
+            ClipKind::Layer=>{
+                let effects=&c.video_effects;
+                if effects.len()!=1||effects[0].id!="concat.gaussian-blur"||!effects[0].keys.is_empty()
+                    ||effects[0].params.keys().any(|k|k!="radius")||c.keys.iter().any(|k|k.property!=KeyProperty::Opacity){
+                    return Err(refused("Only native Gaussian blur overlay backgrounds can be saved"));
+                }
+                json!({"kind":"blur","radius":effects[0].params.get("radius").copied().unwrap_or(10.0),"opacity":c.opacity})
+            },
             ClipKind::Image=>{
                 let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder)
                     .ok_or_else(||refused("Overlay image source is missing"))?;
@@ -1012,8 +1023,10 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
             },
             _=>return Err(refused("Unsupported overlay layer kind")),
         };
-        layer["scale"]=json!(c.scale);layer["offsetX"]=json!(c.offset_x);layer["offsetY"]=json!(c.offset_y);
-        layer["rotation"]=json!(c.rotation);layer["opacity"]=json!(c.opacity);
+        if c.kind!=ClipKind::Layer{
+            layer["scale"]=json!(c.scale);layer["offsetX"]=json!(c.offset_x);layer["offsetY"]=json!(c.offset_y);
+            layer["rotation"]=json!(c.rotation);layer["opacity"]=json!(c.opacity);
+        }
         if !c.keys.is_empty(){
             if c.keys.len()>128||c.keys.iter().any(|k|!matches!(k.property,KeyProperty::Scale|KeyProperty::OffsetX|KeyProperty::OffsetY|KeyProperty::Rotation|KeyProperty::Opacity)){
                 return Err(refused("Unsupported overlay keyframe property"));
@@ -1763,7 +1776,14 @@ pub trait NativeEditor {
             _=>return Err(invalid("Supply exactly one preset or a custom layer list")),
         };
         let background=op["background"].as_str().unwrap_or("original");
+        if background!="blurred"&&op.get("backgroundBlurRadius").is_some(){return Err(invalid("Blur radius requires blurred background"));}
         match background {
+            "blurred"=>{
+                if op.get("backgroundColor").is_some()||op.get("backgroundMediaId").is_some(){return Err(invalid("Blur background accepts radius and opacity only"));}
+                let radius=overlay_num(op,"backgroundBlurRadius",1.0,50.0,20.0)?;
+                let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,1.0)?;
+                layers.insert(0,json!({"kind":"blur","radius":radius,"opacity":opacity}));
+            },
             "original"=>{if op.get("backgroundColor").is_some()||op.get("backgroundOpacity").is_some()||op.get("backgroundMediaId").is_some(){
                 return Err(invalid("Original background accepts no background override"));}},
             "darkened"|"solid"=>{
@@ -1799,6 +1819,11 @@ pub trait NativeEditor {
             let scale=overlay_num(layer,"scale",0.05,8.0,1.0)?;
             let opacity=overlay_num(layer,"opacity",0.0,1.0,1.0)?;
             let command=match layer["kind"].as_str(){
+                Some("blur")=>{
+                    let _=number(&layer["radius"],1.0,50.0)?;
+                    if ids.len()!=0{return Err(invalid("Blur must be the bottommost overlay layer"));}
+                    Command::AddLayerClip{track_id:None,start,duration:Some(duration),effect_id:"concat.gaussian-blur".into(),name:"Overlay Background Blur".into()}
+                },
                 Some("image")=>{
                     let resolved;
                     let media_id=match (layer["mediaId"].as_str(),layer["assetId"].as_str()){
@@ -1869,13 +1894,21 @@ pub trait NativeEditor {
                 !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
                 return Err(refused("Overlay child placement was not exact and editable"));
             }
-            let mut commands=vec![
-                Command::SetClipTransform{clip_id:id.clone(),scale:Some(scale),offset_x:Some(x),
-                    offset_y:Some(y),rotation:Some(rotation),stretch_x:None,stretch_y:None},
-                Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()}}
-            ];
-            let motion=overlay_motion_keys(op,duration,frame,x,y,scale)?;
+            let is_blur=layer["kind"]=="blur";
+            let mut commands=Vec::new();
+            let mut patch=ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()};
+            if is_blur{
+                let mut effect=AppliedFilter::new("concat.gaussian-blur");
+                effect.params.insert("radius".into(),number(&layer["radius"],1.0,50.0)?);
+                patch.video_effects=Some(vec![effect]);
+            }else{
+                commands.push(Command::SetClipTransform{clip_id:id.clone(),scale:Some(scale),offset_x:Some(x),
+                    offset_y:Some(y),rotation:Some(rotation),stretch_x:None,stretch_y:None});
+            }
+            commands.push(Command::UpdateClip{clip_id:id.clone(),patch});
+            let motion=if is_blur{Vec::new()}else{overlay_motion_keys(op,duration,frame,x,y,scale)?};
             if let Some(keys)=layer["keys"].as_array(){
+                if is_blur&&keys.iter().any(|k|k["property"]!="opacity"){return Err(invalid("Blur background supports opacity keys only"));}
                 if !motion.is_empty()&&keys.iter().any(|k|matches!(k["property"].as_str(),Some("offsetX"|"offsetY"|"scale"))){
                     return Err(invalid("Shared motion cannot overwrite authored spatial keys"));
                 }
@@ -1925,7 +1958,8 @@ pub trait NativeEditor {
             return Err(refused("Expected a native shape/text overlay group"));
         }
         for c in &members {
-            if !(matches!(c.kind,ClipKind::Shape|ClipKind::Image) && !c.extra.contains_key("canvasOwner") || is_title(c))
+            if !(matches!(c.kind,ClipKind::Shape|ClipKind::Image) && !c.extra.contains_key("canvasOwner") || is_title(c)
+                ||c.kind==ClipKind::Layer&&c.video_effects.len()==1&&c.video_effects[0].id=="concat.gaussian-blur")
                 || !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
                 return Err(refused("Overlay group contains protected, locked or unrelated clips"));
             }
@@ -1954,7 +1988,7 @@ pub trait NativeEditor {
                 let ratio=f64::from(video.width)/f64::from(video.height);
                 let (sin,cos)=rotation.to_radians().sin_cos();
                 for c in &members{
-                    if spatial{
+                    if spatial&&c.kind!=ClipKind::Layer{
                         if c.keys.iter().any(|k|matches!(k.property,KeyProperty::Scale|KeyProperty::OffsetX|KeyProperty::OffsetY|KeyProperty::Rotation)){
                             return Err(refused("Spatial group transform would change authored motion; edit those keys explicitly"));
                         }

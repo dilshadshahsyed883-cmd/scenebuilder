@@ -379,7 +379,7 @@ fn compact(view:&Value)->Result<Value,ApiError>{
     let mut grouped=BTreeMap::<&str,Vec<&Value>>::new();
     for clip in clips {if let Some(group)=clip["concatClipGroup"].as_str(){grouped.entry(group).or_default().push(clip);}}
     let overlay_groups:Vec<_>=grouped.iter().filter(|(_,members)| (2..=25).contains(&members.len())
-        &&members.iter().all(|c|c["concatOverlayMember"]==true&&(matches!(c["kind"].as_str(),Some("shape"|"image"))&&c.get("canvasOwner").is_none()||custom_text(c))))
+        &&members.iter().all(|c|c["concatOverlayMember"]==true&&(matches!(c["kind"].as_str(),Some("shape"|"image"))&&c.get("canvasOwner").is_none()||custom_text(c)||c["kind"]=="layer"&&c["videoEffects"].as_array().is_some_and(|a|a.len()==1&&a[0]["id"]=="concat.gaussian-blur"))))
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
             "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
@@ -520,7 +520,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             if percent!=100{return Err(ApiError::invalid("Explicit overlay groups require samplePercent 100"));}
             let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"]==op["groupId"]).collect();
             if !(2..=25).contains(&members.len())
-                ||members.iter().any(|c|c["concatOverlayMember"]!=true||!(matches!(c["kind"].as_str(),Some("shape"|"image"))&&c.get("canvasOwner").is_none()||custom_text(c))
+                ||members.iter().any(|c|c["concatOverlayMember"]!=true||!(matches!(c["kind"].as_str(),Some("shape"|"image"))&&c.get("canvasOwner").is_none()||custom_text(c)||c["kind"]=="layer"&&c["videoEffects"].as_array().is_some_and(|a|a.len()==1&&a[0]["id"]=="concat.gaussian-blur"))
                     ||c["trackId"].as_str().is_none_or(|t|!editable.contains(t))){
                 return Err(ApiError::invalid("Overlay group is missing, protected or not fully editable"));
             }
