@@ -333,6 +333,9 @@ impl Painter {
             return Ok((Arc::clone(frame), Arc::clone(reveal)));
         }
         let style = concat_text::TitleStyle {
+            decoration: None,
+            background_fit: false,
+            backdrop: None,
             content: TITLE.to_owned(),
             font_family: concat_text::BUNDLED_FAMILY.to_owned(),
             font_size: 0.26,
