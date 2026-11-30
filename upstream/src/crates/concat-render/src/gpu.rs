@@ -471,6 +471,16 @@ fn fs_resolve_pq_rgba(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32
     return vec4<u32>(rgb.rgb, u32(round(alpha * 65535.0)));
 }
 
+@fragment
+fn fs_resolve_pq_straight(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32> {
+    let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
+    let alpha = clamp(colour.a, 0.0, 1.0);
+    if (alpha <= 1e-6) { return vec4<u32>(0u); }
+    let nits = max(to_2020(colour.rgb), vec3<f32>(0.0)) * 203.0;
+    let rgb = deep_out(vec3<f32>(pq_signal(nits.r), pq_signal(nits.g), pq_signal(nits.b)));
+    return vec4<u32>(rgb.rgb, u32(round(alpha * 65535.0)));
+}
+
 // An HDR timeline for an SDR screen: its light rolled off by BT.2390 as an
 // HDR clip's is on an SDR timeline - the same maths, so a lone clip looks
 // the same on either - then encoded as SDR is.
@@ -789,6 +799,7 @@ pub struct WgpuCompositor {
     resolve_pipeline: wgpu::RenderPipeline,
     resolve_rgba_pipeline: wgpu::RenderPipeline,
     resolve_pq_rgba_pipeline: wgpu::RenderPipeline,
+    resolve_pq_straight_pipeline: wgpu::RenderPipeline,
     straighten_pipeline: wgpu::RenderPipeline,
     tone_mapped_pipeline: wgpu::RenderPipeline,
     /// What the plan being drawn is output in (`FramePlan::output`): taken
@@ -1356,6 +1367,7 @@ impl WgpuCompositor {
         let resolve_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve");
         let resolve_rgba_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_rgba");
         let resolve_pq_rgba_pipeline = copy_into(wgpu::TextureFormat::Rgba16Uint, "fs_resolve_pq_rgba");
+        let resolve_pq_straight_pipeline = copy_into(wgpu::TextureFormat::Rgba16Uint, "fs_resolve_pq_straight");
         let straighten_pipeline = copy_into(work, "fs_straighten");
         let tone_mapped_pipeline =
             copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_tone_mapped");
@@ -1465,6 +1477,7 @@ impl WgpuCompositor {
             resolve_pipeline,
             resolve_rgba_pipeline,
             resolve_pq_rgba_pipeline,
+            resolve_pq_straight_pipeline,
             straighten_pipeline,
             tone_mapped_pipeline,
             output: concat_core::frame::Signal::Sdr,
@@ -3770,6 +3783,21 @@ impl Compositor for WgpuCompositor {
         to: &Frame,
         pass: &TransitionPass,
     ) -> Option<Frame> {
+        self.combine_frames(width,height,time,from,to,pass,false)
+    }
+}
+
+impl WgpuCompositor {
+    fn combine_frames(
+        &mut self,
+        width: u32,
+        height: u32,
+        time: f32,
+        from: &Frame,
+        to: &Frame,
+        pass: &TransitionPass,
+        transparent: bool,
+    ) -> Option<Frame> {
         if self.dead {
             return None;
         }
@@ -3798,7 +3826,10 @@ impl Compositor for WgpuCompositor {
             pass,
             &canvas_view,
         )?;
-        self.resolve(&mut encoder, (width, height), canvas, &view);
+        if transparent {
+            let pipeline=if self.delivering_hdr(){&self.resolve_pq_straight_pipeline}else{&self.resolve_pipeline};
+            Self::copy(&mut encoder,pipeline,&self.pool[&(width,height)][canvas].bind_group,&view);
+        }else{self.resolve(&mut encoder,(width,height),canvas,&view);}
         {
             let target = self.current_target();
             encoder.copy_texture_to_buffer(
@@ -3824,15 +3855,41 @@ impl Compositor for WgpuCompositor {
             );
         }
         self.queue.submit([encoder.finish()]);
-        let frame = self.read_back();
+        let frame = self.read_back_alpha(transparent);
         if frame.is_none() {
             self.dead = true;
         }
         frame
     }
-}
 
-impl WgpuCompositor {
+    /// Draw the existing packaged transition on two transparent stages of
+    /// one compound scope, then keep its RGBA result as an ordinary layer.
+    fn scoped_transition(&mut self,base:&FramePlan,layers:&mut Vec<PlannedLayer>,treatments:&mut Vec<PlannedTreatment>,track:usize,pass:&TransitionPass)->Option<()>{
+        let mut from=base.clone();
+        from.layers=layers.iter().filter(|l|l.track<track).cloned().collect();
+        from.treatments=treatments.iter().filter(|t|t.track<track).cloned().collect();
+        let mut to=from.clone();
+        to.layers.extend(layers.iter().filter(|l|l.track==track).cloned().map(|mut l|{l.opacity=1.0;l}));
+        to.treatments=treatments.iter().filter(|t|t.track<=track).cloned().collect();
+        let a=self.render_isolated_rgba(&from)?;
+        let b=self.render_isolated_rgba(&to)?;
+        let old_output=self.output;
+        let old_delivery=self.deliver_hdr;
+        self.output=base.output;
+        if base.output!=concat_core::frame::Signal::Sdr{
+            self.output=concat_core::frame::Signal::Pq;self.deliver_hdr=true;
+        }
+        let result=self.combine_frames(base.width,base.height,base.seconds(),&a,&b,pass,true);
+        self.output=old_output;self.deliver_hdr=old_delivery;
+        let surface=result?;
+        layers.retain(|l|l.track>track);
+        treatments.retain(|t|t.track>track);
+        let mut layer=PlannedLayer::picture(crate::plan::detached_clip(),std::sync::Arc::new(surface));
+        layer.track=track;
+        layers.insert(0,layer);
+        Some(())
+    }
+
     /// Flatten one explicit compound render tree from the leaves upwards.
     /// Each parent is drawn as one RGBA source, so its opacity and effects
     /// are evaluated once, after its children have been composited.
@@ -3846,11 +3903,13 @@ impl WgpuCompositor {
             if depth>16{return None;}
             let mut layers=Vec::with_capacity(tree.len());
             let mut treatments=Vec::new();
+            let mut transitions=Vec::new();
             for node in tree{
                 *budget=budget.checked_sub(1)?;
                 match node{
                     crate::plan::CompoundLayer::Picture(layer)=>layers.push(layer.clone()),
                     crate::plan::CompoundLayer::Treatment(treatment)=>treatments.push(treatment.clone()),
+                    crate::plan::CompoundLayer::ScopedTransition{track,pass}=>transitions.push((*track,pass)),
                     crate::plan::CompoundLayer::Group{parent,children}=>{
                         if parent.source.is_some(){return None;}
                         let (child_layers,child_treatments)=descend(gpu,base,children,depth+1,budget)?;
@@ -3864,6 +3923,10 @@ impl WgpuCompositor {
                 }
             }
             layers.sort_by_key(|layer|layer.track);
+            transitions.sort_by_key(|(track,_)|*track);
+            for (track,pass) in transitions{
+                gpu.scoped_transition(base,&mut layers,&mut treatments,track,pass)?;
+            }
             Some((layers,treatments))
         }
         let mut budget=4096usize;
