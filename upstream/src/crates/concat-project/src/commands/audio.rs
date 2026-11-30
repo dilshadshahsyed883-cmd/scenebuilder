@@ -20,8 +20,9 @@ pub(super) fn apply(
 pub(super) fn apply_with_locks(
     project: &mut Project, mint: &mut IdMint, command: Command, locked: &[String],
 ) -> Result<Outcome, CommandError> {
+    let independent=matches!(&command,Command::ExtractAudio{..});
     match command {
-        Command::DetachAudio { clip_id } => {
+        Command::DetachAudio { clip_id } | Command::ExtractAudio { clip_id } => {
             // What comes off, as `(stream, name)`: one sound clip per audio
             // track when the file lists several - a recording that kept the
             // desktop and the microphone apart stays apart, each on a lane
@@ -40,6 +41,7 @@ pub(super) fn apply_with_locks(
                         .iter()
                         .any(|other| other.detached_from.as_deref() == Some(clip_id.as_str()));
                 if !has_audio {
+                    if independent {return Err(CommandError::UnsafeEdit{reason:"Choose an unmuted video with sound that has not already been detached".into()});}
                     return Ok(Outcome::default());
                 }
                 match media {
@@ -69,7 +71,10 @@ pub(super) fn apply_with_locks(
                 let track_id = {
                     let end = clip.start + clip.duration;
                     let free = timeline.tracks.iter().find(|track| {
-                        !locked.contains(&track.id) && !timeline.clips.iter().any(|other| {
+                        !locked.contains(&track.id)
+                            && (!independent || track.visible && !track.muted
+                                && timeline.clips.iter().filter(|c|c.track_id==track.id).all(|c|c.kind==ClipKind::Audio))
+                            && !timeline.clips.iter().any(|other| {
                             other.track_id == track.id
                                 && other.start < end
                                 && clip.start < other.start + other.duration
@@ -90,14 +95,28 @@ pub(super) fn apply_with_locks(
                     }
                 };
 
-                let mut sound = clip.clone();
+                let mut sound = if independent {
+                    // Native audio-only clip: do not copy Canvas/group/visual keys.
+                    let mut audio=Clip::blank("", "", ClipKind::Audio, "", clip.start, clip.duration);
+                    audio.media_id=clip.media_id.clone();
+                    audio.source_start=clip.source_start;
+                    audio.volume=clip.volume;
+                    audio.fade_in=clip.fade_in;
+                    audio.fade_out=clip.fade_out;
+                    audio.speed=clip.speed;
+                    audio.speed_curve=clip.speed_curve.clone();
+                    audio.preserve_pitch=clip.preserve_pitch;
+                    audio.filters=clip.filters.clone();
+                    audio.keys=clip.keys.iter().filter(|key|key.property==crate::model::KeyProperty::Volume).cloned().collect();
+                    audio
+                }else{clip.clone()};
                 sound.id = mint.next("c");
                 sound.track_id = track_id;
                 sound.name = name;
                 sound.kind = ClipKind::Audio;
                 sound.video_effects = Vec::new();
                 sound.transition_in = None;
-                sound.detached_from = Some(clip_id.clone());
+                sound.detached_from = (!independent).then(||clip_id.clone());
                 sound.muted = None;
                 sound.audio_stream = stream;
                 first_sound.get_or_insert_with(|| sound.id.clone());

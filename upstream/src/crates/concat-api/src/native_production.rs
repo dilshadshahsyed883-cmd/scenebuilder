@@ -1695,7 +1695,14 @@ pub trait NativeEditor {
                     }
                 }
                 let command:Command=serde_json::from_value(raw.clone()).map_err(|e|invalid(&format!("Invalid native command: {e}")))?;
-                if !matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}) {
+                if let Command::ExtractAudio{clip_id}=&command{
+                    let c=timeline.clip(clip_id).filter(|c|c.kind==ClipKind::Video&&c.muted!=Some(true)&&self.clip_has_sound(c))
+                        .ok_or_else(||refused("Extraction requires an unmuted original video with sound"))?;
+                    if self.project().media_by_id(&c.media_id).is_none_or(|m|m.placeholder||m.audio_tracks.len()>16){
+                        return Err(refused("Extraction source missing or exceeds 16 audio streams"));
+                    }
+                }
+                if !matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::ExtractAudio{..}) {
                     return Err(invalid("Unsupported native command"));
                 }
                 commands.push(command);
