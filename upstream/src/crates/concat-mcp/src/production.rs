@@ -33,10 +33,13 @@ fn native_commands_schema() -> Value {
     let property=json!({"type":"string","enum":["scale","offsetX","offsetY","rotation","opacity"]});
     let at=json!({"type":"number","minimum":0,"maximum":1});
     let clip=json!({"type":"string","minLength":1,"maxLength":128});
+    let moves=json!({"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}});
     json!({"type":"array","minItems":1,"maxItems":MAX_NATIVE_COMMANDS,"items":{"oneOf":[
         {"type":"object","properties":{"op":{"const":"setClipKey"},"clipId":clip,"property":property,"at":at,"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}},"required":["op","clipId","property","at","value"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"clearClipKey"},"clipId":clip,"property":property,"at":at},"required":["op","clipId","property","at"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"moveClips"},"moves":{"type":"array","minItems":1,"maxItems":1024,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}}},"required":["op","moves"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"insertMedia"},"mediaId":clip,"trackId":clip,"tracks":{"type":"array","minItems":1,"maxItems":128,"items":clip},"lockedTracks":{"type":"array","maxItems":128,"items":clip},"time":{"type":"number","minimum":0},"overwrite":{"type":"boolean"},"linkedAudio":{"const":false}},"required":["op","mediaId","trackId","tracks","lockedTracks","time","overwrite"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"dragClips"},"request":{"type":"object","properties":{"moves":moves,"mode":{"enum":["free","ripple"]},"duplicate":{"const":true},"magnetic":{"const":false},"lockedTracks":{"type":"array","maxItems":128,"items":clip}},"required":["moves","mode","duplicate"],"additionalProperties":false}},"required":["op","request"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"splitClips"},"clipIds":{"type":"array","minItems":1,"maxItems":512,"items":clip},"time":{"type":"number","minimum":0}},"required":["op","clipIds","time"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"removeClips"},"clipIds":{"type":"array","minItems":1,"maxItems":512,"items":clip},"ripple":{"type":"boolean"}},"required":["op","clipIds"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"trimClip"},"clipId":clip,"edge":{"type":"string","enum":["start","end"]},"delta":{"type":"number"},"ripple":{"type":"boolean"}},"required":["op","clipId","edge","delta"],"additionalProperties":false}
@@ -48,9 +51,11 @@ pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
         .map_err(|_|ApiError::invalid("Invalid or unsupported native command"))?;
     let mut ids=std::collections::BTreeSet::new();
     for command in commands.as_array().ok_or_else(||ApiError::invalid("Expected commands"))? {
-        if command["op"]=="moveClips" {
+        if command["op"]=="insertMedia"{continue;}
+        if matches!(command["op"].as_str(),Some("moveClips"|"dragClips")) {
             let mut seen=HashSet::new();
-            for item in command["moves"].as_array().ok_or_else(||ApiError::invalid("Expected moves"))? {
+            let moves=if command["op"]=="dragClips"{&command["request"]["moves"]}else{&command["moves"]};
+            for item in moves.as_array().ok_or_else(||ApiError::invalid("Expected moves"))? {
                 let id=item["clipId"].as_str().ok_or_else(||ApiError::invalid("Invalid clip ID"))?;
                 if !seen.insert(id) {return Err(ApiError::invalid("Duplicate move target"));}
                 ids.insert(id.to_owned());
@@ -638,6 +643,9 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
         if op["action"]=="native_commands" {
             if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
             let ids=native_command_targets(&op["commands"])?;
+            let commands=op["commands"].as_array().expect("validated commands");
+            let creation=commands.iter().any(|c|c["op"]=="insertMedia"||c["op"]=="dragClips");
+            if creation&&(op["compoundGroupId"].as_str().is_none()||commands.len()!=1){return Err(ApiError::invalid("Compound insertion or duplication must be a separate scoped native command"));}
             for id in &ids {
                 let c=if let Some(group)=op["compoundGroupId"].as_str(){
                     clips.iter().find(|c|c["id"].as_str()==Some(id.as_str())&&(c["concatClipGroup"].as_str()==Some(group)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(group))))).ok_or_else(||ApiError::invalid("Native command target is outside compound"))?
@@ -656,7 +664,8 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                     }
                 }
             }
-            report.push(json!({"operation":index,"action":op["action"],"requested":ids.len(),"selected":ids.len()}));
+            let count=if creation{1}else{ids.len()};
+            report.push(json!({"operation":index,"action":op["action"],"requested":count,"selected":count}));
             operations.push(op.clone());
             continue;
         }
