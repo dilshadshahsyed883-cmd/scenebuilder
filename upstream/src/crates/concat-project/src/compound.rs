@@ -102,7 +102,7 @@ fn scoped_targets(scope:&Scope,command:&Command)->bool{
 fn allowed(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed),
-        Command::DragClips{request}=>request.mode==drag_edit::DragMode::Free&&!request.magnetic,
+        Command::DragClips{request}=>!request.magnetic,
         Command::InsertMedia{linked_audio:false,..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
         Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
         Command::ClearClipKeys{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..}|
@@ -115,6 +115,7 @@ fn requires_isolation(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>commands.iter().any(requires_isolation),
         Command::InsertMedia{..}|Command::TrimClip{ripple:true,..}|Command::RemoveClips{ripple:true,..}=>true,
+        Command::DragClips{request}=>request.mode==drag_edit::DragMode::Ripple,
         _=>false,
     }
 }
@@ -205,10 +206,18 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
     Ok(outcome)
 }
 pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragPreview,CommandError>{
-    if request.magnetic||request.mode!=drag_edit::DragMode::Free{return Err(refused("Compound editing uses free non-ripple drag"));}
+    if request.magnetic{return Err(refused("Global magnetic editing is not available inside a compound"));}
     let mut staged=project.clone();let scope=detach(&mut staged,group,&request.locked_tracks)?;
     if !drag_in_scope(&scope,request){return Err(refused("Drag source is outside the compound"));}
-    let mut preview=drag_edit::plan(&staged,request)?;
+    let mut mint=IdMint::default();mint.adopt_project(project);
+    let isolated=request.mode==drag_edit::DragMode::Ripple;
+    if isolated{isolate(&mut staged,&scope);}
+    let mut preview=drag_edit::plan_with_mint(&staged,request,&mut mint)?;
+    if isolated{
+        let touched:HashSet<String>=staged.active().clips.iter().chain(preview.project.active().clips.iter()).map(|c|c.track_id.clone()).collect();
+        drag_edit::validate_exact_geometry(&staged,&preview.project,&touched)?;
+        rejoin(project,&mut preview.project,&scope)?;
+    }
     restore(project,&mut preview.project,&scope,&request.locked_tracks)?;
     Ok(preview)
 }
