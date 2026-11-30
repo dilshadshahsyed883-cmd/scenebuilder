@@ -163,7 +163,7 @@ fi
 ARCHIVE="/tmp/concat-web-$SHA.tgz"
 [[ ! -e "$ARCHIVE" && ! -L "$ARCHIVE" ]] || fail 'Exact release archive path already exists'
 tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 \
-    --numeric-owner -czf "$ARCHIVE" -C "$WORK/source/concat-web" \
+    --numeric-owner -czf "$ARCHIVE" -C "$WORK/source/scenebuilder-web" \
     --exclude='__pycache__' --exclude='*.pyc' --exclude='.pytest_cache' \
     app reused deploy run.py pyproject.toml
 chmod 0600 "$ARCHIVE"

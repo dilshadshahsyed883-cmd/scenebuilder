@@ -71,7 +71,7 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for marker in (
             "REPO='https://github.com/dilshadshahsyed883-cmd/scenebuilder.git'",
-            '-C "$WORK/source/concat-web"',
+            '-C "$WORK/source/scenebuilder-web"',
             '$WORK/source/scenebuilder-web/deploy/guarded-release.sh',
             "BRANCH='main'", 
             "CONCAT_MAIN_PREFLIGHT=PASS",
