@@ -3242,6 +3242,8 @@ export component MediaPane inherits Rectangle {
                         Text { text: "Editable native overlays"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                         Button { label: "Newspaper Quote"; clicked => { root.add-shape("overlay-preset-newspaper", "Newspaper Quote"); } }
                         Button { label: "Lower Third"; clicked => { root.add-shape("overlay-preset-lower-third", "Lower Third"); } }
+                        Button { label: "Minimal Quote"; clicked => { root.add-shape("overlay-preset-minimal-quote", "Minimal Quote"); } }
+                        Button { label: "News Headline"; clicked => { root.add-shape("overlay-preset-news-headline", "News Headline"); } }
                     }
                     if root.overlay-section == 1: VerticalLayout {
                         spacing: 8px;

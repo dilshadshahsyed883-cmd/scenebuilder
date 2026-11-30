@@ -854,6 +854,87 @@ fn timed_animation_keys(base:&Clip,preset:MotionKind,frame:f64,seconds:f64,
     Ok(keys.into_iter().map(|mut k|{k.at*=local.duration/base.duration;k}).collect())
 }
 
+
+// An overlay is ordinary native shape and text clips, not a new renderer.
+// All additions run in the caller's existing exclusive production checkpoint.
+pub fn overlay_catalogue(settings: bool) -> Value {
+    let defs = [("newspaper", "Newspaper Quote"), ("lower-third", "Lower Third"),
+        ("minimal-quote", "Minimal Quote"), ("news-headline", "News Headline")];
+    json!(defs.iter().map(|(id,name)| {
+        let mut row=json!({"id":id,"name":name,"family":"overlay","category":"Editorial",
+            "tool":"batch_edit","action":"overlay_add","editable":true});
+        if settings { row["layers"]=overlay_preset_layers(id).unwrap_or_default(); }
+        row
+    }).collect::<Vec<_>>())
+}
+
+fn overlay_preset_layers(id: &str) -> Option<Vec<Value>> {
+    let rect=|name:&str,w:f64,h:f64,fill:&str,y:f64|json!({"kind":"shape","name":name,
+        "shape":"square","width":w,"height":h,"fill":fill,"offsetY":y});
+    let text=|content:&str,size:f64,color:&str,y:f64|json!({"kind":"text","content":content,
+        "fontSize":size,"color":color,"offsetY":y,"fontWeight":700.0});
+    Some(match id {
+        "newspaper"=>vec![
+            rect("Newspaper paper",0.80,0.57,"#ece5d2",0.0),
+            text("NEWS SOURCE",0.06,"#171717",-0.19),
+            rect("Rule",0.72,0.004,"#222222",-0.125),
+            text("SPEAKER / DATE",0.03,"#625d53",-0.085),
+            rect("Rule",0.72,0.003,"#222222",-0.04),
+            text("Replace with verified quotation.",0.05,"#171717",0.06),
+            rect("Highlight",0.32,0.008,"#e8af22",0.17)],
+        "lower-third"=>vec![
+            rect("Lower third background",0.72,0.15,"#171717e8",0.34),
+            text("NAME  |  ROLE",0.045,"#ffffff",0.34)],
+        "minimal-quote"=>vec![
+            rect("Quote panel",0.80,0.38,"#111111e8",0.0),
+            text("Replace with verified quotation.",0.06,"#ffffff",-0.02),
+            text("SOURCE / SPEAKER",0.028,"#e9bd51",0.11)],
+        "news-headline"=>vec![
+            rect("Headline panel",0.90,0.20,"#171717",0.32),
+            rect("Headline stripe",0.90,0.012,"#c93232",0.225),
+            text("NEWS HEADLINE",0.05,"#ffffff",0.32)],
+        _=>return None,
+    })
+}
+
+fn overlay_hex(value:&Value)->Result<String,ApiError>{
+    let s=value.as_str().ok_or_else(||invalid("Overlay color must be hex"))?;
+    if !matches!(s.len(),7|9)||!s.starts_with('#')||!s[1..].bytes().all(|b|b.is_ascii_hexdigit()){
+        return Err(invalid("Use #RRGGBB or #RRGGBBAA"));
+    }
+    Ok(s.to_owned())
+}
+fn overlay_num(layer:&Value,key:&str,min:f64,max:f64,default:f64)->Result<f64,ApiError>{
+    layer.get(key).map(|v|number(v,min,max)).transpose().map(|v|v.unwrap_or(default))
+}
+
+pub fn overlay_operation_schema()->Value{
+    let num=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
+    let color=json!({"type":"string","minLength":7,"maxLength":9});
+    let common=json!({"offsetX":num(-1.0,1.0),"offsetY":num(-1.0,1.0),"rotation":num(-180.0,180.0),
+        "scale":num(0.05,8.0),"opacity":num(0.0,1.0)});
+    let mut shape=common.clone();
+    shape["kind"]=json!({"const":"shape"});shape["name"]=json!({"type":"string","minLength":1,"maxLength":128});
+    shape["shape"]=json!({"enum":["square","circle","triangle","parallelogram","trapezoid","line","arrow"]});
+    shape["width"]=num(0.002,2.0);shape["height"]=num(0.002,2.0);shape["fill"]=color.clone();
+    shape["stroke"]=color.clone();shape["strokeWidth"]=num(0.0,0.2);shape["cornerRadius"]=num(0.0,0.5);
+    let mut title=common;
+    title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
+    title["fontFamily"]=json!({"type":"string","minLength":1,"maxLength":128});
+    title["fontSize"]=num(0.01,0.5);title["fontWeight"]=num(100.0,900.0);title["color"]=color.clone();
+    title["background"]=color.clone();title["maxWidth"]=num(0.01,1.0);
+    json!({"type":"object","properties":{
+        "action":{"const":"overlay_add"},"start":num(0.0,14400.0),"duration":num(0.034,14400.0),
+        "presetId":{"enum":["newspaper","lower-third","minimal-quote","news-headline"]},
+        "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
+            {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
+            {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false}]}},
+        "background":{"enum":["original","darkened","solid"]},"backgroundColor":color,
+        "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0)},
+        "required":["action","start","duration"],"additionalProperties":false,
+        "oneOf":[{"required":["presetId"]},{"required":["layers"]}]})
+}
+
 pub trait NativeEditor {
     /// Deterministic scoped transform/Canvas commands for saved sessions.
     fn saved_preset_operation(&mut self,op:&Value,prefs:&Value,project_dir:&std::path::Path,roots:&[std::path::PathBuf])->Result<Reply,ApiError>{
@@ -1336,6 +1417,105 @@ pub trait NativeEditor {
         Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":1,"createdClipId":id,"start":start,"duration":duration,"volume":gain}})))
     }
 
+
+    /// Create editable native overlay children and group them in one production
+    /// transaction. A shared opacity envelope is applied to each child.
+    fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let start=number(&op["start"],0.0,14400.0)?;
+        let duration=number(&op["duration"],0.034,14400.0)?;
+        let frame=1.0/self.timeline().video.rate();
+        if duration<frame || start+duration>14400.0 {return Err(invalid("Overlay exceeds timeline bounds"));}
+        let fade_in=overlay_num(op,"fadeIn",0.0,10.0,0.0)?;
+        let fade_out=overlay_num(op,"fadeOut",0.0,10.0,0.0)?;
+        if fade_in+fade_out>duration-frame {return Err(invalid("Overlay fade intervals overlap"));}
+        let mut layers=match (op["presetId"].as_str(),op["layers"].as_array()){
+            (Some(id),None)=>overlay_preset_layers(id).ok_or_else(||invalid("Unknown overlay preset"))?,
+            (None,Some(layers)) if (1..=24).contains(&layers.len())=>layers.clone(),
+            _=>return Err(invalid("Supply exactly one preset or a custom layer list")),
+        };
+        let background=op["background"].as_str().unwrap_or("original");
+        match background {
+            "original"=>{if op.get("backgroundColor").is_some()||op.get("backgroundOpacity").is_some(){
+                return Err(invalid("Background controls require darkened or solid mode"));}},
+            "darkened"|"solid"=>{
+                let fill=op.get("backgroundColor").map(overlay_hex).transpose()?.unwrap_or_else(||"#000000".into());
+                let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,if background=="darkened"{0.55}else{1.0})?;
+                layers.insert(0,json!({"kind":"shape","name":"Overlay background","shape":"square",
+                    "width":1.0,"height":1.0,"fill":fill,"opacity":opacity}));
+            },
+            _=>return Err(invalid("Unknown overlay background")),
+        }
+        let mut ids=Vec::with_capacity(layers.len());
+        for layer in &layers{
+            let x=overlay_num(layer,"offsetX",-1.0,1.0,0.0)?;
+            let y=overlay_num(layer,"offsetY",-1.0,1.0,0.0)?;
+            let rotation=overlay_num(layer,"rotation",-180.0,180.0,0.0)?;
+            let scale=overlay_num(layer,"scale",0.05,8.0,1.0)?;
+            let opacity=overlay_num(layer,"opacity",0.0,1.0,1.0)?;
+            let command=match layer["kind"].as_str(){
+                Some("shape")=>{
+                    let kind=layer["shape"].as_str().and_then(model::ShapeKind::parse).ok_or_else(||invalid("Unknown overlay shape"))?;
+                    let style=model::ShapeStyle{kind,width:number(&layer["width"],0.002,2.0)?,
+                        height:number(&layer["height"],0.002,2.0)?,fill:overlay_hex(&layer["fill"])?,
+                        stroke:layer.get("stroke").map(overlay_hex).transpose()?.unwrap_or_default(),
+                        stroke_width:overlay_num(layer,"strokeWidth",0.0,0.2,0.0)?,
+                        corner_radius:overlay_num(layer,"cornerRadius",0.0,0.5,0.0)?,..Default::default()};
+                    let name=layer["name"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=128)
+                        .ok_or_else(||invalid("Invalid overlay shape name"))?;
+                    Command::AddShapeClip{track_id:None,above:true,start,duration:Some(duration),style:Some(style),name:name.into()}
+                },
+                Some("text")=>{
+                    let content=layer["content"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=2048)
+                        .ok_or_else(||invalid("Invalid overlay text"))?;
+                    let mut style=TextStyle::default();
+                    style.content=content.into();style.shadow=false;
+                    style.font_size=overlay_num(layer,"fontSize",0.01,0.5,0.05)?;
+                    let mut patch=json!({"fontSize":style.font_size,"content":content,"shadow":false});
+                    for key in ["fontFamily","fontWeight","color","background","maxWidth"] {
+                        if let Some(value)=layer.get(key){patch[key]=value.clone();}
+                    }
+                    let style=title_style(&style,&patch)?;
+                    Command::AddTextClip{track_id:None,above:true,start,duration:Some(duration),style:Some(style),offset_y:None}
+                },
+                _=>return Err(invalid("Unsupported overlay layer")),
+            };
+            let id=self.apply_result(command).map_err(ApiError::failed)?.created_id
+                .ok_or_else(||refused("Overlay layer creation returned no clip ID"))?;
+            let c=self.clip(&id).ok_or_else(||refused("Overlay child missing"))?;
+            if (c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6||
+                !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
+                return Err(refused("Overlay child placement was not exact and editable"));
+            }
+            let mut commands=vec![
+                Command::SetClipTransform{clip_id:id.clone(),scale:Some(scale),offset_x:Some(x),
+                    offset_y:Some(y),rotation:Some(rotation),stretch_x:None,stretch_y:None},
+                Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{opacity:Some(opacity),..Default::default()}}
+            ];
+            if fade_in>0.0 || fade_out>0.0 {
+                let mut keys=vec![];
+                if fade_in>0.0 {keys.push(json!({"property":"opacity","at":0.0,"value":0.0}));
+                    keys.push(json!({"property":"opacity","at":fade_in/duration,"value":opacity}));}
+                if fade_out>0.0 {keys.push(json!({"property":"opacity","at":1.0-fade_out/duration,"value":opacity}));
+                    keys.push(json!({"property":"opacity","at":1.0,"value":0.0}));}
+                commands.extend(title_commands(&id,&json!({"keys":keys}))?);
+            }
+            self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+            ids.push(id);
+        }
+        if ids.len()>1{
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id))
+                .map(|t|t.id.clone()).collect();
+            self.apply_result(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped:true})
+                .map_err(ApiError::failed)?;
+        }
+        let group=ids.first().and_then(|id|self.clip(id)).and_then(concat_project::drag_edit::group_of);
+        if ids.len()>1 && (group.is_none()||ids.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=group)){
+            return Err(refused("Overlay group was not formed"));
+        }
+        Ok(Reply::Document(json!({"productionReport":{"requested":ids.len(),"changed":ids.len(),
+            "createdClipIds":ids,"groupId":group,"start":start,"duration":duration}})))
+    }
+
     fn live_text_operation(&mut self,op:&Value)->Result<Reply,ApiError>{
         let action=op["action"].as_str().ok_or_else(||invalid("Missing text action"))?;
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
@@ -1445,7 +1625,14 @@ impl NativeEditor for SavedEditor<'_>{
         let timeline=self.session.project().active();
         let locked_tracks=timeline.tracks.iter().filter(|t|!self.editable.contains(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
         let command=if locked_tracks.is_empty(){command}else{Command::ProtectTrackLocks{timeline_id:timeline.id.clone(),locked_tracks,command:Box::new(command)}};
-        self.session.apply(command)
+        let before=timeline.tracks.iter().map(|t|t.id.clone()).collect::<std::collections::HashSet<_>>();
+        let result=self.session.apply(command)?;
+        // Fresh tracks minted inside this authorized transaction are editable;
+        // existing hidden/locked tracks retain the original scope.
+        for track in &self.session.project().active().tracks {
+            if track.visible && !before.contains(&track.id){self.editable.insert(track.id.clone());}
+        }
+        Ok(result)
     }
 }
 #[cfg(test)]

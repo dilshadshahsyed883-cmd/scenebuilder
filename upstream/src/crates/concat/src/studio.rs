@@ -4768,43 +4768,17 @@ impl Studio {
         Ok(())
     }
 
-    /// Native editable starter compositions. No additional render path.
+    /// Insert native overlay presets through the same atomic path as MCP.
     pub(crate) fn place_overlay_preset(&mut self, id: &str) {
         if self.session.is_none() { return; }
-        let start = f64::from(self.playhead.max(0.0));
-        let duration = Some(5.0);
-        let text = |content: &str, color: &str, size: f64, offset_y: f64| {
-            let mut style = TextStyle::default();
-            style.content = content.into();
-            style.color = color.into();
-            style.font_size = size;
-            style.shadow = false;
-            Command::AddTextClip { track_id: None, above: true, start, duration,
-                offset_y: Some(offset_y), style: Some(style) }
-        };
-        let commands = match id {
-            "newspaper" => vec![
-                Command::AddShapeClip { track_id: None, above: true, start, duration,
-                    name: "Newspaper Paper".into(), style: Some(model::ShapeStyle {
-                        width: 0.80, height: 0.57, fill: "#ece5d2".into(),
-                        stroke_width: 0.0, ..Default::default()
-                    }) },
-                text("NEWS SOURCE", "#171717", 0.06, -0.19),
-                text("SPEAKER / DATE", "#625d53", 0.03, -0.09),
-                text("Replace with verified quotation.", "#171717", 0.05, 0.06),
-            ],
-            "lower-third" => {
-                let mut style = TextStyle::default();
-                style.content = "NAME  |  ROLE".into();
-                style.color = "#ffffff".into();
-                style.background = "#171717e8".into();
-                style.font_size = 0.045;
-                vec![Command::AddTextClip { track_id: None, above: true, start, duration,
-                    offset_y: Some(0.34), style: Some(style) }]
-            }
-            _ => { self.notify("Unknown overlay preset", true); return; }
-        };
-        self.apply(Command::Batch { commands });
+        let start=f64::from(self.playhead.max(0.0));
+        let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
+        let spec=serde_json::json!({"action":"batch_edit","operations":[{"action":"overlay_add",
+            "presetId":id,"start":start,"duration":5.0}],"requireAll":true});
+        match self.live_production(spec) {
+            Ok(_)=>{ self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect(); },
+            Err(error)=>self.notify(&error.message,true),
+        }
     }
 
     /// The selected clip's id, when exactly one is selected.
