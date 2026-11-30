@@ -36,7 +36,7 @@ use crate::ui::{SoundCardData, VoiceCardData};
 const MINE: &str = "mine-";
 /// The prefix of a card id on the Concat shelf.
 const CONCAT: &str = "concat-";
-const BUILTIN: &str = "builtin-sfx:";
+const BUILTIN: &str = "builtin-sfx-";
 
 /// The Concat shelf's categories, as the manifest names them; the sidebar
 /// shows them in the interface's language, after All.
