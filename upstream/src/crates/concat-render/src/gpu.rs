@@ -3871,8 +3871,20 @@ impl WgpuCompositor {
         let mut to=from.clone();
         to.layers.extend(layers.iter().filter(|l|l.track==track).cloned().map(|mut l|{l.opacity=1.0;l}));
         to.treatments=treatments.iter().filter(|t|t.track<=track).cloned().collect();
-        let a=self.render_isolated_rgba(&from)?;
-        let b=self.render_isolated_rgba(&to)?;
+        let surface=self.combine_scoped_surfaces(base,&from,&to,pass)?;
+        layers.retain(|l|l.track>track);
+        treatments.retain(|t|t.track>track);
+        let mut layer=PlannedLayer::picture(crate::plan::detached_clip(),std::sync::Arc::new(surface));
+        layer.track=track;
+        layers.insert(0,layer);
+        Some(())
+    }
+
+    /// Transition inputs are evaluated on isolated straight-alpha surfaces.
+    /// Use the existing shader for both ordinary scoped and boundary cuts.
+    fn combine_scoped_surfaces(&mut self,base:&FramePlan,from:&FramePlan,to:&FramePlan,pass:&TransitionPass)->Option<Frame>{
+        let a=self.render_isolated_rgba(from)?;
+        let b=self.render_isolated_rgba(to)?;
         let old_output=self.output;
         let old_delivery=self.deliver_hdr;
         self.output=base.output;
@@ -3881,13 +3893,7 @@ impl WgpuCompositor {
         }
         let result=self.combine_frames(base.width,base.height,base.seconds(),&a,&b,pass,true);
         self.output=old_output;self.deliver_hdr=old_delivery;
-        let surface=result?;
-        layers.retain(|l|l.track>track);
-        treatments.retain(|t|t.track>track);
-        let mut layer=PlannedLayer::picture(crate::plan::detached_clip(),std::sync::Arc::new(surface));
-        layer.track=track;
-        layers.insert(0,layer);
-        Some(())
+        result
     }
 
     /// Flatten one explicit compound render tree from the leaves upwards.
@@ -3910,6 +3916,22 @@ impl WgpuCompositor {
                     crate::plan::CompoundLayer::Picture(layer)=>layers.push(layer.clone()),
                     crate::plan::CompoundLayer::Treatment(treatment)=>treatments.push(treatment.clone()),
                     crate::plan::CompoundLayer::ScopedTransition{track,pass}=>transitions.push((*track,pass)),
+                    crate::plan::CompoundLayer::BoundaryTransition{track,from,to,pass}=>{
+                        // The planner has put the complete prefix into each
+                        // variant. Resolve the branch parents before mixing.
+                        let (from_layers,from_treatments)=descend(gpu,base,from,depth+1,budget)?;
+                        let (to_layers,to_treatments)=descend(gpu,base,to,depth+1,budget)?;
+                        let mut a=FramePlan::empty(base.width,base.height);
+                        a.time=base.time;a.output=base.output;
+                        a.layers=from_layers;a.treatments=from_treatments;
+                        let mut b=FramePlan::empty(base.width,base.height);
+                        b.time=base.time;b.output=base.output;
+                        b.layers=to_layers;b.treatments=to_treatments;
+                        let surface=gpu.combine_scoped_surfaces(base,&a,&b,pass)?;
+                        let mut layer=PlannedLayer::picture(crate::plan::detached_clip(),std::sync::Arc::new(surface));
+                        layer.track=*track;
+                        layers.push(layer);
+                    },
                     crate::plan::CompoundLayer::Group{parent,children}=>{
                         if parent.source.is_some(){return None;}
                         let (child_layers,child_treatments)=descend(gpu,base,children,depth+1,budget)?;
