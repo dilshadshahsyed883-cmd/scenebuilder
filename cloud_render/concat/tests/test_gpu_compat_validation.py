@@ -119,6 +119,53 @@ class GpuManifestValidationTests(unittest.TestCase):
                     self.assertTrue(any(clip.transition for lane in project.lanes
                                         for clip in lane))
 
+    def test_native_in_out_and_sfx_use_existing_worker_contract(self):
+        document = minimal_project()
+        timeline = document["timelines"][0]
+        photo = timeline["clips"][0]
+        photo["duration"] = 4.0
+        keys = [
+            {"property": "opacity", "at": 0.0, "value": 0.0},
+            {"property": "opacity", "at": 0.2, "value": 1.0},
+            {"property": "opacity", "at": 0.8, "value": 1.0},
+            {"property": "opacity", "at": 119/120, "value": 0.0},
+        ]
+        photo["keys"] = keys
+        photo["generatedMotionV1"] = {
+            "version": 1, "preset": "motion.in-out", "keys": keys,
+            "recipe": {"version": 1, "slotSettings": {
+                "in": {"presetIndex": 8, "durationSeconds": 0.8},
+                "out": {"presetIndex": 41, "durationSeconds": 0.8}}},
+            "style": None,
+        }
+        timeline["tracks"].append({"id": "sound", "visible": True, "muted": False})
+        document["media"].append({"id": "whoosh", "kind": "audio",
+                                  "path": "sfx.whoosh.wav", "duration": .52, "hasAudio": True})
+        timeline["clips"].append({
+            "id": "whoosh1", "kind": "audio", "trackId": "sound", "mediaId": "whoosh",
+            "start": 1.237, "duration": .52, "sourceStart": 0, "speed": 1,
+            "volume": .26, "preservePitch": True,
+        })
+        validate_gpu_manifest(document)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "concat.json").write_text(json.dumps(document))
+            (root / "photo.jpg").write_bytes(b"dummy jpeg")
+            import wave
+            with wave.open(str(root / "sfx.whoosh.wav"), "wb") as output:
+                output.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                output.writeframes(b"\0\0" * 24960)
+            project = load_project(root, lambda _: None)
+            picture = project.lanes[0][0]
+            self.assertAlmostEqual(picture.transform(0).opacity, 0)
+            self.assertAlmostEqual(picture.transform(60).opacity, 1)
+            self.assertAlmostEqual(picture.transform(119).opacity, 0)
+            sound, = project.sounds
+            # Existing GPU contract rounds audio placement to timeline frames.
+            self.assertEqual(sound.start, round(1.237 * 30))
+            self.assertAlmostEqual(sound.volume, .26)
+            self.assertEqual(project.frames, 120)
+
     def test_audio_pitch_change_is_rejected_before_upload(self):
         document = minimal_project()
         document["media"].append({"id": "voice", "kind": "audio", "path": "voice.mp3"})
