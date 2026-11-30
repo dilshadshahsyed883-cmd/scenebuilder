@@ -2,11 +2,238 @@
 //! User-named caption looks. One local library shared by GUI and both MCP modes.
 //! Native TextStyle and ordinary clip commands remain the sole editing engine.
 use crate::ApiError;
-use concat_project::{Command, model::{Clip, ClipKind, ClipKey, KeyProperty, TextStyle}};
+use concat_project::{Command, model::{Clip, ClipKind, ClipKey, KeyProperty, TextAlign, TextStyle}};
 use concat_project::commands::ClipPatch;
 use serde::{Serialize,Deserialize};
 use serde_json::{Value,json};
 use std::{fs,path::{Path,PathBuf},io::Write};
+/// A title's fields, every one optional, laid over the default style.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetStyle {
+    content: Option<String>,
+    font_family: Option<String>,
+    font_size: Option<f64>,
+    font_weight: Option<f64>,
+    italic: Option<bool>,
+    color: Option<String>,
+    karaoke: Option<bool>,
+    karaoke_color: Option<String>,
+    karaoke_background: Option<String>,
+    align: Option<String>,
+    opacity: Option<f64>,
+    stroke_width: Option<f64>,
+    stroke_color: Option<String>,
+    shadow: Option<bool>,
+    background: Option<String>,
+    background_radius: Option<f64>,
+    background_padding_x: Option<f64>,
+    background_padding_y: Option<f64>,
+    line_height: Option<f64>,
+    tracking: Option<f64>,
+    max_width: Option<f64>,
+    max_height: Option<f64>,
+}
+
+impl PresetStyle {
+    pub fn over(self, name: &str) -> TextStyle {
+        let base = TextStyle::default();
+        TextStyle {
+            decoration:None, backdrop:None, background_fit:true,
+            content: self.content.unwrap_or_else(|| name.to_owned()),
+            font_family: self
+                .font_family
+                .unwrap_or_else(|| "Hanken Grotesk".to_owned()),
+            font_size: self.font_size.unwrap_or(base.font_size).clamp(0.005, 1.0),
+            font_weight: self
+                .font_weight
+                .unwrap_or(base.font_weight)
+                .clamp(100.0, 900.0),
+            italic: self.italic.unwrap_or(false),
+            color: self.color.unwrap_or(base.color),
+            karaoke: self.karaoke.unwrap_or(false),
+            karaoke_color: self.karaoke_color.unwrap_or_default(),
+            karaoke_background: self.karaoke_background.unwrap_or_default(),
+            karaoke_words: Vec::new(),
+            karaoke_word: None,
+            align: match self.align.as_deref() {
+                Some("left") => TextAlign::Left,
+                Some("right") => TextAlign::Right,
+                _ => TextAlign::Center,
+            },
+            opacity: self.opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+            stroke_width: self.stroke_width.unwrap_or(0.0).max(0.0),
+            stroke_color: self.stroke_color.unwrap_or(base.stroke_color),
+            shadow: self.shadow.unwrap_or(true),
+            background: self.background.unwrap_or_default(),
+            background_radius: self
+                .background_radius
+                .unwrap_or(base.background_radius)
+                .max(0.0),
+            background_padding_x: self
+                .background_padding_x
+                .unwrap_or(base.background_padding_x)
+                .max(0.0),
+            background_padding_y: self
+                .background_padding_y
+                .unwrap_or(base.background_padding_y)
+                .max(0.0),
+            line_height: self.line_height.unwrap_or(base.line_height).max(0.5),
+            tracking: self.tracking.unwrap_or(0.0),
+            max_width: self.max_width.unwrap_or(0.0).max(0.0),
+            max_height: self.max_height.unwrap_or(0.0).max(0.0),
+        }
+    }
+}
+
+
+/// The GUI and headless backend read the same shipped preset definitions.
+#[derive(Deserialize)]
+struct ShippedCaption {
+    id: String,
+    name: String,
+    #[serde(default)]
+    style: PresetStyle,
+}
+const SHIPPED_CAPTIONS: &[&str] = &[
+    include_str!("../../concat/text-presets/cuda-bold-highlight/preset.toml"),
+    include_str!("../../concat/text-presets/cuda-cinematic-title/preset.toml"),
+    include_str!("../../concat/text-presets/cuda-classic-subtitle/preset.toml"),
+    include_str!("../../concat/text-presets/cuda-karaoke-highlight/preset.toml"),
+    include_str!("../../concat/text-presets/cuda-minimal-clean/preset.toml"),
+    include_str!("../../concat/text-presets/cuda-modern-accent/preset.toml"),
+    include_str!("../../concat/text-presets/cuda-news-alert/preset.toml"),
+    include_str!("../../concat/text-presets/cuda-preset-1-purple-word/preset.toml"),
+    include_str!("../../concat/text-presets/cuda-preset-2-yellow-bar/preset.toml"),
+];
+fn shipped_caption(raw:&str)->Result<ShippedCaption,ApiError>{
+    toml::from_str(raw).map_err(fail)
+}
+pub fn builtin_caption_catalogue(settings:bool)->Result<Vec<Value>,ApiError>{
+    SHIPPED_CAPTIONS.iter().map(|raw|{
+        let file=shipped_caption(raw)?;
+        let mut row=json!({"id":file.id,"name":file.name,"family":"caption","tool":"caption_configure","custom":false});
+        if settings{let mut style=file.style.over(&file.name);if style.max_width==0.0{style.max_width=0.88;}row["style"]=serde_json::to_value(style).map_err(fail)?;}
+        Ok(row)
+    }).collect()
+}
+pub fn builtin_caption_style(project:&concat_project::model::Project,id:&str)->Result<TextStyle,ApiError>{
+    for raw in SHIPPED_CAPTIONS {
+        let file=shipped_caption(raw)?;
+        if file.id!=id{continue;}
+        if let Some(style)=project.extra.get("captionPreset").filter(|old|old["presetId"]==id)
+            .and_then(|old|old.get("style")).and_then(|v|serde_json::from_value::<TextStyle>(v.clone()).ok()){
+            return Ok(style);
+        }
+        let mut style=file.style.over(&file.name);
+        if style.max_width==0.0{style.max_width=0.88;}
+        return Ok(style);
+    }
+    Err(invalid("Unknown built-in CUDA caption preset"))
+}
+/// Shared saved settings and worker request; preserve the selected narration and native look.
+pub fn gpu_caption_configuration(project:&concat_project::model::Project,preset:&str,style:&TextStyle)->Vec<Command>{
+    let mut commands=Vec::new();
+    let mut wire_style = serde_json::to_value(style).unwrap_or_default();
+    if let Some(fields) = wire_style.as_object_mut() {
+        fields.remove("content");
+        fields.remove("karaokeWords");
+        fields.remove("karaokeWord");
+    }
+    // Keep the complete editable native style in captionPreset, but
+    // transmit only renderer-supported fields to the Salad worker.
+    // The worker's v1 validator rejects native-only fields such as
+    // italic, align, tracking and lineHeight.
+    let mut gpu_style = wire_style.clone();
+    if let Some(fields) = gpu_style.as_object_mut() {
+        fields.retain(|field, _| matches!(field.as_str(),
+            "fontFamily" | "fontSize" | "fontWeight" | "color" |
+            "strokeColor" | "strokeWidth" | "shadow" | "opacity" |
+            "background" | "backgroundRadius" | "backgroundPaddingX" |
+            "backgroundPaddingY" | "backgroundFit" | "decoration" | "backdrop" | "karaoke" | "karaokeColor" |
+            "karaokeBackground" | "maxWidth" | "maxHeight"
+        ));
+    }
+    let position = project.extra.get("captionPreset")
+        .filter(|old| old.get("presetId").and_then(|p| p.as_str()) == Some(preset))
+        .and_then(|old| old.get("position")).cloned()
+        .unwrap_or_else(|| serde_json::json!({
+            "anchor": "bottom-center", "offsetX": 0.0,
+            "offsetY": 0.35, "safeMargin": 0.08
+        }));
+    // The worker takes normalized frame coordinates rather than the
+    // native offset-from-centre representation of the saved preset.
+    let gpu_position = serde_json::json!({
+        "x": (0.5 + position.get("offsetX")
+            .and_then(serde_json::Value::as_f64).unwrap_or(0.0)).clamp(0.0, 1.0),
+        "y": (0.5 + position.get("offsetY")
+            .and_then(serde_json::Value::as_f64).unwrap_or(0.35)).clamp(0.0, 1.0)
+    });
+    let existing_source = project.extra.get("gpuCaptionRequest")
+        .and_then(|req| req.get("sourceClipId"))
+        .and_then(|id| id.as_str())
+        .filter(|id| project.active().clip(id).is_some_and(|c|
+            matches!(c.kind, ClipKind::Audio | ClipKind::Video)))
+        .map(str::to_owned);
+    let narration = project.active().clips.iter()
+        .find(|c| c.kind == ClipKind::Audio)
+        .map(|c| c.id.clone());
+    let video_with_sound = project.active().clips.iter()
+        .find(|c| c.kind == ClipKind::Video
+            && project.media.iter().any(|m|
+                m.id == c.media_id && m.has_audio))
+        .map(|c| c.id.clone());
+    let source_id = existing_source.or(narration).or(video_with_sound);
+    commands.push(Command::SetCaptionPresetSettings {
+        settings: serde_json::json!({
+            "version": 1, "presetId": preset,
+            "generateOnGpu": true, "style": wire_style,
+            "position": position, "sourceClipId": source_id
+        }),
+    });
+    if let Some(source_id) = source_id {
+        // Preserve the exact one-of-nine gallery selection. PR #76
+        // supports native IDs; collapsing them to classic loses style.
+        commands.push(Command::SetGpuCaptionRequest {
+            request: Some(serde_json::json!({
+                "version": 1, "sourceClipId": source_id,
+                "model": "small", "language": null,
+                "wordTimestamps": true, "preset": preset,
+                "renderAfter": true, "style": gpu_style,
+                "position": gpu_position
+            })),
+        });
+    } else {
+        // The project setting still saves before narration exists;
+        // do not hand the current worker an invalid sourceClipId.
+        commands.push(Command::SetGpuCaptionRequest { request: None });
+    }
+
+    commands
+}
+/// Headless has no GUI selection. Only positively identified editable captions are restyled.
+pub fn builtin_caption_commands(project:&concat_project::model::Project,preset:&str,editable:&std::collections::HashSet<&str>)->Result<Vec<Command>,ApiError>{
+    let style=builtin_caption_style(project,preset)?;
+    let mut commands=Vec::new();
+    for clip in &project.active().clips {
+        if clip.kind!=ClipKind::Text||!editable.contains(clip.track_id.as_str())||clip.extra.contains_key("canvasOwner")||
+            !(clip.extra.contains_key("gpuCaptionSource")||clip.extra.contains_key("captionWords")||
+              clip.text.as_ref().is_some_and(|t|!t.karaoke_words.is_empty())){continue;}
+        let next=match concat_project::caption_preview::style_for_clip(clip,&style,preset){
+            Ok(next)=>next,
+            Err(_)=>{
+                let mut plain=style.clone();plain.karaoke=false;plain.karaoke_background.clear();
+                concat_project::caption_preview::style_for_clip(clip,&plain,preset).map_err(fail)?
+            }
+        };
+        if clip.text.as_ref()!=Some(&next){
+            commands.push(Command::UpdateClip{clip_id:clip.id.clone(),patch:ClipPatch{text:Some(Some(next)),..Default::default()}});
+        }
+    }
+    commands.extend(gpu_caption_configuration(project,preset,&style));
+    Ok(commands)
+}
+
 const PREFIX:&str="custom-caption.";
 const LIMIT:usize=256;
 fn fail(e:impl std::fmt::Display)->ApiError{ApiError::failed(e.to_string())}
