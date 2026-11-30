@@ -37,6 +37,8 @@ fn native_commands_schema() -> Value {
     json!({"type":"array","minItems":1,"maxItems":MAX_NATIVE_COMMANDS,"items":{"oneOf":[
         {"type":"object","properties":{"op":{"const":"setClipKey"},"clipId":clip,"property":property,"at":at,"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}},"required":["op","clipId","property","at","value"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"clearClipKey"},"clipId":clip,"property":property,"at":at},"required":["op","clipId","property","at"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"setClipTransform"},"clipId":clip,"scale":{"type":"number","minimum":0.05,"maximum":8},"offsetX":{"type":"number","minimum":-3,"maximum":3},"offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180},"stretchX":{"type":"number","minimum":0.1,"maximum":10},"stretchY":{"type":"number","minimum":0.1,"maximum":10}},"required":["op","clipId"],"minProperties":3,"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"setClipSpeed"},"clipId":clip,"speed":{"type":"number","minimum":0.0625,"maximum":16}},"required":["op","clipId","speed"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"moveClips"},"moves":{"type":"array","minItems":1,"maxItems":1024,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}}},"required":["op","moves"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"insertMedia"},"mediaId":clip,"trackId":clip,"tracks":{"type":"array","minItems":1,"maxItems":128,"items":clip},"lockedTracks":{"type":"array","maxItems":128,"items":clip},"time":{"type":"number","minimum":0},"overwrite":{"type":"boolean"},"linkedAudio":{"const":false}},"required":["op","mediaId","trackId","tracks","lockedTracks","time","overwrite"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"dragClips"},"request":{"type":"object","properties":{"moves":moves,"mode":{"enum":["free","ripple"]},"duplicate":{"const":true},"magnetic":{"const":false},"lockedTracks":{"type":"array","maxItems":128,"items":clip}},"required":["moves","mode","duplicate"],"additionalProperties":false}},"required":["op","request"],"additionalProperties":false},
@@ -655,7 +657,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                 }
             }
             for command in op["commands"].as_array().expect("validated commands") {
-                if (matches!(command["op"].as_str(),Some("splitClips"|"removeClips"))||(command["op"]=="trimClip"&&command["ripple"]==true))&&op["compoundGroupId"].as_str().is_none(){return Err(ApiError::invalid("Split, remove and ripple trim require an explicit compound scope"));}
+                if (matches!(command["op"].as_str(),Some("splitClips"|"removeClips"|"setClipSpeed"|"setClipTransform"))||(command["op"]=="trimClip"&&command["ripple"]==true))&&op["compoundGroupId"].as_str().is_none(){return Err(ApiError::invalid("This native command requires an explicit compound scope"));}
                 if command["op"]=="moveClips" {
                     for movement in command["moves"].as_array().expect("validated moves") {
                         if movement["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {
@@ -670,9 +672,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             continue;
         }
         let mode = op["mode"].as_str().unwrap_or("");
-        if view["headless"]!=true && matches!(mode,"random"|"favorites"|"canvas_random"|"canvas_favorites") {
-            return Err(ApiError::invalid("Recipe requires explicit deterministic native preset modes"));
-        }
+        // Both production backends use replay-stable native selection for planned random modes.
         let mut ids: Vec<String> = if let Some(explicit) = op["clipIds"].as_array() {
             explicit.iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| ApiError::invalid("Invalid clip ID"))).collect::<Result<_,_>>()?
         } else {
