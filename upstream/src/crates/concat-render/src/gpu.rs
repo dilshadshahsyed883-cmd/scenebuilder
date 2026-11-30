@@ -1604,11 +1604,12 @@ impl WgpuCompositor {
         // restrict them. A backdrop may repeat a clip's chain; emit it once.
         let mut canvas_effects = Vec::new();
         let scoped_plan = if plan.layers.iter().any(|layer|
-            layer.effects.iter().any(ShaderPass::is_canvas_particle))
+            !layer.effects_are_local&&layer.effects.iter().any(ShaderPass::is_canvas_particle))
         {
             let mut scoped = plan.clone();
             let mut seen = std::collections::HashSet::new();
             for layer in &mut scoped.layers {
+                if layer.effects_are_local{continue;}
                 let collect = layer.source.is_some()
                     && layer.weight() > 0.0
                     && layer.effects.iter().any(ShaderPass::is_canvas_particle)
@@ -3841,18 +3842,20 @@ impl WgpuCompositor {
         fn descend(
             gpu:&mut WgpuCompositor,base:&FramePlan,tree:&[crate::plan::CompoundLayer],
             depth:usize,budget:&mut usize,
-        )->Option<Vec<PlannedLayer>>{
+        )->Option<(Vec<PlannedLayer>,Vec<PlannedTreatment>)>{
             if depth>16{return None;}
             let mut layers=Vec::with_capacity(tree.len());
+            let mut treatments=Vec::new();
             for node in tree{
                 *budget=budget.checked_sub(1)?;
                 match node{
                     crate::plan::CompoundLayer::Picture(layer)=>layers.push(layer.clone()),
+                    crate::plan::CompoundLayer::Treatment(treatment)=>treatments.push(treatment.clone()),
                     crate::plan::CompoundLayer::Group{parent,children}=>{
                         if parent.source.is_some(){return None;}
-                        let child_layers=descend(gpu,base,children,depth+1,budget)?;
+                        let (child_layers,child_treatments)=descend(gpu,base,children,depth+1,budget)?;
                         let mut sub=FramePlan::empty(base.width,base.height);
-                        sub.time=base.time;sub.output=base.output;sub.layers=child_layers;
+                        sub.time=base.time;sub.output=base.output;sub.layers=child_layers;sub.treatments=child_treatments;
                         let surface=gpu.render_isolated_rgba(&sub)?;
                         let mut layer=parent.clone();
                         layer.source=Some(std::sync::Arc::new(surface));
@@ -3861,10 +3864,11 @@ impl WgpuCompositor {
                 }
             }
             layers.sort_by_key(|layer|layer.track);
-            Some(layers)
+            Some((layers,treatments))
         }
         let mut budget=4096usize;
-        descend(self,base,tree,0,&mut budget)
+        let (layers,treatments)=descend(self,base,tree,0,&mut budget)?;
+        treatments.is_empty().then_some(layers)
     }
 
     /// Build a transparent scope using the same effects and placement
@@ -3880,6 +3884,7 @@ impl WgpuCompositor {
         let mut canvas_effects=Vec::new();
         let mut seen=std::collections::HashSet::new();
         for layer in &mut scoped.layers{
+            if layer.effects_are_local{continue;}
             let collect=layer.source.is_some()&&layer.weight()>0.0
                 &&layer.effects.iter().any(ShaderPass::is_canvas_particle)&&seen.insert(layer.clip.clone());
             layer.effects.retain(|pass|{if pass.is_canvas_particle(){if collect{canvas_effects.push(pass.clone());}false}else{true}});
