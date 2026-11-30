@@ -129,8 +129,10 @@ fn reported_view(before:&Value,result:Value,ids:&[String],_transaction:bool)->Re
 fn native_ids(commands:&Value)->Result<Vec<String>,ApiError>{
     let mut ids=std::collections::BTreeSet::new();
     for command in commands.as_array().ok_or_else(||invalid("Missing commands"))? {
-        if command["op"]=="moveClips"{
-            for row in command["moves"].as_array().ok_or_else(||invalid("Missing moves"))?{
+        if command["op"]=="insertMedia"{continue;}
+        if matches!(command["op"].as_str(),Some("moveClips"|"dragClips")){
+            let moves=if command["op"]=="dragClips"{&command["request"]["moves"]}else{&command["moves"]};
+            for row in moves.as_array().ok_or_else(||invalid("Missing moves"))?{
                 ids.insert(row["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?.to_owned());
             }
         }else if matches!(command["op"].as_str(),Some("splitClips"|"removeClips")){
@@ -139,7 +141,7 @@ fn native_ids(commands:&Value)->Result<Vec<String>,ApiError>{
             for value in list{let id=value.as_str().ok_or_else(||invalid("Missing clip ID"))?;if !seen.insert(id){return Err(invalid("Duplicate clip ID"));}ids.insert(id.to_owned());}
         }else{ids.insert(command["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?.to_owned());}
     }
-    if ids.is_empty()||ids.len()>1024{return Err(invalid("Invalid native target count"));}
+    if ids.len()>1024{return Err(invalid("Invalid native target count"));}
     Ok(ids.into_iter().collect())
 }
 fn number(v:&Value,min:f64,max:f64)->Result<f64,ApiError>{
@@ -1792,8 +1794,12 @@ pub trait NativeEditor {
         if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"|"compoundGroupId"))) {
             return Err(invalid("Unknown native command group field"));
         }
+        let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
+        let creation=raw_commands.iter().any(|c|c["op"]=="insertMedia"||c["op"]=="dragClips");
         let ids=native_ids(&spec["commands"])?;
         let compound=spec["compoundGroupId"].as_str();
+        if creation&&(compound.is_none()||raw_commands.len()!=1){return Err(invalid("Compound insertion or duplication must be a separate scoped native command"));}
+        if ids.is_empty()&&!creation{return Err(invalid("Missing native targets"));}
         if spec.get("compoundGroupId").is_some()&&compound.is_none_or(|id|id.is_empty()||id.len()>128){return Err(invalid("Invalid compound scope"));}
         let mut destinations=std::collections::BTreeMap::<String,(String,f64)>::new();
         let mut commands=Vec::new();
@@ -1819,7 +1825,13 @@ pub trait NativeEditor {
                 if matches!(&command,Command::ExtractAudio{..}) {
                     return Err(refused("Persistent audio extraction writes a physical asset; use edit_apply with op extractAudio outside revision-bound production batches"));
                 }
-                let scoped_only=matches!(&command,Command::SplitClips{..}|Command::RemoveClips{..}|Command::TrimClip{ripple:true,..});
+                if let Command::DragClips{request}=&command{
+                    if !request.duplicate||request.magnetic||request.moves.is_empty()||request.moves.iter().any(|m|!editable.contains(m.track_id.as_str())){return Err(refused("Compound duplication requires editable destination lanes and explicit copy mode"));}
+                }
+                if let Command::InsertMedia{track_id,tracks,linked_audio,..}=&command{
+                    if *linked_audio||!editable.contains(track_id.as_str())||tracks.iter().any(|t|!editable.contains(t.as_str())){return Err(refused("Compound insert requires visible unlocked lanes"));}
+                }
+                let scoped_only=matches!(&command,Command::InsertMedia{..}|Command::DragClips{..}|Command::SplitClips{..}|Command::RemoveClips{..}|Command::TrimClip{ripple:true,..});
                 if scoped_only&&compound.is_none(){return Err(refused("Split, remove and ripple trim require an explicit compound scope"));}
                 if !scoped_only&&!matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::ExtractAudio{..}) {
                     return Err(invalid("Unsupported native command"));
@@ -1838,6 +1850,12 @@ pub trait NativeEditor {
             if clip.track_id!=*track || (clip.start-*start).abs()>0.000_001 {
                 return Err(refused("Requested exact move was not accepted; split the plan or choose an available gap"));
             }
+        }
+        if creation{
+            let created=view.created_id.as_ref().ok_or_else(||refused("Compound creation returned no clip"))?;
+            let group=compound.ok_or_else(||invalid("Missing compound scope"))?;
+            if !self.clip(created).is_some_and(|c|concat_project::compound::contains(c,group)){return Err(refused("Created clip is outside compound"));}
+            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":1,"unchanged":0,"createdId":created,"note":"One scoped creation operation completed"}})));
         }
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
