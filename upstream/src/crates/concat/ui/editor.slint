@@ -475,6 +475,9 @@ export global Editor {
     in-out property <float> seconds-per-pixel;
     /// Where the cut ends, in seconds: how far the lanes can scroll to.
     in-out property <float> duration-seconds;
+    // Compound rulers use local labels while all edit callbacks stay in project time.
+    in-out property <float> timeline-ruler-origin: 0;
+    in-out property <float> timeline-ruler-end: -1;
 
     callback tab-selected(index: int);
     callback tab-renamed(index: int, name: string);
