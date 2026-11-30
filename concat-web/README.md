@@ -1,4 +1,4 @@
-# Concat Web
+# SceneBuilder Web
 
 Independent FastAPI application deployed separately on VPS_1. Its existing
 Concat Studio, GPU render receiver, verified MP4 library, Concat Uploader,

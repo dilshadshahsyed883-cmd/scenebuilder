@@ -4,9 +4,9 @@
 {% block content %}
 <link rel="stylesheet" href="/concat/assets/cloud_render.css?v=20261123-drive-source-v1">
 <section id="cloud-render" data-csrf="{{ csrf_token }}" data-initial-tab="{{ initial_tab }}" aria-labelledby="cloud-heading">
-  <h2 id="cloud-heading" class="visually-hidden">Concat Studio workspace</h2>
+  <h2 id="cloud-heading" class="visually-hidden">SceneBuilder Studio workspace</h2>
   <div class="cr-navigation">
-  <nav class="cr-tabs studio-tabs" aria-label="Concat Studio modules">
+  <nav class="cr-tabs studio-tabs" aria-label="SceneBuilder Studio modules">
     <button class="active" type="button" data-tab="production" aria-selected="true">Production</button>
     <button type="button" data-tab="media" aria-selected="false">Media</button>
     <button type="button" data-tab="gpu" aria-selected="false">GPU Config</button>
@@ -17,7 +17,7 @@
   <p id="cr-message" role="status" aria-live="polite"></p>
   <section class="cr-section" id="cr-production">
     <form class="cr-card" id="cr-production-form">
-      <h3>Add Concat projects</h3>
+      <h3>Add SceneBuilder projects</h3>
       <div class="cr-field">
         <label for="cr-drive-link">Google Drive folder or ZIP link</label>
         <input id="cr-drive-link" type="url" placeholder="https://drive.google.com/..." autocomplete="off" required>
