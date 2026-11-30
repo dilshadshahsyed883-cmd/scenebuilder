@@ -316,6 +316,15 @@ pub enum CompoundLayer {
         track: usize,
         pass: concat_core::shader::TransitionPass,
     },
+    /// A cut between different atomic branches. Both variants include the
+    /// scope prefix through the highest affected lane, preserving intervening
+    /// siblings and evaluating each branch's parent before the transition.
+    BoundaryTransition {
+        track: usize,
+        from: Vec<CompoundLayer>,
+        to: Vec<CompoundLayer>,
+        pass: concat_core::shader::TransitionPass,
+    },
     /// Composite children into a transparent source before applying the parent.
     Group {
         /// Source-free parent layer defining its placement and treatment.
