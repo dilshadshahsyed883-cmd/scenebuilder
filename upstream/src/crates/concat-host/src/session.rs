@@ -65,6 +65,29 @@ pub struct SettingsView {
     pub rate_den: i64,
 }
 
+// The generic command path also accepts nested lock wrappers and the GUI's
+// unmute-then-detach batch. Structural mixed batches cannot safely defer
+// extracting until after all commands have run, so refuse them explicitly.
+fn contains_audio_detach(command: &Command) -> bool {
+    match command {
+        Command::DetachAudio { .. } => true,
+        Command::Batch { commands } => commands.iter().any(contains_audio_detach),
+        Command::ProtectTrackLocks { command, .. } | Command::ProtectCanvasTracks { command, .. } =>
+            contains_audio_detach(command),
+        _ => false,
+    }
+}
+
+fn safe_detach_batch(command: &Command) -> bool {
+    match command {
+        Command::DetachAudio { .. } | Command::UpdateClip { .. } => true,
+        Command::Batch { commands } => commands.iter().all(safe_detach_batch),
+        Command::ProtectTrackLocks { command, .. } | Command::ProtectCanvasTracks { command, .. } =>
+            safe_detach_batch(command),
+        _ => false,
+    }
+}
+
 impl Session {
     /// Opens a project folder as the editing session.
     ///
@@ -249,10 +272,77 @@ impl Session {
         gesture: Option<&str>,
         command: Command,
     ) -> Result<EditorView, String> {
+        if contains_audio_detach(&command) {
+            return self.apply_persistent_detach(command);
+        }
         let outcome = self
             .editor
             .apply_within(gesture, command)
             .map_err(|error| error.to_string())?;
+        Ok(self.view_with(outcome.created_id))
+    }
+
+    /// Both the GUI and headless API use this session. Stage the native
+    /// command first (including track-lock validation), extract every stream,
+    /// then publish the new media and mute together. On error the original
+    /// editor and its undo history are untouched.
+    fn apply_persistent_detach(&mut self, command: Command) -> Result<EditorView, String> {
+        if !safe_detach_batch(&command) {
+            return Err("Detach audio separately from structural or media replacement edits".into());
+        }
+        let checkpoint = self.editor.clone();
+        let mut staged = checkpoint.clone();
+        let outcome = staged.apply_within(None, command).map_err(|error| error.to_string())?;
+        let sounds: Vec<_> = staged.project().active().clips.iter()
+            .filter(|clip| clip.detached_from.is_some()
+                && checkpoint.project().active().clip(&clip.id).is_none())
+            .map(|clip| (clip.id.clone(), clip.media_id.clone(), clip.audio_stream, clip.name.clone()))
+            .collect();
+        if sounds.is_empty() {
+            self.editor = staged;
+            return Ok(self.view_with(outcome.created_id));
+        }
+        let root = std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?;
+        let audio = root.join("audio");
+        std::fs::create_dir_all(&audio).map_err(|error| error.to_string())?;
+        let audio = std::fs::canonicalize(audio).map_err(|error| error.to_string())?;
+        if !audio.starts_with(&root) {
+            return Err("Detached audio folder must be inside the project".into());
+        }
+        // Never overwrite a previous asset, including files retained for redo.
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?.as_nanos();
+        let mut attempt = 0u32;
+        let folder = loop {
+            let candidate = audio.join(format!("detached-{stamp}-{attempt}"));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    attempt = attempt.checked_add(1).ok_or("Too many detached audio folders")?;
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        let result = (|| -> Result<(), String> {
+            for (number, (id, media_id, stream, name)) in sounds.iter().enumerate() {
+                let media = staged.project().media_by_id(media_id)
+                    .ok_or("Original audio source is missing")?;
+                let source = root.join(&media.path);
+                let destination = folder.join(format!("track-{}.mka", number + 1));
+                concat_media::audio::extract_audio_stream(&source, stream.map(|index| index as usize), &destination)
+                    .map_err(crate::media::describe)?;
+                let mut item = crate::media::probe(&destination.to_string_lossy())?.to_new_media();
+                item.name = format!("{name} (Audio)");
+                staged.materialize_detached_audio(id, item).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_dir_all(&folder);
+            return Err(error);
+        }
+        staged.finish_transaction(checkpoint, true);
+        self.editor = staged;
         Ok(self.view_with(outcome.created_id))
     }
 

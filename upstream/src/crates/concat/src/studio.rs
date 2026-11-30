@@ -13359,12 +13359,16 @@ impl Studio {
             },
         };
         let token = self.toast.token;
+        let previous: HashSet<String> = self.timeline().clips.iter().map(|other| other.id.clone()).collect();
         self.apply(command);
         let sounds: Vec<String> = self
             .timeline()
             .clips
             .iter()
-            .filter(|other| other.detached_from.as_deref() == Some(clip.id.as_str()))
+            .filter(|other| !previous.contains(&other.id) && (
+                other.detached_from.as_deref() == Some(clip.id.as_str())
+                || other.extra.get("detachedAudioSource").and_then(serde_json::Value::as_str) == Some(clip.id.as_str())
+            ))
             .map(|other| other.id.clone())
             .collect();
         if sounds.is_empty() {

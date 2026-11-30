@@ -294,6 +294,37 @@ impl Editor {
         Ok(outcome)
     }
 
+    /// Completes a staged host detach using an actual, already-probed audio
+    /// file. The host commits the whole staged editor as one undo step.
+    pub fn materialize_detached_audio(
+        &mut self,
+        clip_id: &str,
+        item: crate::commands::NewMedia,
+    ) -> Result<(), CommandError> {
+        let refuse = || CommandError::UnsafeEdit {
+            reason: "Detached audio must have a new independent audio file".into(),
+        };
+        let source = self.project.active().clip(clip_id)
+            .filter(|clip| clip.kind == crate::model::ClipKind::Audio)
+            .and_then(|clip| clip.detached_from.clone())
+            .ok_or_else(refuse)?;
+        if item.kind != crate::model::MediaKind::Audio || !item.has_audio
+            || self.project.media.iter().any(|media| media.path == item.path) {
+            return Err(refuse());
+        }
+        let media_id = apply(&mut self.project, &mut self.mint, Command::AddMedia { item })?
+            .created_id.ok_or_else(refuse)?;
+        let clip = self.project.active_mut().clip_mut(clip_id).ok_or_else(refuse)?;
+        clip.media_id = media_id;
+        // Each extracted file contains just one audio stream. Retain all
+        // timeline/source timing, level, filters, fades and speed settings.
+        clip.audio_stream = None;
+        clip.detached_from = None;
+        // Informational provenance only; never a ripple or deletion link.
+        clip.extra.insert("detachedAudioSource".into(), serde_json::Value::String(source));
+        Ok(())
+    }
+
     /// Runs [`Clip::tidy`] over every clip the command wrote, so the clamps
     /// live in one place and a document is the same on screen as it is
     /// after a save and a reopen (audit 2026-09-23, #13). Only a clip
