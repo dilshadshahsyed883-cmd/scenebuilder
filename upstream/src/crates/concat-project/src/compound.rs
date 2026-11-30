@@ -52,6 +52,84 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
         }
     }Ok(nodes)
 }
+/// Explicit parent appearance is separate from ordinary grouping and from
+/// editable child settings. It is opt-in; legacy groups have no render node.
+pub const PARENT_STYLES_KEY:&str="concatCompoundStylesV1";
+
+#[cfg_attr(feature="schema",derive(schemars::JsonSchema))]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",default,deny_unknown_fields)]
+pub struct CompoundStyle{
+    pub scale:f64,pub offset_x:f64,pub offset_y:f64,pub rotation:f64,
+    pub stretch_x:f64,pub stretch_y:f64,pub opacity:f64,
+    pub keys:Vec<crate::model::ClipKey>,
+    pub effects:Vec<crate::model::AppliedFilter>,
+}
+impl Default for CompoundStyle{
+    fn default()->Self{Self{scale:1.0,offset_x:0.0,offset_y:0.0,rotation:0.0,
+        stretch_x:1.0,stretch_y:1.0,opacity:1.0,keys:vec![],effects:vec![]}}
+}
+impl CompoundStyle{
+    pub fn validate(&self)->Result<(),CommandError>{
+        use crate::model::KeyProperty::*;
+        fn between(n:f64,lo:f64,hi:f64)->bool{n.is_finite()&&n>=lo&&n<=hi}
+        if !between(self.scale,0.01,100.0)||!between(self.stretch_x,0.1,10.0)
+            ||!between(self.stretch_y,0.1,10.0)||!between(self.offset_x,-10.0,10.0)
+            ||!between(self.offset_y,-10.0,10.0)||!between(self.rotation,-36000.0,36000.0)
+            ||!between(self.opacity,0.0,1.0)||self.keys.len()>2048||self.effects.len()>128{
+            return Err(refused("Compound parent style exceeds supported bounds"));
+        }
+        for key in &self.keys{
+            let valid=match key.property{
+                Scale=>between(key.value,0.01,100.0),
+                OffsetX|OffsetY=>between(key.value,-10.0,10.0),
+                Rotation=>between(key.value,-36000.0,36000.0),
+                Opacity=>between(key.value,0.0,1.0),
+                _=>false,
+            };
+            if !valid||!between(key.at,0.0,1.0)||key.ease.0.iter().any(|v|!v.is_finite()){
+                return Err(refused("Invalid compound parent keyframe"));
+            }
+        }
+        for e in &self.effects{
+            if e.id.is_empty()||e.id.len()>128||e.params.values().any(|v|!v.is_finite())
+                ||e.keys.values().flatten().any(|k|!k.at.is_finite()||!k.value.is_finite()||k.at<0.0||k.at>1.0){
+                return Err(refused("Invalid compound parent effect"));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct CompoundRenderSpec{
+    pub id:String,pub origin:f64,pub duration:f64,pub track:usize,pub style:CompoundStyle,
+}
+/// Build render descriptors from the persisted, explicitly enabled parent
+/// styles and the canonical group hierarchy. Stale styles do not activate
+/// unrelated clips; callers may prune orphaned ids on a subsequent edit.
+pub fn render_specs(t:&Timeline)->Result<BTreeMap<String,CompoundRenderSpec>,CommandError>{
+    let Some(raw)=t.extra.get(PARENT_STYLES_KEY)else{return Ok(BTreeMap::new());};
+    let styles:BTreeMap<String,CompoundStyle>=serde_json::from_value(raw.clone()).map_err(|_|refused("Invalid compound parent styles"))?;
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    let hierarchy=nodes(t)?;
+    let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
+    let mut specs=BTreeMap::new();
+    for (id,style) in styles{
+        let Some(node)=hierarchy.get(&id)else{continue;};
+        style.validate()?;
+        let track=node.member_ids.iter().filter_map(|id|t.clip(id)).filter(|c|c.kind!=crate::model::ClipKind::Audio)
+            .filter_map(|c|ranks.get(c.track_id.as_str()).copied()).max();
+        if let Some(track)=track{
+            specs.insert(id.clone(),CompoundRenderSpec{id,origin:node.origin,duration:node.duration,track,style});
+        }
+    }
+    Ok(specs)
+}
+/// Outermost-to-innermost activated parents for a clip.
+pub fn render_path(c:&Clip,specs:&BTreeMap<String,CompoundRenderSpec>)->Vec<CompoundRenderSpec>{
+    path(c).iter().rev().filter_map(|id|specs.get(id).cloned()).collect()
+}
 fn protected(c:&Clip)->bool{
     ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))||c.detached_from.is_some()
 }
