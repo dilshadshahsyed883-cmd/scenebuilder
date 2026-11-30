@@ -12,6 +12,28 @@
           "kind": "image"
         },
         "presetIndex": 15
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.contrast",
+        "settings": {
+          "amount": 10
+        }
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.saturation",
+        "settings": {
+          "amount": -8
+        }
       }
     ]
   },
@@ -28,6 +50,28 @@
           "kind": "image"
         },
         "presetIndex": 14
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.contrast",
+        "settings": {
+          "amount": 18
+        }
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.saturation",
+        "settings": {
+          "amount": 12
+        }
       }
     ]
   },
@@ -44,6 +88,28 @@
           "kind": "image"
         },
         "presetIndex": 52
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.contrast",
+        "settings": {
+          "amount": 22
+        }
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.vignette",
+        "settings": {
+          "strength": 28
+        }
       }
     ]
   },
@@ -60,6 +126,28 @@
           "kind": "image"
         },
         "presetIndex": 7
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.exposure",
+        "settings": {
+          "stops": 0.15
+        }
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.contrast",
+        "settings": {
+          "amount": 12
+        }
       }
     ]
   },
@@ -76,6 +164,28 @@
           "kind": "image"
         },
         "presetIndex": 49
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.contrast",
+        "settings": {
+          "amount": 14
+        }
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.saturation",
+        "settings": {
+          "amount": 9
+        }
       }
     ]
   }
