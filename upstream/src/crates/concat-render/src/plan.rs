@@ -298,6 +298,22 @@ pub struct PlannedLayer {
     pub opacity: f32,
 }
 
+/// One entry in an explicit compound render tree. The parent template has
+/// no decoded source; its transform, opacity and effects are resolved by the
+/// caller at the current frame time. Legacy flat plans are unaffected.
+#[derive(Clone, Debug)]
+pub enum CompoundLayer {
+    /// A normal decoded picture.
+    Picture(PlannedLayer),
+    /// Composite children into a transparent source before applying the parent.
+    Group {
+        /// Source-free parent layer defining its placement and treatment.
+        parent: PlannedLayer,
+        /// Child layers in their original composition order.
+        children: Vec<CompoundLayer>,
+    },
+}
+
 impl PlannedLayer {
     /// A layer of `frame` with nothing else set: opaque, unmoved, whole,
     /// untreated, on track zero. Where a test or a tool that already has
