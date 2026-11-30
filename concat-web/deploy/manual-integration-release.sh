@@ -39,7 +39,7 @@ MODE="$2"
 [[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || fail 'Invalid exact main SHA'
 [[ "$MODE" == stage || "$MODE" == preflight ]] || fail 'Invalid mode'
 [[ "$EUID" == 0 ]] || fail 'Run only as root in VPS terminal'
-REPO='https://github.com/dilshadshahsyed883-cmd/concat.git'
+REPO='https://github.com/dilshadshahsyed883-cmd/scenebuilder.git'
 BRANCH='main'
 for tool in git python3 tar sha256sum systemctl curl nginx flock install runuser; do
   command -v "$tool" >/dev/null || fail "Missing prerequisite $tool"
@@ -107,7 +107,7 @@ bash -n "$WORK/source/concat-web/deploy/guarded-release.sh" || fail 'Helper shel
 for workflow in concat-web-foundation-ci.yml concat-web-admin-security-ci.yml; do
   curl -fsS --proto '=https' --connect-timeout 10 --max-time 25 \
     -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/dilshadshahsyed883-cmd/concat/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$SHA&per_page=20" \
+    "https://api.github.com/repos/dilshadshahsyed883-cmd/scenebuilder/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$SHA&per_page=20" \
     | python3 "$WORK/source/concat-web/deploy/verify-ci.py" "$SHA" "$workflow"
 done
 
