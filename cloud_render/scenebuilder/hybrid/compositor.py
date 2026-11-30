@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cache
 from math import isfinite
+from typing import Callable
 
 from .contract import cuda, rgba
 
@@ -28,6 +29,51 @@ class Layer:
             raise ValueError("Layer opacity must be in [0, 1]")
         if self.blend not in BLEND_MODES:
             raise ValueError("Invalid layer blend mode")
+
+
+@dataclass(frozen=True)
+class CompoundLayer:
+    """Explicit nested composition, with one parent processing callback.
+
+    The callback receives a straight-alpha CUDA RGBA surface and must return
+    the processed parent Layer. It is called once, not for each child.
+    """
+    children: tuple
+    parent: Callable[[object], Layer]
+
+    def __post_init__(self):
+        if not isinstance(self.children, tuple) or not callable(self.parent):
+            raise TypeError("Compound requires child tuple and parent processor")
+
+
+def resolve_compound_layers(layers, *, width: int, height: int):
+    """Resolve a bounded render tree using the existing CUDA compositor."""
+    remaining = 4096
+
+    def descend(entries, depth):
+        nonlocal remaining
+        if depth > 16:
+            raise ValueError("Compound render depth exceeds 16")
+        resolved = []
+        for entry in entries:
+            remaining -= 1
+            if remaining < 0:
+                raise ValueError("Compound render tree exceeds 4096 entries")
+            if isinstance(entry, Layer):
+                resolved.append(entry)
+            elif isinstance(entry, CompoundLayer):
+                child_layers = descend(entry.children, depth + 1)
+                source = composite(child_layers, width=width, height=height)
+                parent = entry.parent(source)
+                if not isinstance(parent, Layer):
+                    raise TypeError("Compound parent must produce a CUDA Layer")
+                rgba(parent.texture)
+                resolved.append(parent)
+            else:
+                raise TypeError("Invalid compound layer")
+        return resolved
+
+    return descend(layers, 0)
 
 
 def _clip_axis(offset: int, texture_size: int, canvas_size: int):
