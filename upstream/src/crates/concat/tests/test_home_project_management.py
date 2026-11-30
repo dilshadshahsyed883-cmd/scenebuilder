@@ -48,9 +48,12 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn("if studio.on_start && !studio.cb_home {", settings)
         self.assertIn("SettingsDialog {", app)
 
-    def test_recycle_process_has_no_console(self):
-        self.assertIn("use std::os::windows::process::CommandExt;", BACKEND)
-        self.assertIn(".creation_flags(0x08000000)", BACKEND)
+    def test_recycle_uses_native_com_without_child_process(self):
+        self.assertIn("IFileOperation", BACKEND)
+        self.assertIn("CoInitializeEx", BACKEND)
+        self.assertIn("CoUninitialize", BACKEND)
+        self.assertNotIn("powershell.exe", BACKEND)
+        self.assertIn("TSF_DELETE_RECYCLE_IF_POSSIBLE", BACKEND)
 
     def test_separate_visible_delete_with_no_card_open_callback(self):
         card = HOME.split("component PosterCard inherits Pressable {", 1)[1].split(
@@ -120,7 +123,9 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn("pub fn forget(", HOST_PROJECTS)
         self.assertIn("pub fn recycle(", BACKEND)
         self.assertNotIn("remove_dir_all(", BACKEND)
-        self.assertIn("RecycleOption]::SendToRecycleBin", BACKEND)
+        self.assertIn("FOFX_RECYCLEONDELETE", BACKEND)
+        self.assertIn("GetAnyOperationsAborted", BACKEND)
+        self.assertIn("PostDeleteItem", BACKEND)
         self.assertIn("Project moved to Recycle Bin, but Recent metadata", BACKEND)
 
     def test_no_independent_editor_c_builder_tab_is_added(self):

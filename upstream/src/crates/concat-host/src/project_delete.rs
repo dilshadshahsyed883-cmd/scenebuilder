@@ -308,6 +308,10 @@ pub fn recycle(
     active_path: Option<&str>,
 ) -> Result<(), String> {
     let target = prepare(config, selected_path, expected_name, active_path)?;
+    // Hold the same exclusive OS lock used by GUI, API, and headless
+    // editors until the shell completes. No open project can be recycled.
+    let _guard = crate::lock::ProjectLock::acquire(&target.path, "recycle")
+        .map_err(|e| format!("Project is locked or unavailable: {e}"))?;
     recycle_directory(&target.path)?;
     match fs::symlink_metadata(&target.path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -323,51 +327,116 @@ pub fn recycle(
 
 #[cfg(windows)]
 fn recycle_directory(path: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    // Use the Windows shell through the .NET FileIO RecycleOption API.
-    // There is no permanent-delete code path, even if the volume cannot
-    // recycle (network drive, long path, policy, permissions, etc).
-    // Pass the path as a child-process environment value, NOT interpolated
-    // into PowerShell source, so quotes and non-ASCII names are safe.
-    const SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName Microsoft.VisualBasic
-$target = [Environment]::GetEnvironmentVariable('CONCAT_DELETE_PROJECT_TARGET')
-if ([String]::IsNullOrWhiteSpace($target)) { throw 'Missing project directory' }
-[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(
-    $target,
-    [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
-    [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin,
-    [Microsoft.VisualBasic.FileIO.UICancelOption]::ThrowException)
-"#;
-    // Rust canonicalization on Windows produces verbatim paths (\\?\\).
-    // Windows PowerShell 5.1/.NET FileIO is not consistently compatible with
-    // that prefix. Give the shell the ordinary absolute path only when it is
-    // short enough for its legacy APIs; otherwise fail rather than strip a
-    // prefix and accidentally target a different file.
-    let text = path.to_string_lossy();
-    let shell_path = if let Some(local) = text.strip_prefix(r"\\?\") {
-        if local.len() >= 248 || local.starts_with("UNC\\") {
-            return Err("Windows Recycle Bin cannot safely handle this extended-length or UNC project path; no permanent delete attempted".into());
-        }
-        local.to_owned()
-    } else {
-        text.into_owned()
-    };
-    let output = std::process::Command::new("powershell.exe")
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-        .env("CONCAT_DELETE_PROJECT_TARGET", shell_path)
-        .output()
-        .map_err(|e| format!("Cannot start Windows Recycle Bin service: {e}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "Windows did not recycle this project (no permanent delete attempted): {}",
-            detail.trim()
-        ));
+    // A dedicated STA owns the COM objects; works from an MTA or a GUI
+    // thread without changing the caller's COM apartment.
+    let path = path.to_owned();
+    std::thread::Builder::new().name("project-recycle".into())
+        .spawn(move || native_recycle::run(&path))
+        .map_err(|e| format!("Cannot start native Recycle Bin operation: {e}"))?
+        .join().map_err(|_| "Native Recycle Bin worker failed".to_owned())?
+}
+
+#[cfg(windows)]
+mod native_recycle {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use windows::core::{implement, HRESULT, PCWSTR, Ref, Result as WinResult};
+    use windows::Win32::Foundation::E_FAIL;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, CoCreateInstance,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IFileOperation, IFileOperationProgressSink,
+        IFileOperationProgressSink_Impl, IShellItem, FileOperation,
+        SHCreateItemFromParsingName, SHQueryRecycleBinW, SHQUERYRBINFO,
+        FOF_ALLOWUNDO, FOFX_RECYCLEONDELETE, FOFX_EARLYFAILURE, FOF_NOERRORUI,
+        FOF_SILENT, TSF_DELETE_RECYCLE_IF_POSSIBLE};
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) { unsafe { CoUninitialize(); } }
     }
-    Ok(())
+
+    fn denied() -> windows::core::Error {
+        windows::core::Error::from_hresult(E_FAIL)
+    }
+
+    // Refuse a shell request to delete permanently, even when the volume
+    // reports a Recycle Bin but this particular item cannot be recycled.
+    #[implement(IFileOperationProgressSink)]
+    struct RecycleSink {
+        recycled: Arc<AtomicBool>,
+    }
+
+    #[allow(non_snake_case)]
+    impl IFileOperationProgressSink_Impl for RecycleSink_Impl {
+        fn StartOperations(&self) -> WinResult<()> { Ok(()) }
+        fn FinishOperations(&self, hr: HRESULT) -> WinResult<()> { hr.ok() }
+        fn PreDeleteItem(&self, flags: u32, _: Ref<'_, IShellItem>) -> WinResult<()> {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                return Err(denied());
+            }
+            Ok(())
+        }
+        fn PostDeleteItem(&self, _: u32, _: Ref<'_, IShellItem>, hr: HRESULT,
+            created: Ref<'_, IShellItem>) -> WinResult<()> {
+            hr.ok()?;
+            if created.is_null() { return Err(denied()); }
+            self.recycled.store(true, Ordering::Release);
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR) -> WinResult<()> { Err(denied()) }
+        fn PostRenameItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<'_, IShellItem>) -> WinResult<()> { Err(denied()) }
+        fn PreMoveItem(&self, _: u32, _: Ref<'_, IShellItem>, _: Ref<'_, IShellItem>, _: &PCWSTR) -> WinResult<()> { Err(denied()) }
+        fn PostMoveItem(&self, _: u32, _: Ref<'_, IShellItem>, _: Ref<'_, IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<'_, IShellItem>) -> WinResult<()> { Err(denied()) }
+        fn PreCopyItem(&self, _: u32, _: Ref<'_, IShellItem>, _: Ref<'_, IShellItem>, _: &PCWSTR) -> WinResult<()> { Err(denied()) }
+        fn PostCopyItem(&self, _: u32, _: Ref<'_, IShellItem>, _: Ref<'_, IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<'_, IShellItem>) -> WinResult<()> { Err(denied()) }
+        fn PreNewItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR) -> WinResult<()> { Err(denied()) }
+        fn PostNewItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<'_, IShellItem>) -> WinResult<()> { Err(denied()) }
+        fn UpdateProgress(&self, _: u32, _: u32) -> WinResult<()> { Ok(()) }
+        fn ResetTimer(&self) -> WinResult<()> { Ok(()) }
+        fn PauseTimer(&self) -> WinResult<()> { Ok(()) }
+        fn ResumeTimer(&self) -> WinResult<()> { Ok(()) }
+    }
+
+    pub(super) fn run(path: &Path) -> Result<(), String> {
+        // Shell parsing accepts an ordinary local drive path. Never turn
+        // UNC/device paths into another target by stripping their prefix.
+        let text = path.to_str().ok_or("Project path is not valid Unicode")?;
+        let local = text.strip_prefix(r"\\?\").unwrap_or(text);
+        let bytes = local.as_bytes();
+        if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':' || bytes[2] != b'\\' {
+            return Err("Only local fixed-drive projects can be recycled safely".into());
+        }
+        let volume: Vec<u16> = local[..3].encode_utf16().chain(Some(0)).collect();
+        let wide: Vec<u16> = std::ffi::OsStr::new(local).encode_wide().chain(Some(0)).collect();
+        let error = |e: windows::core::Error| format!("Native Windows Recycle Bin refused the operation: {e}");
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+                .ok().map_err(error)?;
+            let _apartment = Apartment;
+            if GetDriveTypeW(PCWSTR(volume.as_ptr())) != 3 {
+                return Err("Project is not on a local fixed drive; no delete attempted".into());
+            }
+            let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+                ..Default::default() };
+            SHQueryRecycleBinW(PCWSTR(volume.as_ptr()), &mut info).map_err(error)?;
+            let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER).map_err(error)?;
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).map_err(error)?;
+            operation.SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE
+                | FOF_NOERRORUI | FOF_SILENT).map_err(error)?;
+            let recycled = Arc::new(AtomicBool::new(false));
+            let sink: IFileOperationProgressSink = RecycleSink { recycled: recycled.clone() }.into();
+            operation.DeleteItem(&item, &sink).map_err(error)?;
+            operation.PerformOperations().map_err(error)?;
+            if operation.GetAnyOperationsAborted().map_err(error)?.as_bool()
+                || !recycled.load(Ordering::Acquire) {
+                return Err("Windows did not confirm a Recycle Bin item; Recent entry retained".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
@@ -396,6 +465,32 @@ mod tests {
         projects::forget(&config, &info.path).unwrap();
         assert!(Path::new(&info.path).join("concat.json").is_file());
         assert!(projects::recents(&config).is_empty());
+    }
+
+    #[test]
+    fn refuses_locked_project_without_changing_recent_or_files() {
+        let (_scratch, config, info) = setup("Locked");
+        let guard = crate::lock::ProjectLock::acquire(Path::new(&info.path), "api").unwrap();
+        assert!(recycle(&config, &info.path, &info.name, None).is_err());
+        assert!(Path::new(&info.path).join("concat.json").is_file());
+        assert_eq!(projects::recents(&config).len(), 1);
+        drop(guard);
+    }
+
+    #[test]
+    fn missing_history_removal_preserves_present_projects_and_files() {
+        let (scratch, config, present) = setup("Keep");
+        let missing = projects::create(&scratch.path().join("my-projects").to_string_lossy(),
+            "Missing", 1920, 1080, 30, 1).unwrap();
+        projects::remember(&config, &missing).unwrap();
+        fs::rename(&missing.path, scratch.path().join("moved")).unwrap();
+        assert!(projects::forget_missing(&config, &present.path).is_err());
+        projects::forget_missing(&config, &missing.path).unwrap();
+        let cards = projects::recents(&config);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].info.path, present.path);
+        assert!(Path::new(&present.path).join("concat.json").is_file());
+        assert!(scratch.path().join("moved").join("concat.json").is_file());
     }
 
     #[test]

@@ -5,3 +5,6 @@ pub mod projects;
 
 #[path = "../../../upstream/src/crates/concat-host/src/project_delete.rs"]
 pub mod project_delete;
+
+#[path = "../../../upstream/src/crates/concat-host/src/lock.rs"]
+pub mod lock;
