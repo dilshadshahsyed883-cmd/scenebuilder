@@ -338,7 +338,20 @@ def timeline_frames(plan, temporary, log, profiler=None):
     captions = {}
     for cue, style in plan.captions:
         captions.setdefault(style, []).append(cue)
-    captions = tuple(CaptionRenderer(cues, style) for style, cues in captions.items())
+    captions_by_rank = {}
+    for style, cues in captions.items():
+        captions_by_rank.setdefault(style.track_rank, []).append(CaptionRenderer(cues, style))
+
+    def draw_caption_rank(layers, renderers, index):
+        # Preserve the lower stack and only rasterize active cue batches.
+        active_renderers = [r for r in renderers if r.active(index, RATE)]
+        if not active_renderers:
+            return layers
+        with profiler.stage("captions", index):
+            canvas = composite(layers, width=WIDTH, height=HEIGHT, background=(0,0,0,1))
+            for renderer in active_renderers:
+                canvas = renderer.apply(canvas, index, RATE)
+        return [Layer(canvas)]
     starts = sorted(((clip.span.start, rank, clip) for rank, lane in enumerate(plan.lanes)
                      for clip in lane), key=lambda row: (row[0], row[1]))
     events = iter(groupby(starts, key=lambda row: row[0]))
@@ -363,7 +376,12 @@ def timeline_frames(plan, temporary, log, profiler=None):
             event = next(events, None)
         with profiler.stage("scene_build", index):
             layers = []
+            caption_ranks = iter(sorted(captions_by_rank))
+            caption_rank = next(caption_ranks, None)
             for rank, clip in active:
+                while caption_rank is not None and caption_rank < rank:
+                    layers = draw_caption_rank(layers, captions_by_rank[caption_rank], index)
+                    caption_rank = next(caption_ranks, None)
                 cut = active_cuts.get(rank)
                 # The incoming clip owns the cut. Never composite it twice
                 # if the outgoing clip is also present in the active stack.
@@ -409,11 +427,11 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                                clip.transition, index)
                     clip_layers[-1] = Layer(pixels)
                 layers.extend(clip_layers)
+            while caption_rank is not None:
+                layers = draw_caption_rank(layers, captions_by_rank[caption_rank], index)
+                caption_rank = next(caption_ranks, None)
         with profiler.stage("composite", index):
             canvas = composite(layers, width=WIDTH, height=HEIGHT, background=(0,0,0,1))
-        with profiler.stage("captions", index):
-            for renderer in captions:
-                canvas = renderer.apply(canvas, index, RATE)
         # Canvas scope is independent of the source viewport, crop and
         # transform. Run the same particle kernel on the composited frame.
         for _, clip in active:
