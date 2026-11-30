@@ -37,8 +37,18 @@ pub fn builtin_png(id: &str) -> Option<&'static [u8]> {
 /// Write a known immutable embedded PNG to a project-owned directory. Never
 /// replace a user file or follow a link outside the canonical project folder.
 pub fn materialize(project: &std::path::Path, id: &str) -> Result<std::path::PathBuf,String> {
-    use std::io::Write;
     let bytes=builtin_png(id).ok_or("Unknown built-in overlay PNG")?;
+    materialize_bytes(project,id,bytes)
+}
+
+/// Only allow stable built-in IDs or content-addressed custom IDs.
+pub fn valid_asset_id(id:&str)->bool {
+    builtin_png(id).is_some() || id.strip_prefix("custom-").is_some_and(|hash|hash.len()==64&&hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
+}
+
+pub fn materialize_bytes(project:&std::path::Path,id:&str,bytes:&[u8])->Result<std::path::PathBuf,String>{
+    use std::io::Write;
+    if !valid_asset_id(id)||bytes.is_empty()||bytes.len()>16*1024*1024{return Err("Invalid overlay asset ID or size".into());}
     let project=project.canonicalize().map_err(|e|e.to_string())?;
     if !project.is_dir(){return Err("Overlay project must be a directory".into());}
     let folder=project.join("overlay-assets");

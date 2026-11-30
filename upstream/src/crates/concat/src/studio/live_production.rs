@@ -525,7 +525,7 @@ impl Studio {
                 if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed"));}
             }
             let session=self.session.as_ref().ok_or_else(||refused("Project closed"))?;
-            return concat_api::native_production::prepare_overlay_asset(std::path::Path::new(session.path()),&spec).map(Reply::Document);
+            return concat_api::native_production::prepare_overlay_asset(&self.host.dirs.config,std::path::Path::new(session.path()),&spec).map(Reply::Document);
         }
         if action=="sfx_library"{
             if self.production_transaction{return Err(refused("Prepare local sounds outside timeline batch transactions"));}

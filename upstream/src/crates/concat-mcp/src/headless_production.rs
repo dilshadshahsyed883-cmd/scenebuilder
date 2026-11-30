@@ -86,7 +86,11 @@ impl State{
             if let Some(expected)=args.get("expectedRevision"){if expected.as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Project revision changed"));}}
             let project=std::path::Path::new(path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
             if !api.roots().iter().any(|root|project.starts_with(root)){return Err(refused("Overlay project outside authorized roots"));}
-            return native_production::prepare_overlay_asset(&project,&args);
+            if args["id"].as_str().is_some_and(|id|id.starts_with("custom-")){
+                let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+                if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Custom overlay library outside authorized roots"));}
+            }
+            return native_production::prepare_overlay_asset(&api.dirs().config,&project,&args);
         }
         if spec["action"]=="sfx_library"{
             let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid library action"))?.remove("action");

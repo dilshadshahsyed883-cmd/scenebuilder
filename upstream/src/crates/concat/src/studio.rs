@@ -4716,26 +4716,31 @@ impl Studio {
     }
 
     fn place_builtin_overlay_inner(&mut self, id: &str) -> Result<(), String> {
-        use concat_project::overlay_assets::{builtin_catalog, materialize};
-        let info = builtin_catalog().map_err(|e| e.to_string())?
-            .into_iter().find(|a| a.id == id).ok_or("Missing overlay metadata")?;
-        let project = self.session.as_ref().ok_or("No project is open")?;
-        let file=materialize(std::path::Path::new(project.path()),id)?;
+        let media_id=self.import_portable_overlay_asset(id)?;
+        self.place_overlay_png_media(&media_id,5.0)
+    }
+
+    fn import_portable_overlay_asset(&mut self,id:&str)->Result<String,String>{
+        let project=self.session.as_ref().ok_or("No project is open")?;
+        let (file,width,height)=concat_api::native_production::materialize_portable_overlay_asset(
+            &self.host.dirs.config,std::path::Path::new(project.path()),id).map_err(|e|e.message)?;
+        let name=concat_project::overlay_assets::builtin_catalog().ok().and_then(|v|v.into_iter().find(|a|a.id==id).map(|a|a.name))
+            .unwrap_or_else(||"Custom overlay PNG".into());
         let path = file.to_string_lossy().into_owned();
         let existing = self.project().media.iter().find(|m| m.path == path).map(|m| m.id.clone());
         let media_id = match existing {
             Some(id) => id,
             None => self.apply_result(Command::AddMedia {
                 item: concat_project::commands::NewMedia {
-                    path, name: info.name, duration: None, kind: model::MediaKind::Image,
-                    width: Some(info.width), height: Some(info.height), frame_rate: None,
+                    path, name, duration: None, kind: model::MediaKind::Image,
+                    width: Some(width), height: Some(height), frame_rate: None,
                     frame_rate_fraction: None, video_codec: Some("png".into()),
                     audio_codec: None, has_audio: false, audio_tracks: Vec::new(),
                     origin: None, color_space: Default::default(),
                 },
             })?.created_id.ok_or("Overlay media was not imported")?,
         };
-        self.place_overlay_png_media(&media_id,5.0)
+        Ok(media_id)
     }
 
     fn selected_png_media(&self)->Option<String>{
@@ -4788,6 +4793,16 @@ impl Studio {
             let mut recipe=recipe.clone();recipe["start"]=serde_json::json!(start);recipe["duration"]=serde_json::json!(duration);
             recipe
         }else{serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration})};
+        if let Some(layers)=op["layers"].as_array_mut(){
+            for layer in layers{
+                if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
+                    match self.import_portable_overlay_asset(&asset){
+                        Ok(media)=>{layer.as_object_mut().expect("layer object").remove("assetId");layer["mediaId"]=serde_json::json!(media);},
+                        Err(error)=>{self.notify(&error,true);return;}
+                    }
+                }
+            }
+        }
         op["fadeIn"]=serde_json::json!(fade_in);op["fadeOut"]=serde_json::json!(fade_out);
         let modes=["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"];
         let Some(incoming)=usize::try_from(motion_in).ok().and_then(|i|modes.get(i)) else{self.notify("Invalid IN motion",true);return;};
@@ -4877,7 +4892,7 @@ impl Studio {
                     }else{old.filter(|k|self.prefs.overlay_presets.contains_key(*k)).ok_or("Choose an existing custom preset")?};
                     if mode=="save"&&self.prefs.overlay_presets.len()>=100{return Err("Overlay library is full (100 custom presets)".into());}
                     let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
-                    let recipe=concat_api::native_production::overlay_snapshot(self.project(),&group).map_err(|e|e.message)?;
+                    let recipe=concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?;
                     concat_mcp::production::validate_overlay_operation(&recipe).map_err(|e|e.message)?;
                     self.prefs.overlay_presets.insert(key.to_owned(),recipe);
                 },

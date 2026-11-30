@@ -938,6 +938,7 @@ pub fn overlay_operation_schema()->Value{
     shape["strokeWidth"]=num(0.0,0.5);shape["cornerRadius"]=num(0.0,0.5);
     let mut image=common.clone();
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
     let mut title=common;
     title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
     title["fontFamily"]=json!({"type":"string","minLength":1,"maxLength":128});
@@ -959,7 +960,7 @@ pub fn overlay_operation_schema()->Value{
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
             {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},
-            {"type":"object","properties":image,"required":["kind","mediaId"],"additionalProperties":false}]}},
+            {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false}]}},
         "background":{"enum":["original","darkened","solid","image"]},"backgroundColor":color,
         "backgroundMediaId":{"type":"string","minLength":1,"maxLength":128},
         "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0),
@@ -972,7 +973,7 @@ pub fn overlay_operation_schema()->Value{
 
 /// A portable, editable shape/text snapshot. Refuse project-specific media
 /// and unsupported native properties instead of silently losing them.
-pub fn overlay_snapshot(project:&Project,group:&str)->Result<Value,ApiError>{
+pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Result<Value,ApiError>{
     let t=project.active();
     let mut members=t.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
     if !(2..=24).contains(&members.len()) {return Err(invalid("Select a native overlay group of 2–24 layers"));}
@@ -1003,7 +1004,13 @@ pub fn overlay_snapshot(project:&Project,group:&str)->Result<Value,ApiError>{
                 }
                 out["textOpacity"]=style["opacity"].clone();out
             },
-            _=>return Err(refused("Portable custom presets currently support native text and shapes; PNG media remains project-specific")),
+            ClipKind::Image=>{
+                let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder)
+                    .ok_or_else(||refused("Overlay image source is missing"))?;
+                let asset=save_portable_overlay_asset(config,std::path::Path::new(&media.path))?;
+                json!({"kind":"image","assetId":asset})
+            },
+            _=>return Err(refused("Unsupported overlay layer kind")),
         };
         layer["scale"]=json!(c.scale);layer["offsetX"]=json!(c.offset_x);layer["offsetY"]=json!(c.offset_y);
         layer["rotation"]=json!(c.rotation);layer["opacity"]=json!(c.opacity);
@@ -1029,11 +1036,92 @@ pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
 
 /// Asset preparation does not edit the timeline or import media. It must run
 /// outside dry runs so the user can explicitly import a known path afterward.
-pub fn prepare_overlay_asset(project:&std::path::Path,spec:&Value)->Result<Value,ApiError>{
+const OVERLAY_ASSET_LIMIT: usize=16*1024*1024;
+fn overlay_png_bytes(path:&std::path::Path)->Result<Vec<u8>,ApiError>{
+    use std::io::Read;
+    let meta=std::fs::symlink_metadata(path).map_err(|e|ApiError::failed(e.to_string()))?;
+    if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>OVERLAY_ASSET_LIMIT as u64{
+        return Err(refused("Overlay source must be a regular PNG up to 16 MiB"));
+    }
+    let mut bytes=Vec::new();
+    std::fs::File::open(path).map_err(|e|ApiError::failed(e.to_string()))?
+        .take(OVERLAY_ASSET_LIMIT as u64+1).read_to_end(&mut bytes).map_err(|e|ApiError::failed(e.to_string()))?;
+    if bytes.len()>OVERLAY_ASSET_LIMIT{return Err(refused("Overlay PNG exceeds size limit"));}
+    overlay_png_dimensions(&bytes)?;
+    Ok(bytes)
+}
+pub fn overlay_png_dimensions(bytes:&[u8])->Result<(u32,u32),ApiError>{
+    if bytes.len()>OVERLAY_ASSET_LIMIT{return Err(invalid("Overlay PNG exceeds size limit"));}
+    let decoder=png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader=decoder.read_info().map_err(|e|invalid(&format!("Invalid overlay PNG: {e}")))?;
+    let (w,h)=(reader.info().width,reader.info().height);
+    if w==0||h==0||w>4096||h>4096||reader.info().animation_control.is_some(){
+        return Err(invalid("Use a still PNG no larger than 4096 × 4096"));
+    }
+    let size=reader.output_buffer_size();
+    if size>64*1024*1024{return Err(invalid("Decoded overlay PNG exceeds limit"));}
+    let mut buf=vec![0;size];
+    reader.next_frame(&mut buf).map_err(|e|invalid(&format!("Invalid overlay PNG: {e}")))?;
+    Ok((w,h))
+}
+fn overlay_hash(bytes:&[u8])->String{
+    use sha2::{Digest,Sha256};
+    format!("custom-{:x}",Sha256::digest(bytes))
+}
+fn save_portable_overlay_asset(config:&std::path::Path,path:&std::path::Path)->Result<String,ApiError>{
+    let bytes=overlay_png_bytes(path)?;
+    if let Ok(catalog)=concat_project::overlay_assets::builtin_catalog(){
+        if let Some(asset)=catalog.iter().find(|a|concat_project::overlay_assets::builtin_png(&a.id)==Some(bytes.as_slice())){
+            return Ok(asset.id.clone());
+        }
+    }
+    let id=overlay_hash(&bytes);
+    let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    let folder=config.join("overlay-assets");
+    std::fs::create_dir_all(&folder).map_err(|e|ApiError::failed(e.to_string()))?;
+    if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder{
+        return Err(refused("Unsafe overlay library directory"));
+    }
+    let mut total=0u64;let mut count=0usize;
+    for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let entry=entry.map_err(|e|ApiError::failed(e.to_string()))?;
+        if entry.file_name().to_string_lossy().starts_with("custom-"){
+            let meta=std::fs::symlink_metadata(entry.path()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe overlay library entry"));}
+            count+=1;total=total.saturating_add(meta.len());
+        }
+    }
+    if !folder.join(format!("{id}.png")).exists()&&(count>=256||total.saturating_add(bytes.len() as u64)>256*1024*1024){
+        return Err(refused("Portable overlay asset library is full"));
+    }
+    concat_project::overlay_assets::materialize_bytes(&config,&id,&bytes).map_err(ApiError::failed)?;
+    Ok(id)
+}
+pub fn materialize_portable_overlay_asset(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<(std::path::PathBuf,u32,u32),ApiError>{
+    use concat_project::overlay_assets::{builtin_png,materialize_bytes,valid_asset_id};
+    if !valid_asset_id(id){return Err(invalid("Unknown overlay asset ID"));}
+    let bytes=if let Some(bytes)=builtin_png(id){bytes.to_vec()}else{
+        let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+        let folder=config.join("overlay-assets");
+        if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder{
+            return Err(refused("Unsafe overlay library directory"));
+        }
+        let path=folder.join(format!("{id}.png"));
+        if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path{return Err(refused("Unsafe overlay asset path"));}
+        let bytes=overlay_png_bytes(&path)?;
+        if overlay_hash(&bytes)!=id{return Err(refused("Portable PNG content hash mismatch"));}
+        bytes
+    };
+    let (w,h)=overlay_png_dimensions(&bytes)?;
+    let path=materialize_bytes(project,id,&bytes).map_err(ApiError::failed)?;
+    Ok((path,w,h))
+}
+
+pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,spec:&Value)->Result<Value,ApiError>{
     if spec["confirm"]!=true{return Err(invalid("Confirm local PNG preparation"));}
     let id=spec["id"].as_str().ok_or_else(||invalid("Missing overlay asset ID"))?;
-    let path=concat_project::overlay_assets::materialize(project,id).map_err(ApiError::failed)?;
-    Ok(json!({"id":id,"path":path,"prepared":true,"timelineChanged":false,
+    let (path,width,height)=materialize_portable_overlay_asset(config,project,id)?;
+    Ok(json!({"id":id,"path":path,"width":width,"height":height,"prepared":true,"timelineChanged":false,
         "next":"Import this PNG as media, then use its mediaId in an overlay_add image layer."}))
 }
 
@@ -1712,7 +1800,22 @@ pub trait NativeEditor {
             let opacity=overlay_num(layer,"opacity",0.0,1.0,1.0)?;
             let command=match layer["kind"].as_str(){
                 Some("image")=>{
-                    let media_id=layer["mediaId"].as_str().ok_or_else(||invalid("Supply imported PNG media ID"))?;
+                    let resolved;
+                    let media_id=match (layer["mediaId"].as_str(),layer["assetId"].as_str()){
+                        (Some(id),None)=>id,
+                        (None,Some(asset))=>{
+                            if !concat_project::overlay_assets::valid_asset_id(asset){return Err(invalid("Unknown overlay asset ID"));}
+                            let filename=format!("{asset}.png");
+                            let matches=self.project().media.iter().filter(|m|{
+                                let path=std::path::Path::new(&m.path);
+                                path.file_name().and_then(|v|v.to_str())==Some(filename.as_str())
+                                    &&path.parent().and_then(|p|p.file_name()).and_then(|v|v.to_str())==Some("overlay-assets")
+                            }).collect::<Vec<_>>();
+                            if matches.len()!=1{return Err(refused("Prepare and import the portable PNG asset before applying this recipe"));}
+                            resolved=matches[0].id.clone();resolved.as_str()
+                        },
+                        _=>return Err(invalid("Supply either mediaId or assetId")),
+                    };
                     let media=self.project().media_by_id(media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder
                         &&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
                         .ok_or_else(||refused("Import the transparent PNG into the project first"))?;
