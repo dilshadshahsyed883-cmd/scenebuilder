@@ -1,3 +1,3 @@
-Windows x64 artifact-only rebuild requested 2026-11-30.
-Fix missing json! macro after failed Windows run 46341056207 at 3deed75949d288d10bd12cca2bffa6bf1fb5bb9c.
-No GPU image build, tag, or GitHub Release. Use existing targeted regression selection.
+Windows x64 artifact-only build requested 2026-11-30 after verified PR #233.
+Merged development commit: e40324e6de222626d97772156420e53f9fa75d37.
+Package SceneBuilder.exe; run targeted regressions and executable smoke checks. No GPU image build, tag, or GitHub Release.
