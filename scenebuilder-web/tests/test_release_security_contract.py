@@ -33,6 +33,13 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
         self.assertIn("CONCAT_AUTH_MODE", self.helper)
         self.assertIn("CONCAT_ADMIN_SESSION_SECRET", self.helper)
 
+    def test_service_examples_match_guarded_release_runtime(self):
+        expected = "ExecStart=/srv/concat-web/current/.venv/bin/python run.py"
+        for name in ("concat-web.service", "concat-web.service.example"):
+            unit = (ROOT / "deploy" / name).read_text()
+            self.assertIn(expected, unit.splitlines())
+        self.assertIn(expected.removeprefix("ExecStart="), self.helper)
+
     def test_release_guard_uses_only_concat_service(self):
         helper = self.helper
         for item in ("sha256sum -c -", "root-owned", "concat-web.service",
