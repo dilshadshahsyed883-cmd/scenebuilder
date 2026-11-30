@@ -371,7 +371,9 @@ class GpuManifestValidationTests(unittest.TestCase):
         from cloud_render.scenebuilder.hybrid.capcut_transitions import CAPCUT_IDS
         from cloud_render.scenebuilder.hybrid.creative_transitions import CREATIVE_IDS
         self.assertEqual(set(capabilities["transitions"]),
-                         {"concat.fade-black", "concat.fade-white", *CAPCUT_IDS, *CREATIVE_IDS})
+                         {"concat.fade-black", "concat.fade-white", *CAPCUT_IDS, *CREATIVE_IDS,
+                          "concat.cross-dissolve", "concat.dip-to-color", "concat.smooth-zoom",
+                          "concat.motion-blur-slide", "concat.blur-dissolve"})
         for native_id in ("concat.dissolve", "concat.push", "concat.zoom-transition"):
             with self.subTest(transition=native_id):
                 document = minimal_project()
@@ -382,6 +384,31 @@ class GpuManifestValidationTests(unittest.TestCase):
                 })
                 with self.assertRaisesRegex(ValueError, rf"{native_id}.*photo2"):
                     validate_gpu_manifest(document)
+
+    def test_professional_transitions_pass_preflight_and_preserve_native_cut(self):
+        cases = (
+            ("concat.cross-dissolve", "cross-dissolve", {"speed": 2.0}),
+            ("concat.dip-to-color", "dip-to-color", {"dip_green": .5, "speed": 1.5}),
+            ("concat.smooth-zoom", "smooth-zoom", {"speed": .75}),
+            ("concat.motion-blur-slide", "motion-blur-slide", {"direction": 3, "softness": 2.0}),
+            ("concat.blur-dissolve", "blur-dissolve", {"strength": 45.0, "softness": .5}),
+        )
+        for ident, kind, params in cases:
+            with self.subTest(transition=ident):
+                document = minimal_project()
+                document["timelines"][0]["clips"].append({
+                    "id": "photo2", "kind": "image", "trackId": "video",
+                    "mediaId": "photo", "start": 1, "duration": 1,
+                    "transitionIn": {"id": ident, "duration": .4, "params": params},
+                })
+                validate_gpu_manifest(document)
+                project = load_fixture(document)
+                cut, = project.native_cuts
+                self.assertEqual(project.frames, 60)
+                self.assertEqual((cut.transition.span.start, cut.transition.span.end), (24, 36))
+                self.assertEqual((cut.outgoing.id, cut.incoming.id), ("photo1", "photo2"))
+                self.assertEqual(cut.transition.kind, kind)
+                self.assertEqual(dict(cut.transition.params), params)
 
     def test_packaged_fades_plan_centered_still_cut_without_changing_length(self):
         document = minimal_project()
