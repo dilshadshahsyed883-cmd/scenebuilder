@@ -761,7 +761,12 @@ impl Studio {
         self.apply_random_gpu_effects_scoped(true,true,false);
     }
     pub fn apply_random_gpu_effects_scoped(&mut self,images:bool,videos:bool,selected_only:bool) {
-        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            let ids:Vec<_>=Catalogue::builtin().of_kind(PackageKind::Effect).map(|p|p.id()).filter(|id|gpu_catalogue_has("video_effects",id)&&gpu_effect_preset(id).is_some()).collect();
+            if !ids.is_empty(){self.apply_catalogue(ids[fresh_draw()(ids.len())],true);}
+            return;
+        }
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
@@ -854,7 +859,15 @@ impl Studio {
     /// The GUI's independent slots use precisely the same command composer
     /// as Live and Headless MCP, retaining native keys and undo history.
     pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool){
-        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            let slot=|index:i32,seconds:f32|if index<0{serde_json::Value::Null}else{serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)})};
+            let mut settings=serde_json::Map::new();
+            if in_index!=-2{settings.insert("in".into(),slot(in_index,in_seconds));}
+            if out_index!=-2{settings.insert("out".into(),slot(out_index,out_seconds));}
+            self.apply_parent_motion(&serde_json::json!({"mode":"slots","settings":settings}));
+            return;
+        }
         if !self.gpu_bulk_ready(){return;}
         // -2 omits a phase (retain its persisted settings); -1 explicitly clears it.
         let clear_phase = if in_index == -1 && out_index == -2 { Some("in") }
@@ -937,7 +950,10 @@ impl Studio {
     /// Only exact persisted generated ownership is eligible.  Unowned/manual
     /// keys, hidden/locked lanes and non-GPU picture targets are never touched.
     pub fn clear_generated_motion_bulk(&mut self, images: bool, videos: bool, selected_only: bool) {
-        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if images||videos{self.apply_parent_motion(&serde_json::json!({"mode":"clear"}));}
+            return;
+        }
         if !images && !videos {
             self.notify("Choose Images or Video Clips first.", true);
             return;
@@ -972,7 +988,19 @@ impl Studio {
     }
 
     pub fn apply_animation_favourites(&mut self,pool:Vec<i32>,images:bool,videos:bool,selected_only:bool) {
-        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            let indices:Vec<_>=pool.into_iter().filter(|i|animation_favourite_id(*i).is_some_and(|id|self.prefs.physics_motion_favourites.iter().any(|f|f==id))).collect();
+            if indices.is_empty(){self.notify("Select at least one starred parent animation.",true);return;}
+            let index=indices[fresh_draw()(indices.len())];
+            let saved=self.animation_settings(index);
+            let canvas=canvas_preset_index(index).is_some();
+            let mut settings=if canvas{serde_json::to_value(saved.canvas)}else{serde_json::to_value(saved.physics)}.unwrap_or_default();
+            if canvas{settings["corners"]=serde_json::json!(saved.corners);settings["blur"]=serde_json::json!(0.0);}
+            else{settings["auto_fit"]=serde_json::json!(saved.canvas.auto_fit);}
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index,"settings":settings}));
+            return;
+        }
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         if !self.gpu_bulk_ready() {return;}
         let permitted:Vec<_>=pool.into_iter().filter_map(|index|{
@@ -1116,12 +1144,11 @@ impl Studio {
         }
         self.flush_commit();
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
-            let Some((id,mut clip))=self.parent_inspector_clip()else{return;};
-            let Some((choices,_))=motion_choices_with_controls(&clip,self.frame_seconds(),&[],&permitted,Some(controls),auto_fit)else{
-                self.notify("Clear authored parent keyframes before applying a new animation.",true);return;
-            };
-            let chosen=if mode==0{0}else{fresh_draw()(choices.len())};
-            clip.keys=choices[chosen].keys.clone();self.stage_parent_clip(id,clip);self.flush_commit();return;
+            let preset=permitted[if mode==0{0}else{fresh_draw()(permitted.len())}];
+            let Some(index)=(0..59).find(|i|animation_favourite_id(*i)==Some(motion_id(preset)))else{return;};
+            let mut settings=serde_json::to_value(controls).unwrap_or_default();
+            settings["auto_fit"]=serde_json::json!(auto_fit);
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index,"settings":settings}));return;
         }
         let selected: HashSet<String> = self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {
@@ -1226,14 +1253,11 @@ impl Studio {
             && (mode != 3 || self.prefs.physics_motion_favourites.iter().any(|id| id == preset.id()))).collect();
         if permitted.is_empty() { self.notify("Choose a Canvas Motion preset or star one first.", true); return; }
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
-            if corners>0.0||controls.blur>0.0{self.notify("Parent Canvas Motion currently supports transform keys only; clear corner radius and blur.",true);return;}
-            self.flush_commit();
-            let Some((id,mut clip))=self.parent_inspector_clip()else{return;};
-            let Some(base)=concat_project::motion_preset::preset_base(&clip,std::iter::empty())else{self.notify("Clear authored parent keyframes before applying a new animation.",true);return;};
-            let choices:Vec<_>=permitted.iter().filter_map(|preset|preset.keys(&base,self.frame_seconds(),controls).ok()).collect();
-            if choices.is_empty(){self.notify("No compatible parent animation.",true);return;}
-            let chosen=if mode==0{0}else{fresh_draw()(choices.len())};
-            clip.keys=choices[chosen].clone();self.stage_parent_clip(id,clip);self.flush_commit();return;
+            let preset=permitted[if mode==0{0}else{fresh_draw()(permitted.len())}];
+            let Some(index)=(0..59).find(|i|animation_favourite_id(*i)==Some(preset.id()))else{return;};
+            let mut settings=serde_json::to_value(controls).unwrap_or_default();
+            settings["corners"]=serde_json::json!(corners);
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index,"settings":settings}));return;
         }
         let selected: HashSet<_> = self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() { self.notify("Select at least one timeline clip.", true); return; }
@@ -1312,7 +1336,14 @@ impl Studio {
         &mut self, mode: i32, preset: i32,
         images: bool, videos: bool, selected_only: bool,
     ) {
-        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            let indices:Vec<_>=(0..59).filter(|i|animation_from_index(*i).is_some()&&(mode!=0||*i==preset)&&(mode!=2||animation_favourite_id(*i).is_some_and(|id|self.prefs.physics_motion_favourites.iter().any(|f|f==id)))).collect();
+            if indices.is_empty()||!(0..=2).contains(&mode){self.notify("No eligible parent motion presets.",true);return;}
+            let index=indices[fresh_draw()(indices.len())];
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index}));
+            return;
+        }
         if mode == 0 && animation_from_index(preset).is_none() {
             self.notify("Choose a supported animation preset.", true);
             return;
