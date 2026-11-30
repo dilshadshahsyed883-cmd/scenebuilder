@@ -229,7 +229,7 @@ pub fn schema(name:&str)->Value{
                 if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
                 item
             }).collect();
-            choices.push(json!({"type":"object","properties":{"action":{"const":"sfx_add"},"mediaId":{"type":"string","minLength":1,"maxLength":128},"trackId":{"type":"string","minLength":1,"maxLength":128},"start":{"type":"number","minimum":0,"maximum":14400},"volume":{"type":"number","minimum":0,"maximum":2}},"required":["action","mediaId","trackId","start","volume"],"additionalProperties":false}));
+            choices.push(json!({"type":"object","properties":{"action":{"type":"string","const":"sfx_add"},"mediaId":{"type":"string","minLength":1,"maxLength":128},"trackId":{"type":"string","minLength":1,"maxLength":128},"start":{"type":"number","minimum":0,"maximum":14400},"volume":{"type":"number","minimum":0,"maximum":2}},"required":["action","mediaId","trackId","start","volume"],"additionalProperties":false}));
             choices.push(pacing_schema());
             choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
             choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema()},"required":["action","commands"],"additionalProperties":false}));

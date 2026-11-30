@@ -608,6 +608,36 @@ impl Toolbox {
         listed
     }
 
+    /// A read-only fingerprint of exactly what this stdio process advertises.
+    /// It diagnoses a stale client registry without claiming remote refresh.
+    pub fn discovery_report(&self) -> Value {
+        let listed = self.list();
+        let bytes = serde_json::to_vec(&listed).expect("serializable discovery");
+        // Stable FNV-1a, diagnostic only (not an authorization digest).
+        let fingerprint = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+        let names: Vec<_> = listed.iter().map(|tool| &tool["name"]).collect();
+        let schema = |name: &str| {
+            listed.iter().find(|tool| tool["name"].as_str() == Some(name))
+                .map(|tool| &tool["inputSchema"])
+        };
+        let sfx_family = schema("preset_catalogue")
+            .and_then(|s| s.pointer("/properties/family/enum"))
+            .and_then(Value::as_array)
+            .is_some_and(|values| values.contains(&json!("sfx")));
+        let sfx_add = schema("batch_edit")
+            .and_then(|s| s.pointer("/properties/operations/items/oneOf"))
+            .and_then(Value::as_array)
+            .is_some_and(|choices| choices.iter().any(|choice|
+                choice.pointer("/properties/action/const") == Some(&json!("sfx_add"))));
+        json!({"fingerprint":format!("{fingerprint:016x}"),"toolCount":listed.len(),
+            "schemaBytes":discovery_size(&listed),"toolNames":names,
+            "sfx":{"library":self.find("sfx_library").is_some(),"catalogue":sfx_family,
+                "batchAdd":sfx_add,"narrationSync":self.find("narration_sync_plan").is_some()},
+            "scope":"local stdio registry; remote client discovery must be verified separately"})
+    }
+
     /// The tool called `name`, with its schema.
     pub fn find(&self, name: &str) -> Option<&(Tool, Value)> {
         self.tools.iter().find(|(tool, _)| tool.name == name)
@@ -626,7 +656,15 @@ impl Toolbox {
             other => other,
         };
         Some(match run(tool, arguments, context) {
-            Ok(outcome) => outcome,
+            Ok(mut outcome) => {
+                if matches!(tool.action, Action::Version) {
+                    if let Some(mut value) = outcome.structured.take() {
+                        value["mcp"]["discovery"] = self.discovery_report();
+                        outcome = Outcome::json(value);
+                    }
+                }
+                outcome
+            }
             Err(error) => Outcome::error(&error),
         })
     }
@@ -1244,6 +1282,27 @@ mod tests {
                 strip_schema_descriptions(&mut actual);
                 assert_eq!(actual, expected, "{name}: validation rules changed");
             }
+        }
+    }
+
+    #[test]
+    fn sfx_discovery_contract_is_complete_and_stable() {
+        let toolbox = Toolbox::new();
+        let report = toolbox.discovery_report();
+        assert_eq!(report, Toolbox::new().discovery_report());
+        assert_eq!(report["toolCount"], json!(toolbox.list().len()));
+        for feature in ["library", "catalogue", "batchAdd", "narrationSync"] {
+            assert_eq!(report["sfx"][feature], true, "{feature}");
+        }
+        for (name, sample) in [
+            ("preset_catalogue", json!({"path":"/tmp/Cut","family":"sfx"})),
+            ("sfx_library", json!({"path":"/tmp/Cut","mode":"favorite","id":"sfx.whoosh","favorite":true,"confirm":true})),
+            ("batch_edit", json!({"path":"/tmp/Cut","operations":[{"action":"sfx_add","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}]})),
+        ] {
+            let listed = toolbox.list();
+            let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            check(schema, &sample, schema, name).unwrap();
         }
     }
 
