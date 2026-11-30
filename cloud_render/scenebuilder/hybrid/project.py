@@ -1004,13 +1004,12 @@ def _plan_project(document, timeline, resolve_media):
     if not captions and not any(clip.kind in ("image", "video", "shape")
                                 for lane in sorted_lanes for clip in lane):
         raise ValueError("The active timeline contains no visible video, images, shapes or text")
-    # The worker composites captions above its picture stack. A caption
-    # underneath a concurrent picture/layer would otherwise render on top.
+    # Captions are composited at their actual track rank. Same-track overlaps
+    # with pictures remain ambiguous and are explicitly rejected.
     for rank, span, ident, _ in captions:
-        for lane in sorted_lanes[rank:]:
-            if any(clip.span.start < span.end and span.start < clip.span.end for clip in lane):
-                raise ValueError(f"GPU caption {ident} overlaps video or effects on its track or above; "
-                                 "move the caption to a higher track")
+        if any(clip.span.start < span.end and span.start < clip.span.end for clip in sorted_lanes[rank]):
+            raise ValueError(f"GPU caption {ident} overlaps video or effects on its track; "
+                             "move the caption to a separate track")
     # Concat draws Canvas only under the lowest track containing pictures,
     # never under additional video layers or captions. Generated canvas
     # companion pictures must not claim the main lane for the whole timeline;
