@@ -306,7 +306,8 @@ impl Editor {
         };
         let source = self.project.active().clip(clip_id)
             .filter(|clip| clip.kind == crate::model::ClipKind::Audio)
-            .and_then(|clip| clip.detached_from.clone())
+            .and_then(|clip| clip.detached_from.clone().or_else(||
+                clip.extra.get("detachedAudioSource").and_then(serde_json::Value::as_str).map(str::to_owned)))
             .ok_or_else(refuse)?;
         if item.kind != crate::model::MediaKind::Audio || !item.has_audio
             || self.project.media.iter().any(|media| media.path == item.path) {
