@@ -370,7 +370,8 @@ fn rejoin(before:&Project,after:&mut Project,scope:&Scope)->Result<(),CommandErr
 fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Result<(),CommandError>{
     if before.media!=after.media||before.fonts!=after.fonts||before.active_timeline_id!=after.active_timeline_id||before.extra!=after.extra
         ||before.timelines.len()!=after.timelines.len()||before.active().tracks!=after.active().tracks
-        ||before.active().extra!=after.active().extra||before.active().video!=after.active().video
+        ||before.active().extra.iter().filter(|(k,_)|k.as_str()!=PARENT_STYLES_KEY).ne(after.active().extra.iter().filter(|(k,_)|k.as_str()!=PARENT_STYLES_KEY))
+        ||before.active().video!=after.active().video
         ||before.active().background!=after.active().background{return Err(refused("Compound edit changed outside timeline state"));}
     for t in &before.timelines{if t.id!=before.active_timeline_id&&after.timelines.iter().find(|v|v.id==t.id)!=Some(t){return Err(refused("Compound edit changed another timeline"));}}
     for c in &before.active().clips{
@@ -398,7 +399,22 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
             if !old.is_some_and(|old|old.start==c.start&&old.duration==c.duration&&old.track_id==c.track_id){return Err(refused("Child edit overlaps a clip outside the compound"));}
         }
     }
-    nodes(after.active())?;
+    let hierarchy=nodes(after.active())?;
+    let old_styles=parent_styles(before.active())?;
+    let new_styles=parent_styles(after.active())?;
+    if old_styles.iter().any(|(id,style)|new_styles.get(id)!=Some(style)){
+        return Err(refused("Scoped child edit changed an existing parent appearance"));
+    }
+    // A complete nested duplicate may mint a fresh parent style. Only a
+    // newly minted all-new child group with an existing source style can
+    // extend the table; outside and ancestor appearance remain untouched.
+    let old_nodes=nodes(before.active())?;
+    for (id,style) in new_styles.iter().filter(|(id,_)|!old_styles.contains_key(*id)){
+        if old_nodes.contains_key(id)||!old_styles.values().any(|old|old==style)
+            ||!hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|child|touched.contains(child)&&before.active().clip(child).is_none())){
+            return Err(refused("Scoped edit created an invalid compound parent appearance"));
+        }
+    }
     Ok(())
 }
 pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],command:Command)->Result<Outcome,CommandError>{
