@@ -1857,6 +1857,26 @@ pub trait NativeEditor {
             return Err(invalid("Unknown native command group field"));
         }
         let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
+        // Parent appearance is an explicit group target, never a child edit.
+        if raw_commands.iter().any(|c|c["op"]=="setCompoundStyle") {
+            if raw_commands.len()!=1 || spec.get("compoundGroupId").is_some() {
+                return Err(invalid("Use one parent style command per native group, without child scope"));
+            }
+            let raw=&raw_commands[0];
+            if !raw.as_object().is_some_and(|o|o.len()==3 && o.contains_key("op") && o.contains_key("groupId") && o.contains_key("style")) {
+                return Err(invalid("Expected groupId and style; null disables parent compositing"));
+            }
+            let group_id=raw["groupId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid compound parent ID"))?.to_owned();
+            let style:Option<concat_project::compound::CompoundStyle>=serde_json::from_value(raw["style"].clone()).map_err(|e|invalid(&format!("Invalid parent style: {e}")))?;
+            if let Some(style)=&style {style.validate().map_err(|e|ApiError::failed(e.to_string()))?;}
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            let before=concat_project::compound::parent_styles(self.timeline()).map_err(|e|ApiError::failed(e.to_string()))?.get(&group_id).cloned();
+            self.apply_result(Command::SetCompoundStyle{group_id:group_id.clone(),style:style.clone(),locked_tracks}).map_err(ApiError::failed)?;
+            let after=concat_project::compound::parent_styles(self.timeline()).map_err(|e|ApiError::failed(e.to_string()))?.get(&group_id).cloned();
+            if after!=style {return Err(refused("Parent style was not accepted"));}
+            let changed=usize::from(before!=after);
+            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":changed,"unchanged":1-changed,"groupId":group_id,"style":after}})));
+        }
         let creation=raw_commands.iter().any(|c|c["op"]=="insertMedia"||c["op"]=="dragClips");
         let ids=native_ids(&spec["commands"])?;
         let compound=spec["compoundGroupId"].as_str();
