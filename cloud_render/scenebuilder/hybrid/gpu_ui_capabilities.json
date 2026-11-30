@@ -21,7 +21,8 @@
     "concat.particles-black-confetti",
     "concat.particles-dark-grunge",
     "concat.particles-dark-film-grain",
-    "concat.particles-dark-ink"
+    "concat.particles-dark-ink",
+    "concat.motion-blur"
   ],
   "transitions": [
     "concat.fade-black",

@@ -31,6 +31,7 @@ KEYS = {"scale": "scale", "offsetX": "pan_x", "offsetY": "pan_y",
 EASE = {"in": (.42, 0, 1, 1), "out": (0, 0, .58, 1), "inOut": (.42, 0, .58, 1)}
 EXPOSURE = "concat.exposure"
 CONTRAST = "concat.contrast"
+MOTION_BLUR = "concat.motion-blur"
 NATIVE_COLOR_PARAMS = {EXPOSURE: ("stops", -4, 4), CONTRAST: ("amount", -100, 100)}
 TRANSITIONS = {"cross-fade": ("dissolve", "left"), "fade-black": ("fade", "left"),
                "push": ("slide", "left"), "zoom": ("zoom", "left"),
@@ -191,7 +192,7 @@ def _validated_timeline(document):
                 continue
             effect_id = effect.get("id")
             if (kind not in ("image", "video", "layer")
-                    or not (effect_id == "concat.box-blur"
+                    or not (effect_id in ("concat.box-blur", MOTION_BLUR)
                             or effect_id == ADJUST
                             or (kind != "layer" and effect_id in NATIVE_COLOR_PARAMS)
                             or (kind == "layer" and effect_id in FILTER_LOOKS)
@@ -268,6 +269,7 @@ class NativeColorEffect:
     keys: tuple[tuple[float, float, tuple | str | None], ...]
     start: float
     duration: float
+    bounds: tuple[float, float] | None = None
 
     def at_frame(self, index):
         if not self.keys:
@@ -282,8 +284,17 @@ class NativeColorEffect:
         if fraction == left[0]:
             return left[1]
         weight = ease((fraction - left[0]) / (after[0] - left[0]), after[2])
-        _, minimum, maximum = NATIVE_COLOR_PARAMS[self.id]
+        minimum, maximum = self.bounds if self.bounds is not None else NATIVE_COLOR_PARAMS[self.id][1:]
         return min(maximum, max(minimum, left[1] + (after[1] - left[1]) * weight))
+
+
+@dataclass(frozen=True)
+class MotionBlur:
+    length: NativeColorEffect
+    angle: NativeColorEffect
+
+    def at_frame(self, index):
+        return self.length.at_frame(index), self.angle.at_frame(index)
 
 
 @dataclass
@@ -296,7 +307,7 @@ class Picture:
     speed: float
     constants: dict
     keys: dict = field(default_factory=dict)
-    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect, ...] = ()
+    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect | MotionBlur, ...] = ()
     transition: Transition | None = None
     outgoing: Picture | None = None
     flip_h: bool = False
@@ -403,12 +414,12 @@ def _native_cut_audio(sounds, cut):
             fade_out=max(outgoing.fade_out, seconds))
 
 
-def _native_color_effect(effect, params, start, duration):
+def _native_color_effect(effect, params, start, duration, *, parameter_range=None, default=0):
     effect_id = effect["id"]
-    parameter, minimum, maximum = NATIVE_COLOR_PARAMS[effect_id]
+    parameter, minimum, maximum = parameter_range or NATIVE_COLOR_PARAMS[effect_id]
     if set(params) - {parameter}:
         raise ValueError("unknown effect parameter")
-    value = number(params.get(parameter, 0), parameter)
+    value = number(params.get(parameter, default), parameter)
     if not minimum <= value <= maximum:
         raise ValueError(f"{parameter} must be within {minimum} to {maximum}")
     keys = effect.get("keys", {})
@@ -433,7 +444,19 @@ def _native_color_effect(effect, params, start, duration):
         elif curve is not None and curve not in ("linear", *EASE):
             raise ValueError("invalid effect key easing")
         parsed[at] = at, key_value, curve
-    return NativeColorEffect(effect_id, value, tuple(sorted(parsed.values())), start, duration)
+    return NativeColorEffect(effect_id, value, tuple(sorted(parsed.values())), start, duration, (minimum, maximum))
+
+
+def _motion_blur_effect(effect, params, start, duration):
+    keys = effect.get("keys", {})
+    if set(params) - {"length", "angle"} or not isinstance(keys, dict) or set(keys) - {"length", "angle"}:
+        raise ValueError("unknown motion blur parameter")
+    def track(name, low, high, default):
+        return _native_color_effect(
+            {**effect, "keys": {name: keys[name]} if name in keys else {}},
+            {name: params[name]} if name in params else {}, start, duration,
+            parameter_range=(name, low, high), default=default)
+    return MotionBlur(track("length", 2, 60, 18), track("angle", -90, 90, 0))
 
 
 def filters_for(clip, start, duration):
@@ -449,6 +472,8 @@ def filters_for(clip, start, duration):
                 settings = parse_effect(effect, start, duration)
             elif ident == ADJUST:
                 settings = parse_adjust(effect, start, duration)
+            elif ident == MOTION_BLUR:
+                settings = _motion_blur_effect(effect, params, start, duration)
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in FILTER_LOOKS:
