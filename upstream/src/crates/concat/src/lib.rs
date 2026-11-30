@@ -1485,6 +1485,16 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         state.clear_visual_effects_scoped(selected_only, images, videos);
     }));
     editor.on_library_select_smart_template(on_window!(|state, _name: SharedString| { let _ = state; }));
+    editor.on_library_advanced_smart_template(on_window!(|state, mode: SharedString, id: SharedString, name: SharedString, draft: SharedString| {
+        state.smart_template_advanced(mode.as_str(),id.as_str(),name.as_str(),draft.as_str());
+    }));
+    editor.on_library_reload_smart_template(move || {
+        Shell::with(|shell, app| {
+            let editor=app.global::<Editor>();
+            editor.set_smart_template_loaded("".into());
+            shell.studio.borrow().publish(&app,&shell.models);
+        });
+    });
     editor.on_library_apply_smart_template(on_window!(|state, name: SharedString, percent: i32, motion: bool, effects: bool| {
         state.apply_smart_template(name.as_str(), percent, motion, effects);
     }));

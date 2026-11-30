@@ -97,7 +97,7 @@ fn catalogue_page(mut entries: Vec<Value>, args: &Value) -> Result<Value, ApiErr
 }
 
 impl Studio {
-    fn smart_recipe(&self,name:&str)->Result<Value,String>{
+    pub(crate) fn smart_recipe(&self,name:&str)->Result<Value,String>{
         concat_mcp::production::smart_templates::get(&self.host.dirs.config,name).map_err(|e|e.message)
     }
     pub(crate) fn smart_template_names(&self,category:i32)->Vec<slint::SharedString>{
@@ -139,38 +139,56 @@ impl Studio {
         match result{Ok(())=>self.notify("Editing template library updated",false),Err(e)=>self.notify(&e,true)}
     }
 
-    pub(crate) fn apply_smart_template(&mut self, name: &str, percent: i32, motion: bool, effects: bool) {
-        let result = (|| -> Result<(), String> {
-            if !(1..=100).contains(&percent) {
-                return Err("Template sampling must be between 1 and 100 percent".to_owned());
+    fn apply_smart_recipe(&mut self, recipe:Value)->Result<String,String>{
+        self.flush_commit();
+        let path=self.session.as_ref().ok_or("Project closed")?.path().to_owned();
+        let args=serde_json::json!({"path":path,"recipe":recipe});
+        let Reply::Document(plan)=self.live_inspect("recipe_plan",&args).map_err(|e|e.message)? else {
+            return Err("Recipe planner returned no document".into());
+        };
+        let mut batch=plan["batch"].clone();
+        let fields=batch.as_object_mut().ok_or("Recipe planner returned no batch")?;
+        fields.remove("path");
+        fields.insert("action".to_owned(),serde_json::json!("batch_edit"));
+        let Reply::Document(dry)=self.live_production(batch.clone()).map_err(|e|e.message)? else {
+            return Err("Template dry-run returned no report".into());
+        };
+        let candidate=dry["productionCompact"]["batchReport"]["candidateRevision"].as_str()
+            .ok_or("Template dry-run returned no candidate revision")?;
+        batch["dryRun"]=serde_json::json!(false);
+        batch["expectedCandidateRevision"]=serde_json::json!(candidate);
+        let Reply::Document(applied)=self.live_production(batch).map_err(|e|e.message)? else {
+            return Err("Template apply returned no report".into());
+        };
+        let skipped=plan["operations"].as_array().into_iter().flatten().filter(|r|r.get("skipped").is_some()).count();
+        let report=&applied["productionCompact"]["batchReport"];
+        let changed:u64=report["operations"].as_array().into_iter().flatten()
+            .filter_map(|r|r["report"]["changed"].as_u64()).sum();
+        let requested:u64=report["operations"].as_array().into_iter().flatten()
+            .filter_map(|r|r["report"]["requested"].as_u64()).sum();
+        Ok(format!("Applied template: {changed}/{requested} operation targets changed; {skipped} empty scopes skipped"))
+    }
+
+    pub(crate) fn apply_smart_template(&mut self,name:&str,percent:i32,motion:bool,effects:bool){
+        let result=self.configured_smart_recipe(name,percent,motion,effects).and_then(|recipe|self.apply_smart_recipe(recipe));
+        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
+    }
+
+    pub(crate) fn smart_template_advanced(&mut self,mode:&str,id:&str,name:&str,draft:&str){
+        let result=(||->Result<String,String>{
+            if draft.len()>256*1024{return Err("Recipe draft exceeds 256 KiB".into());}
+            let recipe:Value=serde_json::from_str(draft).map_err(|e|format!("Invalid recipe JSON: {e}"))?;
+            match mode{
+                "apply"=>self.apply_smart_recipe(recipe),
+                "save"|"update"=>{
+                    let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true,"recipe":recipe});
+                    concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map_err(|e|e.message)?;
+                    Ok("Advanced editing template saved".into())
+                },
+                _=>Err("Unknown advanced template action".into()),
             }
-            self.flush_commit();
-            let path = self.session.as_ref().ok_or("Project closed")?.path().to_owned();
-            let recipe = self.configured_smart_recipe(name, percent, motion, effects)?;
-            let args = serde_json::json!({"path":path,"recipe":recipe});
-            let Reply::Document(plan) = self.live_inspect("recipe_plan", &args)
-                .map_err(|error| error.message)? else {
-                    return Err("Recipe planner returned no document".to_owned());
-                };
-            let mut batch = plan["batch"].clone();
-            let fields = batch.as_object_mut().ok_or("Recipe planner returned no batch")?;
-            fields.remove("path");
-            fields.insert("action".to_owned(), serde_json::json!("batch_edit"));
-            let Reply::Document(dry_run) = self.live_production(batch.clone())
-                .map_err(|error| error.message)? else {
-                    return Err("Template dry-run returned no report".to_owned());
-                };
-            let candidate = dry_run["productionCompact"]["batchReport"]["candidateRevision"]
-                .as_str().ok_or("Template dry-run returned no candidate revision")?;
-            batch["dryRun"] = serde_json::json!(false);
-            batch["expectedCandidateRevision"] = serde_json::json!(candidate);
-            self.live_production(batch).map_err(|error| error.message)?;
-            Ok(())
         })();
-        match result {
-            Ok(()) => self.notify(&format!("Applied editing template: {name}"), false),
-            Err(error) => self.notify(&error, true),
-        }
+        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
     }
 
     fn live_preset_catalogue(&self, args: &Value) -> Result<Reply, ApiError> {

@@ -3,14 +3,12 @@
 use concat_api::ApiError;
 use serde_json::{Value,json};
 use std::{collections::BTreeMap,fs,io::Write,path::{Path,PathBuf}};
-use serde::{Serialize,Deserialize};
 const FILE:&str="smart-templates-v1.json";
 const LIMIT:usize=128;
 const MAX:usize=4*1024*1024;
 fn invalid(s:&str)->ApiError{ApiError::invalid(s)}
 fn fail(e:impl std::fmt::Display)->ApiError{ApiError::failed(e.to_string())}
-#[derive(Default,Serialize,Deserialize)]
-#[serde(default,rename_all="camelCase")]
+#[derive(Default)]
 struct Library{templates:BTreeMap<String,Value>,favourites:Vec<String>}
 fn builtins()->Result<Vec<Value>,ApiError>{
     serde_json::from_str(include_str!("../../../../../tools/mcp_editing_recipes.json")).map_err(fail)
@@ -31,7 +29,11 @@ fn read_json(path:&Path)->Result<Option<Value>,ApiError>{
 }
 fn load(config:&Path)->Result<Library,ApiError>{
     if let Some(raw)=read_json(&config.join(FILE))?{
-        let lib:Library=serde_json::from_value(raw).map_err(fail)?;
+        if !raw.is_object(){return Err(invalid("Invalid editing-template library"));}
+        let lib=Library{
+            templates:serde_json::from_value(raw["templates"].clone()).map_err(fail)?,
+            favourites:serde_json::from_value(raw["favourites"].clone()).map_err(fail)?,
+        };
         if lib.templates.len()>LIMIT{return Err(invalid("Too many editing templates"));}return Ok(lib);
     }
     let old=read_json(&config.join("settings.json"))?.unwrap_or_default();
@@ -64,7 +66,7 @@ pub fn catalogue(config:&Path,settings:bool)->Result<Vec<Value>,ApiError>{
 struct Lock(PathBuf);
 impl Drop for Lock{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
 fn persist(config:&Path,lib:&Library)->Result<(),ApiError>{
-    let bytes=serde_json::to_vec_pretty(lib).map_err(fail)?;
+    let bytes=serde_json::to_vec_pretty(&json!({"templates":&lib.templates,"favourites":&lib.favourites})).map_err(fail)?;
     if bytes.len()>MAX{return Err(invalid("Editing-template library exceeds size limit"));}
     let tmp=config.join(format!(".smart-template-{}-{}.tmp",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos()));
     let result=(||->std::io::Result<()>{

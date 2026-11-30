@@ -12160,11 +12160,15 @@ impl Studio {
                 template_editor.set_smart_template_motion(motion);
                 template_editor.set_smart_template_effects(effects);
             }
+            let draft=self.smart_recipe(selected.as_str()).ok()
+                .and_then(|recipe|serde_json::to_string_pretty(&recipe).ok()).unwrap_or_default();
+            template_editor.set_smart_template_recipe_draft(draft.into());
             template_editor.set_smart_template_loaded(selected.clone());
         }
         if !selected.is_empty() && self.smart_template_defaults(selected.as_str()).is_err() {
             template_editor.set_smart_template_selected("".into());
             template_editor.set_smart_template_loaded("".into());
+            template_editor.set_smart_template_recipe_draft("".into());
         }
         template_editor.set_smart_template_is_custom(self.is_custom_smart_template(selected.as_str()));
         let effect_panel = app.global::<ParticleBulk>();

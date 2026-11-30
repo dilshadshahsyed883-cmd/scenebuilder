@@ -223,6 +223,10 @@ export global Editor {
     in-out property <string> smart-template-selected;
     in-out property <string> smart-template-loaded;
     in-out property <string> smart-template-custom-name;
+    in-out property <string> smart-template-recipe-draft;
+    in-out property <bool> smart-template-advanced-open: false;
+    callback library-advanced-smart-template(mode: string, id: string, name: string, draft: string);
+    callback library-reload-smart-template();
     in-out property <int> smart-template-sample: 100;
     in-out property <bool> smart-template-motion: true;
     in-out property <bool> smart-template-effects: true;

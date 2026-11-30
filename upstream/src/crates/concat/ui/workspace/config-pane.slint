@@ -953,6 +953,29 @@ export component ConfigPane inherits Rectangle {
                             if Editor.smart-template-is-custom: Button { label: "Update Custom Template"; clicked => { Editor.library-edit-smart-template("update", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
                             if Editor.smart-template-is-custom: Button { label: "Rename Custom Template"; clicked => { Editor.library-edit-smart-template("rename", Editor.smart-template-selected, Editor.smart-template-custom-name, Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
                             if Editor.smart-template-is-custom: Button { label: "Delete Custom Template"; clicked => { Editor.library-edit-smart-template("delete", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            Button { label: Editor.smart-template-advanced-open ? "Hide Advanced Recipe" : "Advanced Recipe"; clicked => { Editor.smart-template-advanced-open = !Editor.smart-template-advanced-open; } }
+                            if Editor.smart-template-advanced-open: VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Edit the complete native recipe JSON. Advanced Apply uses this draft exactly; basic toggles do not alter it. Explicit text, overlay and audio operations need valid project timing and targets."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+                                Rectangle {
+                                    height: 220px; clip: true; background: Theme.field; border-width: 1px; border-color: Theme.line;
+                                    Flickable {
+                                        x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+                                        viewport-width: self.width; viewport-height: Math.max(self.height, draft-input.preferred-height);
+                                        draft-input := TextInput {
+                                            x: 0; y: 0; width: parent.width; height: Math.max(self.preferred-height, 200px);
+                                            text <=> Editor.smart-template-recipe-draft;
+                                            color: Theme.fg; font-family: Theme.font-technical; font-size: Theme.fs-sm;
+                                            single-line: false; wrap: word-wrap;
+                                            selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+                                        }
+                                    }
+                                }
+                                Button { label: "Reload Saved Recipe"; clicked => { Editor.library-reload-smart-template(); } }
+                                Button { label: "Apply Advanced Recipe"; clicked => { Editor.library-advanced-smart-template("apply", Editor.smart-template-selected, "", Editor.smart-template-recipe-draft); } }
+                                Button { label: "Save Advanced as Custom"; clicked => { Editor.library-advanced-smart-template("save", Editor.smart-template-selected, Editor.smart-template-custom-name, Editor.smart-template-recipe-draft); } }
+                                if Editor.smart-template-is-custom: Button { label: "Update Custom from Recipe"; clicked => { Editor.library-advanced-smart-template("update", Editor.smart-template-selected, "", Editor.smart-template-recipe-draft); } }
+                            }
                         }
                     }
                 }
