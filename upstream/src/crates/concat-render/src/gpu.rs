@@ -316,6 +316,17 @@ fn fs_iso_add(in: VsOut) -> @location(0) vec4<f32> { return isolated_blend(in, 2
 fn fs_iso_lighten(in: VsOut) -> @location(0) vec4<f32> { return isolated_blend(in, 3u); }
 @fragment
 fn fs_iso_darken(in: VsOut) -> @location(0) vec4<f32> { return isolated_blend(in, 4u); }
+
+// Interpolate untreated and treated premultiplied RGBA. This is a
+// replacement draw, not a second source-over that would increase alpha.
+@fragment
+fn fs_iso_treatment(in: VsOut) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(ground_texture));
+    let base = textureSample(ground_texture, ground_sampler, in.position.xy / size);
+    let treated = textureSample(layer_texture, layer_sampler, in.uv);
+    let premultiplied = vec4<f32>(treated.rgb * treated.a, treated.a);
+    return mix(base, premultiplied, clamp(in.opacity, 0.0, 1.0));
+}
 "#;
 
 /// The format everything is drawn in: half floats a channel, so a stack
@@ -640,6 +651,7 @@ struct Draw {
     /// size, that the ground is copied into just before the draw, for its
     /// fragment stage to sample. See `fs_lighten` in [`SHADER`].
     ground: Option<usize>,
+    treatment_mix:bool,
 }
 
 /// A cached layer texture and its bind group, reusable for any layer of the
@@ -756,6 +768,7 @@ pub struct WgpuCompositor {
     /// with a third bind group and plain source-over.
     ground_pipelines: [wgpu::RenderPipeline; 2],
     isolated_ground_pipelines: [wgpu::RenderPipeline; 5],
+    isolated_treatment_pipeline:wgpu::RenderPipeline,
     /// An uploaded frame into the working format.
     upload_pipeline: wgpu::RenderPipeline,
     /// A finished frame out of the working format into eight bits: as it
@@ -1251,7 +1264,7 @@ impl WgpuCompositor {
             bind_group_layouts: &[Some(&bind_layout), Some(&bind_layout), Some(&bind_layout)],
             immediate_size: 0,
         });
-        let make_ground_pipeline = |entry| {
+        let make_ground_pipeline = |entry,replace:bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&ground_layout),
@@ -1267,7 +1280,7 @@ impl WgpuCompositor {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: work,
-                        blend: Some(wgpu::BlendState {
+                        blend: (!replace).then_some(wgpu::BlendState {
                             color: wgpu::BlendComponent {
                                 src_factor: wgpu::BlendFactor::One,
                                 dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -1285,8 +1298,9 @@ impl WgpuCompositor {
                 cache: None,
             })
         };
-        let ground_pipelines=["fs_lighten","fs_darken"].map(&make_ground_pipeline);
-        let isolated_ground_pipelines=["fs_iso_multiply","fs_iso_screen","fs_iso_add","fs_iso_lighten","fs_iso_darken"].map(make_ground_pipeline);
+        let ground_pipelines=["fs_lighten","fs_darken"].map(|entry|make_ground_pipeline(entry,false));
+        let isolated_ground_pipelines=["fs_iso_multiply","fs_iso_screen","fs_iso_add","fs_iso_lighten","fs_iso_darken"].map(|entry|make_ground_pipeline(entry,false));
+        let isolated_treatment_pipeline=make_ground_pipeline("fs_iso_treatment",true);
 
         // The two copies in and out of the working format; see COPY_SHADER.
         let copy_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1432,6 +1446,7 @@ impl WgpuCompositor {
             pipelines,
             ground_pipelines,
             isolated_ground_pipelines,
+            isolated_treatment_pipeline,
             upload_pipeline,
             resolve_pipeline,
             resolve_rgba_pipeline,
@@ -1727,6 +1742,7 @@ impl WgpuCompositor {
             blend: layer.blend,
             mask,
             ground,
+            treatment_mix:false,
         });
         vertices.extend_from_slice(&Self::quad(
             &geometry,
@@ -1772,6 +1788,7 @@ impl WgpuCompositor {
             texture: source,
             blend: Blend::Normal,
             ground: None,
+            treatment_mix:false,
             mask,
         }];
         let corner = |x: f32, y: f32, u: f32, v: f32| {
@@ -1831,6 +1848,7 @@ impl WgpuCompositor {
             texture: index,
             blend: Blend::Normal,
             ground: None,
+            treatment_mix:false,
             mask,
         });
         let corner = |x: f32, y: f32, u: f32, v: f32| Vertex {
@@ -2232,7 +2250,9 @@ impl WgpuCompositor {
         for &(index, draw) in draws {
             match draw.ground {
                 Some(ground) => {
-                    if isolated{
+                    if draw.treatment_mix{
+                        pass.set_pipeline(&self.isolated_treatment_pipeline);
+                    }else if isolated{
                         let which=match draw.blend{Blend::Multiply=>0,Blend::Screen=>1,Blend::Add=>2,Blend::Lighten=>3,Blend::Darken=>4,Blend::Normal=>0};
                         pass.set_pipeline(&self.isolated_ground_pipelines[which]);
                     }else{
@@ -3832,22 +3852,69 @@ impl WgpuCompositor {
         descend(self,base,tree,0,&mut budget)
     }
 
-    /// Draw an SDR subcomposition as straight RGBA, using alpha-aware
-    /// blend modes. Stack-wide treatments still require isolated planning.
+    /// Build a transparent scope using the same effects and placement
+    /// engines as the main compositor. Intermediate textures are converted
+    /// to straight alpha before an effect or a subsequent source draw.
+    fn prepare_isolated(&mut self,plan:&FramePlan)->(Vec<Draw>,Vec<Vertex>){
+        self.output=plan.output;
+        self.used.values_mut().for_each(|used|*used=0);
+        self.composites+=1;
+        let (w,h)=(plan.width,plan.height);
+        let seconds=plan.seconds();
+        let mut scoped=plan.clone();
+        let mut canvas_effects=Vec::new();
+        let mut seen=std::collections::HashSet::new();
+        for layer in &mut scoped.layers{
+            let collect=layer.source.is_some()&&layer.weight()>0.0
+                &&layer.effects.iter().any(ShaderPass::is_canvas_particle)&&seen.insert(layer.clip.clone());
+            layer.effects.retain(|pass|{if pass.is_canvas_particle(){if collect{canvas_effects.push(pass.clone());}false}else{true}});
+        }
+        let mut treatments:Vec<_>=scoped.treatments.iter().collect();
+        treatments.sort_by_key(|t|t.track);
+        let mut ground=None;
+        let mut next=0;
+        for treatment in treatments{
+            let mut draws=Vec::new();let mut vertices=Vec::new();
+            if let Some(index)=ground{self.push_pooled(&mut draws,&mut vertices,w,h,index,1.0);}
+            while next<scoped.layers.len()&&scoped.layers[next].track<treatment.track{
+                self.push_layer(&mut draws,&mut vertices,&scoped,&scoped.layers[next],true);next+=1;
+            }
+            let premult=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
+            let below=self.straighten_pooled(w,h,premult);
+            let strength=treatment.strength.clamp(0.0,1.0);
+            if strength<=0.0||treatment.effects.is_empty(){ground=Some(below);continue;}
+            let treated=self.run_passes(w,h,below,&treatment.effects,seconds,0.0);
+            if strength>=1.0{ground=Some(treated);continue;}
+            let mut draws=Vec::new();let mut vertices=Vec::new();
+            self.push_pooled(&mut draws,&mut vertices,w,h,below,1.0);
+            self.push_pooled(&mut draws,&mut vertices,w,h,treated,strength);
+            if let Some(draw)=draws.last_mut(){draw.ground=Some(self.claim(w,h));draw.treatment_mix=true;}
+            let mixed=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
+            ground=Some(self.straighten_pooled(w,h,mixed));
+        }
+        let mut draws=Vec::new();let mut vertices=Vec::new();
+        if let Some(index)=ground{self.push_pooled(&mut draws,&mut vertices,w,h,index,1.0);}
+        for layer in &scoped.layers[next..]{self.push_layer(&mut draws,&mut vertices,&scoped,layer,true);}
+        if !canvas_effects.is_empty(){
+            let premult=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
+            let below=self.straighten_pooled(w,h,premult);
+            let treated=self.run_passes(w,h,below,&canvas_effects,seconds,0.0);
+            draws.clear();vertices.clear();
+            self.push_pooled(&mut draws,&mut vertices,w,h,treated,1.0);
+        }
+        (draws,vertices)
+    }
+
+    /// Draw an SDR subcomposition as straight RGBA, with isolated effects
+    /// and alpha-aware blend/treatment operations.
     pub fn render_isolated_rgba(&mut self,plan:&FramePlan)->Option<Frame>{
-        if self.dead || plan.output!=concat_core::frame::Signal::Sdr
-            || !plan.treatments.is_empty() || plan.layers.iter().any(|l|
-                l.effects.iter().any(ShaderPass::is_canvas_particle)){
+        if self.dead || plan.output!=concat_core::frame::Signal::Sdr{
             return None;
         }
         let uncaught=self.uncaught.load(std::sync::atomic::Ordering::Relaxed);
         let memory=self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        self.output=plan.output;
-        self.used.values_mut().for_each(|used|*used=0);
-        self.composites+=1;
-        let mut draws=Vec::new();let mut vertices=Vec::new();
-        for layer in &plan.layers{self.push_layer(&mut draws,&mut vertices,plan,layer,true);}
+        let (draws,vertices)=self.prepare_isolated(plan);
         self.write_vertices(&vertices);
         let frame=self.render_and_read(plan.width,plan.height,&draws,true);
         let refused=pollster::block_on(validation.pop());
