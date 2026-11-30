@@ -712,6 +712,13 @@ impl Studio {
     /// Explicit None actions clear manual and generated visual effects in one Undo.
     /// The button selects scope; the shared Apply scope dropdown is not consulted.
     pub fn clear_visual_effects_scoped(&mut self, selected_only: bool, images: bool, videos: bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            self.flush_commit();
+            let Some((id,mut clip))=self.parent_inspector_clip()else{return;};
+            if !clip.video_effects.is_empty(){clip.video_effects.clear();self.stage_parent_clip(id,clip);self.flush_commit();}
+            return;
+        }
         if !images && !videos {
             self.notify("Choose Images or Video Clips first.", true);
             return;
@@ -754,6 +761,7 @@ impl Studio {
         self.apply_random_gpu_effects_scoped(true,true,false);
     }
     pub fn apply_random_gpu_effects_scoped(&mut self,images:bool,videos:bool,selected_only:bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
@@ -846,6 +854,7 @@ impl Studio {
     /// The GUI's independent slots use precisely the same command composer
     /// as Live and Headless MCP, retaining native keys and undo history.
     pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool){
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
         if !self.gpu_bulk_ready(){return;}
         // -2 omits a phase (retain its persisted settings); -1 explicitly clears it.
         let clear_phase = if in_index == -1 && out_index == -2 { Some("in") }
@@ -928,6 +937,7 @@ impl Studio {
     /// Only exact persisted generated ownership is eligible.  Unowned/manual
     /// keys, hidden/locked lanes and non-GPU picture targets are never touched.
     pub fn clear_generated_motion_bulk(&mut self, images: bool, videos: bool, selected_only: bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
         if !images && !videos {
             self.notify("Choose Images or Video Clips first.", true);
             return;
@@ -962,6 +972,7 @@ impl Studio {
     }
 
     pub fn apply_animation_favourites(&mut self,pool:Vec<i32>,images:bool,videos:bool,selected_only:bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         if !self.gpu_bulk_ready() {return;}
         let permitted:Vec<_>=pool.into_iter().filter_map(|index|{
@@ -1104,6 +1115,14 @@ impl Studio {
             return;
         }
         self.flush_commit();
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            let Some((id,mut clip))=self.parent_inspector_clip()else{return;};
+            let Some((choices,_))=motion_choices_with_controls(&clip,self.frame_seconds(),&[],&permitted,Some(controls),auto_fit)else{
+                self.notify("Clear authored parent keyframes before applying a new animation.",true);return;
+            };
+            let chosen=if mode==0{0}else{fresh_draw()(choices.len())};
+            clip.keys=choices[chosen].keys.clone();self.stage_parent_clip(id,clip);self.flush_commit();return;
+        }
         let selected: HashSet<String> = self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {
             self.notify("Select at least one timeline clip first.", true);
@@ -1206,6 +1225,16 @@ impl Studio {
             (mode != 0 || Some(*preset) == CanvasMotionPreset::from_index(index))
             && (mode != 3 || self.prefs.physics_motion_favourites.iter().any(|id| id == preset.id()))).collect();
         if permitted.is_empty() { self.notify("Choose a Canvas Motion preset or star one first.", true); return; }
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if corners>0.0||controls.blur>0.0{self.notify("Parent Canvas Motion currently supports transform keys only; clear corner radius and blur.",true);return;}
+            self.flush_commit();
+            let Some((id,mut clip))=self.parent_inspector_clip()else{return;};
+            let Some(base)=concat_project::motion_preset::preset_base(&clip,std::iter::empty())else{self.notify("Clear authored parent keyframes before applying a new animation.",true);return;};
+            let choices:Vec<_>=permitted.iter().filter_map(|preset|preset.keys(&base,self.frame_seconds(),controls).ok()).collect();
+            if choices.is_empty(){self.notify("No compatible parent animation.",true);return;}
+            let chosen=if mode==0{0}else{fresh_draw()(choices.len())};
+            clip.keys=choices[chosen].clone();self.stage_parent_clip(id,clip);self.flush_commit();return;
+        }
         let selected: HashSet<_> = self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() { self.notify("Select at least one timeline clip.", true); return; }
         let timeline = self.timeline(); let frame = self.frame_seconds(); let media = self.gpu_picture_media();
@@ -1283,6 +1312,7 @@ impl Studio {
         &mut self, mode: i32, preset: i32,
         images: bool, videos: bool, selected_only: bool,
     ) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Use an explicit parent preset or open the compound for this child-only action.",true);return;}
         if mode == 0 && animation_from_index(preset).is_none() {
             self.notify("Choose a supported animation preset.", true);
             return;
@@ -1403,6 +1433,17 @@ impl Studio {
     /// Explicit transform/orientation replacement with the shared target semantics.
     /// Native partial adjustment, preserving unspecified and authored keyed channels.
     pub(super) fn apply_scoped_adjustment(&mut self, settings: &ScopedAdjustment, canvas: bool) {
+        if !self.production_transaction&&self.selected_parent_id().is_some(){
+            if !settings.valid(canvas)||canvas||settings.flip_h.is_some()||settings.flip_v.is_some(){self.notify("Use parent transform or open the compound for child-only controls.",true);return;}
+            self.flush_commit();
+            let Some((id,mut clip))=self.parent_inspector_clip()else{return;};
+            if let Some(v)=settings.scale.filter(|_|!clip.is_keyed(KeyProperty::Scale)){clip.scale=v;}
+            if let Some(v)=settings.x.filter(|_|!clip.is_keyed(KeyProperty::OffsetX)){clip.offset_x=v;}
+            if let Some(v)=settings.y.filter(|_|!clip.is_keyed(KeyProperty::OffsetY)){clip.offset_y=v;}
+            if let Some(v)=settings.rotation.filter(|_|!clip.is_keyed(KeyProperty::Rotation)){clip.rotation=v;}
+            if let Some(v)=settings.opacity.filter(|_|!clip.is_keyed(KeyProperty::Opacity)){clip.opacity=v;}
+            self.stage_parent_clip(id,clip);self.flush_commit();return;
+        }
         if !settings.valid(canvas) { self.notify("Invalid adjustment settings.", true); return; }
         self.flush_commit();
         let selected: HashSet<_> = self.selection.iter().cloned().collect();
@@ -1423,6 +1464,11 @@ impl Studio {
             || !(0.05..=8.0).contains(&scale) || !(-1.0..=1.0).contains(&x)
             || !(-1.0..=1.0).contains(&y) || !(-180.0..=180.0).contains(&rotation)
             || !(0.0..=1.0).contains(&opacity) {self.notify("Invalid adjustment settings.",true);return;}
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if page!=0 {self.notify("This adjustment is child-only; open the compound first.",true);return;}
+            self.apply_scoped_adjustment(&ScopedAdjustment{scale:Some(scale.into()),x:Some(x.into()),y:Some(y.into()),rotation:Some(rotation.into()),opacity:Some(opacity.into()),..Default::default()},false);
+            return;
+        }
         self.flush_commit();
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
@@ -1466,6 +1512,11 @@ impl Studio {
             || !(-1.0..=1.0).contains(&x) || !(-1.0..=1.0).contains(&y) {
             self.notify("Bulk scale/position values are out of range.", true);
             return;
+        }
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if mode>=4{self.notify("Fit/Fill is child-only; open the compound first.",true);return;}
+            let settings=ScopedAdjustment{scale:matches!(mode,0|3).then_some(scale),x:matches!(mode,1|3).then_some(x),y:matches!(mode,1|3).then_some(y),rotation:matches!(mode,2|3).then_some(rotation),..Default::default()};
+            self.apply_scoped_adjustment(&settings,false);return;
         }
         let selected: HashSet<String> = self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {
