@@ -44,7 +44,7 @@ class SceneShellUXTests(unittest.TestCase):
             with self.subTest(token=token):
                 self.assertIn(token, css)
         cloud = (ROOT / "app/modules/concat/templates/cloud_render.html").read_text()
-        self.assertIn('class="visually-hidden">Concat Studio workspace', cloud)
+        self.assertIn('class="visually-hidden">SceneBuilder Studio workspace', cloud)
         self.assertIn('id="cr-health"', cloud)
         self.assertIn('data-tab="gpu"', cloud)
         self.assertIn('id="cr-save-gpu"', cloud)
@@ -133,7 +133,7 @@ class SceneShellUXTests(unittest.TestCase):
                     self.assertNotIn('href="/concat/media"', sidebar)
                     self.assertNotIn('href="/concat-uploader/channels"', sidebar)
                     if path.startswith(("/concat/", "/concat-uploader/")):
-                        self.assertIn('href="/concat/production" aria-current="page">Concat Studio', sidebar)
+                        self.assertIn('href="/concat/production" aria-current="page">SceneBuilder Studio', sidebar)
 
     def test_studio_has_four_modules_and_live_uploader_keeps_one_internal_tab_rail(self):
         app = create_app()
