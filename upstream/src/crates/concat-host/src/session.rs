@@ -70,7 +70,7 @@ pub struct SettingsView {
 // extracting until after all commands have run, so refuse them explicitly.
 fn contains_audio_detach(command: &Command) -> bool {
     match command {
-        Command::DetachAudio { .. } => true,
+        Command::DetachAudio { .. } | Command::ExtractAudio { .. } => true,
         Command::Batch { commands } => commands.iter().any(contains_audio_detach),
         Command::ProtectTrackLocks { command, .. } | Command::ProtectCanvasTracks { command, .. } =>
             contains_audio_detach(command),
@@ -80,7 +80,7 @@ fn contains_audio_detach(command: &Command) -> bool {
 
 fn safe_detach_batch(command: &Command) -> bool {
     match command {
-        Command::DetachAudio { .. } | Command::UpdateClip { .. } => true,
+        Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::UpdateClip { .. } => true,
         Command::Batch { commands } => commands.iter().all(safe_detach_batch),
         Command::ProtectTrackLocks { command, .. } | Command::ProtectCanvasTracks { command, .. } =>
             safe_detach_batch(command),
@@ -294,7 +294,8 @@ impl Session {
         let mut staged = checkpoint.clone();
         let outcome = staged.apply_within(None, command).map_err(|error| error.to_string())?;
         let sounds: Vec<_> = staged.project().active().clips.iter()
-            .filter(|clip| clip.detached_from.is_some()
+            .filter(|clip| clip.kind == concat_project::model::ClipKind::Audio
+                && (clip.detached_from.is_some() || clip.extra.get("detachedAudioSource").and_then(serde_json::Value::as_str).is_some())
                 && checkpoint.project().active().clip(&clip.id).is_none())
             .map(|clip| (clip.id.clone(), clip.media_id.clone(), clip.audio_stream, clip.name.clone()))
             .collect();
