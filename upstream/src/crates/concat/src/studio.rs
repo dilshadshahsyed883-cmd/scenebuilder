@@ -4708,6 +4708,105 @@ impl Studio {
         })
     }
 
+    /// Place an embedded PNG as ordinary, project-owned image media.
+    pub(crate) fn place_builtin_overlay(&mut self, id: &str) {
+        if let Err(error) = self.place_builtin_overlay_inner(id) {
+            self.notify(&error, true);
+        }
+    }
+
+    fn place_builtin_overlay_inner(&mut self, id: &str) -> Result<(), String> {
+        use std::io::Write;
+        use concat_project::overlay_assets::{builtin_catalog, builtin_png};
+        let bytes = builtin_png(id).ok_or("Unknown built-in overlay")?;
+        let info = builtin_catalog().map_err(|e| e.to_string())?
+            .into_iter().find(|a| a.id == id).ok_or("Missing overlay metadata")?;
+        let project = self.session.as_ref().ok_or("No project is open")?;
+        let dir = std::path::Path::new(project.path()).join("overlay-assets");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        if std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?.file_type().is_symlink() {
+            return Err("Overlay asset directory is a symbolic link".into());
+        }
+        let file = dir.join(format!("{id}.png"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
+            Ok(mut handle) => {
+                if let Err(e) = handle.write_all(bytes).and_then(|_| handle.sync_all()) {
+                    drop(handle);
+                    let _ = std::fs::remove_file(&file);
+                    return Err(e.to_string());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(&file).map_err(|e| e.to_string())?;
+                if !meta.is_file() || meta.file_type().is_symlink()
+                    || std::fs::read(&file).map_err(|e| e.to_string())? != bytes {
+                    return Err("Existing overlay asset differs from the built-in asset; refusing overwrite".into());
+                }
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        let path = file.to_string_lossy().into_owned();
+        let existing = self.project().media.iter().find(|m| m.path == path).map(|m| m.id.clone());
+        let media_id = match existing {
+            Some(id) => id,
+            None => self.apply_result(Command::AddMedia {
+                item: concat_project::commands::NewMedia {
+                    path, name: info.name, duration: None, kind: model::MediaKind::Image,
+                    width: Some(info.width), height: Some(info.height), frame_rate: None,
+                    frame_rate_fraction: None, video_codec: Some("png".into()),
+                    audio_codec: None, has_audio: false, audio_tracks: Vec::new(),
+                    origin: None, color_space: Default::default(),
+                },
+            })?.created_id.ok_or("Overlay media was not imported")?,
+        };
+        let track_id = self.apply_result(Command::AddTrack { bottom: false })?
+            .created_id.ok_or("Overlay track was not created")?;
+        let start = f64::from(self.playhead.max(0.0));
+        let clip = self.apply_result(Command::AddClip { media_id, track_id, start, ripple: false })?
+            .created_id.ok_or("Overlay clip was not created")?;
+        self.selection = vec![clip];
+        Ok(())
+    }
+
+    /// Native editable starter compositions. No additional render path.
+    pub(crate) fn place_overlay_preset(&mut self, id: &str) {
+        if self.session.is_none() { return; }
+        let start = f64::from(self.playhead.max(0.0));
+        let duration = Some(5.0);
+        let text = |content: &str, color: &str, size: f64, offset_y: f64| {
+            let mut style = TextStyle::default();
+            style.content = content.into();
+            style.color = color.into();
+            style.font_size = size;
+            style.shadow = false;
+            Command::AddTextClip { track_id: None, above: true, start, duration,
+                offset_y: Some(offset_y), style: Some(style) }
+        };
+        let commands = match id {
+            "newspaper" => vec![
+                Command::AddShapeClip { track_id: None, above: true, start, duration,
+                    name: "Newspaper Paper".into(), style: Some(model::ShapeStyle {
+                        width: 0.80, height: 0.57, fill: "#ece5d2".into(),
+                        stroke_width: 0.0, ..Default::default()
+                    }) },
+                text("NEWS SOURCE", "#171717", 0.06, -0.19),
+                text("SPEAKER / DATE", "#625d53", 0.03, -0.09),
+                text("Replace with verified quotation.", "#171717", 0.05, 0.06),
+            ],
+            "lower-third" => {
+                let mut style = TextStyle::default();
+                style.content = "NAME  |  ROLE".into();
+                style.color = "#ffffff".into();
+                style.background = "#171717e8".into();
+                style.font_size = 0.045;
+                vec![Command::AddTextClip { track_id: None, above: true, start, duration,
+                    offset_y: Some(0.34), style: Some(style) }]
+            }
+            _ => { self.notify("Unknown overlay preset", true); return; }
+        };
+        self.apply(Command::Batch { commands });
+    }
+
     /// The selected clip's id, when exactly one is selected.
     /// The clips the inspector's knobs write to: the one selected clip, or
     /// every selected clip when two or more are selected and all of them

@@ -1409,7 +1409,13 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     // A figure from the Stickers page, named in the interface's language.
     editor.on_library_add_shape(on_window!(
         |state, shape: SharedString, label: SharedString| {
-            state.place_at_playhead(&format!("shape:{shape}:{label}"));
+            if let Some(id) = shape.as_str().strip_prefix("overlay-png-") {
+                state.place_builtin_overlay(id);
+            } else if let Some(id) = shape.as_str().strip_prefix("overlay-preset-") {
+                state.place_overlay_preset(id);
+            } else {
+                state.place_at_playhead(&format!("shape:{shape}:{label}"));
+            }
         }
     ));
     // A filter is a layer over a span of the timeline; an effect goes on

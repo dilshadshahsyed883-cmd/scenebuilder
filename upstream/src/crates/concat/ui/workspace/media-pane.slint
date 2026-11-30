@@ -2064,6 +2064,12 @@ export component MediaPane inherits Rectangle {
     callback pane-removed();
 
     property <int> tab;
+    // Shared Effects workspace; native shelves remain distinct.
+    property <int> effects-section: 0; // Filters, Particles, Overlays
+    property <int> filter-section: 0; // Looks, Color
+    property <int> overlay-section: 0; // Presets, PNG Assets, Custom
+    changed effects-section => { if root.tab == 4 { root.show-library(); } }
+    changed filter-section => { if root.tab == 4 { root.show-library(); } }
     // Audio is a Media sub-view, not a ninth top-level tab. Keep the existing
     // sounds, voice and import implementation accessible from the Media sidebar.
     property <bool> media-audio-view: false;
@@ -2072,14 +2078,15 @@ export component MediaPane inherits Rectangle {
         // available if the user returns to its preset, but is not rendered
         // over unrelated pages or a replacement project.
         ParticleBulk.clear-preview();
-        if root.tab == 4 && !root.audio-shelf
-            && Library.view(1).category != "Effects:Color"
-            && Library.view(1).category != "Effects:Particles"
-            && Library.view(1).category != "Effects:Favorites" {
-            Library.category-changed(1, "Effects:Color");
+        if root.tab == 4 && !root.audio-shelf && root.effects-section != 2 {
+            if root.effects-section == 1 {
+                Library.category-changed(1, "Effects:Particles");
+            } else if root.filter-section == 1 {
+                Library.category-changed(1, "Effects:Color");
+            }
         }
         LibraryFocus.page = root.tab == 3 ? 1
-            : root.tab == 4 ? (root.audio-shelf ? 3 : 2)
+            : root.tab == 4 ? (root.audio-shelf ? 3 : root.effects-section == 2 ? -1 : root.effects-section == 0 && root.filter-section == 0 ? 4 : 2)
             : root.tab == 5 ? 4
             : root.tab == 7 && root.adjustments-category == 1 ? 5
             : root.tab == 1 && root.text-category >= 1 ? 6
@@ -2330,16 +2337,10 @@ export component MediaPane inherits Rectangle {
                             clicked => { root.tab = 10; }
                         }
                         LibraryTab {
-                            glyph: Glyph.filter;
-                            label: I18n.t("mediaPane.filters");
-                            current: root.tab == 5;
-                            clicked => { root.tab = 5; }
-                        }
-                        if GpuCompatibility.video-effects: LibraryTab {
                             glyph: Glyph.sparkle;
                             label: I18n.t("common.effects");
-                            current: root.tab == 4;
-                            clicked => { root.tab = 4; }
+                            current: root.tab == 4 || root.tab == 5;
+                            clicked => { root.tab = 4; root.audio-shelf = false; }
                         }
                         LibraryTab {
                             glyph: Glyph.slot;
@@ -2672,22 +2673,26 @@ export component MediaPane inherits Rectangle {
                     // catalogue's own groups, on one page called Effects.
                     if root.tab == 4: VerticalLayout {
                         spacing: 1px;
+                        for label[index] in ["Filters", "Particles", "Overlays"]: CategoryRow {
+                            label: label; height: 30px;
+                            current: !root.audio-shelf && root.effects-section == index;
+                            clicked => { root.audio-shelf = false; root.effects-section = index; }
+                        }
                         if root.audio-shelf: CategoryHeading {
                             height: 26px;
                             title: I18n.t("mediaPane.videoEffects");
                             open: root.effects-open;
                             toggled => { root.effects-open = !root.effects-open; }
                         }
-                        if root.audio-shelf && root.effects-open: VerticalLayout {
+                        if !root.audio-shelf && root.effects-section == 0 && root.filter-section == 0: VerticalLayout {
                             spacing: 1px;
-                            for label[index] in root.effect-groups: CategoryRow {
-                                height: 24px;
-                                label: label;
-                                current: !root.audio-shelf && Library.view(1).group == index;
-                                clicked => {
-                                    root.audio-shelf = false;
-                                    Library.group-changed(1, index);
-                                }
+                            CategoryRow {
+                                label: "All"; current: Library.view(0).category == "All";
+                                clicked => { Library.category-changed(0, "All"); }
+                            }
+                            for label[index] in root.filter-groups: CategoryRow {
+                                label: label; current: Library.view(0).group == index;
+                                clicked => { Library.group-changed(0, index); }
                             }
                         }
                         if !GpuCompatibility.enabled: CategoryHeading {
@@ -3152,16 +3157,20 @@ export component MediaPane inherits Rectangle {
                     }
                 }
 
-                if root.tab == 4: VerticalLayout {
+                if root.tab == 4 && !root.audio-shelf && root.effects-section == 0: HorizontalLayout {
                     padding: 8px;
-                    if !root.audio-shelf: SegmentedControl {
-                        options: ["Color", "Particles", "Favorites"];
-                        current: Library.view(1).category == "Effects:Particles" ? 1 : Library.view(1).category == "Effects:Favorites" ? 2 : 0;
-                        changed(index) => { Library.category-changed(1, index == 1 ? "Effects:Particles" : index == 2 ? "Effects:Favorites" : "Effects:Color"); }
+                    SegmentedControl {
+                        options: ["Looks", "Color"];
+                        current: root.filter-section;
+                        changed(index) => { root.filter-section = index; }
                     }
+                }
+
+                if root.tab == 4 && (root.audio-shelf || (GpuCompatibility.video-effects && (root.effects-section == 1 || (root.effects-section == 0 && root.filter-section == 1)))): VerticalLayout {
+                    padding: 8px;
                     ShelfSearch {
                         shelf: root.effects-shelf;
-                        show-favourites: root.audio-shelf;
+                        show-favourites: true;
                         placeholder: root.audio-shelf
                             ? I18n.t1("common.searchKind", I18n.t("common.audioEffect"))
                             : I18n.t1("common.searchKind", I18n.t("common.effect"));
@@ -3222,6 +3231,42 @@ export component MediaPane inherits Rectangle {
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
+                    }
+                }
+
+                if root.tab == 4 && !root.audio-shelf && root.effects-section == 2: VerticalLayout {
+                    padding: 8px; spacing: 8px;
+                    SegmentedControl {
+                        options: ["Presets", "PNG Assets", "Custom"];
+                        current: root.overlay-section;
+                        changed(index) => { root.overlay-section = index; }
+                    }
+                    if root.overlay-section == 0: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Editable native overlays"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                        Button { label: "Newspaper Quote"; clicked => { root.add-shape("overlay-preset-newspaper", "Newspaper Quote"); } }
+                        Button { label: "Lower Third"; clicked => { root.add-shape("overlay-preset-lower-third", "Lower Third"); } }
+                    }
+                    if root.overlay-section == 1: VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Built-in transparent PNG assets"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                        for item in [
+                            {id: "torn-paper", label: "Torn Paper", enabled: true, art: @image-url("../../../concat-project/overlay-assets/torn-paper.png"), glyph: Glyph.sparkle},
+                            {id: "masking-tape", label: "Masking Tape", enabled: true, art: @image-url("../../../concat-project/overlay-assets/masking-tape.png"), glyph: Glyph.sparkle},
+                            {id: "brush-stroke", label: "Brush Stroke", enabled: true, art: @image-url("../../../concat-project/overlay-assets/brush-stroke.png"), glyph: Glyph.sparkle},
+                            {id: "handdrawn-arrow", label: "Hand-drawn Arrow", enabled: true, art: @image-url("../../../concat-project/overlay-assets/handdrawn-arrow.png"), glyph: Glyph.sparkle},
+                            {id: "corner-frame", label: "Corner Frame", enabled: true, art: @image-url("../../../concat-project/overlay-assets/corner-frame.png"), glyph: Glyph.sparkle},
+                            {id: "soft-vignette", label: "Soft Vignette", enabled: true, art: @image-url("../../../concat-project/overlay-assets/soft-vignette.png"), glyph: Glyph.sparkle}
+                        ]: HorizontalLayout {
+                            spacing: 8px;
+                            Image { source: item.art; width: 72px; height: 42px; image-fit: contain; }
+                            Button { label: item.label; clicked => { root.add-shape("overlay-png-" + item.id, item.label); } }
+                        }
+                    }
+                    if root.overlay-section == 2: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Import a transparent image, then place it on a track above the picture."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                        Button { label: "Import Media"; clicked => { root.import-media(); } }
                     }
                 }
 
@@ -3305,7 +3350,7 @@ export component MediaPane inherits Rectangle {
 
 
 
-                if root.tab == 5: VerticalLayout {
+                if root.tab == 5 || (root.tab == 4 && !root.audio-shelf && root.effects-section == 0 && root.filter-section == 0): VerticalLayout {
                     padding: 8px;
 
                     // A filter is a layer over a span of the timeline,
