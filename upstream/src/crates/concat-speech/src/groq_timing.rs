@@ -53,6 +53,22 @@ fn append_normalized(output: &mut Vec<Value>, text: &str, start: u64, end: u64,
     if start.saturating_add(tolerance) < previous || start >= limit || end > limit {
         return Err(());
     }
+    // At a touching boundary or an overlap of at most one centisecond,
+    // prefer shortening the previous word by up to 10 ms, rather than
+    // shifting the incoming word. Never collapse the previous word.
+    const BOUNDARY_SLACK_MS: u64 = 10;
+    if start <= previous && previous - start <= BOUNDARY_SLACK_MS && end > start {
+        if let Some(prior) = output.last_mut() {
+            let p = prior["startMs"].as_u64().ok_or(())?;
+            let shortened = previous.saturating_sub(BOUNDARY_SLACK_MS)
+                .max(p.saturating_add(1));
+            if shortened <= start && shortened < previous {
+                prior["endMs"] = json!(shortened);
+                output.push(json!({"text":text,"startMs":start,"endMs":end}));
+                return Ok(());
+            }
+        }
+    }
     let mut a = start.max(previous);
     let mut z = end;
     if z <= a {
@@ -165,6 +181,39 @@ mod tests {
         assert!(valid_transcript(&t,2000));
         assert_eq!(t["cues"][0]["text"],"Hello world.");
         assert_eq!(t["cues"][0]["endMs"],1500);
+    }
+    #[test]
+    fn centisecond_boundary_slack_preserves_incoming_word_start() {
+        let raw=json!([
+            {"word":"one","start":0.0,"end":0.20},
+            {"word":"two","start":0.19,"end":0.40},
+            {"word":"three","start":0.40,"end":0.60},
+            {"word":"four","start":0.65,"end":0.80}
+        ]);
+        let mut words=vec![];
+        append_words(&raw,0.0,1.0,1.0,1000,&mut words).unwrap();
+        assert_eq!(words[0]["endMs"],190);
+        assert_eq!(words[1]["startMs"],190);
+        assert_eq!(words[1]["endMs"],390);
+        assert_eq!(words[2]["startMs"],400);
+        assert_eq!(words[2]["endMs"],600);
+        assert_eq!(words[3]["startMs"],650);
+        assert!(valid_transcript(&make_transcript(&words).unwrap(),1000));
+        let imported=import_raw_words(&json!({"words":raw}),1000).unwrap();
+        assert_eq!(imported["cues"][0]["words"][0]["endMs"],190);
+        assert_eq!(imported["cues"][0]["words"][1]["startMs"],190);
+    }
+    #[test]
+    fn centisecond_slack_never_collapses_a_short_word() {
+        let mut words=vec![];
+        append_words(&json!([
+            {"word":"a","start":0.010,"end":0.012},
+            {"word":"b","start":0.012,"end":0.020}
+        ]),0.0,1.0,1.0,1000,&mut words).unwrap();
+        assert_eq!(words[0]["startMs"],10);
+        assert_eq!(words[0]["endMs"],11);
+        assert_eq!(words[1]["startMs"],12);
+        assert!(valid_transcript(&make_transcript(&words).unwrap(),1000));
     }
     #[test]
     fn contained_word_and_submillisecond_word_are_preserved() {
