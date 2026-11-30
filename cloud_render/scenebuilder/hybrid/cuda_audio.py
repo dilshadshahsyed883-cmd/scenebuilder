@@ -97,12 +97,41 @@ class DecodedSource:
         return data
 
 
+def volume_envelope(indices, sound, xp):
+    points = getattr(sound, "volume_keys", ())
+    if not points:
+        return xp.full(indices.shape, sound.volume, dtype=xp.float32)
+    times = xp.asarray([p[0] for p in points], dtype=xp.float64)
+    values = xp.asarray([p[1] for p in points], dtype=xp.float64)
+    curves = xp.asarray([p[2] for p in points], dtype=xp.float64)
+    fraction = xp.clip((indices + sound.start / 30 - sound.key_start) / sound.key_duration, 0, 1)
+    right = xp.searchsorted(times, fraction, side="right")
+    a = xp.clip(right - 1, 0, len(points) - 1)
+    b = xp.clip(right, 0, len(points) - 1)
+    width = times[b] - times[a]
+    weight = xp.clip((fraction - times[a]) / xp.where(width > 0, width, 1), 0, 1)
+    x1, y1, x2, y2 = curves[b].T
+    x1, x2 = xp.clip(x1, 0, 1), xp.clip(x2, 0, 1)
+    lo, hi = xp.zeros_like(weight), xp.ones_like(weight)
+    for _ in range(18):
+        t = (lo + hi) / 2
+        inv = 1 - t
+        x = 3 * inv * inv * t * x1 + 3 * inv * t * t * x2 + t * t * t
+        lo, hi = xp.where(x < weight, t, lo), xp.where(x < weight, hi, t)
+    t = (lo + hi) / 2
+    inv = 1 - t
+    eased = 3 * inv * inv * t * y1 + 3 * inv * t * t * y2 + t * t * t
+    linear = (x1 == 0) & (y1 == 0) & (x2 == 1) & (y2 == 1)
+    eased = xp.where(linear | (weight == 0) | (weight == 1), weight, eased)
+    return xp.maximum(0, values[a] + (values[b] - values[a]) * eased).astype(xp.float32)
+
+
 def add_audio_cuda(target, samples, relative_start, sound, xp):
     """GPU gain envelope and additive float32 mixing (xp is NumPy in CPU-only tests)."""
     if not samples.size:
         return
     indices = (xp.arange(samples.shape[0], dtype=xp.float32) + relative_start) / SAMPLE_RATE
-    gain = xp.full((samples.shape[0],), sound.volume, dtype=xp.float32)
+    gain = volume_envelope(indices, sound, xp)
     if sound.fade_in:
         gain *= xp.clip(indices / min(sound.fade_in, sound.seconds), 0, 1)
     if sound.fade_out:
