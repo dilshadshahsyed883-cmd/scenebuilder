@@ -32,6 +32,7 @@ EASE = {"in": (.42, 0, 1, 1), "out": (0, 0, .58, 1), "inOut": (.42, 0, .58, 1)}
 EXPOSURE = "concat.exposure"
 CONTRAST = "concat.contrast"
 MOTION_BLUR = "concat.motion-blur"
+ANIMATION_BLUR = "concat.animation-motion-blur"
 NATIVE_COLOR_PARAMS = {EXPOSURE: ("stops", -4, 4), CONTRAST: ("amount", -100, 100)}
 TRANSITIONS = {"cross-fade": ("dissolve", "left"), "fade-black": ("fade", "left"),
                "push": ("slide", "left"), "zoom": ("zoom", "left"),
@@ -193,6 +194,7 @@ def _validated_timeline(document):
             effect_id = effect.get("id")
             if (kind not in ("image", "video", "layer")
                     or not (effect_id in ("concat.box-blur", MOTION_BLUR)
+                            or (effect_id == ANIMATION_BLUR and kind in ("image", "video"))
                             or effect_id == ADJUST
                             or (kind != "layer" and effect_id in NATIVE_COLOR_PARAMS)
                             or (kind == "layer" and effect_id in FILTER_LOOKS)
@@ -297,6 +299,11 @@ class MotionBlur:
         return self.length.at_frame(index), self.angle.at_frame(index)
 
 
+@dataclass(frozen=True)
+class AnimationBlur:
+    strength: NativeColorEffect
+
+
 @dataclass
 class Picture:
     id: str
@@ -307,7 +314,7 @@ class Picture:
     speed: float
     constants: dict
     keys: dict = field(default_factory=dict)
-    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect | MotionBlur, ...] = ()
+    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect | MotionBlur | AnimationBlur, ...] = ()
     transition: Transition | None = None
     outgoing: Picture | None = None
     flip_h: bool = False
@@ -474,6 +481,9 @@ def filters_for(clip, start, duration):
                 settings = parse_adjust(effect, start, duration)
             elif ident == MOTION_BLUR:
                 settings = _motion_blur_effect(effect, params, start, duration)
+            elif ident == ANIMATION_BLUR:
+                settings = AnimationBlur(_native_color_effect(effect, params, start, duration,
+                    parameter_range=("strength", 0, 100), default=50))
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in FILTER_LOOKS:

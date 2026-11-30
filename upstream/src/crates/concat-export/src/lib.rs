@@ -1906,7 +1906,33 @@ fn passes_at(
     let at = timeline
         .clip(clip)
         .map_or(0.0, |engine_clip| engine_clip.fraction_at(time));
-    Catalogue::builtin().shader_passes_at(effects, at, reveal_maps.get(&clip).cloned())
+    if !effects.iter().any(|e|e.enabled && e.id=="concat.animation-motion-blur") {
+        return Catalogue::builtin().shader_passes_at(effects, at, reveal_maps.get(&clip).cloned());
+    }
+    let Some(engine_clip)=timeline.clip(clip) else {return Vec::new();};
+    let half=timeline.frame_rate.frame_duration()/Rational::from_int(2);
+    let before=engine_clip.transform_at(time-half);
+    let after=engine_clip.transform_at(time+half);
+    let center=engine_clip.transform_at(time);
+    let mut resolved=effects.clone();
+    for effect in &mut resolved {
+        if effect.id!="concat.animation-motion-blur" {continue;}
+        let strength=effect.value_at("strength",at,50.0).clamp(0.0,100.0)/100.0;
+        let scale=center.scale.max(0.0001);
+        let aspect=f64::from(timeline.width)/f64::from(timeline.height);
+        let a=center.rotation.to_radians();
+        let x=(after.offset_x-before.offset_x)*aspect;
+        let y=after.offset_y-before.offset_y;
+        let values=[
+            ("motionX",((x*a.cos()+y*a.sin())/aspect/scale/center.stretch_x.max(0.1)*strength).clamp(-2.0,2.0)),
+            ("motionY",((-x*a.sin()+y*a.cos())/scale/center.stretch_y.max(0.1)*strength).clamp(-2.0,2.0)),
+            ("motionZoom",((after.scale.max(0.0001)/before.scale.max(0.0001)).ln()*strength).clamp(-2.0,2.0)),
+            ("motionAngle",((after.rotation-before.rotation)*strength).clamp(-180.0,180.0)),
+            ("canvasAspect",aspect.clamp(0.1,10.0)),
+        ];
+        for (key,value) in values {effect.keys.remove(key);effect.params.insert(key.into(),value);}
+    }
+    Catalogue::builtin().shader_passes_at(&resolved,at,reveal_maps.get(&clip).cloned())
 }
 
 /// Only the shader clock moves. Planning, source decoding, animated effect

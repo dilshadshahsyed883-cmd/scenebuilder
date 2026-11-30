@@ -1781,7 +1781,7 @@ fn adjust_rows(chain: &[AppliedFilter], at: Option<f64>) -> Vec<AppliedParamData
         .params
         .iter()
         // The wheels and curves are drawn by widgets of their own.
-        .filter(|param| !param.kind.is_compound())
+        .filter(|param| !param.kind.is_compound() && (package.id()!="concat.animation-motion-blur" || param.key=="strength"))
         .map(|param| {
             let keyed = held.is_some_and(|entry| entry.is_keyed(&param.key));
             let (here, prev, next) = match (held, at) {
@@ -1957,7 +1957,8 @@ fn chain_rows(chain: &[AppliedFilter]) -> (Vec<AppliedEntryData>, Vec<AppliedPar
             .manifest
             .params
             .iter()
-            .filter(|param| !param.kind.is_compound() && param.kind != ParamType::Color)
+            .filter(|param| !param.kind.is_compound() && param.kind != ParamType::Color
+                && (package.id()!="concat.animation-motion-blur" || param.key=="strength"))
         {
             let step = if param.step > 0.0 {
                 param.step
@@ -5064,7 +5065,7 @@ impl Studio {
     fn effect_package(id: &str) -> Option<&'static concat_effects::catalogue::Package> {
         let package = Catalogue::builtin().get(id)?;
         if package.kind() != PackageKind::Effect
-            || !matches!(package.manifest.effect.category.as_str(), "Color" | "Particles")
+            || (!matches!(package.manifest.effect.category.as_str(), "Color" | "Particles") && !matches!(id,"concat.motion-blur"|"concat.animation-motion-blur"))
             || (cfg!(windows) && !gpu_catalogue_has("video_effects", id))
         {
             return None;

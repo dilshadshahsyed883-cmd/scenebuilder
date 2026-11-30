@@ -22,7 +22,8 @@
     "concat.particles-dark-grunge",
     "concat.particles-dark-film-grain",
     "concat.particles-dark-ink",
-    "concat.motion-blur"
+    "concat.motion-blur",
+    "concat.animation-motion-blur"
   ],
   "transitions": [
     "concat.fade-black",

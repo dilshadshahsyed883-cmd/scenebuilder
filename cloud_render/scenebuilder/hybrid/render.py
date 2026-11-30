@@ -26,8 +26,8 @@ from .compositor import Layer, composite
 from .contract import FrameRate, cuda
 from .filters import apply as filter_picture, apply_contrast, apply_exposure
 from .adjust import Adjust, apply_adjust
-from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, load_project
-from .motion_blur import apply_motion_blur
+from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, load_project
+from .motion_blur import apply_motion_blur, apply_animation_blur
 from .performance import StageProfiler
 from .transitions import render_transition
 
@@ -281,7 +281,7 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
         pixels = apply_mask(pixels, clip.mask, dims, transform.scale)
     # Native packages run on the fitted picture before placement. Preserve
     # the old post-placement order for clips with only legacy filters.
-    native_chain = any(isinstance(settings, (NativeColorEffect, Adjust, ParticleEffect, MotionBlur)) for settings in clip.filters)
+    native_chain = any(isinstance(settings, (NativeColorEffect, Adjust, ParticleEffect, MotionBlur, AnimationBlur)) for settings in clip.filters)
     if not native_chain:
         pixels = apply_transform(pixels, transform)
     for settings in clip.filters:
@@ -292,6 +292,10 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
             pixels = apply_adjust(pixels, settings, index)
         elif isinstance(settings, MotionBlur):
             pixels = apply_motion_blur(pixels, *settings.at_frame(index))
+        elif isinstance(settings, AnimationBlur):
+            at = index if placement_index is None else placement_index
+            pixels = apply_animation_blur(pixels, clip.transform(at-.5), clip.transform(at+.5),
+                clip.transform(at), settings.strength.at_frame(at)/100, WIDTH/HEIGHT)
         elif isinstance(settings, NativeColorEffect):
             handler = NATIVE_COLOR_PASSES[settings.id]
             pixels = handler(pixels, settings.at_frame(index))

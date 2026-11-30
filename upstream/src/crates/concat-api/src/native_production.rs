@@ -480,6 +480,7 @@ pub fn effect_overrides(id: &str, settings: Option<&Value>) -> Result<std::colle
     if let Some(settings) = settings {
         let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Effect settings must be a nonempty object"))?;
         for (key, value) in fields {
+            if id=="concat.animation-motion-blur" && key!="strength" {return Err(invalid("Animation blur motion is derived automatically"));}
             let param = package.manifest.params.iter().find(|p| p.key==*key)
                 .ok_or_else(|| invalid("Unknown effect parameter"))?;
             let v = value.as_f64().filter(|v| v.is_finite() && *v>=param.min && *v<=param.max)
@@ -678,7 +679,7 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                 if !gpu_catalogue_has(if transition{"transitions"}else{"video_effects"},id)||(family=="particle"&&!particle)||(family=="effect"&&particle){continue;}
                 let mut row=json!({"id":id,"name":p.manifest.effect.name,"tool":if transition{"bulk_transition"}else{"bulk_effects"},"mode":if particle{"particle"}else{"apply"}});
                 if transition { row["customSettingsSupported"]=json!(true); if !matches!(id,"concat.cross-dissolve"|"concat.blur-dissolve"){row["intensityRange"]=json!([0.0,1.0]);} }
-                if settings{row["parameters"]=json!(p.manifest.params.iter().map(|p|json!({"key":p.key,"min":p.min,"max":p.max,"default":p.default,"label":p.label,"values":p.values,"scalarOverrideSupported":!p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity")})).collect::<Vec<_>>());}
+                if settings{row["parameters"]=json!(p.manifest.params.iter().filter(|param|id!="concat.animation-motion-blur"||param.key=="strength").map(|p|json!({"key":p.key,"min":p.min,"max":p.max,"default":p.default,"label":p.label,"values":p.values,"scalarOverrideSupported":!p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity")})).collect::<Vec<_>>());}
                 rows.push(row);
             }
         },
