@@ -462,6 +462,12 @@ impl Studio {
     /// Explicit application replaces only eligible incoming cuts, in one
     /// Undo step. Clicking a catalogue card never calls this method.
     pub fn apply_transition_scoped(&mut self, id: &str, images: bool, videos: bool, selected_only: bool) {
+        let intensity = self.transition_draft_intensity;
+        self.apply_transition_scoped_with_controls(id, images, videos, selected_only, intensity, &Default::default());
+    }
+
+    pub(super) fn apply_transition_scoped_with_controls(&mut self, id: &str, images: bool, videos: bool, selected_only: bool,
+        intensity: Option<f64>, params: &std::collections::BTreeMap<String,f64>) {
         if !images && !videos { self.notify("Choose Images or Video Clips first.", true); return; }
         if id.is_empty() || id == "__none_transition__" {
             self.notify("Choose a transition preset to apply.", true);
@@ -515,8 +521,8 @@ impl Studio {
             let transition = Transition {
                 id: id.to_owned(),
                 duration,
-                intensity: self.transition_draft_intensity,
-                params: Default::default(),
+                intensity,
+                params: params.clone(),
             };
             if incoming.transition_in.as_ref() == Some(&transition) {
                 unchanged += 1;

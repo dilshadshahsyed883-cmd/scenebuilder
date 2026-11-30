@@ -440,6 +440,37 @@ pub fn motion_id(preset: MotionKind) -> &'static str {
 }
 
 
+/// Validate transition parameters against the same package catalogue used by the GUI.
+pub fn transition_overrides(id: &str, settings: Option<&Value>, intensity: Option<&Value>)
+    -> Result<(Option<f64>, std::collections::BTreeMap<String,f64>), ApiError> {
+    let package = concat_effects::Catalogue::builtin().get(id)
+        .filter(|p| p.id()==id && p.kind()==concat_effects::manifest::Kind::Transition && gpu_catalogue_has("transitions",id))
+        .ok_or_else(|| invalid("Unknown or unsupported GPU transition preset"))?;
+    let intensity = intensity.map(|v| v.as_f64().filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+        .ok_or_else(|| invalid("Transition intensity must be 0..1"))).transpose()?;
+    let mut params = std::collections::BTreeMap::new();
+    if let Some(settings) = settings {
+        let fields = settings.as_object().filter(|m| !m.is_empty())
+            .ok_or_else(|| invalid("Transition settings must be a nonempty object"))?;
+        for (key,value) in fields {
+            let param = package.manifest.params.iter().find(|p| p.key==*key && key!="intensity")
+                .ok_or_else(|| invalid("Unknown transition parameter; use top-level intensity for strength"))?;
+            let v = value.as_f64().filter(|n| n.is_finite() && *n>=param.min && *n<=param.max)
+                .ok_or_else(|| invalid("Transition parameter outside native bounds"))?;
+            let valid = match param.kind {
+                ParamType::Float => !matches!(key.as_str(),"direction"|"reverse"|"easing") || v.fract()==0.0,
+                ParamType::Int => v.fract()==0.0,
+                ParamType::Bool => v==0.0 || v==1.0,
+                ParamType::Enum => param.values.contains(&v),
+                _ => false,
+            };
+            if !valid { return Err(invalid("Invalid discrete or unsupported transition parameter")); }
+            params.insert(key.clone(),v);
+        }
+    }
+    Ok((intensity,params))
+}
+
 pub fn effect_overrides(id: &str, settings: Option<&Value>) -> Result<std::collections::BTreeMap<String,f64>, ApiError> {
     let package = concat_effects::Catalogue::builtin().get(id).filter(|p| p.id()==id && p.kind()==concat_effects::manifest::Kind::Effect && gpu_catalogue_has("video_effects",id))
         .ok_or_else(|| invalid("Unknown or unsupported GPU effect preset"))?;
@@ -644,7 +675,8 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                 let id=p.id();let particle=id.starts_with("concat.particles-");
                 if !gpu_catalogue_has(if transition{"transitions"}else{"video_effects"},id)||(family=="particle"&&!particle)||(family=="effect"&&particle){continue;}
                 let mut row=json!({"id":id,"name":p.manifest.effect.name,"tool":if transition{"bulk_transition"}else{"bulk_effects"},"mode":if particle{"particle"}else{"apply"}});
-                if settings{row["parameters"]=json!(p.manifest.params.iter().map(|p|json!({"key":p.key,"min":p.min,"max":p.max,"default":p.default,"label":p.label})).collect::<Vec<_>>());}
+                if transition { row["customSettingsSupported"]=json!(true); row["intensityRange"]=json!([0.0,1.0]); }
+                if settings{row["parameters"]=json!(p.manifest.params.iter().map(|p|json!({"key":p.key,"min":p.min,"max":p.max,"default":p.default,"label":p.label,"values":p.values,"scalarOverrideSupported":!p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity")})).collect::<Vec<_>>());}
                 rows.push(row);
             }
         },
@@ -938,6 +970,7 @@ pub trait NativeEditor {
                 }
             }
             ("bulk_transition","remove")=>{
+                if ["presetId","duration","settings","intensity"].iter().any(|key|op.get(*key).is_some()) {return Err(invalid("Remove does not accept transition settings"));}
                 for id in &ids{if self.clip(id).is_some_and(|c|c.transition_in.is_some()){
                     commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{transition_in:Some(None),random_transition_signature:Some(None),..Default::default()}});
                 }}
@@ -952,6 +985,8 @@ pub trait NativeEditor {
                         .filter(|id|mode!="favorites"||starred(prefs,"favourites",id)).collect()
                 };
                 if pool.is_empty(){return Err(refused("No compatible starred transitions"));}
+                let (intensity,params)=if mode=="apply" {transition_overrides(pool[0],op.get("settings"),op.get("intensity"))?}
+                    else {if op.get("settings").is_some()||op.get("intensity").is_some(){return Err(invalid("Custom transition controls require apply mode"));}(None,Default::default())};
                 let requested=op["duration"].as_f64().unwrap_or(0.9);
                 if !(0.1..=10.0).contains(&requested){return Err(invalid("Invalid transition duration"));}
                 let mut occupied=Vec::new();
@@ -976,7 +1011,7 @@ pub trait NativeEditor {
                     if span.end-span.start<3||occupied.iter().any(|(other,s)|*other!=b.id.as_str()&&span.overlaps(*s))||pending.iter().any(|s|span.overlaps(*s)){continue;}
                     pending.push(span);
                     previous=Some(id);
-                    commands.push(Command::UpdateClip{clip_id:b.id.clone(),patch:ClipPatch{transition_in:Some(Some(model::Transition{id:id.into(),duration,intensity:None,params:Default::default()})),random_transition_signature:Some(None),..Default::default()}});
+                    commands.push(Command::UpdateClip{clip_id:b.id.clone(),patch:ClipPatch{transition_in:Some(Some(model::Transition{id:id.into(),duration,intensity,params:params.clone()})),random_transition_signature:Some(None),..Default::default()}});
                 }
             }
             _=>return Err(refused("Unsupported native preset mode")),
@@ -1364,6 +1399,19 @@ mod tests{
     }
 
     use super::*;
+    #[test]
+    fn transition_overrides_validate_native_controls(){
+        let settings=json!({"direction":2,"softness":1.5,"speed":1.2});
+        let (strength,params)=transition_overrides("concat.diagonal-wipe",Some(&settings),Some(&json!(0.6))).unwrap();
+        assert_eq!(strength,Some(0.6));
+        assert_eq!(params["direction"],2.0);
+        assert_eq!(params["softness"],1.5);
+        for bad in [json!({"direction":1.5}),json!({"speed":5}),json!({"unknown":1}),json!({"intensity":50})] {
+            assert!(transition_overrides("concat.diagonal-wipe",Some(&bad),None).is_err());
+        }
+        assert!(transition_overrides("concat.image-blend",Some(&settings),None).is_err());
+        assert!(transition_overrides("concat.diagonal-wipe",None,Some(&json!(1.1))).is_err());
+    }
     #[test]
     fn headless_adaptive_config_requires_real_palette_before_apply(){
         let number=concat_project::canvas_preset::ACTIVE_PRESETS[0];

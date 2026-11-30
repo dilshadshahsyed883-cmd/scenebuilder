@@ -29,7 +29,8 @@ fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), Ap
         "bulk_animation" => (mode != "apply" && spec.get("presetIndex").is_some())
             || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random") && spec.get("settings").is_some()),
         "bulk_transition" => (mode != "apply" && spec.get("presetId").is_some())
-            || (mode == "remove" && spec.get("duration").is_some()),
+            || (mode == "remove" && spec.get("duration").is_some())
+            || (mode != "apply" && (spec.get("settings").is_some() || spec.get("intensity").is_some())),
         "bulk_effects" => (!matches!(mode, "particle" | "apply" | "remove_preset") && spec.get("presetId").is_some())
             || (!matches!(mode, "particle" | "apply") && spec.get("settings").is_some()),
         "bulk_canvas" => mode != "apply" && (spec.get("presetNumber").is_some() || spec.get("settings").is_some()),
@@ -177,11 +178,12 @@ impl Studio {
                         "favorite":self.prefs.favourites.iter().any(|f| f==id),
                         "tool":if transition {"bulk_transition"} else {"bulk_effects"},
                         "mode":if transition {"apply"} else if particle {"particle"} else if explicit {"apply"} else if random {"random"} else {"gui_only"},
-                        "explicitPresetSupported":explicit,"customSettingsSupported":!transition && explicit,"randomPool":transition || random});
+                        "explicitPresetSupported":explicit,"customSettingsSupported":explicit,"randomPool":transition || random});
+                    if transition {entry["intensityRange"]=json!([0.0,1.0]);}
                     if settings {
                         entry["parameters"] = json!(package.manifest.params.iter().map(|p|json!({"key":&p.key,"label":&p.label,
                             "min":p.min,"max":p.max,"default":p.default,"step":p.step,"unit":&p.unit,
-                            "compound":p.kind.is_compound(),"scalarOverrideSupported":!transition && explicit && !p.kind.is_compound() && p.kind!=ParamType::Color,"values":&p.values})).collect::<Vec<_>>());
+                            "compound":p.kind.is_compound(),"scalarOverrideSupported":explicit && !p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity"),"values":&p.values})).collect::<Vec<_>>());
                     }
                     entries.push(entry);
                 }
@@ -502,7 +504,7 @@ impl Studio {
         }
         let allowed: &[&str] = match action {
             "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings"],
-            "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],
+            "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration", "settings", "intensity"],
             "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId", "settings"],
             "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber", "settings"],
             "bulk_adjustment" => &["action", "clipIds", "target", "mode", "settings"],
@@ -629,6 +631,9 @@ impl Studio {
                 }
                 return reported_view(&before, result, &report_targets, self.production_transaction);
             }
+            let transition_controls = if action=="bulk_transition" && mode=="apply" && (spec.get("settings").is_some() || spec.get("intensity").is_some()) {
+                Some(concat_api::native_production::transition_overrides(preset.expect("validated transition ID"),spec.get("settings"),spec.get("intensity"))?)
+            } else {None};
             let selection = std::mem::replace(&mut self.selection, targets);
             let transition_selection = self.transition_selected.take();
             let old_duration = self.transition_draft_duration;
@@ -662,7 +667,12 @@ impl Studio {
                     }
                 },
                 ("bulk_transition", "remove") => self.clear_transitions_scoped(true, true, true),
-                ("bulk_transition", "apply") => { self.transition_draft_duration = duration; self.apply_transition_scoped(preset.unwrap_or_default(), true, true, true); },
+                ("bulk_transition", "apply") => {
+                    self.transition_draft_duration = duration;
+                    if let Some((intensity,params))=transition_controls {
+                        self.apply_transition_scoped_with_controls(preset.unwrap_or_default(),true,true,true,intensity,&params);
+                    } else { self.apply_transition_scoped(preset.unwrap_or_default(),true,true,true); }
+                },
                 ("bulk_transition", "random") => { if spec.get("duration").is_some() { self.transition_draft_duration = duration; } self.apply_random_gpu_transitions(true, true, true, false); },
                 ("bulk_transition", "favorites") => { if spec.get("duration").is_some() { self.transition_draft_duration = duration; } self.apply_random_gpu_transitions(true, true, true, true); },
                 ("bulk_effects", "random") => self.apply_random_gpu_effects_scoped(true, true, true),
@@ -780,6 +790,8 @@ mod production_report_tests {
             ("bulk_animation", "remove", serde_json::json!({"settings":{"strength":1.0}})),
             ("bulk_transition", "favorites", serde_json::json!({"presetId":"cross-fade"})),
             ("bulk_transition", "remove", serde_json::json!({"duration":0.9})),
+            ("bulk_transition", "random", serde_json::json!({"settings":{"speed":2}})),
+            ("bulk_transition", "remove", serde_json::json!({"intensity":0.5})),
             ("bulk_effects", "random", serde_json::json!({"presetId":null})),
             ("bulk_canvas", "remove", serde_json::json!({"presetNumber":1})),
             ("bulk_adjustment", "fit", serde_json::json!({"settings":{"scale":2}})),
