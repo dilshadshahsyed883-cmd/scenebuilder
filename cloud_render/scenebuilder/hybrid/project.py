@@ -416,7 +416,8 @@ def _native_cut(rank, previous, incoming, ident, duration, media_duration, inten
     cut = incoming.span.start
     head = length / 2
     if incoming.kind == "video":
-        head = min(head, incoming.source_start / incoming.speed)
+        # Native export gives a curved source clock no pre-roll handles.
+        head = 0 if incoming.speed_curve else min(head, incoming.source_start / incoming.speed)
     if head < .5 / FPS:
         head = 0
     start = floor(cut - head * FPS + .5)
@@ -425,7 +426,9 @@ def _native_cut(rank, previous, incoming, ident, duration, media_duration, inten
     previous_frames = previous.span.end - previous.span.start
     available = ((media_duration - previous.source_start) / previous.speed
                  if type(media_duration) in (float, int) and isfinite(media_duration) else 0)
-    hold = previous.kind == "video" and (available * FPS - previous_frames - 1) < tail - .5
+    # Native export holds the outgoing last frame rather than extending a curve.
+    hold = previous.kind == "video" and (bool(previous.speed_curve) or
+                                            (available * FPS - previous_frames - 1) < tail - .5)
     return NativeCut(rank, Transition(NATIVE_TRANSITIONS[ident], FrameSpan(start, end),
                                       intensity=intensity),
                      previous, incoming, hold)
@@ -1003,8 +1006,6 @@ def _plan_project(document, timeline, resolve_media):
                 raise ValueError(f"GPU transition intensity is unsupported for {ident}")
             if previous.span.end != span.start or "layer" in (incoming.kind, previous.kind):
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
-            if previous.speed_curve or incoming.speed_curve:
-                raise ValueError("GPU transitions on variable-speed video require native handle planning")
             if ident in NATIVE_TRANSITIONS:
                 cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id], intensity)
                 parameters=spec.get("params",{})
