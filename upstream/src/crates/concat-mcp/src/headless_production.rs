@@ -193,7 +193,7 @@ impl State{
         for op in ops{
             let cost=match op["action"].as_str(){
                 Some("native_commands")=>{production::native_command_targets(&op["commands"])?;
-                    op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().map_or(1,Vec::len)).sum()},
+                    op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().or_else(||c["request"]["moves"].as_array()).or_else(||c["clipIds"].as_array()).map_or_else(||if c["op"]=="insertMedia"{512}else{1},Vec::len)).sum()},
                 Some("overlay_add")=>{production::validate_overlay_operation(op)?;production::overlay_operation_cost(op)},
                 Some("overlay_group")=>{production::validate_overlay_operation(op)?;512},
                 Some("clip_group")=>512,
