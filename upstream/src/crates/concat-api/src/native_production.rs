@@ -588,6 +588,7 @@ pub fn gpu_catalogue_has(category: &str, id: &str) -> bool {
 pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
     let mut rows=Vec::new();
     match family{
+        "typography"|"font"|"text-position"|"text-motion"|"text-highlight"=>return crate::typography::catalogue(family,settings),
         "adjustment"=>return adjustment_catalogue(),
         "animation"=>for i in 0..=58{
             if let Some(id)=animation_favourite_id(i){

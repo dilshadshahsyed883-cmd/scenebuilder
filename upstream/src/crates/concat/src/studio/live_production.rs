@@ -108,6 +108,9 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
+            "typography"|"font"|"text-position"|"text-motion"|"text-highlight" => {
+                entries=concat_api::typography::catalogue(family,settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
+            },
             "adjustment" => {
                 entries=live_text_color::adjustment_catalogue()?.as_array().cloned().ok_or_else(||invalid("Missing adjustment catalogue"))?;
             },
