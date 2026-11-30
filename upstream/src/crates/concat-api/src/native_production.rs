@@ -1111,6 +1111,13 @@ pub trait NativeEditor {
                     let text=title_style(c.text.as_ref().expect("title style"),style)?;
                     commands.push(Command::UpdateClip{clip_id:id.to_owned(),patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
                 }
+                if op["replaceMotion"]==true {
+                    for property in [KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity] {
+                        if c.keys.iter().any(|key|key.property==property) {
+                            commands.push(Command::ClearClipKeys{clip_id:id.to_owned(),property});
+                        }
+                    }
+                }
                 commands.extend(title_commands(id,op)?);
             }
         }

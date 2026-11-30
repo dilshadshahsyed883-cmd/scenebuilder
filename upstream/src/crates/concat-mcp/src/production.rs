@@ -102,7 +102,7 @@ fn text_operation_schema()->Value {
         {"type":"object","properties":{"action":{"const":"text_add"},"trackId":{"type":"string","minLength":1,"maxLength":128},
             "start":{"type":"number","minimum":0},"duration":{"type":"number","minimum":0.017,"maximum":14400},
             "style":style,"transform":transform,"keys":keys},"required":["action","trackId","start","duration","style"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"style":style,"transform":transform,"keys":keys,"start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},"trackId":{"type":"string","minLength":1,"maxLength":128}},
+        {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"style":style,"transform":transform,"keys":keys,"replaceMotion":{"type":"boolean","description":"Explicitly replace existing title transform/opacity keyframes; default false."},"start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},"trackId":{"type":"string","minLength":1,"maxLength":128}},
             "required":["action","clipIds"],"additionalProperties":false},
         {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids},"required":["action","clipIds"],"additionalProperties":false}
     ]})
@@ -637,6 +637,14 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn typography_catalogue_recipes_pass_native_text_schema(){
+        let rows=concat_api::typography::catalogue("typography",true).unwrap();
+        for row in rows.as_array().unwrap(){
+            let edit=json!({"action":"text_edit","clipIds":["title"],"style":row["style"],"transform":row["transform"],"keys":row["keys"],"replaceMotion":true});
+            assert!(validate_text_operation(&edit).is_ok(),"Invalid recipe {}",row["id"]);
+        }
+    }
     #[test]
     fn text_schema_blocks_arbitrary_caption_metadata(){
         let good=json!({"action":"text_add","trackId":"v","start":1,"duration":2,"style":{"content":"Heading","fontSize":0.08},"keys":[{"property":"opacity","at":0,"value":0}]});

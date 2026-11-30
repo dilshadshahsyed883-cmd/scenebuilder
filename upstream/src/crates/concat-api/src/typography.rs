@@ -97,7 +97,7 @@ pub fn catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                     let id=format!("type.{}.{}",look.id,index+1);
                     let mut row=json!({"id":id,"name":format!("{} / {} / {}",look.id,anchor,animation),
                         "family":"typography","tool":"batch_edit","action":"text_edit","anchor":anchor,"animation":animation,
-                        "note":"Copy settings to a native text operation; keep content/timing. Use short labels for side positions."});
+                        "note":"Copy settings to a native text operation; keep content/timing. On text_edit set replaceMotion:true to replace old motion deliberately. Use short labels for side positions."});
                     if settings{row["style"]=style(look,anchor);row["transform"]=json!({"offsetX":x,"offsetY":y,"scale":1.0,"rotation":0.0});row["keys"]=json!(motion(animation,x,y));}
                     rows.push(row);
                 }

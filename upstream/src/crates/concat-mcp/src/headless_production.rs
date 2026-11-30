@@ -69,7 +69,7 @@ impl State{
                     op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().map_or(1,Vec::len)).sum()},
                 Some("visual_pacing")=>{production::validate_pacing(op)?;op["spans"].as_array().map_or(0,Vec::len)*3},
                 Some("text_add"|"text_edit"|"text_remove")=>{production::validate_text_operation(op)?;
-                    op["clipIds"].as_array().map_or(1,Vec::len)*(2+op["keys"].as_array().map_or(0,Vec::len))},
+                    op["clipIds"].as_array().map_or(1,Vec::len)*(2+op["keys"].as_array().map_or(0,Vec::len)+if op["replaceMotion"]==true{5}else{0})},
                 Some("bulk_color"|"bulk_adjustment"|"bulk_canvas"|"bulk_animation"|"bulk_transition"|"bulk_effects")=>{
                     if op["target"]["selectedOnly"]==true{return Err(refused("No GUI selection in headless mode"));}
                     op["clipIds"].as_array().map_or(1024,Vec::len)

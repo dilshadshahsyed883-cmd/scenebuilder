@@ -282,7 +282,7 @@ impl Studio {
                 concat_mcp::production::validate_text_operation(op)?;
                 let targets=op["clipIds"].as_array().map_or(1,Vec::len);
                 let keys=op["keys"].as_array().map_or(0,Vec::len);
-                native_work=native_work.saturating_add(targets.saturating_mul(keys+2));
+                native_work=native_work.saturating_add(targets.saturating_mul(keys+2+if op["replaceMotion"]==true{5}else{0}));
             }
             if op["action"]=="native_commands" {
                 concat_mcp::production::native_command_targets(&op["commands"])?;
