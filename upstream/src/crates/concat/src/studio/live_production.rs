@@ -403,7 +403,7 @@ impl Studio {
             if op["action"]=="native_commands" {
                 concat_mcp::production::native_command_targets(&op["commands"])?;
                 for command in op["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
-                    native_work=native_work.saturating_add(command["moves"].as_array().map_or(1,Vec::len));
+                    native_work=native_work.saturating_add(command["moves"].as_array().or_else(||command["request"]["moves"].as_array()).or_else(||command["clipIds"].as_array()).map_or_else(||if command["op"]=="insertMedia"{512}else{1},Vec::len));
                 }
             }
             if native_work>concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
