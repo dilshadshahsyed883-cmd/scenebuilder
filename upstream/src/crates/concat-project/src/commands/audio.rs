@@ -33,6 +33,16 @@ pub(super) fn apply_with_locks(
                     return Ok(Outcome::default());
                 };
                 let media = project.media_by_id(&clip.media_id);
+                if independent && (
+                    locked.contains(&clip.track_id)
+                    || !timeline.track(&clip.track_id).is_some_and(|track|track.visible
+                        &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))
+                    || media.is_none_or(|item|item.placeholder||item.audio_tracks.len()>16)
+                    || clip.extra.contains_key("canvasOwner")
+                    || clip.extra.contains_key("gpuCaptionSource")
+                ) {
+                    return Err(CommandError::UnsafeEdit{reason:"Extraction requires an editable original video with at most 16 audio streams".into()});
+                }
                 let has_audio = clip.kind == ClipKind::Video
                     && clip.muted != Some(true)
                     && media.is_some_and(|media| media.has_audio)
