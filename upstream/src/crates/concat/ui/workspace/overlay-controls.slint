@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Button, Theme, SegmentedControl } from "../primitives/primitives.slint";
 import { Param, SearchField } from "../inspector/controls.slint";
+import { CatalogueEntryData } from "../inspector/clip-inspector.slint";
 
 export global OverlayControls {
     in-out property <string> preset: "newspaper";
@@ -12,6 +13,11 @@ export global OverlayControls {
     in-out property <float> fade-out: 0;
     in property <string> group-id;
     in property <[string]> custom-names;
+    in property <[CatalogueEntryData]> entries;
+    in-out property <int> section: 0;
+    in-out property <string> query;
+    callback refresh();
+    callback choose-custom(string);
     in property <[string]> favourites;
     in-out property <string> custom-name;
     in-out property <string> selected-custom;

@@ -939,6 +939,7 @@ component CatalogueCard inherits Rectangle {
     /// Transitions and audio effects have nothing to show but their name,
     /// and a name in a box says it in a third of the room.
     in property <bool> compact;
+    in property <bool> contain-art: false;
     // Star actions are independent from click/double-click/drag application.
     in property <bool> favouriteable: false;
     in property <bool> favourite: false;
@@ -995,7 +996,7 @@ component CatalogueCard inherits Rectangle {
                     width: parent.width;
                     height: parent.height;
                     source: root.item.art;
-                    image-fit: cover;
+                    image-fit: root.contain-art ? contain : cover;
                 }
 
                 if root.compact: Text {
@@ -1384,6 +1385,34 @@ export component ShelfGrid inherits Rectangle {
                 ParticleBulk.apply(ParticleBulk.index-of(entry.id), true, Keyframes.animation-images, Keyframes.animation-videos);
             } else { root.applied(entry.id, entry.name); }
         }
+    }
+}
+
+// Overlay card grid shares the existing catalogue card visuals.
+// Responsive overlay library cards. Artwork is a PNG preview or a schematic
+// preset thumbnail, never claimed to be a rendered timeline preview.
+component OverlayCardGrid inherits Rectangle {
+    in property <[CatalogueEntryData]> entries;
+    callback picked(id:string,name:string,kind:int);
+    property <length> gap: 8px;
+    property <int> cols: Math.max(1,Math.floor((root.width + root.gap) / (102px + root.gap)));
+    property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
+    property <length> card-h: root.card-w * 9 / 16 + 18px;
+    property <int> rows: Math.ceil(root.entries.length / root.cols);
+    height: root.rows > 0 ? root.rows * (root.card-h + root.gap) - root.gap : 0px;
+    for item[index] in root.entries: CatalogueCard {
+        x: Math.mod(index,root.cols)*(root.card-w+root.gap);
+        y: Math.floor(index/root.cols)*(root.card-h+root.gap);
+        width: root.card-w; height: root.card-h;
+        item: {id:item.id,label:item.name,enabled:true,art:item.art,glyph:Glyph.sparkle};
+        contain-art:true;
+        favouriteable:true;
+        favourite:item.favourite;
+        selected:LibraryFocus.page==14 && LibraryFocus.selected-id==item.id;
+        inspect-only:true;
+        inspected => { root.picked(item.id,item.name,item.group); }
+        applied => { root.picked(item.id,item.name,item.group); }
+        favourited(on) => { OverlayControls.library-edit("favorite",item.id,""); }
     }
 }
 
@@ -2068,7 +2097,7 @@ export component MediaPane inherits Rectangle {
     // Shared Effects workspace; native shelves remain distinct.
     property <int> effects-section: 0; // Filters, Particles, Overlays
     property <int> filter-section: 0; // Looks, Color
-    property <int> overlay-section: 0; // Presets, PNG Assets, Custom
+    property <int> overlay-section <=> OverlayControls.section; // Presets, PNG Assets, Custom, Favorites
     changed effects-section => { if root.tab == 4 { root.show-library(); } }
     changed filter-section => { if root.tab == 4 { root.show-library(); } }
     // Audio is a Media sub-view, not a ninth top-level tab. Keep the existing
@@ -3236,50 +3265,27 @@ export component MediaPane inherits Rectangle {
                     SegmentedControl {
                         options: ["Presets", "PNG Assets", "Custom", "Favorites"];
                         current: root.overlay-section;
-                        changed(index) => { root.overlay-section = index; }
+                        changed(index) => { root.overlay-section = index; OverlayControls.refresh(); }
                     }
-                    if root.overlay-section == 0: VerticalLayout {
-                        spacing: 6px;
-                        Text { text: "Editable native overlays"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-                        Button { label: "Newspaper Quote"; clicked => { OverlayControls.preset = "newspaper"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Newspaper Quote"; LibraryFocus.selected-id = "newspaper"; } }
-                        Button { label: "Lower Third"; clicked => { OverlayControls.preset = "lower-third"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Lower Third"; LibraryFocus.selected-id = "lower-third"; } }
-                        Button { label: "Minimal Quote"; clicked => { OverlayControls.preset = "minimal-quote"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Minimal Quote"; LibraryFocus.selected-id = "minimal-quote"; } }
-                        Button { label: "News Headline"; clicked => { OverlayControls.preset = "news-headline"; LibraryFocus.page = 14; LibraryFocus.selected-name = "News Headline"; LibraryFocus.selected-id = "news-headline"; } }
-                        Button { label: "Marker Highlight"; clicked => { OverlayControls.preset = "shape-highlight"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Marker Highlight"; LibraryFocus.selected-id = "shape-highlight"; } }
-                        Button { label: "Circle Highlight"; clicked => { OverlayControls.preset = "shape-circle"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Circle Highlight"; LibraryFocus.selected-id = "shape-circle"; } }
-                        Button { label: "Pointer Arrow"; clicked => { OverlayControls.preset = "shape-arrow"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Pointer Arrow"; LibraryFocus.selected-id = "shape-arrow"; } }
-                        Button { label: "Underline"; clicked => { OverlayControls.preset = "shape-line"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Underline"; LibraryFocus.selected-id = "shape-line"; } }
-                        Button { label: "Callout"; clicked => { OverlayControls.preset = "shape-callout"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Callout"; LibraryFocus.selected-id = "shape-callout"; } }
-                    }
-                    if root.overlay-section == 1: VerticalLayout {
-                        spacing: 8px;
-                        Text { text: "Built-in transparent PNG assets"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-                        for item in [
-                            {id: "torn-paper", label: "Torn Paper", enabled: true, art: @image-url("../../../concat-project/overlay-assets/torn-paper.png"), glyph: Glyph.sparkle},
-                            {id: "masking-tape", label: "Masking Tape", enabled: true, art: @image-url("../../../concat-project/overlay-assets/masking-tape.png"), glyph: Glyph.sparkle},
-                            {id: "brush-stroke", label: "Brush Stroke", enabled: true, art: @image-url("../../../concat-project/overlay-assets/brush-stroke.png"), glyph: Glyph.sparkle},
-                            {id: "handdrawn-arrow", label: "Hand-drawn Arrow", enabled: true, art: @image-url("../../../concat-project/overlay-assets/handdrawn-arrow.png"), glyph: Glyph.sparkle},
-                            {id: "corner-frame", label: "Corner Frame", enabled: true, art: @image-url("../../../concat-project/overlay-assets/corner-frame.png"), glyph: Glyph.sparkle},
-                            {id: "soft-vignette", label: "Soft Vignette", enabled: true, art: @image-url("../../../concat-project/overlay-assets/soft-vignette.png"), glyph: Glyph.sparkle},
-                            {id: "marker-underline", label: "Marker Underline", enabled: true, art: @image-url("../../../concat-project/overlay-assets/marker-underline.png"), glyph: Glyph.sparkle},
-                            {id: "highlight-circle", label: "Highlight Circle", enabled: true, art: @image-url("../../../concat-project/overlay-assets/highlight-circle.png"), glyph: Glyph.sparkle},
-                            {id: "film-frame", label: "Film Frame", enabled: true, art: @image-url("../../../concat-project/overlay-assets/film-frame.png"), glyph: Glyph.sparkle},
-                            {id: "dust-grain", label: "Dust and Grain", enabled: true, art: @image-url("../../../concat-project/overlay-assets/dust-grain.png"), glyph: Glyph.sparkle},
-                            {id: "film-scratches", label: "Film Scratches", enabled: true, art: @image-url("../../../concat-project/overlay-assets/film-scratches.png"), glyph: Glyph.sparkle},
-                            {id: "warm-glow", label: "Warm Glow", enabled: true, art: @image-url("../../../concat-project/overlay-assets/warm-glow.png"), glyph: Glyph.sparkle}
-                        ]: HorizontalLayout {
-                            spacing: 8px;
-                            Image { source: item.art; width: 72px; height: 42px; image-fit: contain; }
-                            Button { label: item.label; clicked => { root.add-shape("overlay-png-" + item.id, item.label); } }
-                            Button { label: "★"; clicked => { OverlayControls.library-edit("favorite","png:" + item.id,""); } }
+                    SearchField { text <=> OverlayControls.query; placeholder: "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
+                    OverlayCardGrid {
+                        entries: OverlayControls.entries;
+                        picked(id,name,kind) => {
+                            if kind == 1 {
+                                root.add-shape("overlay-favorite-" + id,name);
+                            } else {
+                                OverlayControls.preset = id;
+                                if kind == 2 { OverlayControls.choose-custom(id); }
+                                LibraryFocus.page = 14;
+                                LibraryFocus.selected-name = name;
+                                LibraryFocus.selected-id = id;
+                            }
                         }
                     }
+                    if OverlayControls.entries.length == 0: Text { text: "No overlays match this view."; color: Theme.fg-muted; wrap: word-wrap; }
                     if root.overlay-section == 2: VerticalLayout {
                         spacing: 6px;
                         Text { text: "Saved editable overlay presets"; color: Theme.fg; }
-                        for name in OverlayControls.custom-names: Button {
-                            label: name; clicked => { OverlayControls.selected-custom = name; OverlayControls.preset = "custom:" + name; LibraryFocus.page = 14; LibraryFocus.selected-name = name; }
-                        }
                         if OverlayControls.selected-custom != "": VerticalLayout {
                             spacing: 4px;
                             Text { text: "Selected: " + OverlayControls.selected-custom; color: Theme.fg-muted; wrap: word-wrap; }
@@ -3290,13 +3296,7 @@ export component MediaPane inherits Rectangle {
                         Text { text: "Import your own transparent PNG into Media for use as an editable overlay layer."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                         Button { label: "Import Media"; clicked => { root.import-media(); } }
                     }
-                    if root.overlay-section == 3: VerticalLayout {
-                        spacing: 6px;
-                        for id in OverlayControls.favourites: HorizontalLayout {
-                            Button { label: id; clicked => { root.add-shape("overlay-favorite-" + id,id); } }
-                            Button { label: "Unstar"; clicked => { OverlayControls.library-edit("favorite",id,""); } }
-                        }
-                    }
+
                 }
 
                 // Dedicated Animations page. Inspector knobs are shared

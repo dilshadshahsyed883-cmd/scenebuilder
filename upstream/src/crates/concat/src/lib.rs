@@ -897,6 +897,15 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.global::<TransitionControls>().on_apply(on_window!(|state, json:SharedString| {
         state.set_transition_controls(&json);
     }));
+    app.global::<OverlayControls>().on_refresh(on_window!(|_state| {}));
+    {
+        let weak=app.as_weak();
+        app.global::<OverlayControls>().on_choose_custom(move |id:SharedString| {
+            if let Some(app)=weak.upgrade(){
+                if let Some(name)=id.as_str().strip_prefix("custom:"){app.global::<OverlayControls>().set_selected_custom(name.into());}
+            }
+        });
+    }
     app.global::<OverlayControls>().on_library_edit(on_window!(|state, mode:SharedString,id:SharedString,name:SharedString| {
         state.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str());
     }));
