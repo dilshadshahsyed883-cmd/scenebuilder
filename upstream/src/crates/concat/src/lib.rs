@@ -913,6 +913,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.global::<OverlayControls>().on_apply_preset(on_window!(|state, id:SharedString, duration:f32, background:i32, color:SharedString, opacity:f32, fade_in:f32, fade_out:f32,motion_in:i32,motion_out:i32,in_seconds:f32,out_seconds:f32,strength:f32| {
         state.apply_overlay_with_motion(id.as_str(),duration,background,color.as_str(),opacity,fade_in,fade_out,motion_in,motion_out,in_seconds,out_seconds,strength);
     }));
+    app.global::<OverlayControls>().on_edit_gradient(on_window!(|state, from:SharedString,to:SharedString,angle:f32| {
+        state.edit_selected_overlay_gradient(from.as_str(),to.as_str(),angle);
+    }));
     app.global::<OverlayControls>().on_edit_group(on_window!(|state, id:SharedString, mode:SharedString, x:f32,y:f32,scale:f32,rotation:f32,opacity:f32| {
         state.edit_overlay_controls(id.as_str(),mode.as_str(),x,y,scale,rotation,opacity);
     }));

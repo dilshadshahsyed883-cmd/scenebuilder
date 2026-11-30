@@ -288,6 +288,11 @@ pub fn schema(name:&str)->Value{
             props["confirm"]=json!({"const":true});
             required.extend(["mode","confirm","expectedRevision"]);
         },
+        "overlay_gradient_edit"=>{
+            props["clipId"]=json!({"type":"string","minLength":1,"maxLength":128});
+            props["gradient"]=concat_api::native_production::overlay_gradient_schema();
+            props["confirm"]=json!({"const":true});required.extend(["clipId","gradient","confirm","expectedRevision"]);
+        },
         "overlay_asset_prepare"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["gradient"]=json!({"type":"object","properties":{"from":{"type":"string","minLength":7,"maxLength":9},"to":{"type":"string","minLength":7,"maxLength":9},"angle":{"type":"number","minimum":-360,"maximum":360}},"required":["from","to"],"additionalProperties":false});
             props["confirm"]=json!({"const":true});required.push("confirm");},
@@ -751,7 +756,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             concat_api::typography::placement(args)?
         },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
@@ -800,6 +805,11 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
     }
     if name=="overlay_preset_library" {
         if !matches!(backend.describe()["mode"].as_str(),Some("live"|"headless")){return Err(ApiError::new(ErrorCode::Refused,"Overlay preset library requires live or headless mode"));}
+        let contract=schema(name);crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        return backend.call(request);
+    }
+    if name=="overlay_gradient_edit" {
+        if !matches!(backend.describe()["mode"].as_str(),Some("live"|"headless")){return Err(ApiError::new(ErrorCode::Refused,"Gradient editing requires live or headless mode"));}
         let contract=schema(name);crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
         return backend.call(request);
     }

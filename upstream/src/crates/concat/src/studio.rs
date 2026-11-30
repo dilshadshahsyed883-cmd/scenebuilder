@@ -4826,6 +4826,7 @@ impl Studio {
                 };
                 let id=match self.import_portable_overlay_asset(&asset){Ok(id)=>id,Err(e)=>{self.notify(&e,true);return;}};
                 op["background"]=serde_json::json!("image");op["backgroundMediaId"]=serde_json::json!(id);op["backgroundOpacity"]=serde_json::json!(opacity);
+                op["backgroundGradient"]=serde_json::json!({"from":fields[0],"to":fields[1],"angle":angle});
             },
             4=>{op["background"]=serde_json::json!("blurred");
                 let Ok(radius)=color.parse::<f64>()else{self.notify("Enter a blur radius between 1 and 50",true);return;};
@@ -4932,6 +4933,24 @@ impl Studio {
             return None;
         }
         Some(group.to_owned())
+    }
+
+    fn replace_overlay_gradient(&mut self,id:&str,gradient:&serde_json::Value)->Result<(),String>{
+        let c=self.clip(id).filter(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)).ok_or("Overlay layer missing, hidden or locked")?;
+        if c.kind!=model::ClipKind::Image{return Err("Select an overlay image layer".into());}
+        let session=self.session.as_ref().ok_or("Project closed")?;
+        let command=concat_api::native_production::overlay_gradient_edit_command(self.project(),&self.host.dirs.config,std::path::Path::new(session.path()),id,gradient).map_err(|e|e.message)?;
+        self.apply_result(command)?;
+        Ok(())
+    }
+
+    pub(crate) fn edit_selected_overlay_gradient(&mut self,from:&str,to:&str,angle:f32){
+        let candidates=self.selection.iter().filter_map(|id|self.clip(id)).filter(|c|c.kind==model::ClipKind::Image&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)==Some(true)).collect::<Vec<_>>();
+        let marked=candidates.iter().filter(|c|c.extra.contains_key("concatOverlayGradient")).collect::<Vec<_>>();
+        let id=if marked.len()==1{Some(marked[0].id.clone())}else if candidates.len()==1{Some(candidates[0].id.clone())}else{None};
+        let Some(id)=id else{self.notify("Select exactly one gradient or overlay PNG layer",true);return;};
+        let g=serde_json::json!({"from":from,"to":to,"angle":angle});
+        match self.replace_overlay_gradient(&id,&g){Ok(())=>self.notify("Overlay gradient updated",false),Err(e)=>self.notify(&e,true)}
     }
 
     pub(crate) fn edit_overlay_controls(&mut self,id:&str,mode:&str,x:f32,y:f32,scale:f32,rotation:f32,opacity:f32){

@@ -591,6 +591,17 @@ impl Studio {
             self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
             return Ok(Reply::Document(result));
         }
+        if action=="overlay_gradient_edit"{
+            if self.production_transaction{return Err(refused("Edit gradient outside timeline batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"clipId"|"gradient"|"confirm"|"expectedRevision")){return Err(invalid("Unknown gradient edit field"));}
+            if spec["confirm"]!=true{return Err(invalid("Confirm gradient edit"));}
+            self.flush_commit();
+            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let id=spec["clipId"].as_str().ok_or_else(||invalid("Missing overlay clip ID"))?;
+            self.replace_overlay_gradient(id,&spec["gradient"]).map_err(ApiError::failed)?;
+            return Ok(Reply::Document(serde_json::json!({"clipId":id,"gradient":spec["gradient"],"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)})));
+        }
         if action=="overlay_asset_prepare"{
             if self.production_transaction{return Err(refused("Prepare overlay assets outside timeline batches"));}
             if fields.keys().any(|k|!matches!(k.as_str(),"action"|"id"|"gradient"|"confirm"|"expectedRevision")){return Err(invalid("Unknown PNG preparation field"));}

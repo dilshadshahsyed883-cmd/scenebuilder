@@ -921,6 +921,13 @@ fn overlay_num(layer:&Value,key:&str,min:f64,max:f64,default:f64)->Result<f64,Ap
     layer.get(key).map(|v|number(v,min,max)).transpose().map(|v|v.unwrap_or(default))
 }
 
+pub fn overlay_gradient_schema()->Value{
+    json!({"type":"object","properties":{"from":{"type":"string","minLength":7,"maxLength":9},"to":{"type":"string","minLength":7,"maxLength":9},"angle":{"type":"number","minimum":-360,"maximum":360}},"required":["from","to","angle"],"additionalProperties":false})
+}
+pub fn validate_overlay_gradient(g:&Value)->Result<Value,ApiError>{
+    if !g.as_object().is_some_and(|o|o.len()==3){return Err(invalid("Specify start color, end color and gradient angle"));}
+    Ok(json!({"from":overlay_hex(&g["from"])?,"to":overlay_hex(&g["to"])?,"angle":number(&g["angle"],-360.0,360.0)?}))
+}
 pub fn overlay_operation_schema()->Value{
     let num=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
     let color=json!({"type":"string","minLength":7,"maxLength":9});
@@ -940,6 +947,7 @@ pub fn overlay_operation_schema()->Value{
     let mut image=common.clone();
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    image["gradient"]=overlay_gradient_schema();
     let mut video=common.clone();video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone()});
     let mut title=common;
@@ -967,7 +975,7 @@ pub fn overlay_operation_schema()->Value{
             {"type":"object","properties":video,"required":["kind","mediaId"],"additionalProperties":false},
             {"type":"object","properties":blur,"required":["kind","radius"],"additionalProperties":false}]}},
         "background":{"enum":["original","darkened","solid","image","blurred","video"]},"backgroundColor":color,
-        "backgroundBlurRadius":num(1.0,50.0),
+        "backgroundBlurRadius":num(1.0,50.0),"backgroundGradient":overlay_gradient_schema(),
         "backgroundMediaId":{"type":"string","minLength":1,"maxLength":128},
         "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0),
         "motionIn":{"enum":["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"]},
@@ -1026,6 +1034,7 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
             },
             _=>return Err(refused("Unsupported overlay layer kind")),
         };
+        if let Some(g)=c.extra.get("concatOverlayGradient"){if c.kind==ClipKind::Image{layer["gradient"]=validate_overlay_gradient(g)?;}}
         if c.kind!=ClipKind::Layer{
             layer["scale"]=json!(c.scale);layer["offsetX"]=json!(c.offset_x);layer["offsetY"]=json!(c.offset_y);
             layer["rotation"]=json!(c.rotation);layer["opacity"]=json!(c.opacity);
@@ -1168,6 +1177,26 @@ pub fn prepare_overlay_gradient(config:&std::path::Path,from:&str,to:&str,angle:
     store_portable_overlay_bytes(config,&bytes)
 }
 
+/// Repoint only the selected overlay PNG; immutable assets retain undo and other clips.
+pub fn overlay_gradient_edit_command(project:&Project,config:&std::path::Path,project_dir:&std::path::Path,clip_id:&str,gradient:&Value)->Result<Command,ApiError>{
+    let c=project.active().clip(clip_id).filter(|c|c.kind==ClipKind::Image&&c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)
+        &&!c.extra.contains_key("canvasOwner")&&!c.extra.contains_key("gpuCaptionSource")).ok_or_else(||refused("Select an editable overlay PNG layer"))?;
+    let _media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder
+        &&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
+        .ok_or_else(||refused("Overlay PNG source missing"))?;
+    let g=validate_overlay_gradient(gradient)?;
+    let asset=prepare_overlay_gradient(config,g["from"].as_str().unwrap_or(""),g["to"].as_str().unwrap_or(""),g["angle"].as_f64().unwrap_or(0.0))?;
+    let (path,w,h)=materialize_portable_overlay_asset(config,project_dir,&asset)?;
+    let item=concat_project::commands::NewMedia{
+        path:path.to_string_lossy().into_owned(),name:"Overlay gradient".into(),duration:None,kind:model::MediaKind::Image,
+        width:Some(w),height:Some(h),frame_rate:None,frame_rate_fraction:None,video_codec:Some("png".into()),
+        audio_codec:None,has_audio:false,audio_tracks:Vec::new(),origin:None,color_space:Default::default(),
+    };
+    Ok(Command::Batch{commands:vec![
+        Command::ReplaceClipMedia{clip_id:clip_id.to_owned(),item,source_start:None,enhanced:false},
+        Command::UpdateClip{clip_id:clip_id.to_owned(),patch:ClipPatch{overlay_gradient:Some(g),..Default::default()}}
+    ]})
+}
 pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,spec:&Value)->Result<Value,ApiError>{
     if spec["confirm"]!=true{return Err(invalid("Confirm local PNG preparation"));}
     let id=match (spec["id"].as_str(),spec["gradient"].as_object()){
@@ -1830,6 +1859,7 @@ pub trait NativeEditor {
         };
         let background=op["background"].as_str().unwrap_or("original");
         if background!="blurred"&&op.get("backgroundBlurRadius").is_some(){return Err(invalid("Blur radius requires blurred background"));}
+        if background!="image"&&op.get("backgroundGradient").is_some(){return Err(invalid("Gradient metadata requires an image background"));}
         match background {
             "blurred"=>{
                 if op.get("backgroundColor").is_some()||op.get("backgroundMediaId").is_some(){return Err(invalid("Blur background accepts radius and opacity only"));}
@@ -1861,7 +1891,9 @@ pub trait NativeEditor {
                 let scale=(aspect/target).max(target/aspect);
                 if scale>8.0{return Err(invalid("Background image aspect is too extreme"));}
                 let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,1.0)?;
-                layers.insert(0,json!({"kind":background,"mediaId":id,"scale":scale,"opacity":opacity}));
+                let mut layer=json!({"kind":background,"mediaId":id,"scale":scale,"opacity":opacity});
+                if let Some(g)=op.get("backgroundGradient"){layer["gradient"]=validate_overlay_gradient(g)?;}
+                layers.insert(0,layer);
             },
             _=>return Err(invalid("Unknown overlay background")),
         }
@@ -1964,6 +1996,7 @@ pub trait NativeEditor {
             let mut commands=Vec::new();
             let mut patch=ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()};
             if layer["kind"]=="video"{patch.muted=Some(true);}
+            if let Some(g)=layer.get("gradient"){if layer["kind"]!="image"{return Err(invalid("Only an image layer can carry gradient metadata"));}patch.overlay_gradient=Some(validate_overlay_gradient(g)?); }
             if is_blur{
                 let mut effect=AppliedFilter::new("concat.gaussian-blur");
                 effect.params.insert("radius".into(),number(&layer["radius"],1.0,50.0)?);

@@ -9,7 +9,7 @@
 - Independent IN and OUT slide/zoom selection, duration and strength using editable shared native keyframes.
 - GUI custom preset save, rename, update, delete, reuse, supported typography and normalized keyframes. Portable PNG files use bounded content-addressed local storage and are materialized in the destination project. Built-ins retain their stable IDs.
 - Live/Headless MCP catalogue, asset/gradient preparation and revision-bound overlay batch actions. Prepare/import portable PNGs before applying a saved recipe in MCP. No generated file writes occur during timeline batch dry runs.
-- Gradients are editable at generation (two colors, angle), then ordinary native PNG media. Blur uses the existing Gaussian Blur effect on an overlay-owned adjustment layer.
+- Gradients use existing native PNG media, retain two colors and angle on overlay clips and saved recipes, and can be replaced on a selected overlay layer through GUI or revision-bound Live/Headless overlay_gradient_edit. Old PNG assets remain intact for undo and other clips. Blur uses existing Gaussian Blur.
 
 ## Remaining limitations and verification
 - A collapsed, nested compound clip is not implemented. Native clip grouping preserves separate editable children and their render lanes.

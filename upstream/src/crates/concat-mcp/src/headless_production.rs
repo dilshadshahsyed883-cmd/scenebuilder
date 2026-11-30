@@ -111,6 +111,24 @@ impl State{
             }else{None};
             return production::overlay_library::edit(&config,&args,recipe);
         }
+        if spec["action"]=="overlay_gradient_edit"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid gradient edit"))?.remove("action");
+            args["path"]=json!(path);checked("overlay_gradient_edit",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            let project_dir=std::path::Path::new(path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root))||!api.roots().iter().any(|root|project_dir.starts_with(root)){return Err(refused("Gradient path outside authorized roots"));}
+            let id=args["clipId"].as_str().ok_or_else(||invalid("Missing overlay clip ID"))?;
+            let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if !project.active().clip(id).is_some_and(|c|editable.contains(c.track_id.as_str())){return Err(refused("Overlay layer missing, hidden or locked"));}
+            let command=native_production::overlay_gradient_edit_command(&project,&config,&project_dir,id,&args["gradient"])?;
+            return api.production_transaction(path,false,|session|{
+                session.apply(command).map_err(ApiError::failed)?;
+                Ok(json!({"clipId":id,"gradient":args["gradient"],"saved":true,"revision":production::revision(&serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?)}))
+            });
+        }
         if spec["action"]=="overlay_asset_prepare"{
             let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid asset action"))?.remove("action");
             args["path"]=json!(path);checked("overlay_asset_prepare",&args)?;
