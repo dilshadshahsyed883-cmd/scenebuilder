@@ -306,7 +306,8 @@ pub fn schema(name:&str)->Value{
             props["gradient"]=json!({"type":"object","properties":{"from":{"type":"string","minLength":7,"maxLength":9},"to":{"type":"string","minLength":7,"maxLength":9},"angle":{"type":"number","minimum":-360,"maximum":360}},"required":["from","to"],"additionalProperties":false});
             props["confirm"]=json!({"const":true});required.push("confirm");},
         "sfx_library"=>{props["mode"]=json!({"type":"string","enum":["prepare","favorite"]});props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["favorite"]=json!({"type":"boolean"});props["confirm"]=json!({"type":"boolean","enum":[true]});required.extend(["mode","id","confirm"]);},
-        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
+        "project_summary"=>{props["groupOffset"]=json!({"type":"integer","minimum":0});props["groupLimit"]=json!({"type":"integer","minimum":1,"maximum":128});},
+        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text","audio","shape","layer","overlay","any"]});props["compoundGroupId"]=json!({"type":"string","minLength":1,"maxLength":128});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "editing_capabilities"=>{},
         "editing_quality"=>{},
         "text_placement_plan"=>{
@@ -402,7 +403,8 @@ pub(crate) fn active(view:&Value)->Result<&Value,ApiError>{
 pub(crate) fn original(c:&Value)->bool{matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none()&&c.get("concatOverlayMember").is_none()}
 fn num(v:&Value,k:&str)->f64{v[k].as_f64().unwrap_or(0.0)}
 fn clip_end(c:&Value)->f64{num(c,"start")+num(c,"duration")}
-fn compact(view:&Value)->Result<Value,ApiError>{
+fn compact(view:&Value)->Result<Value,ApiError>{compact_page(view,0,128)}
+fn compact_page(view:&Value,offset:usize,limit:usize)->Result<Value,ApiError>{
     let t=active(view)?;let p=&view["project"];let empty=Vec::new();let clips=t["clips"].as_array().unwrap_or(&empty);
     let mut kinds=BTreeMap::new();let mut effects=BTreeMap::new();let mut transitions=BTreeMap::new();let mut motion=BTreeMap::new();let mut generated=0;let mut canvas=0;let mut pictures_by_track=std::collections::HashMap::<&str,usize>::new();
     for c in clips{
@@ -424,19 +426,21 @@ fn compact(view:&Value)->Result<Value,ApiError>{
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
     let mut hierarchy=grouped.clone();
     for clip in clips{for g in clip["concatClipGroupAncestors"].as_array().into_iter().flatten().filter_map(Value::as_str){hierarchy.entry(g).or_default().push(clip);}}
-    let clip_groups:Vec<_>=hierarchy.iter().filter(|(_,members)|members.len()>=2).take(128)
+    let clip_groups:Vec<_>=hierarchy.iter().filter(|(_,members)|members.len()>=2).skip(offset).take(limit)
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
             "parentGroupId":members.first().and_then(|c|{let inner=c["concatClipGroupAncestors"].as_array()?;let at=inner.iter().position(|g|g.as_str()==Some(*group))?;inner.get(at+1).or_else(||c.get("concatClipGroup"))}),
             "collapsed":members.iter().all(|c|c["concatCollapsedGroups"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(*group)))||c["concatClipGroup"].as_str()==Some(*group)&&c["concatGroupCollapsed"]==true),
             "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
     let overlay_group_count=overlay_groups.len();
-    let overlay_groups:Vec<_>=overlay_groups.into_iter().take(128).collect();
-    Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"overlayGroupCount":overlay_group_count,"overlayGroups":overlay_groups,"clipGroups":clip_groups,"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
+    let overlay_groups:Vec<_>=overlay_groups.into_iter().skip(offset).take(limit).collect();
+    let group_count=hierarchy.values().filter(|members|members.len()>=2).count();
+    let next=offset.saturating_add(limit);
+    Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"overlayGroupCount":overlay_group_count,"overlayGroups":overlay_groups,"clipGroups":clip_groups,"clipGroupCount":group_count,"groupOffset":offset,"nextGroupOffset":(next<group_count.max(overlay_group_count)).then_some(next),"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
 }
 fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let t=active(view)?;let kind=args["kind"].as_str().unwrap_or("both");
-    if !matches!(kind,"image"|"video"|"both"|"text"){return Err(ApiError::invalid("Invalid media kind"));}
+    if !matches!(kind,"image"|"video"|"both"|"text"|"audio"|"shape"|"layer"|"overlay"|"any"){return Err(ApiError::invalid("Invalid media kind"));}
     let start=args["start"].as_f64().unwrap_or(0.0);let end=args["end"].as_f64().unwrap_or(f64::MAX);
     if start<0.0||end<=start{return Err(ApiError::invalid("Invalid time range"));}
     let offset=args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["limit"].as_u64().unwrap_or(500).clamp(1,1024) as usize;
@@ -446,7 +450,9 @@ fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     let editable = if args["editableOnly"].as_bool()==Some(true) {
         Some(view["editableTrackIds"].as_array().ok_or_else(||ApiError::invalid("editableOnly requires live GUI inspection"))?.iter().filter_map(Value::as_str).collect::<HashSet<_>>())
     } else { None };
-    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|(if kind=="text"{custom_text(c)}else{original(c)})&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(kind=="both"||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
+    let group=args["compoundGroupId"].as_str();
+    if args.get("compoundGroupId").is_some() && group.is_none_or(|g|g.is_empty()||g.len()>128){return Err(ApiError::invalid("Invalid compound group ID"));}
+    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|group.is_none_or(|g|c["concatClipGroup"].as_str()==Some(g)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(g)))) && (match kind {"overlay"=>c["concatOverlayMember"]==true,"any"=>c.get("canvasOwner").is_none(),"text"=>custom_text(c),"audio"|"shape"|"layer"=>c["kind"]==kind && c.get("canvasOwner").is_none(),"image"|"video"|"both" if group.is_some()=>matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none(),_=>original(c)})&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(matches!(kind,"both"|"overlay"|"any")||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
     clips.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
     let total=clips.len();let ids:Vec<_>=clips.into_iter().skip(offset).take(limit).map(|c|c["id"].clone()).collect();let next=offset.saturating_add(ids.len());
     Ok(json!({"timelineId":t["id"],"total":total,"offset":offset,"clipIds":ids,"nextOffset":(next<total).then_some(next)}))
@@ -500,12 +506,15 @@ fn validate(view:&Value)->Result<Value,ApiError>{
             orphan_count+=1;if orphan_sample.len()<40{orphan_sample.push(c["id"].clone());}
         }
     }
+    // Check the canonical hierarchy using the shared native model, not a parallel group engine.
+    let compound_validation=serde_json::from_value::<concat_project::model::Project>(view["project"].clone())
+        .map_err(|e|e.to_string()).and_then(|p|concat_project::compound::nodes(p.active()).map(|_|()).map_err(|e|e.to_string()));
     let mut lanes:BTreeMap<&str,Vec<&Value>>=BTreeMap::new();for c in clips.iter().filter(|c|original(c)){lanes.entry(c["trackId"].as_str().unwrap_or("")).or_default().push(c);}
     let(mut gaps,mut overlaps)=(Vec::new(),Vec::new());let(mut gap_count,mut overlap_count)=(0,0);
     let rate=view["settings"]["rateNum"].as_f64().unwrap_or(30.0)/view["settings"]["rateDen"].as_f64().unwrap_or(1.0).max(1.0);let tolerance=0.5/rate.max(1.0);
     for(track,mut lane)in lanes{lane.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")));let mut end=0.0_f64;for c in lane{let start=num(c,"start");if start>end+tolerance{gap_count+=1;if gaps.len()<40{gaps.push(json!({"trackId":track,"start":end,"end":start}));}}else if start<end-tolerance{overlap_count+=1;if overlaps.len()<40{overlaps.push(json!({"trackId":track,"clipId":c["id"],"start":start,"previousEnd":end}));}}end=end.max(clip_end(c));}}
     let picture_end=clips.iter().filter(|c|original(c)).map(clip_end).fold(0.0,f64::max);let audio_end=clips.iter().filter(|c|c["kind"]=="audio").map(clip_end).fold(0.0,f64::max);
-    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"orphanCanvasCount":orphan_count,"orphanCanvasSample":orphan_sample,"duplicateClipIdCount":duplicate_count,"duplicateClipIdSample":duplicate_ids,"invalidTimingCount":invalid_timing_count,"invalidTimingSample":invalid_timing,"missingTrackReferenceCount":missing_track_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing_count,"missingMediaReferenceSample":missing_sample,"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
+    Ok(json!({"gapCount":gap_count,"overlapCount":overlap_count,"compoundHierarchyValid":compound_validation.is_ok(),"compoundHierarchyError":compound_validation.err(),"orphanCanvasCount":orphan_count,"orphanCanvasSample":orphan_sample,"duplicateClipIdCount":duplicate_count,"duplicateClipIdSample":duplicate_ids,"invalidTimingCount":invalid_timing_count,"invalidTimingSample":invalid_timing,"missingTrackReferenceCount":missing_track_count,"gapsSample":gaps,"overlapsSample":overlaps,"missingMediaReferenceCount":missing_count,"missingMediaReferenceSample":missing_sample,"pictureEnd":picture_end,"audioEnd":audio_end,"endpointDifference":picture_end-audio_end,"note":"Lane gaps may be intentional; references only, not filesystem or perceptual sync checks."}))
 }
 /// Stable sampling independent of input order, process and Rust's hash implementation.
 fn recipe_rank(seed: &str, operation: usize, id: &str) -> u64 {
@@ -763,7 +772,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
     let mut out = match name {
         "clips_select" => select(view,args)?,
         "timeline_validate" => validate(view)?,
-        "project_summary" => compact(view)?,
+        "project_summary" => {let offset=args["groupOffset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["groupLimit"].as_u64().unwrap_or(128).clamp(1,128) as usize;compact_page(view,offset,limit)?},
         "editing_quality" => quality_report(view)?,
         "text_placement_plan" => {
             let contract=schema(name);
@@ -771,7 +780,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             concat_api::typography::placement(args)?
         },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"audioExtraction":{"tool":"edit_apply","command":{"op":"extractAudio","clipId":"<video clip id>"},"independent":true,"physicalAsset":true,"batchSupported":false},"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","groupDiscovery":{"tool":"project_summary","offset":"groupOffset","limit":"groupLimit","next":"nextGroupOffset"},"clipDiscovery":{"tool":"clips_select","compoundScope":"compoundGroupId","kinds":["image","video","both","text","audio","shape","layer","overlay","any"]},"timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"audioExtraction":{"tool":"edit_apply","command":{"op":"extractAudio","clipId":"<video clip id>"},"independent":true,"physicalAsset":true,"batchSupported":false},"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));
