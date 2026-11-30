@@ -374,8 +374,12 @@ def timeline_frames(plan, temporary, log, profiler=None):
                 if child_path is not None:
                     pixels = render_scope(child_path, index, active_cuts, entries_by_scope)
                     parent = plan.compound_parents[child_path[-1]][1]
+                    transform = parent.transform(index)
+                    mask = parent.mask_at(index)
+                    if mask is not None:
+                        pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
                     pixels = apply_picture_filters(pixels, parent, index, include_canvas_particles=True)
-                    pixels = apply_transform(pixels, parent.transform(index))
+                    pixels = apply_transform(pixels, transform)
                     # Resolve the lower stack immediately so sibling compounds
                     # don't retain separate full-resolution surfaces.
                     layers = [Layer(composite([*layers, Layer(pixels)], width=WIDTH,
@@ -434,7 +438,14 @@ def timeline_frames(plan, temporary, log, profiler=None):
                 layers = draw_caption_rank(layers, captions_by_rank[caption_rank], index, background)
                 caption_rank = next(caption_ranks, None)
         with profiler.stage("composite", index):
-            canvas = composite(layers, width=WIDTH, height=HEIGHT, background=background)
+            # A previously resolved full-frame stack already has the correct
+            # background; do not allocate/copy it again on every nested level.
+            if (scope and len(layers) == 1 and layers[0].blend == "normal"
+                    and layers[0].opacity == 1 and layers[0].x == 0 and layers[0].y == 0
+                    and layers[0].texture.shape == (HEIGHT, WIDTH, 4)):
+                canvas = layers[0].texture
+            else:
+                canvas = composite(layers, width=WIDTH, height=HEIGHT, background=background)
         # Full-canvas effects on children are restricted to their own scope.
         for _, _, clip, child_path in entries:
             if child_path is not None or clip.kind not in ("image", "video") or clip.transform(index).opacity <= 0:
