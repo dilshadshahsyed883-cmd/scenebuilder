@@ -405,6 +405,99 @@ class Project:
     frames: int
     native_cuts: tuple[NativeCut, ...] = ()
     background_rank: int | None = None
+    # Only explicitly styled groups become render nodes. Legacy group metadata
+    # remains an editor-only construct, exactly as in the native contract.
+    compound_parents: dict = field(default_factory=dict)
+    compound_paths: dict = field(default_factory=dict)
+    caption_paths: dict = field(default_factory=dict)
+
+
+def _compound_plan(timeline, track_order):
+    """Consume concatCompoundStylesV1 and innermost-first membership metadata.
+
+    Match concat-project::compound::render_specs: derive bounds from all
+    members (including audio/hidden clips), rank from visual members, and
+    activate only explicitly styled parents. No source media is synthesized.
+    """
+    styles = timeline.get("concatCompoundStylesV1", {})
+    if not isinstance(styles, dict) or len(styles) > 512:
+        raise ValueError("Invalid compound parent styles")
+    if not styles:
+        return {}, {}
+    nodes, paths = {}, {}
+    for clip in timeline["clips"]:
+        inner = clip.get("concatClipGroupAncestors", [])
+        # Match native readers, which ignore empty and non-string IDs.
+        ids = [g for g in inner if isinstance(g, str) and g] if isinstance(inner, list) else []
+        outer = clip.get("concatClipGroup")
+        if isinstance(outer, str) and outer:
+            ids.append(outer)
+        if len(ids) > 17 or len(set(ids)) != len(ids):
+            raise ValueError("Invalid or cyclic compound hierarchy")
+        paths[clip["id"]] = ids
+        start = positive_time(clip.get("start"), "compound child start")
+        end = start + positive_time(clip.get("duration"), "compound child duration")
+        for i, ident in enumerate(ids):
+            parent = ids[i+1] if i+1 < len(ids) else None
+            node = nodes.setdefault(ident, [parent, start, end, -1])
+            if node[0] != parent:
+                raise ValueError("Compound node has multiple parents")
+            node[1] = min(node[1], start)
+            node[2] = max(node[2], end)
+            if clip["kind"] != "audio":
+                node[3] = max(node[3], track_order[clip["trackId"]])
+    parents = {}
+    bounds = {"scale": (.01, 100), "offsetX": (-10, 10), "offsetY": (-10, 10),
+              "rotation": (-36000, 36000), "opacity": (0, 1),
+              "stretchX": (.1, 10), "stretchY": (.1, 10)}
+    allowed = {"concat.box-blur", "concat.gaussian-blur", MOTION_BLUR, ANIMATION_BLUR,
+               ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *PARTICLE_IDS}
+    for ident, style in styles.items():
+        if not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects"}:
+            raise ValueError(f"Invalid compound parent style {ident}")
+        if ident not in nodes:
+            continue
+        _, start, end, rank = nodes[ident]
+        if rank < 0:
+            continue
+        def checked(key, value):
+            value = number(value, f"compound {ident} {key}")
+            lo, hi = bounds[key]
+            if not lo <= value <= hi:
+                raise ValueError(f"Invalid compound {ident} {key}")
+            return value
+        constants = {name: checked(key, style.get(key, getattr(Transform(), name)))
+                     for key, name in KEYS.items()}
+        constants.update(stretch_x=checked("stretchX", style.get("stretchX", 1)),
+                         stretch_y=checked("stretchY", style.get("stretchY", 1)))
+        raw_keys, effects = style.get("keys", []), style.get("effects", [])
+        if (not isinstance(raw_keys, list) or len(raw_keys) > 2048
+                or not isinstance(effects, list) or len(effects) > 128):
+            raise ValueError(f"Invalid compound parent animation/effects {ident}")
+        keys = {}
+        for key in raw_keys:
+            prop = key.get("property") if isinstance(key, dict) else None
+            if prop not in KEYS:
+                raise ValueError(f"Unsupported compound keyframe {prop}")
+            at = number(key.get("at"), "compound key position")
+            curve = key.get("ease")
+            if not 0 <= at <= 1 or not isinstance(curve, list) or len(curve) != 4:
+                raise ValueError("Invalid compound keyframe")
+            curve = tuple(number(v, "compound key easing") for v in curve)
+            keys.setdefault(KEYS[prop], {})[at] = (at, checked(prop, key.get("value")), curve)
+        for effect in effects:
+            if not isinstance(effect, dict) or not isinstance(effect.get("id"), str):
+                raise ValueError("Invalid compound effect")
+            if effect.get("enabled", True) and effect["id"] not in allowed:
+                raise ValueError(f"Unsupported CUDA compound effect {effect['id']}")
+        span = FrameSpan(round(start * FPS), round(end * FPS))
+        parent = Picture(ident, "compound", None, span, 0, 1, constants,
+                         {name: sorted(points.values()) for name, points in keys.items()},
+                         filters_for({"id": ident, "videoEffects": effects}, start, end-start))
+        parents[ident] = (rank, parent)
+    paths = {ident: tuple(g for g in reversed(ids) if g in parents)
+             for ident, ids in paths.items()}
+    return parents, {ident: ids for ident, ids in paths.items() if ids}
 
 
 def _native_cut(rank, previous, incoming, ident, duration, media_duration, intensity=None):
@@ -916,6 +1009,8 @@ def _plan_project(document, timeline, resolve_media):
     sounds, captions, pending = {}, [], {}
     media_durations, native_cuts = {}, []
     track_order = {track: rank for rank, track in enumerate(tracks)}
+    compound_parents, compound_paths = _compound_plan(timeline, track_order)
+    caption_paths = {}
     end_frame = 0
     for clip in timeline["clips"]:
         ident, kind = clip["id"], clip["kind"]
@@ -952,6 +1047,8 @@ def _plan_project(document, timeline, resolve_media):
             caption = _caption(clip, first, end, len(captions) + 1, rank)
             if caption:
                 captions.append((rank, span, ident, caption))
+                if ident in compound_paths:
+                    caption_paths[caption[0].number] = compound_paths[ident]
             continue
         defaults = Transform()
         constants = {name: number(clip.get(key, getattr(defaults, name)), key) for key, name in KEYS.items()}
@@ -996,6 +1093,8 @@ def _plan_project(document, timeline, resolve_media):
             if not spec:
                 continue
             ident = spec["id"]
+            if compound_paths.get(previous.id, ()) != compound_paths.get(incoming.id, ()):
+                raise ValueError(f"GPU transition {ident} crosses a compound boundary on {incoming.id}")
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
             intensity = (None if "intensity" not in spec else
@@ -1053,4 +1152,4 @@ def _plan_project(document, timeline, resolve_media):
                                    for clip in lane)), None)
     return Project(tuple(sorted_lanes), tuple(caption for _, _, _, caption in sorted(
         captions, key=lambda entry: (entry[0], entry[1].start))), tuple(sounds.values()), end_frame,
-        tuple(native_cuts), background_rank)
+        tuple(native_cuts), background_rank, compound_parents, compound_paths, caption_paths)
