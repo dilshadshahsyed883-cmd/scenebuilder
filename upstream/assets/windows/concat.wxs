@@ -29,7 +29,7 @@
 
     <Icon Id="concat.ico" SourceFile="$(var.Root)\assets\icons\concat.ico" />
     <Property Id="ARPPRODUCTICON" Value="concat.ico" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/dilshadshahsyed883-cmd/concat" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/dilshadshahsyed883-cmd/scenebuilder" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Concat" />
