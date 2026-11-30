@@ -191,6 +191,7 @@ impl Studio {
                     entries.push(json!({"id":&preset.id,"name":&preset.name,"tool":"caption_configure",
                         "mode":"apply","customSettingsSupported":false}));
                 }
+                entries.extend(concat_api::caption_presets::list(&self.host.dirs.config)?.iter().map(|p|p.catalogue(settings)));
             },
             _ => return Err(invalid("Unknown preset family")),
         }
@@ -417,6 +418,32 @@ impl Studio {
     fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        if action=="caption_preset_library"{
+            if self.production_transaction{return Err(refused("Edit preset library outside production batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"sourceClipId"|"clipIds"|"confirm"|"expectedRevision")){return Err(invalid("Unknown caption preset library field"));}
+            if spec["confirm"]!=true{return Err(invalid("Confirm caption preset library action"));}
+            self.flush_commit();
+            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            if spec["mode"]=="apply"{
+                let id=spec["id"].as_str().ok_or_else(||invalid("Missing preset ID"))?;
+                let preset=concat_api::caption_presets::get(&self.host.dirs.config,id)?;
+                let mut ids=std::collections::HashSet::new();let mut commands=Vec::new();
+                for value in spec["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=1024).ok_or_else(||invalid("Specify caption clip IDs"))?{
+                    let id=value.as_str().ok_or_else(||invalid("Invalid caption ID"))?;
+                    if !ids.insert(id){return Err(invalid("Duplicate caption target"));}
+                    let clip=self.clip(id).filter(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)).ok_or_else(||refused("Caption target missing, hidden or locked"))?;
+                    commands.extend(preset.commands(clip)?);
+                    if commands.len()>2048{return Err(invalid("Split caption batch into smaller groups"));}
+                }
+                self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+                return Ok(Reply::Document(serde_json::json!({"applied":ids.len(),"presetId":preset.id,"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)})));
+            }
+            let source=spec["sourceClipId"].as_str().and_then(|id|self.clip(id));
+            let result=concat_api::caption_presets::edit(&self.host.dirs.config,&spec,source)?;
+            self.reload_custom_caption_presets();
+            return Ok(Reply::Document(result));
+        }
         if action=="sfx_library"{
             if self.production_transaction{return Err(refused("Prepare local sounds outside timeline batch transactions"));}
             if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown SFX library field"));}

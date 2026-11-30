@@ -183,10 +183,23 @@ impl Studio {
         let style = self.caption_effective_style(id)?;
         let at = f64::from(self.preview_time());
         let source = self.caption_at_preview_time(at);
-        let staged = source
+        let mut staged = source
             .as_ref()
             .map(|c| stage_actual(c, &style, id))
             .unwrap_or_else(|| stage_sample(&style, id, 0.0, preset.offset_y));
+        if let Some(custom)=preset.custom.as_ref(){
+            let mut custom=custom.clone();custom.style=style.clone();custom.style.content.clear();custom.style.karaoke_words.clear();
+            if let Some(source)=source.as_ref(){
+                match custom.staged(source){
+                    Ok(clip)=>staged.clip=clip,
+                    Err(error)=>staged.message=Some(format!("Cannot apply full saved look: {:?}",error)),
+                }
+            }else{
+                staged.clip.offset_x=custom.offset_x;staged.clip.offset_y=custom.offset_y;
+                staged.clip.scale=custom.scale;staged.clip.rotation=custom.rotation;
+                staged.clip.opacity=custom.opacity;
+            }
+        }
         let (shown_w, shown_h) =
             crate::panes::monitor::MonitorPane::frame_size(self.quality_of(), (width, height));
         let key = format!(
@@ -282,7 +295,13 @@ impl Studio {
         let ui = app.global::<CaptionPresetPreview>();
         let applied = self.applied_caption_id().unwrap_or_default();
         let chosen = self.caption_preview.preset.as_deref().unwrap_or(applied);
+        if ui.get_chosen().as_str()!=chosen {
+            ui.set_custom_name(self.text_presets.iter().find(|p|p.id==chosen&&p.custom.is_some()).map(|p|p.name.as_str()).unwrap_or("").into());
+        }
         ui.set_chosen(chosen.into());
+        ui.set_custom_selected(concat_api::caption_presets::is_custom(chosen));
+        ui.set_can_capture(self.sole_selection().and_then(|id|self.clip(&id)).is_some_and(|c|
+            c.kind==ClipKind::Text&&!c.extra.contains_key("canvasOwner")&&!self.locked(&c.track_id)));
         ui.set_applied(applied.into());
         ui.set_previewing(self.caption_preview.preset.is_some());
         let rendered = self.caption_preview.rendered.borrow();
@@ -337,7 +356,9 @@ impl Studio {
             })
         }));
         // A project-level preset is legal with zero generated caption segments.
-        ui.set_can_apply_all(true);
+        ui.set_can_apply_all(!concat_api::caption_presets::is_custom(chosen)||ui.get_can_apply_selected()
+            ||self.timeline().clips.iter().any(|c|c.kind==ClipKind::Text&&(c.extra.contains_key("gpuCaptionSource")
+                ||c.extra.contains_key("captionWords")||c.text.as_ref().is_some_and(|t|!t.karaoke_words.is_empty()))));
         if !self.caption_preview.browsing {
             return;
         }
@@ -363,8 +384,8 @@ impl Studio {
         let signature = self
             .text_presets
             .iter()
-            .filter(|p| p.id.starts_with("cuda-caption."))
-            .map(|p| format!("{}|{:?}", p.id, p.style))
+            .filter(|p| concat_api::caption_presets::is_caption(&p.id))
+            .map(|p| format!("{}|{}|{:?}", p.id,p.name,p.style))
             .collect::<Vec<_>>()
             .join(";");
         if let Some((old, model)) = self.caption_preview.card_model.borrow().as_ref() {
@@ -378,7 +399,7 @@ impl Studio {
         for preset in self
             .text_presets
             .iter()
-            .filter(|p| p.id.starts_with("cuda-caption."))
+            .filter(|p| concat_api::caption_presets::is_caption(&p.id))
         {
             let key = format!("{}|{:?}", preset.id, preset.style);
             let thumbnail = cached
@@ -418,13 +439,37 @@ impl Studio {
 /// Install isolated callbacks; the root window calls this once during setup.
 pub(crate) fn install(app: &App) {
     let ui = app.global::<CaptionPresetPreview>();
+    ui.on_custom_action(|mode,label|{
+        crate::host::Shell::with(|shell,app|{
+            {
+                let mut studio=shell.studio.borrow_mut();
+                studio.flush_commit();
+                let chosen=studio.caption_preview.preset.clone().or_else(||studio.applied_caption_id().map(str::to_owned));
+                let source=studio.sole_selection().and_then(|id|studio.clip(&id)).filter(|c|!studio.locked(&c.track_id)).cloned();
+                let spec=serde_json::json!({"mode":mode.as_str(),"name":label.as_str(),"id":chosen,"confirm":true});
+                match concat_api::caption_presets::edit(&studio.host.dirs.config,&spec,source.as_ref()){
+                    Ok(result)=>{
+                        studio.reload_custom_caption_presets();
+                        if let Some(id)=result["preset"]["id"].as_str(){
+                            studio.caption_preview.preset=Some(id.to_owned());
+                            studio.caption_preview.style_override=None;
+                        }else if result.get("deleted").is_some(){studio.caption_preview.clear();}
+                        app.global::<CaptionPresetPreview>().set_custom_name(result["preset"]["name"].as_str().unwrap_or("").into());
+                        studio.notify("Caption preset library updated",false);studio.request_preview();
+                    }
+                    Err(error)=>studio.notify(&format!("{:?}",error),true),
+                }
+            }
+            shell.studio.borrow().publish(&app,&shell.models);
+        })
+    });
     ui.on_toggle_favourite(|id| {
         crate::host::Shell::with(|shell, app| {
             {
                 let mut studio = shell.studio.borrow_mut();
                 if !studio.text_presets.iter()
                     .any(|preset| preset.id == id.as_str()
-                        && preset.id.starts_with("cuda-caption.")) {
+                        && concat_api::caption_presets::is_caption(&preset.id)) {
                     return;
                 }
                 let starred = studio.prefs.favourites.iter()
@@ -447,7 +492,7 @@ pub(crate) fn install(app: &App) {
                 if !studio
                     .text_presets
                     .iter()
-                    .any(|p| p.id == id.as_str() && p.id.starts_with("cuda-caption."))
+                    .any(|p| p.id == id.as_str() && concat_api::caption_presets::is_caption(&p.id))
                 {
                     return;
                 }

@@ -30,7 +30,9 @@ impl State{
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            let mut entries=if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
+            let mut entries=if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
+                json!(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(args["includeSettings"]==true)).collect::<Vec<_>>())
+            }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let prefs=favorite_preferences(api);
             if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let query=args["query"].as_str().unwrap_or("").to_lowercase();
@@ -46,6 +48,35 @@ impl State{
     }
 
     pub fn mutate(&mut self,api:&mut Api,path:&str,spec:&Value)->Result<Value,ApiError>{
+        if spec["action"]=="caption_preset_library"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid preset action"))?.remove("action");
+            args["path"]=json!(path);checked("caption_preset_library",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Caption preset library outside authorized roots"));}
+            let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if args["mode"]=="apply"{
+                let id=args["id"].as_str().ok_or_else(||invalid("Missing preset ID"))?;
+                let preset=concat_api::caption_presets::get(&config,id)?;
+                let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let mut ids=HashSet::new();let mut commands=Vec::new();
+                for value in args["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=1024).ok_or_else(||invalid("Specify caption clip IDs"))?{
+                    let id=value.as_str().ok_or_else(||invalid("Invalid caption ID"))?;
+                    if !ids.insert(id){return Err(invalid("Duplicate caption target"));}
+                    let clip=project.active().clip(id).filter(|c|editable.contains(c.track_id.as_str())).ok_or_else(||refused("Caption target missing, hidden or locked"))?;
+                    commands.extend(preset.commands(clip)?);
+                    if commands.len()>2048{return Err(invalid("Split caption batch into smaller groups"));}
+                }
+                let count=ids.len();
+                return api.production_transaction(path,false,|session|{
+                    session.apply(concat_project::Command::Batch{commands}).map_err(ApiError::failed)?;
+                    Ok(json!({"applied":count,"presetId":preset.id,"revision":production::revision(&serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?),"saved":true}))
+                });
+            }
+            let source=args["sourceClipId"].as_str().and_then(|id|project.active().clip(id));
+            return concat_api::caption_presets::edit(&config,&args,source);
+        }
         if spec["action"]=="sfx_library"{
             let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid library action"))?.remove("action");
             args["path"]=json!(path);checked("sfx_library",&args)?;

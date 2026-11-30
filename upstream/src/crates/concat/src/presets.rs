@@ -46,6 +46,7 @@ use serde::Deserialize;
 
 /// One look a title can be given.
 pub struct TextPreset {
+    pub custom: Option<concat_api::caption_presets::Preset>,
     /// Stable for ever; "default" is the plain title.
     pub id: String,
     pub name: String,
@@ -266,6 +267,7 @@ fn parse(text: &str, folder: Option<&Path>) -> Option<(i64, TextPreset)> {
     Some((
         order,
         TextPreset {
+            custom:None,
             name: if file.name.trim().is_empty() {
                 id.clone()
             } else {
@@ -291,6 +293,14 @@ pub fn all(dirs: &AppDirs) -> Vec<TextPreset> {
             Some(index) => presets[index] = preset,
             None => presets.push(preset),
         }
+    }
+    match concat_api::caption_presets::list(&dirs.config){
+        Ok(custom)=>for p in custom{
+            let mut style=p.style.clone();style.content="Hello".into();
+            presets.push(TextPreset{custom:Some(p.clone()),id:p.id.clone(),name:p.name.clone(),style,
+                offset_y:Some(p.offset_y),font:None,language:"Latin".into(),sample:"Hello".into()});
+        },
+        Err(error)=>log::warn!("Custom caption library: {:?}",error),
     }
     presets
 }

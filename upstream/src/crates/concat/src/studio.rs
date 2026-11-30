@@ -4461,11 +4461,15 @@ impl Studio {
     /// Applying a look is a GPU configuration edit, valid with zero caption
     /// segments. All project metadata and any existing cue styling share one
     /// atomic Undo step; no desktop transcription or sample timeline clips.
+    pub(crate) fn reload_custom_caption_presets(&mut self){
+        self.text_presets=presets::all(&self.host.dirs);
+    }
+
     pub fn apply_caption_preset(&mut self, preset: &str, all: bool) {
         self.flush_commit();
         let Some(style) = self.caption_effective_style(preset).filter(|_| {
             self.text_presets.iter().any(|p|
-                p.id == preset && p.id.starts_with("cuda-caption."))
+                p.id == preset && concat_api::caption_presets::is_caption(&p.id))
         }) else {
             self.notify("Unknown CUDA caption preset", true);
             return;
@@ -4502,6 +4506,23 @@ impl Studio {
         };
         if !all && ids.is_empty() {
             self.notify("Select existing captions before Apply to Selected", true);
+            return;
+        }
+        if concat_api::caption_presets::is_custom(preset){
+            let Some(mut custom)=self.text_presets.iter().find(|p|p.id==preset).and_then(|p|p.custom.clone()) else{return;};
+            if ids.is_empty(){self.notify("Generate or select captions before applying a custom preset",true);return;}
+            custom.style=style.clone();custom.style.content.clear();custom.style.karaoke_words.clear();custom.style.karaoke_word=None;
+            let mut commands=Vec::new();
+            for id in ids{
+                let Some(clip)=self.clip(&id) else{continue;};
+                match custom.commands(clip){
+                    Ok(next)=>commands.extend(next),
+                    Err(error)=>{self.notify(&format!("{:?}",error),true);return;}
+                }
+                if commands.len()>2048{self.notify("Apply custom preset in smaller caption groups",true);return;}
+            }
+            self.ensure_font(&custom.style.font_family);
+            self.apply(Command::Batch{commands});
             return;
         }
         let mut commands = Vec::new();
@@ -12007,7 +12028,7 @@ impl Studio {
             &models.style_presets,
             cards.iter()
                 .filter(|card| if cfg!(windows) {
-                    card.id.as_str().starts_with("cuda-caption.")
+                    concat_api::caption_presets::is_caption(card.id.as_str())
                 } else {
                     latin(card)
                 })
