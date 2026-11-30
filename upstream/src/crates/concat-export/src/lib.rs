@@ -249,6 +249,9 @@ pub struct ExportClip {
     /// black and for every other clip. See `Timeline::background_of`.
     #[serde(default)]
     pub backdrop: Option<ExportBackdrop>,
+    /// Explicit activated compound ancestry, outermost first.
+    #[serde(default)]
+    pub compound_path: Vec<concat_project::compound::CompoundRenderSpec>,
 }
 
 /// A clip's background, resolved for drawing: the document's
@@ -351,6 +354,7 @@ impl ExportClip {
             highlighted: false,
             reveal_map: None,
             backdrop: None,
+            compound_path: Vec::new(),
         }
     }
 }
