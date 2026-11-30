@@ -35,6 +35,8 @@ export struct SoundCardData {
     ready: bool,
     /// How far a fetch has got, `0..=1`, or below zero when none runs.
     progress: float,
+    builtin: bool,
+    favorite: bool,
 }
 
 /// One voice on the Voices shelf: a built-in speaker, a saved clone, or
@@ -66,6 +68,10 @@ export global Sounds {
 
     /// The Mine shelf: the user's own sounds, newest first.
     in property <[SoundCardData]> mine;
+    in property <[SoundCardData]> builtin-sfx;
+    callback builtin-filter(query: string, category: int);
+    callback builtin-favorite(id: string);
+    callback builtin-gain(gain: float);
     /// Sounds are being copied in.
     in property <bool> importing;
     /// The Concat shelf: Concat's own sounds, narrowed to the category
@@ -215,6 +221,15 @@ export component SoundRow inherits Rectangle {
                     }
                 }
 
+                if root.item.builtin: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 26px; height: 26px; border-radius: Theme.r-xs;
+                        background: star-touch.has-hover ? Theme.field-active : Colors.transparent;
+                        Text { text: root.item.favorite ? "★" : "☆"; color: root.item.favorite ? Theme.accent : Theme.fg-muted; font-size: 17px; horizontal-alignment: center; vertical-alignment: center; }
+                        star-touch := TouchArea { mouse-cursor: pointer; clicked => { Sounds.builtin-favorite(root.item.id); } }
+                    }
+                }
                 if root.removable-shown: VerticalLayout {
                     alignment: center;
                     RowButton {
