@@ -5057,16 +5057,9 @@ impl Studio {
         let id=self.selected_parent_id()?;
         let node=concat_project::compound::nodes(self.timeline()).ok()?.remove(&id)?;
         let style=concat_project::compound::parent_styles(self.timeline()).ok()?.remove(&id).unwrap_or_default();
-        let mut clip=node.member_ids.iter().find_map(|id|self.clip(id).filter(|c|c.kind!=model::ClipKind::Audio))?.clone();
-        clip.id=id.clone();clip.name="Compound Clip".into();clip.kind=model::ClipKind::Image;
-        clip.start=node.origin;clip.duration=node.duration;clip.scale=style.scale;
-        clip.offset_x=style.offset_x;clip.offset_y=style.offset_y;clip.rotation=style.rotation;
-        clip.stretch_x=style.stretch_x;clip.stretch_y=style.stretch_y;clip.opacity=style.opacity;
-        clip.keys=style.keys;clip.video_effects=style.effects;clip.filters.clear();
-        // Do not inherit the representative child's generated-motion ownership,
-        // source cropping, mask, canvas metadata or playback rate.
-        clip.extra.clear();clip.transition_in=None;clip.crop=None;clip.mask=None;
-        clip.flip_h=false;clip.flip_v=false;clip.speed=1.0;clip.source_start=0.0;
+        if !node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|c.kind!=model::ClipKind::Audio)){return None;}
+        let mut clip=style.motion_target(node.duration).ok()?;
+        clip.id=id.clone();clip.name="Compound Clip".into();clip.start=node.origin;
         Some((id,clip))
     }
 
@@ -5075,9 +5068,7 @@ impl Studio {
             self.notify("Invalid stored compound parent style.",true);return;
         };
         let mut style=styles.remove(&id).unwrap_or_default();
-        style.scale=clip.scale;style.offset_x=clip.offset_x;style.offset_y=clip.offset_y;
-        style.rotation=clip.rotation;style.stretch_x=clip.stretch_x;style.stretch_y=clip.stretch_y;
-        style.opacity=clip.opacity;style.keys=clip.keys;style.effects=clip.video_effects;
+        style.update_from_target(clip);
         let locked:Vec<_>=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
         self.begin_echo();
         if let Some(project)=self.echo.as_mut(){
@@ -5086,6 +5077,59 @@ impl Studio {
             }
         }
         self.clip_commit();
+    }
+
+    fn inspector_clip(&self)->Option<Clip>{
+        if self.selected_parent_id().is_some(){return self.parent_inspector_clip().map(|(_,clip)|clip);}
+        self.sole_selection().and_then(|id|self.clip(&id)).cloned()
+    }
+    fn inspector_key_point(&self)->Option<(Clip,f64)>{
+        let clip=self.inspector_clip()?;
+        let local=f64::from(self.playhead)-clip.start;
+        if clip.duration<=0.0||!(0.0..=clip.duration).contains(&local){return None;}
+        let at=local/clip.duration;Some((clip,at))
+    }
+    fn apply_parent_motion(&mut self,raw:&serde_json::Value)->bool{
+        self.flush_commit();
+        let Some(id)=self.selected_parent_id()else{return false;};
+        let result=(||{
+            let node=concat_project::compound::nodes(self.timeline()).map_err(|e|e.to_string())?.remove(&id).ok_or_else(||"Compound parent missing".to_owned())?;
+            let style=concat_project::compound::parent_styles(self.timeline()).map_err(|e|e.to_string())?.remove(&id).unwrap_or_default();
+            concat_api::native_production::compound_motion_style(&style,node.duration,self.frame_seconds(),self.output_size(),raw).map_err(|e|e.message)
+        })();
+        match result{
+            Ok(style)=>{
+                let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+                if let Err(error)=self.apply_result(Command::SetCompoundStyle{group_id:id,style:Some(style),locked_tracks}){self.notify(&error,true);}
+            },
+            Err(error)=>self.notify(&error,true),
+        }
+        true
+    }
+
+    // Reuse the inspector's native key command construction, but execute it
+    // on the transient authoring adapter and commit one parent style only.
+    fn apply_inspector_key_commands(&mut self,commands:Vec<Command>,gesture:Option<&str>){
+        if let Some((id,mut clip))=self.parent_inspector_clip(){
+            fn apply_to(clip:&mut Clip,command:Command)->bool{
+                match command{
+                    Command::Batch{commands}=>commands.into_iter().all(|c|apply_to(clip,c)),
+                    Command::SetClipKey{clip_id,property,at,value,ease} if clip_id==clip.id=>{clip.set_key(property,at,value,ease);true},
+                    Command::ClearClipKey{clip_id,property,at} if clip_id==clip.id=>{clip.clear_key(property,at);true},
+                    Command::ClearClipKeys{clip_id,property} if clip_id==clip.id=>{clip.clear_keys(property);true},
+                    Command::SetEffectKey{clip_id,entry,key,at,value,ease} if clip_id==clip.id=>{if let Some(e)=clip.video_effects.get_mut(entry){e.set_key(&key,at,value,ease);true}else{false}},
+                    Command::ClearEffectKey{clip_id,entry,key,at} if clip_id==clip.id=>{if let Some(e)=clip.video_effects.get_mut(entry){e.clear_key(&key,at);true}else{false}},
+                    Command::ClearEffectKeys{clip_id,entry,key} if clip_id==clip.id=>{if let Some(e)=clip.video_effects.get_mut(entry){e.clear_keys(&key);true}else{false}},
+                    Command::UpdateClip{clip_id,patch} if clip_id==clip.id=>{if let Some(effects)=patch.video_effects{clip.video_effects=effects;true}else{false}},
+                    _=>false,
+                }
+            }
+            if commands.into_iter().all(|c|apply_to(&mut clip,c)){
+                self.stage_parent_clip(id,clip);self.flush_commit();
+            }else{self.notify("Unsupported compound keyframe edit.",true);}
+        }else if self.selected_parent_id().is_none(){
+            self.apply_in(gesture,Command::Batch{commands});
+        }
     }
 
     pub fn edit_targets(&self) -> Vec<String> {
@@ -5828,7 +5872,7 @@ impl Studio {
     /// untouched clip carries nothing. A wheel's puck and master are knobs
     /// of their own here, `<key>.x`, `<key>.y` and `<key>.m`.
     pub fn adjust_set(&mut self, key: &str, value: f32) {
-        let point = self.key_point().map(|(_, at)| at);
+        let point = self.inspector_key_point().map(|(_, at)| at);
         self.edit_adjust_link(|link| match point {
             // A knob that rides is edited where the playhead is: the value
             // becomes the key there, put on if there was none. Setting the
@@ -5940,7 +5984,7 @@ impl Studio {
     /// None when nothing is selected, it is not a picture, or the playhead
     /// is outside it.
     fn adjust_point(&self) -> Option<(Clip, f64, Option<usize>)> {
-        let (clip, at) = self.key_point()?;
+        let (clip, at) = self.inspector_key_point()?;
         if !graded(clip.kind) {
             return None;
         }
@@ -5948,7 +5992,7 @@ impl Studio {
             .video_effects
             .iter()
             .position(|entry| entry.id == ADJUST_ID);
-        Some((clip.clone(), at, entry))
+        Some((clip, at, entry))
     }
 
     /// Puts a key on one Adjust knob at the playhead, or takes off the one
@@ -5982,7 +6026,7 @@ impl Studio {
                 value: *default,
                 ease: model::KeyEase::LINEAR,
             }));
-            self.apply(Command::Batch { commands });
+            self.apply_inspector_key_commands(commands,None);
             return;
         };
         let link = &clip.video_effects[entry];
@@ -6017,7 +6061,7 @@ impl Studio {
         } else {
             Command::Batch { commands }
         };
-        self.apply(command);
+        self.apply_inspector_key_commands(vec![command],None);
     }
 
     /// Takes every key off one Adjust knob - a wheel's puck and master
@@ -6039,10 +6083,10 @@ impl Studio {
         match commands.len() {
             0 => {}
             1 => {
-                self.apply(commands.remove(0));
+                self.apply_inspector_key_commands(vec![commands.remove(0)],None);
             }
             _ => {
-                self.apply(Command::Batch { commands });
+                self.apply_inspector_key_commands(commands,None);
             }
         }
     }
@@ -6482,6 +6526,20 @@ impl Studio {
                 ClipField::Opacity=>write_keyable(&mut clip,model::KeyProperty::Opacity,value.clamp(0.0,1.0),at),
                 ClipField::StretchX=>clip.stretch_x=value.clamp(0.1,10.0),
                 ClipField::StretchY=>clip.stretch_y=value.clamp(0.1,10.0),
+                ClipField::MaskShape=>{
+                    let shape=(value>=0.0).then(||model::MaskShape::ALL.get(value as usize).copied()).flatten();
+                    clip.mask=shape.map(|shape|match clip.mask{
+                        Some(held) if held.shape==shape=>held,
+                        Some(held)=>model::ClipMask{x:held.x,y:held.y,rotation:held.rotation,roundness:held.roundness,feather:held.feather,invert:held.invert,..model::ClipMask::of(shape)},
+                        None=>model::ClipMask::of(shape)
+                    });
+                    if clip.mask.is_none(){clip.keys.retain(|k|!k.property.is_mask());}
+                },
+                ClipField::MaskInvert=>if let Some(mask)=clip.mask.as_mut(){mask.invert=value!=0.0;},
+                field if Self::key_property_of(field).is_some_and(|p|p.is_mask())=>{
+                    let property=Self::key_property_of(field).unwrap();
+                    write_keyable(&mut clip,property,model::ClipMask::clamp(property,value),at);
+                },
                 _=>return,
             }
             self.stage_parent_clip(id,clip);return;
@@ -10611,9 +10669,7 @@ impl Studio {
         // keys and cannot be compared for a diff.
         models.key_editor_rows.set_vec(self.key_editor_rows());
         app.global::<KeyEditor>().set_at(
-            self.sole_selection()
-                .and_then(|id| self.clip(&id))
-                .map_or(0.0, |clip| place_in(clip, self.playhead) as f32),
+            self.inspector_clip().as_ref().map_or(0.0, |clip| place_in(clip, self.playhead) as f32),
         );
         let rows = self.key_rows();
         keys.set_available(!rows.is_empty());
@@ -10747,7 +10803,7 @@ impl Studio {
             &models.adjust_params,
             match inspected_clip {
                 Some(clip) if graded(clip.kind) => {
-                    adjust_rows(&clip.video_effects, self.key_point().map(|(_, at)| at))
+                    adjust_rows(&clip.video_effects, self.inspector_key_point().map(|(_, at)| at))
                 }
                 _ => Vec::new(),
             },
@@ -10769,7 +10825,7 @@ impl Studio {
                     .iter()
                     .find(|entry| entry.id == ADJUST_ID),
                 -1,
-                Some(self.key_point().map(|(_, at)| at)),
+                Some(self.inspector_key_point().map(|(_, at)| at)),
             ),
             _ => Default::default(),
         };
@@ -10982,7 +11038,8 @@ impl Studio {
     /// range, and the ease into it - what the knob is worth at the
     /// playhead, and the ride over the clip as a path for the curve view.
     pub fn key_editor_rows(&self) -> Vec<KeyRowData> {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return Vec::new();
         };
         let at = place_in(clip, self.playhead);
@@ -11045,6 +11102,7 @@ impl Studio {
         };
         let mut rows = Vec::new();
         for property in model::KeyProperty::ALL {
+            if self.selected_parent_id().is_some()&&property==model::KeyProperty::Volume{continue;}
             if cfg!(windows)
                 && (property.is_mask()
                     || property == model::KeyProperty::Volume
@@ -11233,7 +11291,7 @@ impl Studio {
                 .iter()
                 .find(|entry| entry.id == ADJUST_ID)
         {
-            let inside = self.key_point().map(|(_, at)| at);
+            let inside = self.inspector_key_point().map(|(_, at)| at);
             for row in adjust_rows(&clip.video_effects, inside) {
                 if !row.keyed {
                     continue;
@@ -11326,7 +11384,8 @@ impl Studio {
     /// Moves the key at `from` to `to` and gives it `fraction` of its
     /// row's range, keeping its ease: a drag of a handle in the curve view.
     pub fn drag_key(&mut self, field: ClipField, param: &str, from: f32, to: f32, fraction: f32) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let clip_id = clip.id.clone();
@@ -11396,14 +11455,15 @@ impl Studio {
             commands.extend(partners_moved(link, &clip_id, entry, param, from, to));
             commands
         };
-        self.apply(Command::Batch { commands });
+        self.apply_inspector_key_commands(commands,None);
     }
 
     /// The selected clip's keys as instants on the timeline, every property
     /// and Adjust knob together, one diamond per instant: what the ruler
     /// draws while exactly one clip is selected (#188).
     pub fn key_marks(&self) -> Vec<f32> {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return Vec::new();
         };
         let mut ats: Vec<f64> = model::KeyProperty::ALL
@@ -11428,7 +11488,8 @@ impl Studio {
     /// `from` to the instant `to`, as one undo step: what a dragged ruler
     /// diamond does.
     pub fn move_keys_at(&mut self, from: f32, to: f32) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         if clip.duration <= 0.0 {
@@ -11484,13 +11545,14 @@ impl Studio {
             }
         }
         if !commands.is_empty() {
-            self.apply(Command::Batch { commands });
+            self.apply_inspector_key_commands(commands,None);
         }
     }
 
     /// Moves the playhead to `at` of the selected clip, `0..1`.
     pub fn jump_to_key(&mut self, at: f32) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let (start, duration) = (clip.start, clip.duration);
@@ -11501,7 +11563,8 @@ impl Studio {
     /// knob `param` names: the same value and ease at the new place, as
     /// one undo step.
     pub fn move_key(&mut self, field: ClipField, param: &str, from: f32, to: f32) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let clip_id = clip.id.clone();
@@ -11562,13 +11625,14 @@ impl Studio {
             commands.extend(partners_moved(link, &clip_id, entry, param, from, to));
             commands
         };
-        self.apply(Command::Batch { commands });
+        self.apply_inspector_key_commands(commands,None);
     }
 
     /// Sets the ease into the key at `at`. A drag of the curve editor is
     /// many of these, folded into one undo step.
     pub fn set_key_ease(&mut self, field: ClipField, param: &str, at: f32, ease: [f32; 4]) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let clip_id = clip.id.clone();
@@ -11620,13 +11684,13 @@ impl Studio {
                 Command::Batch { commands }
             }
         };
-        self.apply_within("ease", command);
+        self.apply_inspector_key_commands(vec![command],Some("ease"));
     }
 
     /// Moves the playhead to the nearest key behind (-1) or ahead (+1) on
     /// any knob of the selected clip.
     pub fn step_any_key(&mut self, delta: i32) {
-        let Some((clip, at)) = self.key_point() else {
+        let Some((clip, at)) = self.inspector_key_point() else {
             return;
         };
         let mut candidates: Vec<f64> = model::KeyProperty::ALL
@@ -11663,7 +11727,8 @@ impl Studio {
     /// Takes every key off the selected clip: its properties and its
     /// Adjust knobs, as one undo step.
     pub fn clear_all_keys(&mut self) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let clip_id = clip.id.clone();
@@ -11689,7 +11754,7 @@ impl Studio {
             }
         }
         if !commands.is_empty() {
-            self.apply(Command::Batch { commands });
+            self.apply_inspector_key_commands(commands,None);
         }
     }
 
@@ -11703,7 +11768,7 @@ impl Studio {
         if self.selected_parent_id().is_some(){
             self.flush_commit();
             let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
-            let Some(property)=Self::key_property_of(field).filter(|p|matches!(p,model::KeyProperty::Scale|model::KeyProperty::OffsetX|model::KeyProperty::OffsetY|model::KeyProperty::Rotation|model::KeyProperty::Opacity)) else{return;};
+            let Some(property)=Self::key_property_of(field).filter(|p|matches!(p,model::KeyProperty::Scale|model::KeyProperty::OffsetX|model::KeyProperty::OffsetY|model::KeyProperty::Rotation|model::KeyProperty::Opacity)||p.is_mask()&&clip.mask.is_some()) else{return;};
             let local=f64::from(self.playhead)-clip.start;
             if clip.duration<=0.0||!(0.0..=clip.duration).contains(&local){return;}
             let at=local/clip.duration;
@@ -11975,6 +12040,10 @@ impl Studio {
                 scale:shown(&clip,model::KeyProperty::Scale,at) as f32,offset_x:shown(&clip,model::KeyProperty::OffsetX,at) as f32,
                 offset_y:shown(&clip,model::KeyProperty::OffsetY,at) as f32,rotation:shown(&clip,model::KeyProperty::Rotation,at) as f32,
                 opacity:shown(&clip,model::KeyProperty::Opacity,at) as f32,stretch_x:clip.stretch_x as f32,stretch_y:clip.stretch_y as f32,
+                mask:clip.mask.and_then(|mask|model::MaskShape::ALL.iter().position(|s|*s==mask.shape)).map_or(-1,|i|i as i32),
+                mask_invert:clip.mask.is_some_and(|m|m.invert),mask_x:shown(&clip,model::KeyProperty::MaskX,at) as f32,mask_y:shown(&clip,model::KeyProperty::MaskY,at) as f32,
+                mask_width:shown(&clip,model::KeyProperty::MaskWidth,at) as f32,mask_height:shown(&clip,model::KeyProperty::MaskHeight,at) as f32,
+                mask_rotation:shown(&clip,model::KeyProperty::MaskRotation,at) as f32,mask_roundness:shown(&clip,model::KeyProperty::MaskRoundness,at) as f32,mask_feather:shown(&clip,model::KeyProperty::MaskFeather,at) as f32,
                 ..Default::default()};
         }
         // Titles share their styling controls; a sound batch exposes volume
