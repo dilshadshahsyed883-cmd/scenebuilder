@@ -26,7 +26,7 @@ from .compositor import Layer, composite
 from .contract import FrameRate, cuda
 from .filters import FilterSettings, apply as filter_picture, apply_contrast, apply_exposure
 from .adjust import Adjust, apply_adjust
-from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, load_project
+from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, load_project
 from .motion_blur import apply_motion_blur, apply_animation_blur
 from .performance import StageProfiler
 from .transitions import render_transition
@@ -359,10 +359,36 @@ def timeline_frames(plan, temporary, log, profiler=None):
             for renderer in active_renderers:
                 canvas = renderer.apply(canvas, index, RATE)
         return [Layer(canvas)]
-    def render_scope(scope, index, active_cuts, entries_by_scope):
-        background = (0,0,0,0) if scope else (0,0,0,1)
-        captions_by_rank = captions_by_scope.get(scope, {})
-        entries = entries_by_scope.get(scope, ())
+    def boundary_scope(cut):
+        old = plan.compound_paths.get(cut.outgoing.id, ())
+        new = plan.compound_paths.get(cut.incoming.id, ())
+        common = 0
+        while common < min(len(old), len(new)) and old[common] == new[common]:
+            common += 1
+        return old[:common], old, new
+
+    def render_scope(scope, index, active_cuts, entries_by_scope, boundaries,
+                     *, selected_entries=None, overrides=None):
+        # Boundary variants are isolated surfaces even at the root. Their
+        # lower stack is supplied only when the transition is composited.
+        background = (0,0,0,0) if scope or selected_entries is not None else (0,0,0,1)
+        captions_by_rank = captions_by_scope.get(scope, {}) if selected_entries is None else {}
+        overrides = {} if overrides is None else overrides
+        entries = list(entries_by_scope.get(scope, ()) if selected_entries is None else selected_entries)
+        if selected_entries is None:
+            claimed = set()
+            for cut in boundaries.get(scope, ()):
+                _, old, new = boundary_scope(cut)
+                branches = {p[:len(scope)+1] for p in (old,new) if len(p)>len(scope)}
+                if branches & claimed:
+                    raise ValueError("Overlapping compound boundary transitions share a render branch")
+                claimed.update(branches)
+                # Insert one transition at the highest affected atomic layer.
+                rank = max([cut.rank, *(plan.compound_parents[p[-1]][0] for p in branches)])
+                entries.append((rank, cut.incoming.span.start, cut, None))
+            if claimed:
+                entries = [row for row in entries if row[3] not in claimed]
+            entries.sort(key=lambda row: (row[0],row[1]))
         with profiler.stage("scene_build", index):
             layers = []
             caption_ranks = iter(sorted(captions_by_rank))
@@ -371,12 +397,46 @@ def timeline_frames(plan, temporary, log, profiler=None):
                 while caption_rank is not None and caption_rank < rank:
                     layers = draw_caption_rank(layers, captions_by_rank[caption_rank], index, background)
                     caption_rank = next(caption_ranks, None)
+                if isinstance(clip, NativeCut):
+                    # Render both sides at their lowest common compound scope.
+                    # Other children of either atomic branch remain editable
+                    # and visible in both variants; no parent is applied to a
+                    # child in isolation or to a sibling outside its branch.
+                    cut = clip
+                    _, old_path, new_path = boundary_scope(cut)
+                    branches = {p[:len(scope)+1] for p in (old_path,new_path) if len(p)>len(scope)}
+                    branch_rows = [row for row in entries_by_scope.get(scope, ()) if row[3] in branches]
+                    def variant(endpoint, path, outgoing):
+                        rows = list(branch_rows)
+                        variant_entries = dict(entries_by_scope)
+                        row = (cut.rank, endpoint.span.start, endpoint, None)
+                        if path == scope:
+                            rows.append(row)
+                        else:
+                            variant_entries[path] = sorted([*variant_entries.get(path, ()), row],
+                                                           key=lambda item: (item[0],item[1]))
+                        sample = cut.outgoing_frame(index) if outgoing else index
+                        placement = endpoint.span.end if outgoing and sample != index else None
+                        variant_overrides = {**overrides, endpoint.id: (sample, outgoing, placement)}
+                        return render_scope(scope,index,active_cuts,variant_entries,boundaries,
+                                            selected_entries=sorted(rows,key=lambda item:(item[0],item[1])),
+                                            overrides=variant_overrides)
+                    old = variant(cut.outgoing,old_path,True)
+                    new = variant(cut.incoming,new_path,False)
+                    canvas_args = dict(width=WIDTH,height=HEIGHT,background=background)
+                    outgoing_stack = composite([*layers,Layer(old)],**canvas_args)
+                    del old
+                    incoming_stack = composite([*layers,Layer(new)],**canvas_args)
+                    del new
+                    layers = [Layer(render_transition(outgoing_stack,incoming_stack,cut.transition,index))]
+                    del outgoing_stack,incoming_stack
+                    continue
                 if child_path is not None:
                     parent = plan.compound_parents[child_path[-1]][1]
                     transform = parent.transform(index)
                     if transform.opacity <= 0:
                         continue
-                    pixels = render_scope(child_path, index, active_cuts, entries_by_scope)
+                    pixels = render_scope(child_path, index, active_cuts, entries_by_scope, boundaries, overrides=overrides)
                     mask = parent.mask_at(index)
                     if mask is not None:
                         pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
@@ -388,7 +448,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                               height=HEIGHT, background=background))]
                     del pixels
                     continue
-                cut = active_cuts.get(rank)
+                cut = None if clip.id in overrides else active_cuts.get(rank)
                 # The incoming clip owns the cut. Never composite it twice
                 # if the outgoing clip is also present in the active stack.
                 if cut and clip is cut.outgoing:
@@ -433,10 +493,11 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         else:
                             layers = [Layer(below), Layer(effect, opacity=opacity)]
                     continue
+                sample, tail, placement = overrides.get(clip.id, (index,False,None))
                 clip_layers = picture_layers(
-                    sources, clip, index,
+                    sources, clip, sample, tail=tail, placement_index=placement,
                     with_canvas=((rank == plan.background_rank or clip.canvas_backdrop) and clip.kind in ("image", "video")))
-                if clip.transition and clip.transition.span.contains(index):
+                if clip.id not in overrides and clip.transition and clip.transition.span.contains(index):
                     outgoing = picture(sources, clip.outgoing, index, tail=True)
                     if (getattr(clip, "blend", "normal") != "normal"
                             or getattr(clip.outgoing, "blend", "normal") != "normal"):
@@ -461,7 +522,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
         with profiler.stage("composite", index):
             # A previously resolved full-frame stack already has the correct
             # background; do not allocate/copy it again on every nested level.
-            if (scope and len(layers) == 1 and layers[0].blend == "normal"
+            if ((scope or selected_entries is not None) and len(layers) == 1 and layers[0].blend == "normal"
                     and layers[0].opacity == 1 and layers[0].x == 0 and layers[0].y == 0
                     and layers[0].texture.shape == (HEIGHT, WIDTH, 4)):
                 canvas = layers[0].texture
@@ -469,7 +530,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                 canvas = composite(layers, width=WIDTH, height=HEIGHT, background=background)
         # Full-canvas effects on children are restricted to their own scope.
         for _, _, clip, child_path in entries:
-            if child_path is not None or clip.kind not in ("image", "video") or clip.transform(index).opacity <= 0:
+            if child_path is not None or isinstance(clip, NativeCut) or clip.kind not in ("image", "video") or clip.transform(index).opacity <= 0:
                 continue
             for settings in clip.filters:
                 if isinstance(settings, ParticleEffect) and settings.full_canvas:
@@ -477,7 +538,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
         return canvas
 
     def frame_entries(active, index, active_cuts):
-        entries = {}
+        entries, boundaries = {}, {}
         seen = set()
         def activate(path):
             for depth, ident in enumerate(path):
@@ -500,16 +561,21 @@ def timeline_frames(plan, temporary, log, profiler=None):
             activate(path)
             entries.setdefault(path, []).append((rank, clip.span.start, clip, None))
         for cut in active_cuts.values():
-            clip = cut.incoming
-            path = plan.compound_paths.get(clip.id, ())
-            activate(path)
-            entries.setdefault(path, []).append((cut.rank, clip.span.start, clip, None))
+            scope, old_path, new_path = boundary_scope(cut)
+            if old_path != new_path:
+                activate(old_path)
+                activate(new_path)
+                boundaries.setdefault(scope, []).append(cut)
+            else:
+                clip = cut.incoming
+                activate(new_path)
+                entries.setdefault(new_path, []).append((cut.rank, clip.span.start, clip, None))
         for path, ranks in captions_by_scope.items():
             if path and any(r.active(index, RATE) for rs in ranks.values() for r in rs):
                 activate(path)
         for values in entries.values():
             values.sort(key=lambda row: (row[0], row[1]))
-        return entries
+        return entries, boundaries
 
     starts = sorted(((clip.span.start, rank, clip) for rank, lane in enumerate(plan.lanes)
                      for clip in lane), key=lambda row: (row[0], row[1]))
@@ -533,7 +599,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
             active.extend((rank, clip) for _, rank, clip in event[1])
             active.sort(key=lambda row: (row[0], row[1].span.start))
             event = next(events, None)
-        canvas = render_scope((), index, active_cuts, frame_entries(active, index, active_cuts))
+        entries, boundaries = frame_entries(active, index, active_cuts)
+        canvas = render_scope((), index, active_cuts, entries, boundaries)
         if index and index % 300 == 0:
             log(f"CUDA rendered {index}/{plan.frames} frames")
         yield canvas
