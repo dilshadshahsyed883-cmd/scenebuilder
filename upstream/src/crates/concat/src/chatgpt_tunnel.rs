@@ -631,6 +631,14 @@ mod tests {
         assert_eq!(mcp_command(Path::new("concat.exe"), true).unwrap(), "\"concat.exe\" --mcp headless");
     }
     #[test]
+    fn renamed_windows_executable_supports_both_mcp_modes() {
+        let exe = Path::new(r"C:\Program Files\SceneBuilder\SceneBuilder.exe");
+        assert_eq!(mcp_command(exe, false).unwrap(),
+            "\"C:\\\\Program Files\\\\SceneBuilder\\\\SceneBuilder.exe\" --mcp live");
+        assert_eq!(mcp_command(exe, true).unwrap(),
+            "\"C:\\\\Program Files\\\\SceneBuilder\\\\SceneBuilder.exe\" --mcp headless");
+    }
+    #[test]
     fn validates_tunnel_id_and_quotes_windows_path() {
         assert!(valid_id("tunnel_0123ab"));
         assert!(!valid_id("tunnel_"));

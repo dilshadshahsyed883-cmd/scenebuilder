@@ -4,13 +4,13 @@ Concat ships an [MCP](https://modelcontextprotocol.io) server inside the app. An
 
 ## Set it up
 
-Point your client at the Concat binary with the one argument `--mcp`.
+Point your client at the executable with the one argument `--mcp`. On Windows, use the actual installed or extracted `SceneBuilder.exe` path. After upgrading from Concat, update any external MCP client command that points to the old executable; the built-in tunnel resolves the current executable automatically. Keep the existing MCP server key, tool names, environment variables and credentials unchanged.
 
 | System | Command |
 | --- | --- |
 | macOS | `/Applications/Concat.app/Contents/MacOS/concat` |
-| Windows (installed for you) | `%LOCALAPPDATA%\Programs\Concat\concat.exe` |
-| Windows (installed for everyone, or the .msi) | `C:\Program Files\Concat\concat.exe` |
+| Windows (installed for you) | `%LOCALAPPDATA%\Programs\SceneBuilder\SceneBuilder.exe` |
+| Windows (installed for everyone, or the .msi) | `C:\Program Files\SceneBuilder\SceneBuilder.exe` |
 | Linux (.deb, .rpm, Arch) | `/usr/bin/concat` |
 | Linux (AppImage) | the `.AppImage` file itself |
 
@@ -33,7 +33,7 @@ claude mcp add concat -- /Applications/Concat.app/Contents/MacOS/concat --mcp
 }
 ```
 
-On Windows, write the path with doubled backslashes in JSON: `"C:\\Program Files\\Concat\\concat.exe"`.
+On Windows, write the path with doubled backslashes in JSON: `"C:\\Program Files\\SceneBuilder\\SceneBuilder.exe"`.
 
 ## How it reaches Concat
 
