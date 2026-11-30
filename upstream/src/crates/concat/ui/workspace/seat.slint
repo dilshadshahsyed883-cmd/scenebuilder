@@ -443,6 +443,8 @@ export component Seat inherits Rectangle {
             scroll-left: Editor.scroll-left;
             seconds-per-pixel: Editor.seconds-per-pixel;
             duration-seconds: Editor.duration-seconds;
+            ruler-origin: Editor.timeline-ruler-origin;
+            ruler-end: Editor.timeline-ruler-end;
 
             tab-selected(index) => { Editor.tab-selected(index); }
             tab-renamed(index, name) => { Editor.tab-renamed(index, name); }
