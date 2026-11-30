@@ -67,6 +67,7 @@ pub(super) fn apply_with_locks(
                 staged.active_mut().clips.push(Arc::new(copy));
             }
             if !touched.is_empty(){crate::drag_edit::validate_exact_geometry(project,&staged,&touched)?;}
+            crate::compound::copy_parent_styles(project.active(),staged.active_mut(),&groups,&ids)?;
             let applied = last.is_some();
             *project = staged;
             Ok(Outcome { created_id: last, applied })

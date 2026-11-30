@@ -276,6 +276,11 @@ impl Editor {
             return Ok(outcome);
         }
         self.tidy_touched(&before);
+        for timeline in &mut self.project.timelines {
+            if timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY) {
+                crate::compound::prune_orphan_styles(std::sync::Arc::make_mut(timeline));
+            }
+        }
         self.follow_first_hdr(&before);
         let continues = match (gesture, self.undo.back()) {
             (Some(gesture), Some(last)) => last.gesture.as_deref() == Some(gesture),

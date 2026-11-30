@@ -40,8 +40,9 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
     let mut nodes=BTreeMap::<String,CompoundNode>::new();
     for c in &t.clips{
         let ids=path(c);let mut seen=HashSet::new();
+        if !ids.is_empty() && (!c.start.is_finite() || !c.duration.is_finite() || c.start<0.0 || c.duration<=0.0 || !(c.start+c.duration).is_finite()){return Err(refused("Invalid compound member timing"));}
         for (i,id) in ids.iter().enumerate(){
-            if ids.len()>17||!seen.insert(id){return Err(refused("Invalid or cyclic compound hierarchy"));}
+            if ids.len()>17||id.len()>128||!seen.insert(id){return Err(refused("Invalid or cyclic compound hierarchy"));}
             let parent=ids.get(i+1).cloned();
             let node=nodes.entry(id.clone()).or_insert_with(||CompoundNode{id:id.clone(),parent_id:parent.clone(),child_groups:vec![],direct_clip_ids:vec![],member_ids:vec![],origin:c.start,duration:c.duration});
             if node.parent_id!=parent{return Err(refused("Compound node has multiple parents"));}
@@ -93,7 +94,7 @@ impl CompoundStyle{
         }
         for e in &self.effects{
             if e.id.is_empty()||e.id.len()>128||e.params.values().any(|v|!v.is_finite())
-                ||e.keys.values().flatten().any(|k|!k.at.is_finite()||!k.value.is_finite()||k.at<0.0||k.at>1.0){
+                ||e.keys.values().flatten().any(|k|!k.at.is_finite()||!k.value.is_finite()||k.at<0.0||k.at>1.0||k.ease.0.iter().any(|v|!v.is_finite())){
                 return Err(refused("Invalid compound parent effect"));
             }
         }
@@ -105,13 +106,86 @@ impl CompoundStyle{
 pub struct CompoundRenderSpec{
     pub id:String,pub origin:f64,pub duration:f64,pub track:usize,pub style:CompoundStyle,
 }
+/// Decode the one canonical persisted parent appearance map. An absent key
+/// means a legacy grouping-only timeline, never an implicit render surface.
+pub fn parent_styles(t:&Timeline)->Result<BTreeMap<String,CompoundStyle>,CommandError>{
+    let Some(raw)=t.extra.get(PARENT_STYLES_KEY)else{return Ok(BTreeMap::new());};
+    let styles:BTreeMap<String,CompoundStyle>=serde_json::from_value(raw.clone()).map_err(|_|refused("Invalid compound parent styles"))?;
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    for (id,style) in &styles{
+        if id.is_empty()||id.len()>128{return Err(refused("Invalid compound parent identity"));}
+        style.validate()?;
+    }
+    Ok(styles)
+}
+fn write_styles(t:&mut Timeline,styles:&BTreeMap<String,CompoundStyle>)->Result<(),CommandError>{
+    if styles.is_empty(){t.extra.remove(PARENT_STYLES_KEY);}
+    else{let value=serde_json::to_value(styles).map_err(|_|refused("Cannot serialize compound parent styles"))?;
+        t.extra.insert(PARENT_STYLES_KEY.into(),value);}
+    Ok(())
+}
+/// A native undoable edit changes only the parent appearance, not the child clips.
+/// None disables parent compositing; Some(default()) explicitly enables it.
+pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>,locked:&[String])->Result<Outcome,CommandError>{
+    let t=project.active();
+    let hierarchy=nodes(t)?;
+    let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
+    if node.member_ids.len()<2||node.member_ids.len()>512{return Err(refused("Compound requires 2–512 members"));}
+    if t.clips.iter().any(|c|c.id==id)||t.tracks.iter().any(|track|track.id==id)||project.media.iter().any(|m|m.id==id)||project.timelines.iter().any(|timeline|timeline.id==id){
+        return Err(refused("Compound parent ID collides with another object"));
+    }
+    if project.timelines.iter().any(|other|other.id!=t.id&&other.clips.iter().any(|c|contains(c,id)||c.id==id)){
+        return Err(refused("Compound parent ID is already used in another timeline"));
+    }
+    if t.clips.iter().any(|c|contains(c,id)&&locked.contains(&c.track_id)){return Err(refused("Compound contains a locked track"));}
+    let mut styles=parent_styles(t)?;
+    if let Some(style)=style{
+        style.validate()?;
+        if styles.get(id)==Some(&style){return Ok(Outcome::default());}
+        styles.insert(id.to_owned(),style);
+        if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    }else if styles.remove(id).is_none(){return Ok(Outcome::default());}
+    write_styles(project.active_mut(),&styles)?;
+    Ok(Outcome{created_id:None,applied:true})
+}
+/// Preserve styles when a complete group is copied with fresh group IDs.
+/// Partial selections remain ordinary grouping-only copies.
+pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
+    if groups.is_empty()||!before.extra.contains_key(PARENT_STYLES_KEY){return Ok(());}
+    let mut styles=parent_styles(before)?;
+    let hierarchy=nodes(before)?;
+    for (old,new) in groups{
+        if hierarchy.get(old).is_some_and(|node|node.member_ids.iter().all(|id|clips.contains_key(id))){
+            if let Some(style)=styles.get(old).cloned(){styles.insert(new.clone(),style);}
+        }
+    }
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    write_styles(after,&styles)
+}
+/// Remove records whose last member disappeared, only after a committed
+/// outer editor operation. Never prune inside temporary detached scopes.
+pub fn prune_orphan_styles(t:&mut Timeline){
+    if let Ok(mut styles)=parent_styles(t){
+        let count=styles.len();
+        styles.retain(|id,_|t.clips.iter().any(|c|contains(c,id)));
+        if count!=styles.len(){let _=write_styles(t,&styles);}
+    }
+}
+/// Convert absolute timeline seconds into parent-local seconds.
+impl CompoundNode{
+    pub fn local_time(&self,absolute:f64)->f64{absolute-self.origin}
+    pub fn absolute_time(&self,local:f64)->f64{self.origin+local}
+}
+impl CompoundRenderSpec{
+    /// Normalized local progress for the existing native keyframe evaluator.
+    pub fn progress_at(&self,absolute:f64)->f64{((absolute-self.origin)/self.duration).clamp(0.0,1.0)}
+}
 /// Build render descriptors from the persisted, explicitly enabled parent
 /// styles and the canonical group hierarchy. Stale styles do not activate
 /// unrelated clips; callers may prune orphaned ids on a subsequent edit.
 pub fn render_specs(t:&Timeline)->Result<BTreeMap<String,CompoundRenderSpec>,CommandError>{
-    let Some(raw)=t.extra.get(PARENT_STYLES_KEY)else{return Ok(BTreeMap::new());};
-    let styles:BTreeMap<String,CompoundStyle>=serde_json::from_value(raw.clone()).map_err(|_|refused("Invalid compound parent styles"))?;
-    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    let styles=parent_styles(t)?;
+    if styles.is_empty(){return Ok(BTreeMap::new());}
     let hierarchy=nodes(t)?;
     let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
     let mut specs=BTreeMap::new();
