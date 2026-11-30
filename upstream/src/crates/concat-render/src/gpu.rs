@@ -3598,6 +3598,9 @@ impl WgpuCompositor {
 }
 
 impl Compositor for WgpuCompositor {
+    fn resolve_compounds(&mut self,base:&FramePlan,tree:&[crate::plan::CompoundLayer])->Option<Vec<PlannedLayer>>{
+        self.resolve_compound_layers(base,tree)
+    }
     fn render(&mut self, plan: &FramePlan) -> Frame {
         // A dead device never comes back for this instance. What it hands
         // back is black, never a mid-export panic, and `lost` says so: the
