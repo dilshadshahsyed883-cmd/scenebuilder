@@ -17,23 +17,31 @@ assert windows['smoke'] == 'passed'
 def gh(*args):
     return subprocess.check_output(['gh', *args], text=True)
 
-for attempt in range(120):
-    data = json.loads(gh('api', f'repos/{repo}/actions/workflows/concat-salad-candidate.yml/runs?head_sha={sha}&per_page=100'))
-    candidates = [r for r in data['workflow_runs'] if r['head_sha'] == sha and r['head_branch'] == 'main' and r['event'] in ('push', 'workflow_dispatch')]
-    if candidates:
-        run = max(candidates, key=lambda r: r['id'])
-        if run['status'] == 'completed':
-            assert run['conclusion'] == 'success', f'Matching GPU candidate failed: {run["html_url"]}'
-            break
-    time.sleep(15)
+if len(sys.argv) == 3:
+    # Reusable image job runs at the caller's exact SHA and uploads into
+    # the same workflow. No polling or second workflow is necessary.
+    image = json.loads(Path(sys.argv[2]).read_text())
+    workflow_url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
 else:
-    raise RuntimeError('Matching GPU candidate did not complete within 30 minutes')
-with tempfile.TemporaryDirectory() as work:
-    gh('run', 'download', str(run['id']), '--repo', repo, '--name', 'Concat-Salad-image-reference', '--dir', work)
-    image = json.loads((Path(work) / 'image-reference.json').read_text())
+    # Legacy separately triggered candidate verification remains supported.
+    for attempt in range(120):
+        data = json.loads(gh('api', f'repos/{repo}/actions/workflows/concat-salad-candidate.yml/runs?head_sha={sha}&per_page=100'))
+        candidates = [r for r in data['workflow_runs'] if r['head_sha'] == sha and r['head_branch'] == 'main' and r['event'] in ('push', 'workflow_dispatch')]
+        if candidates:
+            run = max(candidates, key=lambda r: r['id'])
+            if run['status'] == 'completed':
+                assert run['conclusion'] == 'success', f'Matching GPU candidate failed: {run["html_url"]}'
+                break
+        time.sleep(15)
+    else:
+        raise RuntimeError('Matching GPU candidate did not complete within 30 minutes')
+    with tempfile.TemporaryDirectory() as work:
+        gh('run', 'download', str(run['id']), '--repo', repo, '--name', 'Concat-Salad-image-reference', '--dir', work)
+        image = json.loads((Path(work) / 'image-reference.json').read_text())
+    workflow_url = run['html_url']
 assert image['source_sha'] == sha and image['render_contract'] == contract
 assert image['image'] == f'ghcr.io/{repo.lower()}-gpu-candidate:{sha}'
 assert '@sha256:' in image['digest']
 assert image['worker_startup'] == image['authenticated_capabilities'] == 'passed'
-Path('matching-release.json').write_text(json.dumps({'source_sha': sha, 'windows': windows, 'gpu': image, 'gpu_workflow': run['html_url']}, indent=2))
+Path('matching-release.json').write_text(json.dumps({'source_sha': sha, 'windows': windows, 'gpu': image, 'gpu_workflow': workflow_url}, indent=2))
 print(f'Matched Windows EXE and GPU candidate at main {sha}')

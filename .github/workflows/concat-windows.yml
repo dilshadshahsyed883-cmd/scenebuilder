@@ -1,7 +1,8 @@
 name: Concat native development build
 
 # Permanent artifact-only policy: no automatic GitHub Release or tag.
-# See docs/REPOSITORY_GUIDE.md. A desktop-only request must not build a GPU image.
+# See docs/REPOSITORY_GUIDE.md. Normal matched builds start the image after EXE smoke;
+# an explicit desktop-only request still must not build a GPU image.
 
 on:
   workflow_dispatch:
@@ -10,10 +11,15 @@ on:
         description: Run all Windows regression groups
         type: boolean
         default: false
+      build_gpu:
+        description: Build matching GPU candidate after successful EXE packaging
+        type: boolean
+        default: true
   push:
     branches: [main, issue-109-editor-consistency]
     paths:
       - '.github/release-requests/windows-build-only.txt'
+      - '.github/release-requests/windows-and-gpu.txt'
       - '.github/release-requests/concat-final-20261108.txt'
       - '.github/release-requests/issue-109-build.txt'
 
@@ -51,17 +57,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FULL_VERIFICATION: ${{ inputs.full_verification || false }}
         run: node tools/select_windows_tests.cjs
-      - name: Detect explicit matched Windows and GPU request
+      - name: Select automatic matched GPU build (explicit EXE-only opt-out)
         id: matching
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_GPU: ${{ inputs.build_gpu }}
+          PUSH_BEFORE: ${{ github.event.before }}
         shell: bash
         run: |
           set -euo pipefail
           required=false
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA?per_page=100" --jq '.files[].filename')"
-            if grep -Fxq '.github/release-requests/concat-final-20261108.txt' <<< "$files" || grep -Fxq '.github/release-requests/issue-109-build.txt' <<< "$files"; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            required="$BUILD_GPU"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$PUSH_BEFORE...$GITHUB_SHA?per_page=100" --jq '.files[]?.filename')"
+            if grep -Eq '^\.github/release-requests/(windows-and-gpu|concat-final-20261108|issue-109-build)\.txt$' <<< "$files"; then
               required=true
             fi
           fi
@@ -311,6 +321,17 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  gpu-image:
+    name: Build matching GPU image
+    needs: [plan, native-editor-windows]
+    if: needs.plan.outputs.matching == 'true' && needs.native-editor-windows.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/concat-salad-candidate.yml
+    with:
+      from_windows: true
+
   windows-regression:
     name: Windows regression (${{ matrix.group }})
     needs: [plan, native-editor-windows]
@@ -459,7 +480,7 @@ jobs:
 
   matching-artifacts:
     name: Mandatory exact-SHA EXE and GPU compatibility
-    needs: [plan, native-editor-windows, windows-regression]
+    needs: [plan, native-editor-windows, windows-regression, gpu-image]
     if: always() && needs.plan.outputs.matching == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -472,9 +493,11 @@ jobs:
           NATIVE_RESULT: ${{ needs.native-editor-windows.result }}
           REGRESSION_RESULT: ${{ needs.windows-regression.result }}
           POST_TESTS: ${{ needs.plan.outputs.post_tests }}
+          GPU_RESULT: ${{ needs.gpu-image.result }}
         run: |
           set -euo pipefail
           test "$NATIVE_RESULT" = success
+          test "$GPU_RESULT" = success
           if [[ "$POST_TESTS" == true ]]; then
             test "$REGRESSION_RESULT" = success
           else
@@ -487,10 +510,12 @@ jobs:
         with:
           name: Concat-Windows-compatibility-metadata
           path: windows-metadata
+      - uses: actions/download-artifact@v4
+        with:
+          name: Concat-Salad-image-reference
+          path: gpu-metadata
       - name: Require matching GPU smoke, immutable digest and render contract
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 tools/verify_matching_release.py windows-metadata/release-metadata.json
+        run: python3 tools/verify_matching_release.py windows-metadata/release-metadata.json gpu-metadata/image-reference.json
       - uses: actions/upload-artifact@v4
         with:
           name: Concat-matching-compatibility

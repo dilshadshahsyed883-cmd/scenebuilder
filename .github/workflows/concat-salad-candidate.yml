@@ -2,16 +2,18 @@ name: Concat Salad candidate
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      from_windows:
+        type: boolean
+        required: true
   push:
     branches: [main, issue-109-editor-consistency]
     paths:
-      - '.github/release-requests/concat-final-20261108.txt'
-      - '.github/release-requests/issue-109-build.txt'
       - 'cloud_render/concat/gpu/asr_alignment.py'
       - 'cloud_render/concat/hybrid/render.py'
       - 'cloud_render/concat/tests/test_hybrid_last_frame_hold.py'
       - 'tools/release_image_smoke.py'
-      - '.github/workflows/concat-salad-candidate.yml'
 
 permissions:
   contents: read
@@ -19,6 +21,9 @@ permissions:
 
 jobs:
   image:
+    # Matched Windows requests use the reusable job after EXE smoke, not a duplicate
+    # standalone push build. GPU-only pushes and manual dispatch stay supported.
+    if: ${{ inputs.from_windows || github.event_name != 'push' || (!contains(toJSON(github.event.commits), '.github/release-requests/windows-and-gpu.txt') && !contains(toJSON(github.event.commits), '.github/release-requests/concat-final-20261108.txt') && !contains(toJSON(github.event.commits), '.github/release-requests/issue-109-build.txt')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -55,7 +60,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         # Optional report upload must not invalidate a successfully published image.
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.from_windows }}
         with:
           name: Concat-Salad-image-reference
           retention-days: 1
