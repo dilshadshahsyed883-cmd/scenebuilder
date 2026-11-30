@@ -951,11 +951,25 @@ pub fn overlay_operation_schema()->Value{
     let optional_color=json!({"anyOf":[{"const":""},color.clone()]});
     shape["fill"]=optional_color.clone();shape["stroke"]=optional_color.clone();
     shape["strokeWidth"]=num(0.0,0.5);shape["cornerRadius"]=num(0.0,0.5);
-    let mut image=common.clone();
+    let mut media_common=common.clone();
+    media_common["stretchX"]=num(model::ranges::MIN_STRETCH,model::ranges::MAX_STRETCH);
+    media_common["stretchY"]=media_common["stretchX"].clone();
+    media_common["flipH"]=json!({"type":"boolean"});media_common["flipV"]=json!({"type":"boolean"});
+    media_common["blend"]=json!({"enum":["normal","multiply","screen","add","lighten","darken"]});
+    media_common["crop"]=json!({"type":"object","properties":{"left":num(0.0,0.9),"top":num(0.0,0.9),"right":num(0.0,0.9),"bottom":num(0.0,0.9)},"required":["left","top","right","bottom"],"additionalProperties":false});
+    media_common["mask"]=json!({"type":"object","properties":{"shape":{"enum":["linear","mirror","circle","rectangle","heart","star"]},"x":num(-2.0,2.0),"y":num(-2.0,2.0),"width":num(0.01,4.0),"height":num(0.01,4.0),"rotation":{"type":"number"},"roundness":num(0.0,1.0),"feather":num(0.0,1.0),"invert":{"type":"boolean"}},"required":["shape"],"additionalProperties":false});
+    let param_key=json!({"type":"object","properties":{"at":num(0.0,1.0),"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":num(-10.0,10.0)}},"required":["at","value"],"additionalProperties":false});
+    media_common["videoEffects"]=json!({"type":"array","maxItems":32,"items":{"type":"object","properties":{
+        "id":{"type":"string","minLength":1,"maxLength":128},"enabled":{"type":"boolean"},
+        "params":{"type":"object","maxProperties":128,"additionalProperties":{"type":"number"}},
+        "keys":{"type":"object","maxProperties":128,"additionalProperties":{"type":"array","maxItems":128,"items":param_key}}},
+        "required":["id"],"additionalProperties":false}});
+    media_common["keys"]["items"]["properties"]["property"]["enum"]=json!(["scale","offsetX","offsetY","rotation","opacity","maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather"]);
+    let mut image=media_common.clone();
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["gradient"]=overlay_gradient_schema();
-    let mut video=common.clone();video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});video["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    let mut video=media_common;video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});video["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
     let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone(),
         "startFraction":num(0.0,1.0),"endFraction":num(0.0,1.0)});
     let mut title=common;
@@ -1007,9 +1021,11 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
     let mut layers=Vec::new();
     for c in members{
         if c.extra.get("concatOverlayMember").and_then(Value::as_bool)!=Some(true)
-            ||c.flip_h||c.flip_v||c.stretch_x!=1.0||c.stretch_y!=1.0
-            ||!c.blend.is_empty()&&c.blend!="normal"||c.crop.is_some()||c.mask.is_some()
-            ||(c.kind!=ClipKind::Layer&&!c.video_effects.is_empty())||c.transition_in.is_some(){
+            ||(!matches!(c.kind,ClipKind::Image|ClipKind::Video)&&(
+                c.flip_h||c.flip_v||c.stretch_x!=1.0||c.stretch_y!=1.0
+                ||!c.blend.is_empty()&&c.blend!="normal"||c.crop.is_some()||c.mask.is_some()
+                ||(c.kind!=ClipKind::Layer&&!c.video_effects.is_empty())))
+            ||c.transition_in.is_some(){
             return Err(refused("Overlay has unsupported layer properties; preserve it in the project"));
         }
         let mut layer=match c.kind{
@@ -1060,8 +1076,22 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
             layer["scale"]=json!(c.scale);layer["offsetX"]=json!(c.offset_x);layer["offsetY"]=json!(c.offset_y);
             layer["rotation"]=json!(c.rotation);layer["opacity"]=json!(c.opacity);
         }
+        if matches!(c.kind,ClipKind::Image|ClipKind::Video){
+            if c.stretch_x!=1.0{layer["stretchX"]=json!(c.stretch_x);}
+            if c.stretch_y!=1.0{layer["stretchY"]=json!(c.stretch_y);}
+            if c.flip_h{layer["flipH"]=json!(true);}
+            if c.flip_v{layer["flipV"]=json!(true);}
+            if !c.blend.is_empty()&&c.blend!="normal"{layer["blend"]=json!(c.blend);}
+            if let Some(crop)=&c.crop{layer["crop"]=json!(crop);}
+            if let Some(mask)=&c.mask{layer["mask"]=json!(mask);}
+            if !c.video_effects.is_empty(){
+                layer["videoEffects"]=json!(c.video_effects);
+                overlay_media_effects(&layer["videoEffects"])?;
+            }
+        }
         if !c.keys.is_empty(){
-            if c.keys.len()>128||c.keys.iter().any(|k|!matches!(k.property,KeyProperty::Scale|KeyProperty::OffsetX|KeyProperty::OffsetY|KeyProperty::Rotation|KeyProperty::Opacity)){
+            if c.keys.len()>128||c.keys.iter().any(|k|!(matches!(k.property,KeyProperty::Scale|KeyProperty::OffsetX|KeyProperty::OffsetY|KeyProperty::Rotation|KeyProperty::Opacity)
+                ||matches!(c.kind,ClipKind::Image|ClipKind::Video)&&KeyProperty::MASK.contains(&k.property))){
                 return Err(refused("Unsupported overlay keyframe property"));
             }
             layer["keys"]=serde_json::to_value(&c.keys).map_err(|e|ApiError::failed(e.to_string()))?;
@@ -1069,6 +1099,38 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
         layers.push(layer);
     }
     Ok(json!({"action":"overlay_add","start":0.0,"duration":duration,"layers":layers}))
+}
+
+/// Preserve authored native effect links without flattening or silently dropping keys.
+fn overlay_media_effects(raw:&Value)->Result<Vec<AppliedFilter>,ApiError>{
+    let chain:Vec<AppliedFilter>=serde_json::from_value(raw.clone()).map_err(|e|invalid(&format!("Invalid overlay effect chain: {e}")))?;
+    if chain.len()>32{return Err(invalid("Overlay effect chain exceeds 32 links"));}
+    let mut key_count=0usize;
+    for effect in &chain{
+        concat_effects::Catalogue::builtin().get(&effect.id)
+            .filter(|p|p.id()==effect.id&&p.kind()==concat_effects::manifest::Kind::Effect)
+            .ok_or_else(||invalid("Unknown native overlay effect"))?;
+        if !gpu_catalogue_has("video_effects",&effect.id)&&!matches!(effect.id.as_str(),"concat.adjust"|"concat.box-blur"){
+            return Err(refused("Overlay effect is not supported by the GPU renderer"));
+        }
+        if effect.params.len()>128||effect.keys.len()>128||effect.params.values().any(|n|!n.is_finite()){
+            return Err(invalid("Invalid or oversized native overlay effect parameters"));
+        }
+        if effect.id!="concat.adjust"&&effect.id!="concat.box-blur"{
+            let settings=json!(effect.params);
+            effect_overrides(&effect.id,(!effect.params.is_empty()).then_some(&settings))?;
+        }
+        for run in effect.keys.values(){
+            key_count=key_count.saturating_add(run.len());
+            if key_count>512||run.len()>128{return Err(invalid("Overlay effect keyframe workload exceeds limits"));}
+            if run.iter().any(|k|!k.at.is_finite()||!(0.0..=1.0).contains(&k.at)
+                ||!k.value.is_finite()||k.ease.0.iter().any(|n|!n.is_finite())){
+                return Err(invalid("Invalid overlay effect keyframe"));
+            }
+        }
+        if !concat_project::particle_validation::valid(effect){return Err(invalid("Invalid particle overlay effect"));}
+    }
+    Ok(chain)
 }
 
 /// Discover saved recipes without requiring a separate rendering or edit path.
@@ -2178,6 +2240,21 @@ pub trait NativeEditor {
             let mut commands=Vec::new();
             let mut patch=ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()};
             if layer["kind"]=="video"{patch.muted=Some(true);}
+            if matches!(layer["kind"].as_str(),Some("image"|"video")){
+                patch.flip_h=layer["flipH"].as_bool();patch.flip_v=layer["flipV"].as_bool();
+                patch.blend=layer["blend"].as_str().map(str::to_owned);
+                if let Some(v)=layer.get("crop"){
+                    let crop:model::Crop=serde_json::from_value(v.clone()).map_err(|e|invalid(&format!("Invalid overlay crop: {e}")))?;
+                    if crop.tidy()!=crop{return Err(invalid("Overlay crop exceeds native bounds"));}
+                    patch.crop=Some(Some(crop));
+                }
+                if let Some(v)=layer.get("mask"){
+                    let mask:model::ClipMask=serde_json::from_value(v.clone()).map_err(|e|invalid(&format!("Invalid overlay mask: {e}")))?;
+                    if mask.tidy()!=mask{return Err(invalid("Overlay mask exceeds native bounds"));}
+                    patch.mask=Some(Some(mask));
+                }
+                if let Some(v)=layer.get("videoEffects"){patch.video_effects=Some(overlay_media_effects(v)?);}
+            }
             if let Some(g)=layer.get("gradient"){if layer["kind"]!="image"{return Err(invalid("Only an image layer can carry gradient metadata"));}patch.overlay_gradient=Some(validate_overlay_gradient(g)?); }
             if is_blur{
                 let mut effect=AppliedFilter::new("concat.gaussian-blur");
@@ -2185,7 +2262,9 @@ pub trait NativeEditor {
                 patch.video_effects=Some(vec![effect]);
             }else{
                 commands.push(Command::SetClipTransform{clip_id:id.clone(),scale:Some(scale),offset_x:Some(x),
-                    offset_y:Some(y),rotation:Some(rotation),stretch_x:None,stretch_y:None});
+                    offset_y:Some(y),rotation:Some(rotation),
+                    stretch_x:layer.get("stretchX").map(|v|number(v,model::ranges::MIN_STRETCH,model::ranges::MAX_STRETCH)).transpose()?,
+                    stretch_y:layer.get("stretchY").map(|v|number(v,model::ranges::MIN_STRETCH,model::ranges::MAX_STRETCH)).transpose()?});
             }
             commands.push(Command::UpdateClip{clip_id:id.clone(),patch});
             let motion=if is_blur{Vec::new()}else{overlay_motion_keys(op,duration,frame,x,y,scale)?};
@@ -2197,7 +2276,18 @@ pub trait NativeEditor {
                 if keys.iter().any(|k|k["property"]=="opacity") && (fade_in>0.0||fade_out>0.0){
                     return Err(invalid("Custom opacity keys cannot be combined with a global fade"));
                 }
-                commands.extend(title_commands(&id,layer)?);
+                let mut regular=Vec::new();
+                for key in keys{
+                    let property=key["property"].as_str().and_then(KeyProperty::from_name).ok_or_else(||invalid("Unknown overlay key property"))?;
+                    if KeyProperty::MASK.contains(&property){
+                        if !matches!(layer["kind"].as_str(),Some("image"|"video")){return Err(invalid("Mask keys require a media overlay"));}
+                        let value=key["value"].as_f64().filter(|v|v.is_finite()).ok_or_else(||invalid("Invalid overlay mask key"))?;
+                        if model::ClipMask::clamp(property,value)!=value{return Err(invalid("Overlay mask key exceeds native bounds"));}
+                        let mut raw=key.clone();raw["op"]=json!("setClipKey");raw["clipId"]=json!(id);
+                        commands.push(serde_json::from_value(raw).map_err(|e|invalid(&format!("Invalid overlay mask key: {e}")))?);
+                    }else{regular.push(key.clone());}
+                }
+                commands.extend(title_commands(&id,&json!({"keys":regular}))?);
             }
             if !motion.is_empty(){commands.extend(title_commands(&id,&json!({"keys":motion}))?);}
             if fade_in>0.0 || fade_out>0.0 {
