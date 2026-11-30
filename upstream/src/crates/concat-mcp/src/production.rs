@@ -387,6 +387,7 @@ fn compact(view:&Value)->Result<Value,ApiError>{
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
     let clip_groups:Vec<_>=grouped.iter().filter(|(_,members)|members.len()>=2).take(128)
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
+            "collapsed":members.iter().all(|c|c["concatGroupCollapsed"]==true),
             "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
     let overlay_group_count=overlay_groups.len();

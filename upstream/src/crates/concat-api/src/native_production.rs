@@ -1195,7 +1195,7 @@ pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
 
 pub fn clip_group_schema()->Value{
     json!({"type":"object","properties":{"action":{"const":"clip_group"},
-        "mode":{"enum":["group","ungroup"]},"clipIds":{"type":"array","minItems":1,"maxItems":512,
+        "mode":{"enum":["group","ungroup","collapse","expand"]},"clipIds":{"type":"array","minItems":1,"maxItems":512,
             "items":{"type":"string","minLength":1,"maxLength":128}}},
         "required":["action","mode","clipIds"],"additionalProperties":false})
 }
@@ -1709,7 +1709,9 @@ pub trait NativeEditor {
 
     /// Group arbitrary editable native clips without flattening or changing timing.
     fn native_clip_group(&mut self,op:&Value)->Result<Reply,ApiError>{
-        let grouped=match op["mode"].as_str(){Some("group")=>true,Some("ungroup")=>false,_=>return Err(invalid("Invalid group mode"))};
+        let mode=op["mode"].as_str().ok_or_else(||invalid("Invalid group mode"))?;
+        if !matches!(mode,"group"|"ungroup"|"collapse"|"expand"){return Err(invalid("Invalid group mode"));}
+        let grouped=mode=="group";
         let raw=op["clipIds"].as_array().filter(|a|(1..=512).contains(&a.len())).ok_or_else(||invalid("Supply clip IDs"))?;
         let mut ids=Vec::new();
         for row in raw {
@@ -1729,7 +1731,10 @@ pub trait NativeEditor {
         }
         let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-        let view=self.apply_result(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped}).map_err(ApiError::failed)?;
+        let command=if matches!(mode,"collapse"|"expand"){
+            Command::SetClipGroupCollapsed{clip_ids:ids.clone(),locked_tracks,collapsed:mode=="collapse"}
+        }else{Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped}};
+        let view=self.apply_result(command).map_err(ApiError::failed)?;
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
     }

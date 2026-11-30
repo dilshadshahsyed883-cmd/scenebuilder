@@ -5938,6 +5938,12 @@ impl Studio {
         let locked_tracks=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
         self.apply(Command::SetClipGroup{clip_ids:ids,locked_tracks,grouped});
     }
+    fn set_compound_collapsed(&mut self,collapsed:bool){
+        self.clip_cancelled();self.expand_timeline_groups();
+        let ids=self.selection.clone();
+        let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+        self.apply(Command::SetClipGroupCollapsed{clip_ids:ids,locked_tracks,collapsed});
+    }
     fn close_all_track_gaps(&mut self,include_start:bool){
         self.clip_cancelled();
         let mut tracks:Vec<_>=self.selection.iter().filter_map(|id|self.clip(id)).map(|c|c.track_id.clone()).collect();
@@ -8748,6 +8754,11 @@ impl Studio {
     /// clip at all when nothing is selected.
     pub fn split_at(&mut self, at: f32, only_selected: bool) {
         let selection = self.selection.clone();
+        if self.timeline().clips.iter().any(|c|concat_project::drag_edit::group_collapsed(c)
+            && (!only_selected||selection.is_empty()||selection.contains(&c.id))
+            && c.start<f64::from(at)&&c.start+c.duration>f64::from(at)){
+            self.notify("Open the compound clip before splitting its contents",true);return;
+        }
         let at = f64::from(at);
         let victims: Vec<String> = self
             .timeline()
@@ -10209,19 +10220,35 @@ impl Studio {
         // Only the clips near the view: what the lanes show plus a screen
         // either side; see `TimelinePane::published_span`.
         let span = self.lanes.published_span();
+        let mut compounds=std::collections::HashMap::new();
+        for clip in &timeline.clips {
+            if !concat_project::drag_edit::group_collapsed(clip){continue;}
+            let Some(group)=concat_project::drag_edit::group_of(clip) else {continue;};
+            if compounds.contains_key(group){continue;}
+            if let Some(anchor)=concat_project::drag_edit::compound_anchor(timeline,group){
+                if timeline.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group))
+                    .all(|c|concat_project::drag_edit::group_collapsed(c)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
+                    compounds.insert(group,anchor);
+                }
+            }
+        }
         sync(
             &models.clips,
             timeline
                 .clips
                 .iter()
                 .filter(|clip| {
-                    crate::panes::timeline::TimelinePane::shows(
-                        span,
-                        clip.start as f32,
-                        clip.duration as f32,
-                    )
+                    if let Some((anchor,start,duration,_))=concat_project::drag_edit::group_of(clip).and_then(|g|compounds.get(g)){
+                        return anchor.id==clip.id&&crate::panes::timeline::TimelinePane::shows(span,*start as f32,*duration as f32);
+                    }
+                    crate::panes::timeline::TimelinePane::shows(span,clip.start as f32,clip.duration as f32)
                 })
                 .map(|clip| {
+                    if let Some((_,start,duration,count))=concat_project::drag_edit::group_of(clip).and_then(|g|compounds.get(g)){
+                        return ClipData{id:clip.id.as_str().into(),name:format!("Compound Clip ({count})").into(),
+                            kind:ClipKind::Filter,row:self.row_of(&clip.track_id),start:*start as f32,duration:*duration as f32,
+                            selected:self.selection.iter().any(|id|id==&clip.id),compound:true,..Default::default()};
+                    }
                     let wave =
                         if matches!(clip.kind, model::ClipKind::Audio | model::ClipKind::Video) {
                             self.wave(clip)
@@ -10239,6 +10266,7 @@ impl Studio {
                         transition_selected: self
                             .selected_transition()
                             .is_some_and(|picked| picked.id == clip.id),
+                        compound: false,
                         fx: clip.video_effects.iter().any(|effect| effect.enabled),
                         transition_duration: clip
                             .transition_in
@@ -12579,6 +12607,14 @@ impl Studio {
             ..Default::default()
         };
 
+        if concat_project::drag_edit::group_collapsed(clip){
+            return vec![
+                action("expand-group","Open Compound Clip".into(),Glyph::Fold,"",!locked),
+                action("copy",t("common.copy"),Glyph::Copy,"",true),
+                action("duplicate",t("studio.duplicate"),Glyph::Plus,"",!locked),
+                action("delete",t("common.delete"),Glyph::None,"",!locked),
+            ];
+        }
         let mut rows = vec![
             action(
                 "copy",
@@ -12642,6 +12678,9 @@ impl Studio {
                     && (clip.kind == model::ClipKind::Video || clip.kind == model::ClipKind::Image),
             ),
         ];
+        if concat_project::drag_edit::group_of(clip).is_some() {
+            rows.insert(0,action("collapse-group","Create Compound Clip".into(),Glyph::Fold,"",!locked));
+        }
         if !cfg!(windows) {
             // The row opens the clip's local Enhance model in the inspector.
             rows.push(action(
@@ -13614,7 +13653,14 @@ impl Studio {
         let Some(clip) = self.clip(id).cloned() else {
             return;
         };
+        if concat_project::drag_edit::group_collapsed(&clip)
+            && !matches!(action,"expand-group"|"copy"|"duplicate"|"delete"|"ripple-delete"){
+            self.notify("Open the compound clip before editing its contents",true);return;
+        }
         match action {
+            "collapse-group"|"expand-group"=>{
+                self.selection=vec![id.to_owned()];self.set_compound_collapsed(action=="collapse-group");
+            }
             "copy" => self.copy_clips(Some(id)),
             "duplicate" => self.duplicate_selected(),
             // Pasted after the clip that was right-clicked, on its lane.

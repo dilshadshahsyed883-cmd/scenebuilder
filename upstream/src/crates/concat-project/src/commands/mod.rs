@@ -592,6 +592,8 @@ pub enum Command {
     CloseAllTrackGaps { track_id: String, locked_tracks: Vec<String> },
     /// Create or remove a persistent clip group in one undo step.
     SetClipGroup { clip_ids: Vec<String>, locked_tracks: Vec<String>, grouped: bool },
+    /// Collapse or expand a persistent group without changing its contents.
+    SetClipGroupCollapsed { clip_ids: Vec<String>, locked_tracks: Vec<String>, collapsed: bool },
     /// Applies a declarative canvas composition to selected source clips in one undo step.
     ApplyCanvasPreset { config: crate::canvas_preset::Config, targets: Vec<String>, locked_tracks: Vec<String> },
     /// Apply to exactly the targets whose authored conflicts the user confirmed.
@@ -1402,7 +1404,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         Command::DragClips {request} => crate::drag_edit::apply(project,mint,request),
         Command::ApplyCanvasPreset { config, targets, locked_tracks } => crate::canvas_preset::apply(project, mint, config, targets, locked_tracks),
         command @ (Command::InsertMedia { .. } | Command::ReplaceMediaInSlot { .. }
-            | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),
+            | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetClipGroupCollapsed { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),
         command @ (Command::AddMedia { .. }
         | Command::SetMediaPlaceholder { .. }
         | Command::FillSlot { .. }

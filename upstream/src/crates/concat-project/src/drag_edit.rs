@@ -16,6 +16,23 @@ use std::sync::Arc;
 const EPS: f64 = 1e-6;
 const LINKS: [&str; 2] = ["gpuCaptionSource", "canvasOwner"];
 pub const GROUP_KEY: &str = "concatClipGroup";
+pub const COLLAPSED_GROUP_KEY: &str = "concatGroupCollapsed";
+pub fn group_collapsed(clip: &Clip) -> bool {
+    group_of(clip).is_some() && clip.extra.get(COLLAPSED_GROUP_KEY).and_then(serde_json::Value::as_bool)==Some(true)
+}
+/// A compound is a view of existing clips, not a flattened render.
+pub fn compound_anchor<'a>(timeline: &'a crate::model::Timeline, group: &str) -> Option<(&'a Clip,f64,f64,usize)> {
+    let members: Vec<_>=timeline.clips.iter().filter(|c|group_of(c)==Some(group)).collect();
+    if members.len()<2 {return None;}
+    let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
+    let end=members.iter().map(|c|c.start+c.duration).fold(0.0_f64,f64::max);
+    let anchor=members.iter().filter(|c|(c.start-start).abs()<EPS)
+        .filter(|c|timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible))
+        .filter(|c|!timeline.clips.iter().any(|other|other.track_id==c.track_id&&group_of(other)!=Some(group)
+            &&other.start<end-EPS&&other.start+other.duration>start+EPS))
+        .max_by_key(|c|timeline.tracks.iter().position(|t|t.id==c.track_id).unwrap_or(0))?;
+    Some((anchor.as_ref(),start,end-start,members.len()))
+}
 pub fn group_of(clip: &Clip) -> Option<&str> {
     clip.extra.get(GROUP_KEY).and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
 }

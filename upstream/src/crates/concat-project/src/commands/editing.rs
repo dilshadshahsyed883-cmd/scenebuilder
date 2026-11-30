@@ -563,6 +563,7 @@ pub(super) fn apply(
                     let clip = std::sync::Arc::make_mut(clip);
                     let mut ancestors: Vec<String> = crate::drag_edit::group_ancestors(clip)
                         .into_iter().map(str::to_owned).collect();
+                    clip.extra.remove(crate::drag_edit::COLLAPSED_GROUP_KEY);
                     let old = clip.extra.remove(crate::drag_edit::GROUP_KEY);
                     let next = if let Some(group) = &group {
                         if let Some(previous) = old.as_ref().and_then(serde_json::Value::as_str) {
@@ -581,6 +582,33 @@ pub(super) fn apply(
                 created_id: None,
                 applied,
             }
+        }
+        Command::SetClipGroupCollapsed { clip_ids, locked_tracks, collapsed } => {
+            use crate::drag_edit::{group_of,expand_groups,compound_anchor,COLLAPSED_GROUP_KEY};
+            let ids=expand_groups(staged.active(),&clip_ids);
+            let mut groups=std::collections::HashSet::new();
+            let mut tracks=Vec::new();
+            for id in &ids {
+                let clip=staged.active().clip(id).ok_or_else(||refused("Compound member missing"))?;
+                let group=group_of(clip).ok_or_else(||refused("Group clips before collapsing"))?;
+                groups.insert(group.to_owned());tracks.push(clip.track_id.clone());
+            }
+            if groups.is_empty(){return Err(refused("Select a clip group"));}
+            scope(&staged,&tracks,&locked_tracks)?;
+            if collapsed&&groups.iter().any(|g|compound_anchor(staged.active(),g).is_none()){
+                return Err(refused("Compound needs an unobstructed member lane across its span"));
+            }
+            let ids:std::collections::HashSet<_>=ids.into_iter().collect();
+            let mut applied=false;
+            for clip in &mut staged.active_mut().clips {
+                if ids.contains(&clip.id) {
+                    let clip=Arc::make_mut(clip);
+                    let old=clip.extra.remove(COLLAPSED_GROUP_KEY);
+                    if collapsed{clip.extra.insert(COLLAPSED_GROUP_KEY.into(),serde_json::Value::Bool(true));}
+                    applied|=old.as_ref()!=clip.extra.get(COLLAPSED_GROUP_KEY);
+                }
+            }
+            Outcome{created_id:None,applied}
         }
         Command::SetPlanningProfile { profile } => {
             crate::planning::Profile::from_json(&profile.to_string()).map_err(|e| refused(&e))?;

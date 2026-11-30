@@ -101,6 +101,8 @@ export struct ClipData {
     /// The transition on the cut into this clip is the one selected:
     /// picked on its own, with the clip itself unselected.
     transition-selected: bool,
+    /// A collapsed group displayed as one bar.
+    compound: bool,
     /// at least one video effect is live: draws the `fx` chip in the header
     fx: bool,
     /// Seconds of transition on the cut into this clip; zero for none. The
