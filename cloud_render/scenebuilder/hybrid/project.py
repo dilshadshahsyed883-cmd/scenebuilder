@@ -554,6 +554,16 @@ def audio_filter_chain(clip):
         "room": {"size": (0, 100, 40)},
         "hall": {"size": (0, 100, 50)},
         "loudness": {"target": (-30, -12, -23)},
+        "cathedral": {"size": (0, 100, 55)},
+        "plate": {"size": (0, 100, 40)},
+        "stadium": {"size": (1, 10, 6)},
+        "enhance-voice": {"amount": (0, 100, 60)},
+        "lofi": {"bits": (4, 12, 8)},
+        "megaphone": {"drive": (1, 10, 5)},
+        "underwater": {"depth": (1, 10, 5)},
+        "vinyl": {"warmth": (0, 10, 5)},
+        "whisper": {"air": (1, 10, 5)},
+        "distorted": {"drive": (0, 100, 50)},
     }
     result = []
     for effect in filters:
@@ -563,6 +573,7 @@ def audio_filter_chain(clip):
             continue
         ident = effect.get("id")
         name = ident.removeprefix("concat.") if isinstance(ident, str) else None
+        name = {"bullhorn":"megaphone","loudspeaker":"megaphone","arena":"stadium","submerged":"underwater","record":"vinyl","gramophone":"vinyl","breathy":"whisper","intimate":"whisper"}.get(name,name)
         if name not in specs or effect.get("keys"):
             raise ValueError(f"Unsupported GPU audio filter or animated parameter: {ident}")
         params = effect.get("params", {})
@@ -598,6 +609,28 @@ def audio_filter_chain(clip):
             scale = (.4 + p["size"]/100*1.6) if name == "room" else (.5 + p["size"]/100*1.5)
             delays, decays, out = ((23,41,67,97), "0.320|0.240|0.170|0.110", "0.88") if name == "room" else ((60,110,180,270), "0.5|0.4|0.3|0.2", "0.85")
             chain = "aecho=0.8:" + out + ":" + "|".join(str(floor(d*scale+.5)) for d in delays) + ":" + decays
+        elif name in ("cathedral", "plate"):
+            scale = .5 + p["size"]/100*1.5
+            delays, decays = ((120,230,390,600), "0.6|0.5|0.4|0.3") if name == "cathedral" else ((8,17,29,43), "0.45|0.35|0.25|0.15")
+            chain = "aecho=0.8:0.9:" + "|".join(str(floor(d*scale+.5)) for d in delays) + ":" + decays
+        elif name == "stadium":
+            chain = f"aecho=0.8:0.88:{floor(120+p['size']*18+.5)}|{floor(240+p['size']*36+.5)}:0.45|0.28,lowpass=f=6500"
+        elif name == "enhance-voice":
+            a = p["amount"]/100
+            chain = f"highpass=f=80,afftdn=nf={-25-a*20:.1f}:nr={6+a*18:.1f},deesser=i={a*.5:.2f},acompressor=threshold={.5-a*.3:.2f}:ratio={2+a*2:.1f}:attack=15:release=120,alimiter=limit=0.95"
+        elif name == "lofi":
+            chain = f"lowpass=f=3200,acrusher=bits={floor(p['bits']+.5)}:mode=log:mix=0.8,alimiter=limit=0.9"
+        elif name == "megaphone":
+            chain = f"highpass=f=550,lowpass=f=2800,equalizer=f=1600:t=q:w=2.0:g={3+p['drive']*.8:.2f},alimiter=limit=0.88"
+        elif name == "underwater":
+            chain = f"lowpass=f={800-p['depth']*40:.1f},equalizer=f=200:t=q:w=2.0:g={2+p['depth']*.3:.2f},alimiter=limit=0.92"
+        elif name == "vinyl":
+            chain = f"highpass=f=250,lowpass=f=5000,equalizer=f=1200:t=q:w=1.5:g={2+p['warmth']*.4:.2f},alimiter=limit=0.95"
+        elif name == "whisper":
+            chain = f"highpass=f=500,equalizer=f=3200:t=q:w=1.4:g={2+p['air']*.6:.2f},equalizer=f=7500:t=q:w=1.2:g={1+p['air']*.5:.2f},alimiter=limit=0.92"
+        elif name == "distorted":
+            d = p["drive"]/100
+            chain = f"volume={1+d*7:.2f},acrusher=bits=6:mode=lin:mix={d*.7:.2f},alimiter=limit=0.85:level=false"
         else:
             chain = f"loudnorm=I={p['target']:.1f}:TP=-1.5:LRA=11"
         result.append(chain)
