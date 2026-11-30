@@ -186,7 +186,7 @@ pub fn installed(models: &[ModelState]) -> Vec<&ModelState> {
     models.iter().filter(|model| model.installed).collect()
 }
 
-/// A runtime key is session-only. Settings messages may be logged; this
+/// A runtime key is secret. Settings messages may be logged; this
 /// wrapper deliberately never formats the underlying secret.
 #[derive(Clone)]
 pub struct RuntimeKey(pub String);
@@ -981,7 +981,9 @@ impl SettingsPane {
             server_live_edit: self.live_grant.as_ref().is_some_and(|grant|
                 crate::host::live_level(grant.load(Ordering::Acquire)) == crate::host::LIVE_EDIT),
             tunnel_supported: cfg!(windows),
-            tunnel_binary: crate::chatgpt_tunnel::Tunnel::suggested_binary().into(),
+            tunnel_binary: studio.host.chatgpt_tunnel.saved_binary().into(),
+            tunnel_id: studio.host.chatgpt_tunnel.saved_id().into(),
+            tunnel_key_saved: studio.host.chatgpt_tunnel.has_saved_key(),
             tunnel_active: tunnel.active,
             tunnel_ready: tunnel.ready,
             tunnel_status: if self.tunnel_error.is_empty() {

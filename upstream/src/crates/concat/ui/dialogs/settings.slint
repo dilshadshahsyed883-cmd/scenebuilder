@@ -93,6 +93,8 @@ export struct SettingsData {
     server-live-edit: bool,
     tunnel-supported: bool,
     tunnel-binary: string,
+    tunnel-id: string,
+    tunnel-key-saved: bool,
     tunnel-active: bool,
     tunnel-ready: bool,
     tunnel-status: string,
@@ -643,12 +645,14 @@ export component SettingsDialog inherits Modal {
     callback chatgpt-link(action: int);
 
     property <string> tunnel-binary: root.data.tunnel-binary;
-    property <string> tunnel-id;
+    property <string> tunnel-id: root.data.tunnel-id;
     property <string> tunnel-key;
     changed data => {
         if (!root.data.open || root.data.tab != 2) { root.groq-key = ""; }
         if (!root.data.open || root.data.tab != 4) {
             root.tunnel-key = "";
+            root.tunnel-binary = root.data.tunnel-binary;
+            root.tunnel-id = root.data.tunnel-id;
         }
     }
     callback server-host-edited(text: string);
@@ -1393,7 +1397,7 @@ export component SettingsDialog inherits Modal {
                             edited(text) => { root.tunnel-id = text; }
                         }
                         Text {
-                            text: "Runtime API key (leave blank to use existing environment)";
+                            text: root.data.tunnel-key-saved && root.tunnel-id == root.data.tunnel-id ? "Runtime API key saved securely — leave blank to reuse, enter new to replace" : "Runtime API key (leave blank to use existing environment)";
                             color: Theme.fg-muted;
                             font-size: Theme.fs-sm;
                             wrap: word-wrap;
@@ -1440,7 +1444,7 @@ export component SettingsDialog inherits Modal {
                         clicked => { root.chatgpt-link(2); }
                     }
                     Text {
-                        text: "Runtime keys are not saved. Local readiness and OpenAI polling are separate. After reconnect, test a read-only tool and re-enable editing if needed. Disconnect revokes live editing.";
+                        text: "Connection details are saved in Windows Credential Manager when you connect. A new key replaces the previous one; the saved key is never displayed. Local readiness and OpenAI polling are separate. Reconnect explicitly and re-enable editing if needed. Disconnect revokes live editing.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;

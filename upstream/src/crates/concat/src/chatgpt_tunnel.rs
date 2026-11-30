@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Owns an explicitly started OpenAI tunnel-client. No network listener is
-//! exposed beyond loopback, no runtime credentials are persisted or logged,
+//! exposed beyond loopback; saved connection profiles use Windows Credential Manager,
+//! never plaintext settings or logs,
 //! and no shell or downloaded executable is implicitly trusted.
 
 use std::io::{Read, Write};
@@ -28,14 +29,114 @@ pub struct Status {
     pub message: String,
 }
 
-#[derive(Default)]
 pub struct Tunnel {
     status: Arc<Mutex<Status>>,
     worker: Option<JoinHandle<()>>,
     stop: Option<mpsc::Sender<()>>,
+    saved: Option<SavedProfile>,
+}
+
+impl Default for Tunnel {
+    fn default() -> Self {
+        Self { status: Arc::default(), worker: None, stop: None, saved: saved_profile::read() }
+    }
+}
+
+/// One replacement record keeps the tunnel ID and its key associated.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedProfile {
+    binary: String,
+    id: String,
+    key: Option<String>,
+}
+
+fn selected_saved_key(entered: &str, id: &str, saved: Option<&SavedProfile>) -> Option<String> {
+    if !entered.trim().is_empty() {
+        Some(entered.trim().to_owned())
+    } else {
+        saved.filter(|profile| profile.id == id).and_then(|profile| profile.key.clone())
+    }
+}
+
+mod saved_profile {
+    use super::SavedProfile;
+
+    #[cfg(not(windows))]
+    pub(super) fn read() -> Option<SavedProfile> { None }
+
+    #[cfg(not(windows))]
+    pub(super) fn write(_: &SavedProfile) -> Result<(), String> {
+        Err("Saved ChatGPT profiles require Windows Credential Manager".into())
+    }
+
+    #[cfg(windows)]
+    mod windows {
+        use super::SavedProfile;
+        use std::{ffi::c_void, ptr};
+        const MAX_BLOB: usize = 2560;
+        type Wide = *mut u16;
+        #[repr(C)]
+        struct Credential {
+            flags: u32, kind: u32, target: Wide, comment: Wide,
+            last_written: [u32; 2], blob_size: u32, blob: *mut u8,
+            persist: u32, attribute_count: u32, attributes: *mut c_void,
+            target_alias: Wide, user: Wide,
+        }
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn CredWriteW(credential: *const Credential, flags: u32) -> i32;
+            fn CredReadW(target: *const u16, kind: u32, flags: u32, credential: *mut *mut Credential) -> i32;
+            fn CredFree(buffer: *mut c_void);
+        }
+        fn target() -> Vec<u16> {
+            "app.concat.editor/ChatGPTTunnel".encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        pub(in crate::chatgpt_tunnel) fn write(profile: &SavedProfile) -> Result<(), String> {
+            let mut bytes = serde_json::to_vec(profile).map_err(|_| "Cannot encode ChatGPT profile")?;
+            if bytes.len() > MAX_BLOB {
+                bytes.fill(0);
+                return Err("ChatGPT connection profile exceeds Windows credential size limit".into());
+            }
+            let mut name = target();
+            let mut user: Vec<u16> = "ChatGPT".encode_utf16().chain(std::iter::once(0)).collect();
+            let credential = Credential {
+                flags: 0, kind: 1, target: name.as_mut_ptr(), comment: ptr::null_mut(),
+                last_written: [0; 2], blob_size: bytes.len() as u32, blob: bytes.as_mut_ptr(),
+                persist: 2, attribute_count: 0, attributes: ptr::null_mut(),
+                target_alias: ptr::null_mut(), user: user.as_mut_ptr(),
+            };
+            let ok = unsafe { CredWriteW(&credential, 0) };
+            bytes.fill(0);
+            if ok != 0 { Ok(()) } else { Err("Windows Credential Manager could not save the ChatGPT profile".into()) }
+        }
+        pub(in crate::chatgpt_tunnel) fn read() -> Option<SavedProfile> {
+            let mut raw: *mut Credential = ptr::null_mut();
+            let name = target();
+            if unsafe { CredReadW(name.as_ptr(), 1, 0, &mut raw) } == 0 || raw.is_null() { return None; }
+            unsafe {
+                let c = &*raw;
+                let profile = if c.blob_size > 0 && c.blob_size as usize <= MAX_BLOB && !c.blob.is_null() {
+                    serde_json::from_slice(std::slice::from_raw_parts(c.blob, c.blob_size as usize)).ok()
+                } else { None };
+                CredFree(raw.cast());
+                profile
+            }
+        }
+    }
+    #[cfg(windows)]
+    pub(super) use windows::{read, write};
 }
 
 impl Tunnel {
+    pub fn saved_binary(&self) -> String {
+        self.saved.as_ref().map(|p| p.binary.clone()).unwrap_or_else(Self::suggested_binary)
+    }
+    pub fn saved_id(&self) -> &str {
+        self.saved.as_ref().map(|p| p.id.as_str()).unwrap_or_default()
+    }
+    pub fn has_saved_key(&self) -> bool {
+        self.saved.as_ref().is_some_and(|p| p.key.is_some())
+    }
     pub fn status(&self) -> Status {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
@@ -68,9 +169,9 @@ impl Tunnel {
         if !valid_id(id) {
             return Err("Enter a valid OpenAI tunnel ID (tunnel_...)".into());
         }
-        let key = if key.trim().is_empty() {
-            std::env::var("CONTROL_PLANE_API_KEY").unwrap_or_default()
-        } else { key };
+        let remembered_key = selected_saved_key(&key, id, self.saved.as_ref());
+        // Environment-only credentials are not copied into the vault.
+        let key = remembered_key.clone().unwrap_or_else(|| std::env::var("CONTROL_PLANE_API_KEY").unwrap_or_default());
         if key.trim().is_empty() || key.contains(['\r', '\n', '\0']) || key.starts_with("env:") || key.starts_with("file:") {
             return Err("Enter a valid OpenAI runtime API key".into());
         }
@@ -87,6 +188,14 @@ impl Tunnel {
             let _ = std::fs::remove_dir_all(&run_dir);
             return Err("Cannot write isolated tunnel configuration".into());
         }
+        let profile = SavedProfile {
+            binary: binary.to_string_lossy().into_owned(), id: id.to_owned(), key: remembered_key,
+        };
+        if let Err(error) = saved_profile::write(&profile) {
+            let _ = std::fs::remove_dir_all(&run_dir);
+            return Err(error);
+        }
+        self.saved = Some(profile);
         let settings = Launch {
             binary, id: id.to_owned(), key, address, token: token.to_owned(), command, run_dir, grant,
         };
@@ -368,6 +477,18 @@ mod tests {
             assert_eq!(ready_at(address), expected);
             server.join().unwrap();
         }
+    }
+    #[test]
+    fn saved_profile_reuses_only_matching_id_and_new_key_replaces_old() {
+        let profile = SavedProfile { binary: "client.exe".into(), id: "tunnel_old".into(), key: Some("old-key".into()) };
+        assert_eq!(selected_saved_key("", "tunnel_old", Some(&profile)).as_deref(), Some("old-key"));
+        assert_eq!(selected_saved_key("new-key", "tunnel_old", Some(&profile)).as_deref(), Some("new-key"));
+        assert_eq!(selected_saved_key("new-key", "tunnel_new", Some(&profile)).as_deref(), Some("new-key"));
+        assert!(selected_saved_key("", "tunnel_new", Some(&profile)).is_none());
+        let encoded = serde_json::to_vec(&profile).unwrap();
+        let decoded: SavedProfile = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.id, "tunnel_old");
+        assert_eq!(decoded.key.as_deref(), Some("old-key"));
     }
     #[test]
     fn validates_tunnel_id_and_quotes_windows_path() {
