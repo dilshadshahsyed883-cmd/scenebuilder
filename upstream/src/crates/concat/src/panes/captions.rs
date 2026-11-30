@@ -863,6 +863,13 @@ impl CaptionsPane {
             }
         };
         if clip.speed_curve.is_some(){return Err("Variable-speed narration is unsupported for timed captions".into());}
+        let selected_source=clip.id.clone();
+        if self.groq_state.imported && self.groq_state.transcript.is_some() &&
+            self.groq_state.request.as_ref().is_some_and(|r|r.source_id==selected_source&&self.groq_source_matches(studio,r)){
+            if apply_captions {self.apply_imported_captions(studio,&selected_source,None)?;}
+            studio.notify("Imported narration reused — no Groq upload",false);
+            return Ok(());
+        }
         if let Some(local)=Self::matching_json(studio,clip)? {
             let source=clip.id.clone();
             self.narration_import_path(studio,&source,&local)?;

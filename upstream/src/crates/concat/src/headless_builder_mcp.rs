@@ -243,7 +243,44 @@ impl SharedBuilder {
         let stem:String=name.chars().map(|c|if c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'){ '_' }else{c}).collect();
         let default_name=format!("{}.captions.json",stem.trim_start_matches('.'));
         let revision=concat_mcp::production::revision(&view["project"]);
-        if action=="narration_transcribe"{return self.start_groq(dir,source,fingerprint,&args,&revision);}
+        if action=="narration_transcribe"{
+            if args.get("expectedRevision").is_some_and(|v|v.as_str()!=Some(revision.as_str())){
+                return Err(denied("Project revision changed; inspect narration again"));
+            }
+            if self.groq.is_some(){return Err(denied("One narration job is already active"));}
+            // A valid already imported transcript or matching local sidecar
+            // always wins over cloud transcription. Invalid sidecars fail
+            // closed rather than silently uploading the audio.
+            if let Some(n)=self.narration.as_ref().filter(|n|n.dir==dir&&n.source==source&&n.fingerprint==fingerprint){
+                let transcript=n.transcript.clone();
+                let apply=args["applyCaptions"]==true;
+                if apply{
+                    let artifact=concat_speech::groq::local_caption_artifact(&transcript,source,start,None);
+                    self.inner.call(Request::EditApply{path:path.to_owned(),command:Box::new(concat_project::Command::ImportGpuCaptions{artifact})})?;
+                }
+                return Ok(json!({"state":"ready","sourceClipId":source,"transcriptReady":true,"apiCalled":false,"captionsApplied":apply}));
+            }
+            let mut candidates=vec![dir.join(&default_name),dir.join("narration.captions.json")];
+            if let Some(media)=fingerprint["path"].as_str().map(PathBuf::from){
+                if let Some(stem)=media.file_stem().and_then(|s|s.to_str()){candidates.push(dir.join(format!("{stem}.json")));}
+                if let Ok(desktop)=self.desktop(){
+                    let root=desktop.join("Alexa Media").join("Narration");
+                    if let Ok(root)=self.allowed_path(&root){
+                        if media.parent()==Some(root.as_path())&&media.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("mp3")){
+                            candidates.push(media.with_extension("json"));
+                        }
+                    }
+                }
+            }
+            for candidate in candidates{
+                match std::fs::symlink_metadata(candidate){
+                    Ok(_)=>return self.local_narration(path,"narration_import",json!({"sourceClipId":source,"confirmImport":true,"applyCaptions":args["applyCaptions"]==true})),
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                    Err(e)=>return Err(ApiError::failed(e.to_string())),
+                }
+            }
+            return self.start_groq(dir,source,fingerprint,&args,&revision);
+        }
         if action=="narration_import"{
             if self.groq.is_some(){return Err(denied("Finish or cancel the active narration job before importing"));}
             if args["confirmImport"]!=true{return Err(denied("Confirm local narration import"));}
