@@ -170,6 +170,27 @@ pub fn catalogue() -> Vec<Tool> {
         )
         .reading(),
         method(
+            "project_recent_list",
+            "List recent project history",
+            "List exact recent paths and names, including missing folders. In live mode requires Home.",
+            "project.recentList",
+            Raw,
+        ).reading(),
+        method(
+            "project_delete",
+            "Recycle project folder",
+            "Windows only; use exact path and expectedName from project_recent_list, and confirm:true only after explicit user approval. Close projects first. Recycle Bin only; no permanent deletion or fallback.",
+            "project.delete",
+            Raw,
+        ).destroying(),
+        method(
+            "project_remove_from_recent",
+            "Remove missing project from Recent",
+            "Metadata only. Exact missing path from project_recent_list and confirm:true after user approval. Refuses restored/present projects; never deletes files.",
+            "project.removeFromRecent",
+            Raw,
+        ).destroying(),
+        method(
             "project_create",
             "Create a project",
             "Creates a project folder named `name` inside the existing directory `location`, and opens it. `video` sets the frame and rate (1920×1080 at 30 fps when absent). Returns the project summary; its folder is `location/name`, which is the `path` later tools take. Refuses a folder that already holds a project.",
@@ -1072,6 +1093,9 @@ mod tests {
         vec![
             ("concat_version", json!({})),
             ("project_list", json!({})),
+            ("project_recent_list", json!({})),
+            ("project_delete", json!({"path":"/tmp/Disposable","expectedName":"Disposable","confirm":true})),
+            ("project_remove_from_recent", json!({"path":"/tmp/Missing","confirm":true})),
             (
                 "project_create",
                 json!({ "location": "/tmp", "name": "Cut", "video": { "width": 1080, "height": 1920, "rateNum": 30, "rateDen": 1 } }),

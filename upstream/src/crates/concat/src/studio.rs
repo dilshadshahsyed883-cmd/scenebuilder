@@ -2970,6 +2970,14 @@ impl Studio {
                 rate_num: settings.rate_num, rate_den: settings.rate_den, opened_at,
             }]));
         }
+        // Recent management is scoped to idle Home and uses the same host
+        // engine as the GUI. Never route deletion through a timeline edit.
+        match &request {
+            Request::ProjectRecentList => return self.live_recent_list(),
+            Request::ProjectDelete { .. } | Request::ProjectRemoveFromRecent { .. } =>
+                return self.live_recent_mutate(&request),
+            _ => {}
+        }
         // Home navigation is distinct from legacy project_open (attach-only).
         match &request {
             Request::LiveInspect { path, action, args } if path == "project-home" && action == "project_home_list" => {

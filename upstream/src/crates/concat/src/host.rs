@@ -486,9 +486,10 @@ fn check_live_access(state: u64, request: &concat_api::Request) -> Result<(), co
         return Err(denied("Live AI access was revoked"));
     }
     match request {
-        Request::ProjectList | Request::ProjectOpen { .. } |
+        Request::ProjectList | Request::ProjectRecentList | Request::ProjectOpen { .. } |
         Request::ProjectGet { .. } | Request::ProjectDocument { .. } | Request::LiveInspect { .. } |
         Request::PreviewFrame { output: None, .. } => Ok(()),
+        Request::ProjectDelete { .. } | Request::ProjectRemoveFromRecent { .. } |
         Request::ProjectSave { name: None, .. } | Request::ProjectSetVideo { .. } |
         Request::EditApply { .. } | Request::LiveBulk { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
         Request::MediaImport { .. } if level == LIVE_EDIT => Ok(()),
@@ -1033,6 +1034,12 @@ mod live_access_tests {
     use concat_api::Request;
     #[test]
     fn live_access_fails_closed_and_downgrades_to_read_only() {
+        let delete = Request::ProjectDelete { path: "project".into(), expected_name: "Project".into(), confirm: true };
+        let forget = Request::ProjectRemoveFromRecent { path: "project".into(), confirm: true };
+        for request in [&delete, &forget] {
+            assert!(check_live_access(LIVE_READ, request).is_err());
+            assert!(check_live_access(LIVE_EDIT, request).is_ok());
+        }
         let read = Request::ProjectGet { path: "project".into() };
         let edit = Request::EditUndo { path: "project".into() };
         assert!(check_live_access(LIVE_REVOKED, &read).is_err());

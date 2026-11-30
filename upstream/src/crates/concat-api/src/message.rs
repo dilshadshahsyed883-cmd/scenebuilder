@@ -93,6 +93,27 @@ pub enum Request {
     /// The projects this machine opened most recently, newest first.
     #[serde(rename = "project.list")]
     ProjectList,
+    /// Lists exact Recent Projects entries, including missing folders.
+    #[serde(rename = "project.recentList")]
+    ProjectRecentList,
+    /// Recycles a closed, exactly identified project after explicit approval.
+    #[serde(rename = "project.delete")]
+    ProjectDelete {
+        /// Exact path returned by project_recent_list.
+        path: String,
+        /// Exact displayed project name.
+        expected_name: String,
+        /// True only after the user approves recycling this specific folder.
+        confirm: bool,
+    },
+    /// Removes a missing project's history entry, never its files.
+    #[serde(rename = "project.removeFromRecent")]
+    ProjectRemoveFromRecent {
+        /// Exact missing path returned by project_recent_list.
+        path: String,
+        /// True only after the user approves removing this history entry.
+        confirm: bool,
+    },
     /// The state of an open project.
     #[serde(rename = "project.get")]
     ProjectGet {

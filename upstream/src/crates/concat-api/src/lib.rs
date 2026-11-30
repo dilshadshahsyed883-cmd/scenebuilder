@@ -471,6 +471,22 @@ impl Api {
                 Ok(Reply::Done(Done {}))
             }
             Request::ProjectList => Ok(Reply::Projects(self.recents())),
+            Request::ProjectRecentList => Ok(Reply::Document(projects::recent_history(&self.dirs.config))),
+            Request::ProjectDelete { path, expected_name, confirm } => {
+                if !confirm { return Err(ApiError::new(ErrorCode::Refused, "Explicit user approval is required")); }
+                self.writable(&path)?;
+                if !self.sessions.is_empty() || self.open.holder(&path).is_some() || self.running() > 0 {
+                    return Err(ApiError::new(ErrorCode::Refused, "Close and save projects and finish active jobs before deleting"));
+                }
+                concat_host::project_delete::recycle(&self.dirs.config, &path, &expected_name, None)
+                    .map_err(ApiError::failed)?;
+                Ok(Reply::Done(Done {}))
+            }
+            Request::ProjectRemoveFromRecent { path, confirm } => {
+                if !confirm { return Err(ApiError::new(ErrorCode::Refused, "Explicit user approval is required")); }
+                projects::forget_missing(&self.dirs.config, &path).map_err(ApiError::failed)?;
+                Ok(Reply::Done(Done {}))
+            }
             Request::ProjectGet { path } => view(self.session(&path)?.view()),
             Request::ProjectDocument { path } => {
                 Ok(Reply::Document(self.session(&path)?.document()))
@@ -1377,6 +1393,33 @@ mod tests {
             video: None,
         }));
         scratch.path().join(name).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn recent_management_requires_confirmation_and_preserves_disposable_files() {
+        let (mut api, scratch, _) = api();
+        let path = project(&mut api, &scratch, "Disposable");
+        let delete = |confirm| Request::ProjectDelete {
+            path: path.clone(), expected_name: "Disposable".into(), confirm,
+        };
+        assert_eq!(err(api.dispatch(delete(false))).code, ErrorCode::Refused);
+        assert_eq!(err(api.dispatch(delete(true))).code, ErrorCode::Refused);
+        ok(api.dispatch(Request::ProjectClose { path: path.clone(), save: true }));
+        let forget = |confirm| Request::ProjectRemoveFromRecent { path: path.clone(), confirm };
+        assert!(matches!(api.dispatch(forget(true)), Response::Error(_)));
+        let moved = scratch.path().join("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        let history = match ok(api.dispatch(Request::ProjectRecentList)) {
+            Reply::Document(v) => v, _ => panic!("not history"),
+        };
+        assert_eq!(history["projects"][0]["present"], false);
+        assert!(matches!(api.dispatch(forget(false)), Response::Error(_)));
+        ok(api.dispatch(forget(true)));
+        assert!(moved.join("concat.json").is_file());
+        let history = match ok(api.dispatch(Request::ProjectRecentList)) {
+            Reply::Document(v) => v, _ => panic!("not history"),
+        };
+        assert_eq!(history["total"], 0);
     }
 
     #[test]

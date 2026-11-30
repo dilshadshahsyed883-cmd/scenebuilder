@@ -549,6 +549,17 @@ pub fn recents(config: &Path) -> Vec<Recent> {
         .collect()
 }
 
+/// Current persisted history, including missing entries, for GUI and MCP.
+pub fn recent_history(config: &Path) -> serde_json::Value {
+    let rows: Vec<_> = recents(config).into_iter().map(|r| serde_json::json!({
+        "path": r.info.path, "name": r.info.name, "present": r.present,
+        "width": r.info.width, "height": r.info.height,
+        "rateNum": r.info.rate_num, "rateDen": r.info.rate_den,
+        "openedAt": r.info.opened_at, "editedAt": r.edited_at,
+    })).collect();
+    serde_json::json!({"total": rows.len(), "projects": rows})
+}
+
 /// Adds valid projects found immediately inside the configured project folders.
 /// Discovery never opens an editing session or changes project files. Newly
 /// found projects join the registry so the existing card actions also work.
