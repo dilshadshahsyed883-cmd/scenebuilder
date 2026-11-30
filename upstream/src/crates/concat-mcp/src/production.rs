@@ -37,6 +37,9 @@ fn native_commands_schema() -> Value {
     json!({"type":"array","minItems":1,"maxItems":MAX_NATIVE_COMMANDS,"items":{"oneOf":[
         {"type":"object","properties":{"op":{"const":"setClipKey"},"clipId":clip,"property":property,"at":at,"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}},"required":["op","clipId","property","at","value"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"clearClipKey"},"clipId":clip,"property":property,"at":at},"required":["op","clipId","property","at"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"setEffectKey"},"clipId":clip,"entry":{"type":"integer","minimum":0,"maximum":255},"key":clip,"at":at,"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}},"required":["op","clipId","entry","key","at","value"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"clearEffectKey"},"clipId":clip,"entry":{"type":"integer","minimum":0,"maximum":255},"key":clip,"at":at},"required":["op","clipId","entry","key","at"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"clearEffectKeys"},"clipId":clip,"entry":{"type":"integer","minimum":0,"maximum":255},"key":clip},"required":["op","clipId","entry","key"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"setClipTransform"},"clipId":clip,"scale":{"type":"number","minimum":0.05,"maximum":8},"offsetX":{"type":"number","minimum":-3,"maximum":3},"offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180},"stretchX":{"type":"number","minimum":0.1,"maximum":10},"stretchY":{"type":"number","minimum":0.1,"maximum":10}},"required":["op","clipId"],"minProperties":3,"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"setClipSpeed"},"clipId":clip,"speed":{"type":"number","minimum":0.0625,"maximum":16}},"required":["op","clipId","speed"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"moveClips"},"moves":{"type":"array","minItems":1,"maxItems":1024,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}}},"required":["op","moves"],"additionalProperties":false},
@@ -657,7 +660,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                 }
             }
             for command in op["commands"].as_array().expect("validated commands") {
-                if (matches!(command["op"].as_str(),Some("splitClips"|"removeClips"|"setClipSpeed"|"setClipTransform"))||(command["op"]=="trimClip"&&command["ripple"]==true))&&op["compoundGroupId"].as_str().is_none(){return Err(ApiError::invalid("This native command requires an explicit compound scope"));}
+                if (matches!(command["op"].as_str(),Some("splitClips"|"removeClips"|"setClipSpeed"|"setClipTransform"|"setEffectKey"|"clearEffectKey"|"clearEffectKeys"))||(command["op"]=="trimClip"&&command["ripple"]==true))&&op["compoundGroupId"].as_str().is_none(){return Err(ApiError::invalid("This native command requires an explicit compound scope"));}
                 if command["op"]=="moveClips" {
                     for movement in command["moves"].as_array().expect("validated moves") {
                         if movement["trackId"].as_str().is_none_or(|track|!editable.contains(track)) {
