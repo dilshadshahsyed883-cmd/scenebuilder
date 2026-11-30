@@ -1833,7 +1833,7 @@ fn render_picture(
         // that died under it is black, and is drawn again on the device
         // that takes over. The copy is cheap - the pictures are shared.
         validate_compound_transitions(&frame_plan,&compound_paths,&transitions)?;
-        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,effect_offset)?;
+        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,effect_offset)?;
         let mut composed = composite_treated(
             &mut EffectClock {
                 inner: &mut compositor,
@@ -1853,7 +1853,7 @@ fn render_picture(
                 time.as_f64(),
             );
             compositor = recovered(losses, hdr)?;
-            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,effect_offset)?;
+            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,effect_offset)?;
             composed = composite_treated(
                 &mut EffectClock {
                     inner: &mut compositor,
@@ -1990,13 +1990,13 @@ type CompoundPaths=HashMap<ClipId,Vec<concat_project::compound::CompoundRenderSp
 /// Resolve isolated surfaces on the original document clock, just like
 /// EffectClock. Selection exports retain original compound origins.
 fn resolve_compound_at(
-    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,offset:Rational,
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],offset:Rational,
 )->Result<FramePlan,String>{
-    if offset==Rational::ZERO||paths.is_empty(){return resolve_compound_plan(compositor,plan,paths);}
+    if offset==Rational::ZERO{return resolve_compound_plan(compositor,plan,paths,treatments,plan.time);}
     let mut global=plan.clone();
     global.time=global.time+offset;
     for layer in &mut global.layers{layer.clip_start=layer.clip_start+offset;}
-    let mut resolved=resolve_compound_plan(compositor,&global,paths)?;
+    let mut resolved=resolve_compound_plan(compositor,&global,paths,treatments,plan.time)?;
     resolved.time=plan.time;
     for layer in &mut resolved.layers{layer.clip_start=layer.clip_start-offset;}
     Ok(resolved)
@@ -2025,12 +2025,13 @@ fn validate_compound_transitions(
     Ok(())
 }
 fn resolve_compound_plan(
-    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],local_time:Rational,
 )->Result<FramePlan,String>{
     use concat_render::plan::CompoundLayer;
     use concat_project::compound::CompoundRenderSpec;
     use concat_project::model::KeyProperty;
-    if paths.is_empty()||!plan.layers.iter().any(|l|paths.contains_key(&l.clip)){return Ok(plan.clone());}
+    let scoped_treatments:Vec<_>=treatments.iter().filter(|t|!t.compound_path.is_empty()&&t.covers(local_time)).collect();
+    if scoped_treatments.is_empty()&&!plan.layers.iter().any(|l|paths.contains_key(&l.clip)){return Ok(plan.clone());}
     if plan.output!=Signal::Sdr{return Err("Compound rendering currently requires SDR".into());}
     fn parent_layer(spec:&CompoundRenderSpec,time:Rational)->Result<PlannedLayer,String>{
         spec.style.validate().map_err(|e|e.to_string())?;
@@ -2056,36 +2057,46 @@ fn resolve_compound_plan(
         let effects=resolve::shaded(&style.effects);
         if effects.len()!=style.effects.iter().filter(|e|e.enabled).count(){return Err("Unsupported compound parent effect".into());}
         parent.effects=Catalogue::builtin().shader_passes_at(&effects,at,None);
-        if parent.effects.iter().any(ShaderPass::is_canvas_particle){return Err("Compound parent canvas particles are not supported".into());}
+        parent.effects_are_local=true;
         Ok(parent)
     }
-    fn descend(rows:&[(&PlannedLayer,&[CompoundRenderSpec])],depth:usize,time:Rational)->Result<Vec<CompoundLayer>,String>{
+    #[derive(Clone,Copy)]
+    enum Leaf<'a>{Picture(&'a PlannedLayer),Treatment(&'a Treatment)}
+    #[derive(Clone,Copy)]
+    struct Entry<'a>{track:usize,start:f64,path:&'a [CompoundRenderSpec],leaf:Leaf<'a>}
+    fn descend(rows:&[Entry<'_>],depth:usize,time:Rational,local_time:Rational)->Result<Vec<CompoundLayer>,String>{
         if depth>16{return Err("Compound render depth exceeds 16".into());}
         let mut out=Vec::new();
-        let mut groups:BTreeMap<&str,(&CompoundRenderSpec,Vec<(&PlannedLayer,&[CompoundRenderSpec])>,usize)>=BTreeMap::new();
-        for (ordinal,&(layer,path)) in rows.iter().enumerate(){
-            let Some(spec)=path.get(depth)else{
-                out.push((layer.track,layer.clip_start.as_f64(),ordinal,CompoundLayer::Picture(layer.clone())));
+        let mut groups:BTreeMap<&str,(&CompoundRenderSpec,Vec<Entry<'_>>,usize)>=BTreeMap::new();
+        for (ordinal,&entry) in rows.iter().enumerate(){
+            let Some(spec)=entry.path.get(depth)else{
+                let node=match entry.leaf{
+                    Leaf::Picture(layer)=>CompoundLayer::Picture(layer.clone()),
+                    Leaf::Treatment(t)=>CompoundLayer::Treatment(PlannedTreatment{track:t.track,effects:t.passes_at(local_time),strength:t.strength_at(local_time)}),
+                };
+                out.push((entry.track,entry.start,ordinal,node));
                 continue;
             };
-            let entry=groups.entry(spec.id.as_str()).or_insert_with(||(spec,Vec::new(),ordinal));
-            if entry.0!=spec{return Err("Conflicting compound parent descriptors".into());}
-            entry.1.push((layer,path));
+            let group=groups.entry(spec.id.as_str()).or_insert_with(||(spec,Vec::new(),ordinal));
+            if group.0!=spec{return Err("Conflicting compound parent descriptors".into());}
+            group.1.push(entry);
         }
-        // Like the cloud planner, an enabled parent is an atomic picture
-        // at the highest member lane. Outside lanes are never consumed
-        // into its intermediate surface, even if they interleave.
+        // Parent surfaces occupy their highest member lane, never absorb
+        // outside content, and include only treatments in their own scope.
         for (_, (spec,children,ordinal)) in groups{
             let mut parent=parent_layer(spec,time)?;
-            parent.track=parent.track.max(children.iter().map(|row|row.0.track).max().unwrap_or(0));
+            parent.track=parent.track.max(children.iter().map(|row|row.track).max().unwrap_or(0));
             out.push((parent.track,spec.origin,ordinal,CompoundLayer::Group{
-                parent,children:descend(&children,depth+1,time)?}));
+                parent,children:descend(&children,depth+1,time,local_time)?}));
         }
         out.sort_by(|a,b|a.0.cmp(&b.0).then_with(||a.1.total_cmp(&b.1)).then_with(||a.2.cmp(&b.2)));
         Ok(out.into_iter().map(|(_,_,_,layer)|layer).collect())
     }
-    let rows:Vec<_>=plan.layers.iter().map(|l|(l,paths.get(&l.clip).map_or(&[][..],Vec::as_slice))).collect();
-    let tree=descend(&rows,0,plan.time)?;
+    let mut rows:Vec<_>=plan.layers.iter().map(|l|Entry{track:l.track,start:l.clip_start.as_f64(),
+        path:paths.get(&l.clip).map_or(&[][..],Vec::as_slice),leaf:Leaf::Picture(l)}).collect();
+    rows.extend(scoped_treatments.into_iter().map(|t|Entry{track:t.track,start:t.start.as_f64(),
+        path:&t.compound_path,leaf:Leaf::Treatment(t)}));
+    let tree=descend(&rows,0,plan.time,local_time)?;
     let mut result=plan.clone();
     result.layers=compositor.resolve_compounds(plan,&tree).ok_or_else(||"Compound RGBA composition refused or failed".to_owned())?;
     Ok(result)
@@ -2106,7 +2117,7 @@ fn composite_treated(
     // over the same frame is the one case we leave to the dissolve fallback,
     // so the two never fight over the ground - a rare pairing, and the cut
     // still transitions, just without its shader.
-    let treated_now = treatments.iter().any(|treatment| treatment.covers(time));
+    let treated_now = treatments.iter().any(|treatment| treatment.compound_path.is_empty()&&treatment.covers(time));
     if !treated_now
         && let Some(span) = transitions.iter().find(|span| span.covers(time))
         && let Some(frame) = combine_transition(compositor, &plan, span)
@@ -2116,7 +2127,7 @@ fn composite_treated(
 
     let mut live: Vec<&Treatment> = treatments
         .iter()
-        .filter(|treatment| treatment.covers(time))
+        .filter(|treatment| treatment.compound_path.is_empty()&&treatment.covers(time))
         .collect();
     if live.is_empty() {
         plan.treatments.clear();
@@ -2283,7 +2294,7 @@ impl PreviewSources {
     /// [`PreviewSources::composite`]: a live transition is a two-input
     /// combine a plain `FramePlan` has no way to describe.
     pub fn needs_cpu(&self) -> bool {
-        !self.compound_paths.is_empty()||self.transitions
+        !self.compound_paths.is_empty()||self.treatments.iter().any(|t|!t.compound_path.is_empty()&&t.covers(self.plan.time))||self.transitions
             .iter()
             .any(|span| span.covers(self.plan.time))
     }
@@ -2305,7 +2316,7 @@ impl PreviewSources {
     /// instead of silently exporting flat children.
     pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
         validate_compound_transitions(&self.plan,&self.compound_paths,&self.transitions)?;
-        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths)?;
+        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.treatments,self.plan.time)?;
         Ok(composite_treated(compositor,plan,&self.treatments,&self.transitions))
     }
 
@@ -2327,7 +2338,7 @@ impl PreviewSources {
         gpu: &mut concat_render::WgpuCompositor,
     ) -> Option<concat_render::wgpu::Texture> {
         let time = self.plan.time;
-        if !self.compound_paths.is_empty(){return None;}
+        if !self.compound_paths.is_empty()||self.treatments.iter().any(|t|!t.compound_path.is_empty()&&t.covers(time)){return None;}
         if self
             .treatments
             .iter()
@@ -2486,7 +2497,7 @@ pub fn preview_sources_of(
     // plan itself has them.
     frame_plan.treatments = treatments
         .iter()
-        .filter(|treatment| treatment.covers(time))
+        .filter(|treatment| treatment.compound_path.is_empty()&&treatment.covers(time))
         .map(|treatment| PlannedTreatment {
             track: treatment.track,
             effects: treatment.passes_at(time),
@@ -2702,6 +2713,7 @@ mod tests {
             strength: 1.0,
             ramp_in: 0.0,
             ramp_out: 0.0,
+            compound_path:Vec::new(),
         };
         let Some(mut compositor) = WgpuCompositor::new() else {
             return; // no renderer here
