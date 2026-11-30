@@ -81,7 +81,16 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn('text: root.project.missing ? root.project.path : root.project.detail;', card)
         self.assertIn('text: root.project.missing ? I18n.t("start.folderNotFound") : root.project.when;', card)
         self.assertIn("root.width - 2 * root.inset - 103px", card)
-        self.assertIn("root.width - 94px", card)
+        self.assertIn("x: root.width - self.width - 12px;", card)
+        self.assertIn("width: root.project.missing ? 160px : 82px;", card)
+        self.assertIn("visible: !root.project.missing;", card)
+        for card_width in (220, 260, 320, 400):
+            for button_width in (82, 160):
+                x = card_width - button_width - 12
+                self.assertGreaterEqual(x, 0)
+                self.assertEqual(x + button_width, card_width - 12)
+                if button_width == 82:
+                    self.assertEqual(x, card_width - 94)
 
     def test_yes_cancel_and_resolved_path_before_recycle(self):
         self.assertIn('root.data.required-name == "" || root.typed-name == root.data.required-name', CONFIRM)
