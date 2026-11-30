@@ -3073,26 +3073,6 @@ export component MediaPane inherits Rectangle {
                         label: "Cancel Groq Transcription";
                         clicked => { root.generate-captions(); }
                     }
-                    if GpuCompatibility.enabled: Button {
-                        label: "Prepare GPU Captions";
-                        enabled: !root.groq-running;
-                        clicked => { root.caption-action("gpu"); }
-                    }
-                    Button {
-                        label: "Import GPU Caption JSON";
-                        enabled: !root.groq-running;
-                        clicked => { root.caption-action("import-gpu"); }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Button { label: "Import JSON"; enabled: !root.groq-running; clicked => { root.caption-action("import-narration"); } }
-                        Button { label: "Export JSON"; enabled: !root.groq-running; clicked => { root.caption-action("export-narration"); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Button { label: "Import SRT"; enabled: !root.groq-running; clicked => { root.caption-action("import-srt"); } }
-                        Button { label: "Export SRT"; clicked => { root.caption-action("export-srt"); } }
-                    }
                 }
 
                 if root.tab == 1 && root.text-category == 0: HorizontalLayout {
