@@ -1832,8 +1832,8 @@ fn render_picture(
         // The plan is kept for a second drawing: a frame drawn on a device
         // that died under it is black, and is drawn again on the device
         // that takes over. The copy is cheap - the pictures are shared.
-        validate_compound_transitions(&frame_plan,&compound_paths,&transitions)?;
-        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,effect_offset)?;
+        let (root_transitions,scoped_transitions)=partition_compound_transitions(&frame_plan,&compound_paths,&transitions)?;
+        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset)?;
         let mut composed = composite_treated(
             &mut EffectClock {
                 inner: &mut compositor,
@@ -1841,7 +1841,7 @@ fn render_picture(
             },
             resolved_plan,
             &treatments,
-            &transitions,
+            &root_transitions,
         );
         while compositor.lost() {
             losses += 1;
@@ -1853,7 +1853,7 @@ fn render_picture(
                 time.as_f64(),
             );
             compositor = recovered(losses, hdr)?;
-            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,effect_offset)?;
+            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset)?;
             composed = composite_treated(
                 &mut EffectClock {
                     inner: &mut compositor,
@@ -1861,7 +1861,7 @@ fn render_picture(
                 },
                 resolved_plan,
                 &treatments,
-                &transitions,
+                &root_transitions,
             );
         }
         encoder
@@ -1990,49 +1990,55 @@ type CompoundPaths=HashMap<ClipId,Vec<concat_project::compound::CompoundRenderSp
 /// Resolve isolated surfaces on the original document clock, just like
 /// EffectClock. Selection exports retain original compound origins.
 fn resolve_compound_at(
-    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],offset:Rational,
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],offset:Rational,
 )->Result<FramePlan,String>{
-    if offset==Rational::ZERO{return resolve_compound_plan(compositor,plan,paths,treatments,plan.time);}
+    if offset==Rational::ZERO{return resolve_compound_plan(compositor,plan,paths,treatments,scoped,plan.time);}
     let mut global=plan.clone();
     global.time=global.time+offset;
     for layer in &mut global.layers{layer.clip_start=layer.clip_start+offset;}
-    let mut resolved=resolve_compound_plan(compositor,&global,paths,treatments,plan.time)?;
+    let mut resolved=resolve_compound_plan(compositor,&global,paths,treatments,scoped,plan.time)?;
     resolved.time=plan.time;
     for layer in &mut resolved.layers{layer.clip_start=layer.clip_start-offset;}
     Ok(resolved)
 }
 
-/// A cut outside the compound's active track range is safe on the final
-/// timeline. Internal/cross-boundary packaged cuts need an isolated shader.
-fn validate_compound_transitions(
+/// A packaged cut belongs to the immediate scope of its two pictures.
+/// Keep root transitions out of the recursive surface and consume child
+/// transitions before evaluating the parent. Cross-boundary cuts have no
+/// unambiguous atomic parent placement and are explicitly rejected.
+struct ScopedCompoundTransition {
+    path:Vec<concat_project::compound::CompoundRenderSpec>,
+    span:TransitionSpan,
+}
+fn partition_compound_transitions(
     plan:&FramePlan,paths:&CompoundPaths,transitions:&[TransitionSpan],
-)->Result<(),String>{
-    let mut groups:HashMap<&str,(usize,usize)>=HashMap::new();
-    for layer in &plan.layers{
-        if let Some(root)=paths.get(&layer.clip).and_then(|p|p.first()){
-            let rank=root.track.checked_mul(2).ok_or("Invalid compound track")?;
-            let range=groups.entry(root.id.as_str()).or_insert((layer.track.min(rank),rank.max(layer.track)));
-            range.0=range.0.min(layer.track);
-            range.1=range.1.max(layer.track);
-        }
-    }
+)->Result<(Vec<TransitionSpan>,Vec<ScopedCompoundTransition>),String>{
+    let mut root=Vec::new();
+    let mut scoped=Vec::new();
     for span in transitions.iter().filter(|span|span.covers(plan.time)){
-        let outgoing=span.to_track.saturating_sub(1);
-        if groups.values().any(|&(low,high)|low<=span.to_track&&high>=outgoing){
-            return Err("Packaged transitions inside or across compounds require isolated alpha-aware transition rendering".into());
-        }
+        let path_at=|track:usize|plan.layers.iter().rev().find(|l|l.track==track)
+            .map(|l|paths.get(&l.clip).map_or(&[][..],Vec::as_slice));
+        let incoming=path_at(span.to_track);
+        let outgoing=path_at(span.to_track.saturating_sub(1));
+        let path=match (outgoing,incoming){
+            (Some(a),Some(b)) if a!=b=>return Err("Packaged transition crosses a compound boundary".into()),
+            (Some(a),_)=>a,
+            (_,Some(b))=>b,
+            _=>&[],
+        };
+        if path.is_empty(){root.push(span.clone());}
+        else{scoped.push(ScopedCompoundTransition{path:path.to_vec(),span:span.clone()});}
     }
-    Ok(())
+    Ok((root,scoped))
 }
 fn resolve_compound_plan(
-    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],local_time:Rational,
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],local_time:Rational,
 )->Result<FramePlan,String>{
     use concat_render::plan::CompoundLayer;
     use concat_project::compound::CompoundRenderSpec;
     use concat_project::model::KeyProperty;
     let scoped_treatments:Vec<_>=treatments.iter().filter(|t|!t.compound_path.is_empty()&&t.covers(local_time)).collect();
     if scoped_treatments.is_empty()&&!plan.layers.iter().any(|l|paths.contains_key(&l.clip)){return Ok(plan.clone());}
-    if plan.output!=Signal::Sdr{return Err("Compound rendering currently requires SDR".into());}
     fn parent_layer(spec:&CompoundRenderSpec,time:Rational)->Result<PlannedLayer,String>{
         spec.style.validate().map_err(|e|e.to_string())?;
         let start=Rational::approximate(spec.origin).ok_or("Invalid compound start")?;
@@ -2061,7 +2067,7 @@ fn resolve_compound_plan(
         Ok(parent)
     }
     #[derive(Clone,Copy)]
-    enum Leaf<'a>{Picture(&'a PlannedLayer),Treatment(&'a Treatment)}
+    enum Leaf<'a>{Picture(&'a PlannedLayer),Treatment(&'a Treatment),Transition(&'a TransitionSpan)}
     #[derive(Clone,Copy)]
     struct Entry<'a>{track:usize,start:f64,path:&'a [CompoundRenderSpec],leaf:Leaf<'a>}
     fn descend(rows:&[Entry<'_>],depth:usize,time:Rational,local_time:Rational)->Result<Vec<CompoundLayer>,String>{
@@ -2073,6 +2079,11 @@ fn resolve_compound_plan(
                 let node=match entry.leaf{
                     Leaf::Picture(layer)=>CompoundLayer::Picture(layer.clone()),
                     Leaf::Treatment(t)=>CompoundLayer::Treatment(PlannedTreatment{track:t.track,effects:t.passes_at(local_time),strength:t.strength_at(local_time)}),
+                    Leaf::Transition(span)=>CompoundLayer::ScopedTransition{
+                        track:span.to_track,
+                        pass:Catalogue::builtin().transition_pass(&span.id,&span.params,span.progress(local_time))
+                            .ok_or("Unsupported scoped packaged transition")?,
+                    },
                 };
                 out.push((entry.track,entry.start,ordinal,node));
                 continue;
@@ -2096,6 +2107,8 @@ fn resolve_compound_plan(
         path:paths.get(&l.clip).map_or(&[][..],Vec::as_slice),leaf:Leaf::Picture(l)}).collect();
     rows.extend(scoped_treatments.into_iter().map(|t|Entry{track:t.track,start:t.start.as_f64(),
         path:&t.compound_path,leaf:Leaf::Treatment(t)}));
+    rows.extend(scoped.iter().map(|t|Entry{track:t.span.to_track,start:t.span.start.as_f64(),
+        path:&t.path,leaf:Leaf::Transition(&t.span)}));
     let tree=descend(&rows,0,plan.time,local_time)?;
     let mut result=plan.clone();
     result.layers=compositor.resolve_compounds(plan,&tree).ok_or_else(||"Compound RGBA composition refused or failed".to_owned())?;
@@ -2315,9 +2328,9 @@ impl PreviewSources {
     /// Draw the actual preview, reporting unsupported compound combinations
     /// instead of silently exporting flat children.
     pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
-        validate_compound_transitions(&self.plan,&self.compound_paths,&self.transitions)?;
-        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.treatments,self.plan.time)?;
-        Ok(composite_treated(compositor,plan,&self.treatments,&self.transitions))
+        let (root,scoped)=partition_compound_transitions(&self.plan,&self.compound_paths,&self.transitions)?;
+        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.treatments,&scoped,self.plan.time)?;
+        Ok(composite_treated(compositor,plan,&self.treatments,&root))
     }
 
     /// The frame as raw RGBA, drawn on the shared headless compositor: the
