@@ -24,9 +24,9 @@ from .captions import CaptionRenderer
 from .codec import Nvdec, Nvenc, nv12_from_rgba
 from .compositor import Layer, composite
 from .contract import FrameRate, cuda
-from .filters import apply as filter_picture, apply_contrast, apply_exposure
+from .filters import FilterSettings, apply as filter_picture, apply_contrast, apply_exposure
 from .adjust import Adjust, apply_adjust
-from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, load_project
+from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, load_project
 from .motion_blur import apply_motion_blur, apply_animation_blur
 from .performance import StageProfiler
 from .transitions import render_transition
@@ -296,6 +296,8 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
             at = index if placement_index is None else placement_index
             pixels = apply_animation_blur(pixels, clip.transform(at-.5), clip.transform(at+.5),
                 clip.transform(at), settings.strength.at_frame(at)/100, WIDTH/HEIGHT)
+        elif isinstance(settings, GaussianBlur):
+            pixels = filter_picture(pixels, FilterSettings(gaussian_radius=settings.radius.at_frame(index)))
         elif isinstance(settings, NativeColorEffect):
             handler = NATIVE_COLOR_PASSES[settings.id]
             pixels = handler(pixels, settings.at_frame(index))
@@ -371,6 +373,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                 effect=apply_particles(effect,settings,index)
                             elif isinstance(settings, MotionBlur):
                                 effect=apply_motion_blur(effect,*settings.at_frame(index))
+                            elif isinstance(settings, GaussianBlur):
+                                effect=filter_picture(effect, FilterSettings(gaussian_radius=settings.radius.at_frame(index)))
                             else:
                                 effect=filter_picture(effect,settings)
                         layers = [Layer(below), Layer(effect, opacity=clip.transform(index).opacity)]
