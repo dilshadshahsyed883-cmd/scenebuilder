@@ -265,7 +265,9 @@ pub fn schema(name:&str)->Value{
             props["expectedRevision"]=json!({"type":"string","minLength":1,"maxLength":64});
             required.extend(["mode","confirm","expectedRevision"]);
         },
-        "overlay_asset_prepare"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["confirm"]=json!({"const":true});required.extend(["id","confirm"]);},
+        "overlay_asset_prepare"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
+            props["gradient"]=json!({"type":"object","properties":{"from":{"type":"string","minLength":7,"maxLength":9},"to":{"type":"string","minLength":7,"maxLength":9},"angle":{"type":"number","minimum":-360,"maximum":360}},"required":["from","to"],"additionalProperties":false});
+            props["confirm"]=json!({"const":true});required.push("confirm");},
         "sfx_library"=>{props["mode"]=json!({"type":"string","enum":["prepare","favorite"]});props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["favorite"]=json!({"type":"boolean"});props["confirm"]=json!({"type":"boolean","enum":[true]});required.extend(["mode","id","confirm"]);},
         "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "editing_capabilities"=>{},

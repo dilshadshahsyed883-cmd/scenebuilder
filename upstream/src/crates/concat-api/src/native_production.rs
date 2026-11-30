@@ -1088,7 +1088,10 @@ fn save_portable_overlay_asset(config:&std::path::Path,path:&std::path::Path)->R
             return Ok(asset.id.clone());
         }
     }
-    let id=overlay_hash(&bytes);
+    store_portable_overlay_bytes(config,&bytes)
+}
+fn store_portable_overlay_bytes(config:&std::path::Path,bytes:&[u8])->Result<String,ApiError>{
+    let id=overlay_hash(bytes);
     let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
     let folder=config.join("overlay-assets");
     std::fs::create_dir_all(&folder).map_err(|e|ApiError::failed(e.to_string()))?;
@@ -1130,10 +1133,52 @@ pub fn materialize_portable_overlay_asset(config:&std::path::Path,project:&std::
     Ok((path,w,h))
 }
 
+/// Generate a smooth, resolution-independent two-color gradient as native
+/// PNG media; its stable content ID can be persisted in custom recipes.
+/// Generation is deliberately outside timeline dry runs.
+pub fn prepare_overlay_gradient(config:&std::path::Path,from:&str,to:&str,angle:f64)->Result<String,ApiError>{
+    let rgba=|color:&str|->Result<[u8;4],ApiError>{
+        let text=overlay_hex(&json!(color))?;
+        let mut value=[0,0,0,255];
+        for (i,ch) in value.iter_mut().take((text.len()-1)/2).enumerate(){
+            *ch=u8::from_str_radix(&text[1+i*2..3+i*2],16).map_err(|_|invalid("Invalid gradient color"))?;
+        }
+        Ok(value)
+    };
+    if !angle.is_finite()||!(-360.0..=360.0).contains(&angle){return Err(invalid("Gradient angle must be -360 to 360 degrees"));}
+    let a=rgba(from)?;let b=rgba(to)?;let (dy,dx)=angle.to_radians().sin_cos();
+    let extent=dx.abs()+dy.abs();let (w,h)=(1024u32,576u32);
+    let mut pixels=Vec::with_capacity((w*h*4) as usize);
+    for y in 0..h{for x in 0..w{
+        let x=2.0*f64::from(x)/f64::from(w-1)-1.0;
+        let y=2.0*f64::from(y)/f64::from(h-1)-1.0;
+        let t=((x*dx+y*dy)/extent*0.5+0.5).clamp(0.0,1.0);
+        for i in 0..4{pixels.push((f64::from(a[i])*(1.0-t)+f64::from(b[i])*t).round() as u8);}
+    }}
+    let mut bytes=Vec::new();
+    {
+        let mut encoder=png::Encoder::new(&mut bytes,w,h);
+        encoder.set_color(png::ColorType::Rgba);encoder.set_depth(png::BitDepth::Eight);
+        let mut writer=encoder.write_header().map_err(|e|ApiError::failed(e.to_string()))?;
+        writer.write_image_data(&pixels).map_err(|e|ApiError::failed(e.to_string()))?;
+    }
+    store_portable_overlay_bytes(config,&bytes)
+}
+
 pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,spec:&Value)->Result<Value,ApiError>{
     if spec["confirm"]!=true{return Err(invalid("Confirm local PNG preparation"));}
-    let id=spec["id"].as_str().ok_or_else(||invalid("Missing overlay asset ID"))?;
-    let (path,width,height)=materialize_portable_overlay_asset(config,project,id)?;
+    let id=match (spec["id"].as_str(),spec["gradient"].as_object()){
+        (Some(id),None)=>id.to_owned(),
+        (None,Some(g))=>{
+            if g.keys().any(|k|!matches!(k.as_str(),"from"|"to"|"angle")){return Err(invalid("Unknown gradient field"));}
+            let from=spec["gradient"]["from"].as_str().ok_or_else(||invalid("Missing start color"))?;
+            let to=spec["gradient"]["to"].as_str().ok_or_else(||invalid("Missing end color"))?;
+            let angle=overlay_num(&spec["gradient"],"angle",-360.0,360.0,0.0)?;
+            prepare_overlay_gradient(config,from,to,angle)?
+        },
+        _=>return Err(invalid("Specify one asset ID or a gradient")),
+    };
+    let (path,width,height)=materialize_portable_overlay_asset(config,project,&id)?;
     Ok(json!({"id":id,"path":path,"width":width,"height":height,"prepared":true,"timelineChanged":false,
         "next":"Import this PNG as media, then use its mediaId in an overlay_add image layer."}))
 }

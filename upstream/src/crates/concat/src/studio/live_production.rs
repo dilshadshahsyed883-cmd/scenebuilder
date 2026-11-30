@@ -519,7 +519,7 @@ impl Studio {
         }
         if action=="overlay_asset_prepare"{
             if self.production_transaction{return Err(refused("Prepare overlay assets outside timeline batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"id"|"confirm"|"expectedRevision")){return Err(invalid("Unknown PNG preparation field"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"id"|"gradient"|"confirm"|"expectedRevision")){return Err(invalid("Unknown PNG preparation field"));}
             if let Some(expected)=spec.get("expectedRevision"){
                 let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
                 if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed"));}

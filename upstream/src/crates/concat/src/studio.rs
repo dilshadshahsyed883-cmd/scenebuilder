@@ -4815,6 +4815,16 @@ impl Studio {
             0=>{},
             1|2=>{op["background"]=serde_json::json!(if background==1{"darkened"}else{"solid"});
                 op["backgroundColor"]=serde_json::json!(color);op["backgroundOpacity"]=serde_json::json!(opacity);},
+            5=>{
+                let fields=color.split('|').collect::<Vec<_>>();
+                if fields.len()!=3{self.notify("Specify both gradient colors and angle",true);return;}
+                let Ok(angle)=fields[2].parse::<f64>()else{self.notify("Invalid gradient angle",true);return;};
+                let asset=match concat_api::native_production::prepare_overlay_gradient(&self.host.dirs.config,fields[0],fields[1],angle){
+                    Ok(id)=>id,Err(e)=>{self.notify(&e.message,true);return;}
+                };
+                let id=match self.import_portable_overlay_asset(&asset){Ok(id)=>id,Err(e)=>{self.notify(&e,true);return;}};
+                op["background"]=serde_json::json!("image");op["backgroundMediaId"]=serde_json::json!(id);op["backgroundOpacity"]=serde_json::json!(opacity);
+            },
             4=>{op["background"]=serde_json::json!("blurred");
                 let Ok(radius)=color.parse::<f64>()else{self.notify("Enter a blur radius between 1 and 50",true);return;};
                 op["backgroundBlurRadius"]=serde_json::json!(radius);op["backgroundOpacity"]=serde_json::json!(opacity);},
