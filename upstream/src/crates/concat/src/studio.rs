@@ -4781,6 +4781,47 @@ impl Studio {
         }
     }
 
+    pub(crate) fn apply_overlay_controls(&mut self,id:&str,duration:f32,background:i32,color:&str,opacity:f32,fade_in:f32,fade_out:f32) {
+        if self.session.is_none(){return;}
+        let start=f64::from(self.playhead.max(0.0));
+        let mut op=serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration,
+            "fadeIn":fade_in,"fadeOut":fade_out});
+        match background {
+            0=>{},
+            1|2=>{op["background"]=serde_json::json!(if background==1{"darkened"}else{"solid"});
+                op["backgroundColor"]=serde_json::json!(color);op["backgroundOpacity"]=serde_json::json!(opacity);},
+            _=>{self.notify("Invalid overlay background",true);return;}
+        }
+        let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
+        match self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
+            Ok(_)=>{self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect();},
+            Err(error)=>self.notify(&error.message,true),
+        }
+    }
+
+    fn selected_overlay_group(&self)->Option<String>{
+        let first=self.selection.first().and_then(|id|self.clip(id))?;
+        let group=concat_project::drag_edit::group_of(first)?;
+        if self.selection.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=Some(group)){return None;}
+        let members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
+        if !(2..=25).contains(&members.len())||!members.iter().any(|c|c.kind==model::ClipKind::Shape)
+            ||members.iter().any(|c|!matches!(c.kind,model::ClipKind::Shape|model::ClipKind::Text)
+                ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)){
+            return None;
+        }
+        Some(group.to_owned())
+    }
+
+    pub(crate) fn edit_overlay_controls(&mut self,id:&str,mode:&str,x:f32,y:f32,scale:f32,rotation:f32,opacity:f32){
+        if self.selected_overlay_group().as_deref()!=Some(id){self.notify("Select a current overlay group first",true);return;}
+        let mut op=serde_json::json!({"action":"overlay_group","groupId":id,"mode":mode});
+        if mode=="transform"{op["offsetX"]=serde_json::json!(x);op["offsetY"]=serde_json::json!(y);
+            op["scaleFactor"]=serde_json::json!(scale);op["rotation"]=serde_json::json!(rotation);op["opacityFactor"]=serde_json::json!(opacity);}
+        if let Err(error)=self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
+            self.notify(&error.message,true);
+        }
+    }
+
     /// The selected clip's id, when exactly one is selected.
     /// The clips the inspector's knobs write to: the one selected clip, or
     /// every selected clip when two or more are selected and all of them
@@ -10129,6 +10170,7 @@ impl Studio {
         app.global::<crate::ui::TimelineDrag>().set_duplicate(self.drag_duplicate);
         app.global::<crate::ui::TimelineDrag>().set_spacer(self.spacer_mode);
         app.global::<crate::ui::TimelineDrag>().set_group_selected(self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())));
+        app.global::<crate::ui::OverlayControls>().set_group_id(self.selected_overlay_group().unwrap_or_default().into());
         self.publish_animation_timing(app);
         editor.set_selected_clip(self.selected());
         let layout = self.selected();

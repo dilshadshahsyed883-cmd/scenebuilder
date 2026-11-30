@@ -14,6 +14,7 @@ import { LibraryFocus } from "library-focus.slint";
 import { CanvasPresets, CanvasPresetPanel, CanvasPresetApplyBar, CanvasPresetClearBar } from "canvas-presets.slint";
 import { MediaLayoutPanel, MediaLayoutApplyBar, MediaTargetControls } from "media-layout.slint";
 import { ParticleBulk, ParticleEffectsPanel, ParticleApplyBar, EffectSettings, EffectDefaultBar } from "particle-effects.slint";
+import { OverlayInspector } from "overlay-controls.slint";
 import { CaptionPresetPreview, CaptionPresetPreviewPanel, CaptionPresetApplyBar } from "caption-preset-preview.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
 import { EffectData } from "../demo/effects-panel.slint";
@@ -437,7 +438,7 @@ export component ConfigPane inherits Rectangle {
         if (root.selected.id != root.browsing-selection-id) {
             root.browsing-selection-id = root.selected.id;
             // Target selection must not replace the actively inspected effect.
-            if LibraryFocus.page != 1 && LibraryFocus.page != 2 && LibraryFocus.page != 9 {
+            if LibraryFocus.page != 1 && LibraryFocus.page != 2 && LibraryFocus.page != 9 && LibraryFocus.page != 14 {
                 LibraryFocus.page = -1;
             }
         }
@@ -703,7 +704,7 @@ export component ConfigPane inherits Rectangle {
                         : LibraryFocus.page == 9 ? "Particle Effects"
                         : LibraryFocus.page == 10 ? "Transform"
                         : LibraryFocus.page == 11 ? "Mirror / Flip"
-                        : LibraryFocus.page == 12 ? "Canvas" : "Content Zoom / Crop";
+                        : LibraryFocus.page == 12 ? "Canvas" : LibraryFocus.page == 14 ? "Overlays" : "Content Zoom / Crop";
                     color: Theme.fg;
                     font-size: Theme.fs-sm;
                     font-weight: Theme.weight-title;
@@ -795,6 +796,7 @@ export component ConfigPane inherits Rectangle {
                     if LibraryFocus.page == 2 && LibraryFocus.selected-id != "__none_effect__" && GpuCompatibility.enabled: MediaTargetControls { }
                     if LibraryFocus.page == 2 && LibraryFocus.selected-id != "__none_effect__": EffectSettings { }
                     if LibraryFocus.page == 9: ParticleEffectsPanel { }
+                    if LibraryFocus.page == 14: OverlayInspector { }
                     if LibraryFocus.page >= 10 && LibraryFocus.page <= 13: VerticalLayout {
                         spacing: 8px;
                         MediaTargetControls { }

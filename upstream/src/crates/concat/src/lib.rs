@@ -897,6 +897,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.global::<TransitionControls>().on_apply(on_window!(|state, json:SharedString| {
         state.set_transition_controls(&json);
     }));
+    app.global::<OverlayControls>().on_apply_preset(on_window!(|state, id:SharedString, duration:f32, background:i32, color:SharedString, opacity:f32, fade_in:f32, fade_out:f32| {
+        state.apply_overlay_controls(id.as_str(),duration,background,color.as_str(),opacity,fade_in,fade_out);
+    }));
+    app.global::<OverlayControls>().on_edit_group(on_window!(|state, id:SharedString, mode:SharedString, x:f32,y:f32,scale:f32,rotation:f32,opacity:f32| {
+        state.edit_overlay_controls(id.as_str(),mode.as_str(),x,y,scale,rotation,opacity);
+    }));
     app.global::<ParticleBulk>().on_select_effect(on_window!(|state, id:SharedString| {
         state.effect_select(id.as_str());
     }));

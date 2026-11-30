@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { Button, Theme, SegmentedControl } from "../primitives/primitives.slint";
+import { Param, SearchField } from "../inspector/controls.slint";
+
+export global OverlayControls {
+    in-out property <string> preset: "newspaper";
+    in-out property <float> duration: 5;
+    in-out property <int> background-mode: 0;
+    in-out property <string> background-color: "#000000";
+    in-out property <float> background-opacity: 0.55;
+    in-out property <float> fade-in: 0;
+    in-out property <float> fade-out: 0;
+    in property <string> group-id;
+    in-out property <float> move-x: 0;
+    in-out property <float> move-y: 0;
+    in-out property <float> scale-factor: 1;
+    in-out property <float> rotation: 0;
+    in-out property <float> opacity-factor: 1;
+    callback apply-preset(string,float,int,string,float,float,float);
+    callback edit-group(string,string,float,float,float,float,float);
+}
+
+export component OverlayInspector inherits VerticalLayout {
+    spacing: 6px;
+    Text { text: "New overlay"; color: Theme.fg; }
+    Text { text: "Select a preset in the library, configure it, then apply at the playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+    Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }
+    SegmentedControl { options: ["Original", "Darkened", "Solid"]; current: OverlayControls.background-mode;
+        changed(index) => { OverlayControls.background-mode = index; OverlayControls.background-opacity = index == 2 ? 1 : 0.55; } }
+    if OverlayControls.background-mode != 0: SearchField { text <=> OverlayControls.background-color; placeholder: "#RRGGBB"; edited(value) => { OverlayControls.background-color = value; } }
+    if OverlayControls.background-mode != 0: Param { label: "Background opacity"; value <=> OverlayControls.background-opacity; minimum: 0; maximum: 1; step: 0.01; default-value: 0.55; unit: "%"; unit-scale: 100; }
+    Param { label: "Fade IN"; value <=> OverlayControls.fade-in; minimum: 0; maximum: 10; step: 0.1; default-value: 0; unit: "s"; }
+    Param { label: "Fade OUT"; value <=> OverlayControls.fade-out; minimum: 0; maximum: 10; step: 0.1; default-value: 0; unit: "s"; }
+    Button { label: "Apply Overlay"; clicked => { OverlayControls.apply-preset(OverlayControls.preset, OverlayControls.duration,
+        OverlayControls.background-mode, OverlayControls.background-color, OverlayControls.background-opacity, OverlayControls.fade-in, OverlayControls.fade-out); } }
+    if OverlayControls.group-id != "": VerticalLayout {
+        spacing: 6px;
+        Text { text: "Selected overlay group"; color: Theme.fg; }
+        Text { text: "Relative transform; applies once to every child. Ungroup to edit children individually."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+        Param { label: "Move X"; value <=> OverlayControls.move-x; minimum: -1; maximum: 1; step: 0.01; default-value: 0; unit: "%"; unit-scale: 100; }
+        Param { label: "Move Y"; value <=> OverlayControls.move-y; minimum: -1; maximum: 1; step: 0.01; default-value: 0; unit: "%"; unit-scale: 100; }
+        Param { label: "Scale factor"; value <=> OverlayControls.scale-factor; minimum: 0.05; maximum: 8; step: 0.01; default-value: 1; unit: "%"; unit-scale: 100; }
+        Param { label: "Rotation"; value <=> OverlayControls.rotation; minimum: -180; maximum: 180; step: 1; default-value: 0; unit: "°"; }
+        Param { label: "Opacity factor"; value <=> OverlayControls.opacity-factor; minimum: 0; maximum: 1; step: 0.01; default-value: 1; unit: "%"; unit-scale: 100; }
+        Button { label: "Apply Group Transform"; clicked => { OverlayControls.edit-group(OverlayControls.group-id,"transform",OverlayControls.move-x,OverlayControls.move-y,OverlayControls.scale-factor,OverlayControls.rotation,OverlayControls.opacity-factor); } }
+        Button { label: "Ungroup"; clicked => { OverlayControls.edit-group(OverlayControls.group-id,"ungroup",0,0,1,0,1); } }
+        Button { label: "Remove Overlay Group"; clicked => { OverlayControls.edit-group(OverlayControls.group-id,"remove",0,0,1,0,1); } }
+    }
+}

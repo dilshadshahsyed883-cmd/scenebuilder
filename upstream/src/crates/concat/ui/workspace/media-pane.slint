@@ -24,6 +24,7 @@ import { CanvasPresetLibrary } from "canvas-presets.slint";
 import { MediaLayoutPanel } from "media-layout.slint";
 import { CanvasMotionPanel } from "canvas-motion.slint";
 import { ParticleBulk } from "particle-effects.slint";
+import { OverlayControls } from "overlay-controls.slint";
 
 export { SourcePreview }
 
@@ -2086,7 +2087,7 @@ export component MediaPane inherits Rectangle {
             }
         }
         LibraryFocus.page = root.tab == 3 ? 1
-            : root.tab == 4 ? (root.audio-shelf ? 3 : root.effects-section == 2 ? -1 : root.effects-section == 0 && root.filter-section == 0 ? 4 : 2)
+            : root.tab == 4 ? (root.audio-shelf ? 3 : root.effects-section == 2 ? 14 : root.effects-section == 0 && root.filter-section == 0 ? 4 : 2)
             : root.tab == 5 ? 4
             : root.tab == 7 && root.adjustments-category == 1 ? 5
             : root.tab == 1 && root.text-category >= 1 ? 6
@@ -3240,10 +3241,10 @@ export component MediaPane inherits Rectangle {
                     if root.overlay-section == 0: VerticalLayout {
                         spacing: 6px;
                         Text { text: "Editable native overlays"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-                        Button { label: "Newspaper Quote"; clicked => { root.add-shape("overlay-preset-newspaper", "Newspaper Quote"); } }
-                        Button { label: "Lower Third"; clicked => { root.add-shape("overlay-preset-lower-third", "Lower Third"); } }
-                        Button { label: "Minimal Quote"; clicked => { root.add-shape("overlay-preset-minimal-quote", "Minimal Quote"); } }
-                        Button { label: "News Headline"; clicked => { root.add-shape("overlay-preset-news-headline", "News Headline"); } }
+                        Button { label: "Newspaper Quote"; clicked => { OverlayControls.preset = "newspaper"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Newspaper Quote"; LibraryFocus.selected-id = "newspaper"; } }
+                        Button { label: "Lower Third"; clicked => { OverlayControls.preset = "lower-third"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Lower Third"; LibraryFocus.selected-id = "lower-third"; } }
+                        Button { label: "Minimal Quote"; clicked => { OverlayControls.preset = "minimal-quote"; LibraryFocus.page = 14; LibraryFocus.selected-name = "Minimal Quote"; LibraryFocus.selected-id = "minimal-quote"; } }
+                        Button { label: "News Headline"; clicked => { OverlayControls.preset = "news-headline"; LibraryFocus.page = 14; LibraryFocus.selected-name = "News Headline"; LibraryFocus.selected-id = "news-headline"; } }
                     }
                     if root.overlay-section == 1: VerticalLayout {
                         spacing: 8px;
