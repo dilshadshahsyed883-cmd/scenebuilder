@@ -2797,6 +2797,19 @@ impl Studio {
         row_at(&self.lane_heights(), y)
     }
 
+    /// The open compound's absolute bounds. View coordinates are local;
+    /// the editing engine and source decoding remain in project seconds.
+    pub(crate) fn compound_view_bounds(&self)->Option<(f32,f32)>{
+        let group=self.compound_edit_scope.as_ref()?;
+        let mut start=f64::INFINITY;
+        let mut end=f64::NEG_INFINITY;
+        for c in &self.timeline().clips{
+            if concat_project::compound::contains(c,group){
+                start=start.min(c.start);end=end.max(c.start+c.duration);
+            }
+        }
+        (start.is_finite()&&end.is_finite()&&end>start).then_some((start as f32,end as f32))
+    }
     /// Seconds the project runs to, for Fit and for the scroll floor.
     pub fn duration(&self) -> f32 {
         self.timeline().clips.iter().fold(0.0_f64, |longest, clip| {
@@ -2817,9 +2830,9 @@ impl Studio {
             return 0.0;
         }
         let moving:std::collections::HashSet<_>=moving.iter().copied().collect();
-        let mut targets=vec![0.0,f64::from(self.playhead)];
+        let mut targets=vec![f64::from(self.compound_view_bounds().map_or(0.0,|b|b.0)),f64::from(self.playhead)];
         for clip in &self.timeline().clips {
-            if !moving.contains(clip.id.as_str()){targets.extend([clip.start,clip.start+clip.duration]);}
+            if self.scoped_clip(clip)&&!moving.contains(clip.id.as_str()){targets.extend([clip.start,clip.start+clip.duration]);}
         }
         targets.sort_by(f64::total_cmp);
         let mut best=0.0;let mut best_distance=threshold;
@@ -3568,6 +3581,7 @@ impl Studio {
         // The timeline was clicked: it has the monitor back.
         self.close_source();
         self.playhead = seconds.max(0.0);
+        if let Some((start,end))=self.compound_view_bounds(){self.playhead=self.playhead.clamp(start,end);}
         if self.prefs.playhead_stops_at_end {
             self.playhead = self.playhead.min(self.duration().max(0.0));
         }
@@ -5993,12 +6007,20 @@ impl Studio {
     fn open_compound_scope(&mut self,id:&str){
         self.flush_commit();self.clip_cancelled();
         let group=self.clip(id).and_then(|c|self.scoped_collapsed(c).or_else(||if self.compound_edit_scope.is_none(){concat_project::drag_edit::group_of(c)}else{None})).map(str::to_owned);
-        if let Some(group)=group{self.compound_edit_scope=Some(group);self.selection.clear();self.transition_selected=None;self.notify("Editing compound contents; right-click a child to return",false);}
+        if let Some(group)=group{
+            self.compound_edit_scope=Some(group);self.selection.clear();self.transition_selected=None;
+            if let Some((start,end))=self.compound_view_bounds(){
+                self.lanes.scroll_left=start;
+                self.seek(self.playhead.clamp(start,end));
+            }
+            self.notify("Editing compound contents; right-click a child to return",false);
+        }
     }
     fn exit_compound_scope(&mut self){
         self.flush_commit();self.clip_cancelled();
         let parent=self.compound_edit_scope.as_ref().and_then(|g|concat_project::compound::nodes(self.timeline()).ok()?.get(g)?.parent_id.clone());
         self.compound_edit_scope=parent;self.selection.clear();self.transition_selected=None;
+        if let Some((start,end))=self.compound_view_bounds(){self.lanes.scroll_left=start;self.seek(self.playhead.clamp(start,end));}
     }
     pub fn expand_timeline_groups(&mut self) {
         self.selection=self.scoped_group_selection(&self.selection);
@@ -10521,7 +10543,10 @@ impl Studio {
         sync(&models.key_marks, self.key_marks());
         editor.set_scroll_left(self.lanes.scroll_left);
         editor.set_seconds_per_pixel(self.lanes.seconds_per_pixel);
-        editor.set_duration_seconds(self.duration());
+        let bounds=self.compound_view_bounds();
+        editor.set_timeline_ruler_origin(bounds.map_or(0.0,|b|b.0));
+        editor.set_timeline_ruler_end(bounds.map_or(-1.0,|b|b.1));
+        editor.set_duration_seconds(bounds.map_or_else(||self.duration(),|b|b.1));
         editor.set_frame_rate(self.frame_rate());
         editor.set_tool(self.lanes.tool);
         editor.set_snap(self.lanes.snap);
