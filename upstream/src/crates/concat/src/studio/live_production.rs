@@ -109,7 +109,7 @@ impl Studio {
         let mut entries = Vec::new();
         match family {
             "sfx" => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
-            "typography"|"font"|"text-position"|"text-motion"|"text-highlight" => {
+            "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy" => {
                 entries=concat_api::typography::catalogue(family,settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
             },
             "adjustment" => {
@@ -280,7 +280,7 @@ impl Studio {
                 concat_mcp::production::validate_pacing(op)?;
                 native_work=native_work.saturating_add(op["spans"].as_array().map_or(0,Vec::len).saturating_mul(3));
             }
-            if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+            if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
                 concat_mcp::production::validate_text_operation(op)?;
                 let targets=op["clipIds"].as_array().map_or(1,Vec::len);
                 let keys=op["keys"].as_array().map_or(0,Vec::len);
@@ -298,7 +298,7 @@ impl Studio {
             if candidate_bound && !candidate_replay_mode(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "visual_pacing" | "sfx_add"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "text_group" | "visual_pacing" | "sfx_add"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
@@ -332,7 +332,7 @@ impl Studio {
                     concat_api::native_production::NativeEditor::native_sfx_add(self,operation)
                 } else if operation["action"]=="bulk_color" {
                     self.live_color_operation(operation)
-                } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+                } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
                     self.live_text_operation(operation)
                 } else {
                     self.live_production_operation(operation.clone(), candidate_bound)

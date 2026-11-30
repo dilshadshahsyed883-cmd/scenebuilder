@@ -41,7 +41,7 @@ impl State{
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
-        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; caption configuration remains unavailable. Local GPU preflight is not deployed render verification.");}
+        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; caption configuration remains unavailable. Local GPU preflight is not deployed render verification.");}
         Ok(out)
     }
 
@@ -79,7 +79,7 @@ impl State{
                     op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().map_or(1,Vec::len)).sum()},
                 Some("sfx_add")=>2,
                 Some("visual_pacing")=>{production::validate_pacing(op)?;op["spans"].as_array().map_or(0,Vec::len)*3},
-                Some("text_add"|"text_edit"|"text_remove")=>{production::validate_text_operation(op)?;
+                Some("text_add"|"text_edit"|"text_remove"|"text_group")=>{production::validate_text_operation(op)?;
                     op["clipIds"].as_array().map_or(1,Vec::len)*(2+op["keys"].as_array().map_or(0,Vec::len)+if op["replaceMotion"]==true{5}else{0})},
                 Some("bulk_color"|"bulk_adjustment"|"bulk_canvas"|"bulk_animation"|"bulk_transition"|"bulk_effects")=>{
                     if op["target"]["selectedOnly"]==true{return Err(refused("No GUI selection in headless mode"));}
@@ -101,7 +101,7 @@ impl State{
                     Some("native_commands")=>editor.live_native_commands(op),
                     Some("visual_pacing")=>editor.live_visual_pacing(op),
                     Some("sfx_add")=>editor.native_sfx_add(op),
-                    Some("text_add"|"text_edit"|"text_remove")=>editor.live_text_operation(op),
+                    Some("text_add"|"text_edit"|"text_remove"|"text_group")=>editor.live_text_operation(op),
                     Some("bulk_color")=>editor.live_color_operation(op),
                     _=>editor.saved_preset_operation(op,&prefs,&project_dir,&roots),
                 }?;

@@ -12,7 +12,7 @@ pub fn revision(project: &Value) -> String {
 }
 fn zip_action(name:&str)->bool{matches!(name,"gpu_zip_prepare"|"gpu_zip_status"|"gpu_zip_cancel")}
 fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import")}
-fn read_only(name:&str)->bool{matches!(name,"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"gpu_zip_status")}
+fn read_only(name:&str)->bool{matches!(name,"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"gpu_zip_status")}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
@@ -107,7 +107,8 @@ fn text_operation_schema()->Value {
             "style":style,"transform":transform,"keys":keys},"required":["action","trackId","start","duration","style"],"additionalProperties":false},
         {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"style":style,"transform":transform,"keys":keys,"replaceMotion":{"type":"boolean","description":"Explicitly replace existing title transform/opacity keyframes; default false."},"start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},"trackId":{"type":"string","minLength":1,"maxLength":128}},
             "required":["action","clipIds"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids},"required":["action","clipIds"],"additionalProperties":false}
+        {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids},"required":["action","clipIds"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"type":"string","const":"text_group"},"clipIds":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["action","clipIds"],"additionalProperties":false}
     ]})
 }
 pub fn validate_text_operation(op:&Value)->Result<(),ApiError>{
@@ -212,11 +213,19 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","sfx"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","sfx"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
         "sfx_library"=>{props["mode"]=json!({"type":"string","enum":["prepare","favorite"]});props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["favorite"]=json!({"type":"boolean"});props["confirm"]=json!({"type":"boolean","enum":[true]});required.extend(["mode","id","confirm"]);},
         "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text"]});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "editing_capabilities"=>{},
         "editing_quality"=>{},
+        "text_placement_plan"=>{
+            props["width"]=json!({"type":"number","minimum":0.01,"maximum":0.98});
+            props["height"]=props["width"].clone();
+            props["margin"]=json!({"type":"number","minimum":0,"maximum":0.2});
+            let rect=json!({"type":"object","properties":{"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1},"width":{"type":"number","minimum":0.001,"maximum":1},"height":{"type":"number","minimum":0.001,"maximum":1}},"required":["x","y","width","height"],"additionalProperties":false});
+            props["protectedFrames"]=json!({"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"time":{"type":"number","minimum":0,"maximum":14400},"regions":{"type":"array","maxItems":32,"items":rect}},"required":["time","regions"],"additionalProperties":false}});
+            required.extend(["width","height","protectedFrames"]);
+        },
         "recipe_plan"=>{
             props["expectedRevision"]=json!({"type":"string","description":"Optional revision from narration_read or project_summary; reject stale analysis."});
             props["recipe"]=json!({"type":"object","properties":{"version":{"type":"integer","enum":[1]},"name":{"type":"string","minLength":1,"maxLength":128},"operations":{"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"type":"object"},"description":"Operations use the batch_edit schema; validated before planning."},"samplePercent":{"type":"integer","minimum":1,"maximum":100},"seed":{"type":"string","minLength":1,"maxLength":128}},"required":["version","name","operations","seed"],"additionalProperties":false});
@@ -448,7 +457,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             report.push(json!({"operation":index,"action":op["action"],"requested":spans.len(),"selected":spans.len()}));
             operations.push(op.clone());continue;
         }
-        if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+        if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
             if percent!=100 {return Err(ApiError::invalid("Explicit text operations require samplePercent 100"));}
             validate_text_operation(op)?;
             let count=if op["action"]=="text_add" {
@@ -588,8 +597,13 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         "timeline_validate" => validate(view)?,
         "project_summary" => compact(view)?,
         "editing_quality" => quality_report(view)?,
+        "text_placement_plan" => {
+            let contract=schema(name);
+            crate::schema::check(&contract,args,&contract,name).map_err(ApiError::invalid)?;
+            concat_api::typography::placement(args)?
+        },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove"],"typographyFamilies":["typography","font","text-position","text-motion","text-highlight"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","timelineCommands":["moveClips","trimClip"],"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"textPlacementPlan":"text_placement_plan","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":"bulk_animation mode in_out","gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     out["revision"] = json!(revision(&view["project"]));

@@ -588,7 +588,7 @@ pub fn gpu_catalogue_has(category: &str, id: &str) -> bool {
 pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
     let mut rows=Vec::new();
     match family{
-        "typography"|"font"|"text-position"|"text-motion"|"text-highlight"=>return crate::typography::catalogue(family,settings),
+        "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"=>return crate::typography::catalogue(family,settings),
         "adjustment"=>return adjustment_catalogue(),
         "animation"=>for i in 0..=58{
             if let Some(id)=animation_favourite_id(i){
@@ -1281,6 +1281,15 @@ pub trait NativeEditor {
                 }
                 commands.extend(title_commands(id,op)?);
             }
+        }
+        if action=="text_group"{
+            if ids.len()<2{return Err(invalid("Select at least two title clips"));}
+            // Never expand into pre-existing groups or alter other media.
+            if ids.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())){
+                return Err(refused("Ungroup the existing titles in the editor first"));
+            }
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            commands.push(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped:true});
         }
         if action=="text_remove"{commands.push(Command::RemoveClips{clip_ids:ids.clone(),ripple:false});}
         if commands.is_empty(){return Err(invalid("No title changes requested"));}
