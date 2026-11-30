@@ -84,7 +84,7 @@ class GatewayTests(unittest.TestCase):
                     "/dashboard", "/concat/production", "/admin"
                 ])
                 self.assertIn(
-                    'href="/concat/production" aria-current="page">Concat Studio',
+                    'href="/concat/production" aria-current="page">SceneBuilder Studio',
                     sidebar,
                 )
                 self.assertNotIn('nav-subtitle', sidebar)
