@@ -952,7 +952,7 @@ pub fn overlay_operation_schema()->Value{
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["gradient"]=overlay_gradient_schema();
-    let mut video=common.clone();video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    let mut video=common.clone();video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});video["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
     let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone()});
     let mut title=common;
     title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
@@ -976,7 +976,7 @@ pub fn overlay_operation_schema()->Value{
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
             {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},
             {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
-            {"type":"object","properties":video,"required":["kind","mediaId"],"additionalProperties":false},
+            {"type":"object","properties":video,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
             {"type":"object","properties":blur,"required":["kind","radius"],"additionalProperties":false}]}},
         "background":{"enum":["original","darkened","solid","image","blurred","video"]},"backgroundColor":color,
         "backgroundBlurRadius":num(1.0,50.0),"backgroundGradient":overlay_gradient_schema(),
@@ -1035,6 +1035,13 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
                     .ok_or_else(||refused("Overlay image source is missing"))?;
                 let asset=save_portable_overlay_asset(config,std::path::Path::new(&media.path))?;
                 json!({"kind":"image","assetId":asset})
+            },
+            ClipKind::Video=>{
+                if c.source_start.abs()>1e-6||(c.speed-1.0).abs()>1e-6||c.speed_curve.is_some()||c.muted!=Some(true)||!c.filters.is_empty(){return Err(refused("Portable video overlays require a muted, unretimed clip starting at source zero"));}
+                let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Video&&!m.placeholder)
+                    .ok_or_else(||refused("Overlay video source is missing"))?;
+                let asset=save_portable_overlay_video(config,std::path::Path::new(&media.path))?;
+                json!({"kind":"video","assetId":asset})
             },
             _=>return Err(refused("Unsupported overlay layer kind")),
         };
@@ -1149,6 +1156,100 @@ pub fn materialize_portable_overlay_asset(config:&std::path::Path,project:&std::
     Ok((path,w,h))
 }
 
+// Portable video overlays follow the existing immutable project-asset workflow.
+// The preset stores a content ID, never a machine-specific path or bin ID.
+const OVERLAY_VIDEO_LIMIT:u64=128*1024*1024;
+fn video_asset_filename(id:&str)->Result<String,ApiError>{
+    let (hash,ext)=id.strip_prefix("video-").and_then(|s|s.rsplit_once('-')).ok_or_else(||invalid("Invalid portable video asset ID"))?;
+    if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||!matches!(ext,"mp4"|"mov"|"mkv"|"webm"){
+        return Err(invalid("Invalid portable video asset ID"));
+    }
+    Ok(format!("{id}.{ext}"))
+}
+fn video_asset_bytes(path:&std::path::Path)->Result<Vec<u8>,ApiError>{
+    use std::io::Read;
+    let meta=std::fs::symlink_metadata(path).map_err(|e|ApiError::failed(e.to_string()))?;
+    if !meta.is_file()||meta.file_type().is_symlink()||meta.len()==0||meta.len()>OVERLAY_VIDEO_LIMIT{
+        return Err(refused("Portable overlay video must be a regular file up to 128 MiB"));
+    }
+    let mut bytes=Vec::new();
+    std::fs::File::open(path).map_err(|e|ApiError::failed(e.to_string()))?.take(OVERLAY_VIDEO_LIMIT+1)
+        .read_to_end(&mut bytes).map_err(|e|ApiError::failed(e.to_string()))?;
+    if bytes.is_empty()||bytes.len() as u64>OVERLAY_VIDEO_LIMIT{return Err(refused("Overlay video exceeds size limit"));}
+    Ok(bytes)
+}
+fn video_asset_id(bytes:&[u8],ext:&str)->String{
+    use sha2::{Digest,Sha256};
+    format!("video-{:x}-{ext}",Sha256::digest(bytes))
+}
+fn video_asset_folder(root:&std::path::Path,create:bool)->Result<std::path::PathBuf,ApiError>{
+    let root=root.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    let folder=root.join("overlay-assets");
+    if create{std::fs::create_dir_all(&folder).map_err(|e|ApiError::failed(e.to_string()))?;}
+    if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder||
+        std::fs::symlink_metadata(&folder).map_err(|e|ApiError::failed(e.to_string()))?.file_type().is_symlink(){
+        return Err(refused("Unsafe overlay asset directory"));
+    }
+    Ok(folder)
+}
+fn write_video_asset(folder:&std::path::Path,id:&str,bytes:&[u8])->Result<std::path::PathBuf,ApiError>{
+    use std::io::Write;
+    let path=folder.join(video_asset_filename(id)?);
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path){
+        Ok(mut file)=>{
+            if let Err(e)=file.write_all(bytes).and_then(|_|file.sync_all()){
+                drop(file);let _=std::fs::remove_file(&path);return Err(ApiError::failed(e.to_string()));
+            }
+        },
+        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{
+            if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path||video_asset_bytes(&path)?!=bytes{
+                return Err(refused("Existing overlay video differs; refusing overwrite"));
+            }
+        },
+        Err(e)=>return Err(ApiError::failed(e.to_string())),
+    }
+    Ok(path)
+}
+fn save_portable_overlay_video(config:&std::path::Path,path:&std::path::Path)->Result<String,ApiError>{
+    let ext=path.extension().and_then(|s|s.to_str()).map(|s|s.to_ascii_lowercase())
+        .filter(|s|matches!(s.as_str(),"mp4"|"mov"|"mkv"|"webm")).ok_or_else(||invalid("Use MP4, MOV, MKV or WebM for portable overlays"))?;
+    let bytes=video_asset_bytes(path)?;
+    let id=video_asset_id(&bytes,&ext);
+    let folder=video_asset_folder(config,true)?;
+    let filename=video_asset_filename(&id)?;
+    let mut count=0usize;let mut total=0u64;
+    for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let entry=entry.map_err(|e|ApiError::failed(e.to_string()))?;
+        if entry.file_name().to_string_lossy().starts_with("video-"){
+            let meta=std::fs::symlink_metadata(entry.path()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe overlay video entry"));}
+            count+=1;total=total.saturating_add(meta.len());
+        }
+    }
+    if !folder.join(filename).exists()&&(count>=128||total.saturating_add(bytes.len() as u64)>2*1024*1024*1024){
+        return Err(refused("Portable video overlay library is full"));
+    }
+    write_video_asset(&folder,&id,&bytes)?;
+    Ok(id)
+}
+pub fn materialize_portable_overlay_video(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<concat_project::commands::NewMedia,ApiError>{
+    let filename=video_asset_filename(id)?;
+    let source=video_asset_folder(config,false)?.join(filename);
+    if source.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=source{return Err(refused("Unsafe portable video path"));}
+    let bytes=video_asset_bytes(&source)?;
+    let ext=source.extension().and_then(|s|s.to_str()).ok_or_else(||invalid("Missing video extension"))?;
+    if video_asset_id(&bytes,ext)!=id{return Err(refused("Portable video content hash mismatch"));}
+    let path=write_video_asset(&video_asset_folder(project,true)?,id,&bytes)?;
+    drop(bytes);
+    let mut item=crate::media::probe(path.to_str().ok_or_else(||invalid("Invalid overlay video path"))?)
+        .map_err(ApiError::failed)?.to_new_media();
+    if item.kind!=model::MediaKind::Video||!item.duration.is_some_and(|d|d.is_finite()&&d>0.0){
+        return Err(refused("Portable asset must contain valid video"));
+    }
+    item.name="Custom overlay video".into();
+    Ok(item)
+}
+
 /// Generate a smooth, resolution-independent two-color gradient as native
 /// PNG media; its stable content ID can be persisted in custom recipes.
 /// Generation is deliberately outside timeline dry runs.
@@ -1214,6 +1315,10 @@ pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,sp
         },
         _=>return Err(invalid("Specify one asset ID or a gradient")),
     };
+    if id.starts_with("video-"){
+        let item=materialize_portable_overlay_video(config,project,&id)?;
+        return Ok(json!({"id":id,"path":item.path,"width":item.width,"height":item.height,"duration":item.duration,"kind":"video","prepared":true,"timelineChanged":false,"next":"Import this video as media, then apply the custom preset or use its mediaId in overlay_add."}));
+    }
     let (path,width,height)=materialize_portable_overlay_asset(config,project,&id)?;
     Ok(json!({"id":id,"path":path,"width":width,"height":height,"prepared":true,"timelineChanged":false,
         "next":"Import this PNG as media, then use its mediaId in an overlay_add image layer."}))
@@ -1934,7 +2039,21 @@ pub trait NativeEditor {
                     Command::AddLayerClip{track_id:None,start,duration:Some(duration),effect_id:"concat.gaussian-blur".into(),name:"Overlay Background Blur".into()}
                 },
                 Some("video")=>{
-                    let media_id=layer["mediaId"].as_str().ok_or_else(||invalid("Choose imported video media"))?;
+                    let resolved;
+                    let media_id=match (layer["mediaId"].as_str(),layer["assetId"].as_str()){
+                        (Some(id),None)=>id,
+                        (None,Some(asset))=>{
+                            let filename=video_asset_filename(asset)?;
+                            let matches=self.project().media.iter().filter(|m|{
+                                let path=std::path::Path::new(&m.path);
+                                path.file_name().and_then(|s|s.to_str())==Some(filename.as_str())&&
+                                    path.parent().and_then(|p|p.file_name()).and_then(|s|s.to_str())==Some("overlay-assets")
+                            }).collect::<Vec<_>>();
+                            if matches.len()!=1{return Err(refused("Prepare and import the portable video before applying the preset"));}
+                            resolved=matches[0].id.clone();resolved.as_str()
+                        },
+                        _=>return Err(invalid("Supply either video mediaId or assetId")),
+                    };
                     let media=self.project().media_by_id(media_id).filter(|m|m.kind==model::MediaKind::Video&&!m.placeholder)
                         .ok_or_else(||refused("Import the overlay video into the project first"))?;
                     if !media.duration.is_some_and(|d|d.is_finite()&&d+1e-6>=duration){
