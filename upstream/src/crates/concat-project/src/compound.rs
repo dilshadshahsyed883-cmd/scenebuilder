@@ -68,23 +68,35 @@ pub struct CompoundStyle{
     /// Native shape mask, evaluated on the isolated parent surface.
     #[serde(skip_serializing_if="Option::is_none")]
     pub mask:Option<crate::model::ClipMask>,
+    /// Native generated-motion ownership; renderer uses only the actual keys.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub motion:Option<serde_json::Value>,
 }
 impl Default for CompoundStyle{
     fn default()->Self{Self{scale:1.0,offset_x:0.0,offset_y:0.0,rotation:0.0,
-        stretch_x:1.0,stretch_y:1.0,opacity:1.0,keys:vec![],effects:vec![],mask:None}}
+        stretch_x:1.0,stretch_y:1.0,opacity:1.0,keys:vec![],effects:vec![],mask:None,motion:None}}
 }
 impl CompoundStyle{
     /// A transient native authoring target, never inserted into the timeline.
     /// All generated keys use the parent's visible local duration.
-    fn motion_target(&self,duration:f64)->Result<Clip,CommandError>{
+    pub fn motion_target(&self,duration:f64)->Result<Clip,CommandError>{
         self.validate()?;
         if !duration.is_finite()||duration<=0.0{return Err(refused("Invalid compound motion duration"));}
         let mut clip=Clip::blank("","",crate::model::ClipKind::Image,"Compound",0.0,duration);
         clip.scale=self.scale;clip.offset_x=self.offset_x;clip.offset_y=self.offset_y;
         clip.rotation=self.rotation;clip.stretch_x=self.stretch_x;clip.stretch_y=self.stretch_y;
         clip.opacity=self.opacity;clip.mask=self.mask.clone();clip.keys=self.keys.clone();
+        clip.video_effects=self.effects.clone();
+        if let Some(motion)=&self.motion{clip.extra.insert(crate::motion_preset::OWNERSHIP_KEY.into(),motion.clone());}
         clip.sort_keys();
         Ok(clip)
+    }
+    /// Copy only parent authoring channels from a transient native target.
+    pub fn update_from_target(&mut self,clip:Clip){
+        self.scale=clip.scale;self.offset_x=clip.offset_x;self.offset_y=clip.offset_y;
+        self.rotation=clip.rotation;self.stretch_x=clip.stretch_x;self.stretch_y=clip.stretch_y;
+        self.opacity=clip.opacity;self.keys=clip.keys;self.effects=clip.video_effects;
+        self.mask=clip.mask;self.motion=clip.extra.get(crate::motion_preset::OWNERSHIP_KEY).cloned();
     }
     fn with_motion_keys(&self,keys:Vec<crate::model::ClipKey>)->Result<Self,CommandError>{
         if keys.iter().any(|key|self.keys.iter().any(|old|old.property==key.property)){
@@ -152,6 +164,12 @@ impl CompoundStyle{
             };
             if !valid||!between(key.at,0.0,1.0)||key.ease.0.iter().any(|v|!v.is_finite()){
                 return Err(refused("Invalid compound parent keyframe"));
+            }
+        }
+        if let Some(motion)=&self.motion{
+            let owned:crate::motion_preset::GeneratedOwnership=serde_json::from_value(motion.clone()).map_err(|_|refused("Invalid compound motion ownership"))?;
+            if owned.version!=1||owned.preset.len()>128||owned.keys.len()>2048||owned.keys.iter().any(|k|!k.at.is_finite()||!k.value.is_finite()||!(0.0..=1.0).contains(&k.at)||k.ease.0.iter().any(|v|!v.is_finite())){
+                return Err(refused("Invalid compound motion ownership"));
             }
         }
         for e in &self.effects{
