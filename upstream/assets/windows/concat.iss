@@ -40,7 +40,7 @@ AppPublisher=SceneBuilder
 AppPublisherURL=https://github.com/dilshadshahsyed883-cmd/scenebuilder
 AppSupportURL=https://github.com/dilshadshahsyed883-cmd/scenebuilder/issues
 AppUpdatesURL=https://github.com/dilshadshahsyed883-cmd/scenebuilder/releases
-DefaultDirName={autopf}\Concat
+DefaultDirName={autopf}\SceneBuilder
 DefaultGroupName=SceneBuilder
 DisableProgramGroupPage=yes
 LicenseFile=..\..\LICENSE
@@ -108,8 +108,8 @@ Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs crea
 Source: "..\icons\concat.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\SceneBuilder"; Filename: "{app}\concat.exe"; IconFilename: "{app}\concat.ico"
-Name: "{autodesktop}\SceneBuilder"; Filename: "{app}\concat.exe"; IconFilename: "{app}\concat.ico"; Tasks: desktopicon
+Name: "{autoprograms}\SceneBuilder"; Filename: "{app}\SceneBuilder.exe"; IconFilename: "{app}\concat.ico"
+Name: "{autodesktop}\SceneBuilder"; Filename: "{app}\SceneBuilder.exe"; IconFilename: "{app}\concat.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\concat.exe"; Description: "{cm:LaunchProgram,SceneBuilder}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\SceneBuilder.exe"; Description: "{cm:LaunchProgram,SceneBuilder}"; Flags: nowait postinstall skipifsilent

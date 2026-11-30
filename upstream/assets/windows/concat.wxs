@@ -32,7 +32,7 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/dilshadshahsyed883-cmd/scenebuilder" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Concat" />
+      <Directory Id="INSTALLFOLDER" Name="SceneBuilder" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="ShortcutFolder" Name="SceneBuilder" />
@@ -52,7 +52,7 @@
       <Shortcut Id="StartMenuShortcut"
                 Name="SceneBuilder"
                 Description="Video editor"
-                Target="[INSTALLFOLDER]concat.exe"
+                Target="[INSTALLFOLDER]SceneBuilder.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="concat.ico" />
       <RemoveFolder Id="RemoveShortcutFolder" On="uninstall" />
