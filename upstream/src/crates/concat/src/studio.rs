@@ -732,6 +732,7 @@ pub struct Models {
     pub speech_sample_details: Rc<VecModel<SharedString>>,
     /// The Audio page's shelves.
     pub sounds_mine: Rc<VecModel<crate::ui::SoundCardData>>,
+    pub sounds_builtin: Rc<VecModel<crate::ui::SoundCardData>>,
     pub voices_saved: Rc<VecModel<crate::ui::VoiceCardData>>,
     pub sounds_concat: Rc<VecModel<crate::ui::SoundCardData>>,
     pub voices_builtin: Rc<VecModel<crate::ui::VoiceCardData>>,
@@ -810,6 +811,7 @@ impl Models {
             speech_sample_waves: Rc::new(VecModel::default()),
             speech_sample_details: Rc::new(VecModel::default()),
             sounds_mine: Rc::new(VecModel::default()),
+            sounds_builtin: Rc::new(VecModel::default()),
             voices_saved: Rc::new(VecModel::default()),
             sounds_concat: Rc::new(VecModel::default()),
             voices_builtin: Rc::new(VecModel::default()),
@@ -1280,7 +1282,7 @@ fn gpu_catalogue_ids(category: &str) -> &[serde_json::Value] {
     static PROFILE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     let profile = PROFILE.get_or_init(|| {
         serde_json::from_str(include_str!(
-            "../../../../../cloud_render/concat/hybrid/gpu_ui_capabilities.json"
+            "../../../../../cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json"
         ))
         .expect("GPU compatibility catalogue must be valid JSON")
     });
@@ -12081,6 +12083,7 @@ impl Studio {
         app.set_speech(self.speech.data(self));
         // The Audio page.
         sync(&models.sounds_mine, self.sounds.mine());
+        sync(&models.sounds_builtin, self.sounds.builtin_rows());
         sync(&models.sounds_concat, self.sounds.concat_rows());
         {
             use crate::panes::sounds::ConcatState;

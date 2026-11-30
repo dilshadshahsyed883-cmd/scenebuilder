@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
 defaults:
   run:
-    working-directory: concat-web
+    working-directory: scenebuilder-web
 
 permissions:
   contents: read

@@ -29,9 +29,10 @@ impl State{
         let mut view=api.production_snapshot(path)?;
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
-            let mut entries=native_production::saved_catalogue(args["family"].as_str().ok_or_else(||invalid("Missing family"))?,args["includeSettings"]==true)?;
+            let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
+            let mut entries=if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let prefs=favorite_preferences(api);
-            if let Some(rows)=entries.as_array_mut(){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let query=args["query"].as_str().unwrap_or("").to_lowercase();
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
@@ -40,11 +41,20 @@ impl State{
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
-        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; caption configuration remains unavailable. Local GPU preflight is not deployed render verification.");}
+        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; caption configuration remains unavailable. Local GPU preflight is not deployed render verification.");}
         Ok(out)
     }
 
     pub fn mutate(&mut self,api:&mut Api,path:&str,spec:&Value)->Result<Value,ApiError>{
+        if spec["action"]=="sfx_library"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid library action"))?.remove("action");
+            args["path"]=json!(path);checked("sfx_library",&args)?;
+            let view=api.production_snapshot(path)?;
+            if let Some(expected)=args.get("expectedRevision"){if expected.as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Project revision changed"));}}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Local SFX library outside authorized roots"));}
+            return concat_api::sfx::edit_library(&config,&args);
+        }
         if spec["action"]!="batch_edit"{return Err(refused("Use revision-bound batch_edit for headless production"));}
         let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid batch"))?.remove("action");
         args["path"]=json!(path);checked("batch_edit",&args)?;
@@ -67,6 +77,7 @@ impl State{
             let cost=match op["action"].as_str(){
                 Some("native_commands")=>{production::native_command_targets(&op["commands"])?;
                     op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().map_or(1,Vec::len)).sum()},
+                Some("sfx_add")=>2,
                 Some("visual_pacing")=>{production::validate_pacing(op)?;op["spans"].as_array().map_or(0,Vec::len)*3},
                 Some("text_add"|"text_edit"|"text_remove")=>{production::validate_text_operation(op)?;
                     op["clipIds"].as_array().map_or(1,Vec::len)*(2+op["keys"].as_array().map_or(0,Vec::len)+if op["replaceMotion"]==true{5}else{0})},
@@ -89,6 +100,7 @@ impl State{
                 let reply=match op["action"].as_str(){
                     Some("native_commands")=>editor.live_native_commands(op),
                     Some("visual_pacing")=>editor.live_visual_pacing(op),
+                    Some("sfx_add")=>editor.native_sfx_add(op),
                     Some("text_add"|"text_edit"|"text_remove")=>editor.live_text_operation(op),
                     Some("bulk_color")=>editor.live_color_operation(op),
                     _=>editor.saved_preset_operation(op,&prefs,&project_dir,&roots),

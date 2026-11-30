@@ -108,6 +108,7 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
+            "sfx" => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
             "typography"|"font"|"text-position"|"text-motion"|"text-highlight" => {
                 entries=concat_api::typography::catalogue(family,settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
             },
@@ -274,6 +275,7 @@ impl Studio {
         let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
         let mut native_work=0usize;
         for op in operations {
+            if op["action"]=="sfx_add" {native_work=native_work.saturating_add(2);}
             if op["action"]=="visual_pacing" {
                 concat_mcp::production::validate_pacing(op)?;
                 native_work=native_work.saturating_add(op["spans"].as_array().map_or(0,Vec::len).saturating_mul(3));
@@ -296,7 +298,7 @@ impl Studio {
             if candidate_bound && !candidate_replay_mode(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "visual_pacing"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "visual_pacing" | "sfx_add"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
@@ -326,6 +328,8 @@ impl Studio {
                     self.live_native_commands(operation)
                 } else if operation["action"]=="visual_pacing" {
                     self.live_visual_pacing(operation)
+                } else if operation["action"]=="sfx_add" {
+                    concat_api::native_production::NativeEditor::native_sfx_add(self,operation)
                 } else if operation["action"]=="bulk_color" {
                     self.live_color_operation(operation)
                 } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
@@ -413,6 +417,15 @@ impl Studio {
     fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        if action=="sfx_library"{
+            if self.production_transaction{return Err(refused("Prepare local sounds outside timeline batch transactions"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown SFX library field"));}
+            if let Some(expected)=spec.get("expectedRevision"){
+                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed"));}
+            }
+            return concat_api::sfx::edit_library(&self.host.dirs.config,&spec).map(Reply::Document);
+        }
         if action=="narration_import" {
             if fields.keys().any(|k|!matches!(k.as_str(),"action"|"sourceClipId"|"confirmImport"|"filename"|"applyCaptions"|"presetId")) {
                 return Err(invalid("Unknown narration import field"));
@@ -474,6 +487,12 @@ impl Studio {
         if let Some(expected) = spec.get("expectedRevision") {
             let expected = expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))?;
             if expected != concat_mcp::production::revision(&before) { return Err(refused("Project revision changed; inspect and plan again")); }
+        }
+        // Explicit IN/OUT uses exactly the same native composer as saved
+        // sessions; existing single-preset GUI behavior remains unchanged.
+        if action=="bulk_animation" && spec["mode"]=="in_out"{
+            return concat_api::native_production::NativeEditor::saved_preset_operation(
+                self,&spec,&serde_json::json!({}),std::path::Path::new(""),&[]);
         }
         let mut report_targets = Vec::new();
         if action == "c_builder_plan" {

@@ -1,7 +1,7 @@
 # Concat consolidated parallel implementation — 2026-11-08
 
 ## Immutable starting point
-- Repository: `dilshadshahsyed883-cmd/concat`
+- Repository: `dilshadshahsyed883-cmd/scenebuilder`
 - Base commit: `77fd6601b49caece5a91b693fdb64c8b08da0316`
 - Integration branch: `work/consolidated-concat-20261108`
 - Do **not** merge into `main` during parallel implementation.

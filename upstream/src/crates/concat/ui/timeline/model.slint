@@ -368,6 +368,7 @@ export global Keyframes {
     callback apply-canvas-motion(preset: int, mode: int, images: bool, videos: bool,
         selected-only: bool, settings: CanvasMotionData);
     callback apply-physics-motion(preset: int, strength: float, duration: float, speed: float, intensity: float, auto-fit: bool);
+    callback apply-motion-pair(in-index: int, in-seconds: float, out-index: int, out-seconds: float, images: bool, videos: bool, selected-only: bool, play: bool);
     callback toggle-physics-favourite(preset: int);
     callback apply-random-favourite-motion();
     // 0 selected preset, 2 randomized physics, 3 randomized starred physics.

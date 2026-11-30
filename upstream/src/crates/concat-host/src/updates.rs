@@ -34,7 +34,7 @@ use crate::dirs::AppDirs;
 use crate::models;
 
 /// The repository the releases are read from.
-pub const REPO: &str = "jub0t/Concat";
+pub const REPO: &str = "dilshadshahsyed883-cmd/scenebuilder";
 
 /// The first release with a Version page: the earliest one a person can
 /// come back from, so the earliest one offered.
@@ -42,7 +42,7 @@ pub const FIRST_SWITCHABLE: Version = Version::new(0, 2, 5);
 
 /// GitHub's list of the repository's releases, newest first. A hundred
 /// covers years of releases at this pace.
-const RELEASES_URL: &str = "https://api.github.com/repos/jub0t/Concat/releases?per_page=100";
+const RELEASES_URL: &str = "https://api.github.com/repos/dilshadshahsyed883-cmd/scenebuilder/releases?per_page=100";
 
 /// What a download that was stopped says.
 pub const CANCELLED: &str = "the download was cancelled";
@@ -419,12 +419,23 @@ pub fn manifest_url(tag: &str) -> String {
 
 /// The package of `kind` for this machine in `release`, from its manifest.
 pub fn fetch_package(release: &Release, kind: PackageKind) -> Result<Package, String> {
-    package_from_manifest(
+    let package = package_from_manifest(
         &get_text(&manifest_url(&release.tag))?,
         std::env::consts::OS,
         std::env::consts::ARCH,
         kind,
-    )
+    )?;
+    validate_release_package(&release.tag, &package)?;
+    Ok(package)
+}
+
+/// Accept only assets hosted by the selected SceneBuilder release.
+fn validate_release_package(tag: &str, package: &Package) -> Result<(), String> {
+    let expected = format!("https://github.com/{REPO}/releases/download/{tag}/{}", package.file);
+    if package.url != expected {
+        return Err("the package is not hosted by the selected SceneBuilder release".into());
+    }
+    Ok(())
 }
 
 /// Where packages are downloaded to.
@@ -675,7 +686,7 @@ fn get_text(url: &str) -> Result<String, String> {
         .build();
     let response = agent
         .get(url)
-        .set("User-Agent", &format!("Concat/{}", Version::current()))
+        .set("User-Agent", &format!("SceneBuilder/{}", Version::current()))
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|error| match error {
@@ -850,8 +861,22 @@ mod tests {
         }
         assert_eq!(
             manifest_url("v0.2.6"),
-            "https://github.com/jub0t/Concat/releases/download/v0.2.6/manifest.json"
+            "https://github.com/dilshadshahsyed883-cmd/scenebuilder/releases/download/v0.2.6/manifest.json"
         );
+    }
+
+    #[test]
+    fn updates_accept_only_the_selected_scenebuilder_release() {
+        assert_eq!(RELEASES_URL, format!("https://api.github.com/repos/{REPO}/releases?per_page=100"));
+        let mut package = package_from_manifest(MANIFEST, "windows", "aarch64", PackageKind::Setup)
+            .expect("an installer");
+        package.url = format!("https://github.com/{REPO}/releases/download/v0.2.6/{}", package.file);
+        assert!(validate_release_package("v0.2.6", &package).is_ok());
+        assert!(validate_release_package("v0.2.7", &package).is_err());
+        package.url = format!("https://github.com/jub0t/Concat/releases/download/v0.2.6/{}", package.file);
+        assert!(validate_release_package("v0.2.6", &package).is_err());
+        package.url = "https://example.test/setup.exe".into();
+        assert!(validate_release_package("v0.2.6", &package).is_err());
     }
 
     #[test]

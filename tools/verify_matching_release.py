@@ -36,11 +36,11 @@ else:
     else:
         raise RuntimeError('Matching GPU candidate did not complete within 30 minutes')
     with tempfile.TemporaryDirectory() as work:
-        gh('run', 'download', str(run['id']), '--repo', repo, '--name', 'Concat-Salad-image-reference', '--dir', work)
+        gh('run', 'download', str(run['id']), '--repo', repo, '--name', 'SceneBuilder-Salad-image-reference', '--dir', work)
         image = json.loads((Path(work) / 'image-reference.json').read_text())
     workflow_url = run['html_url']
 assert image['source_sha'] == sha and image['render_contract'] == contract
-assert image['image'] == f'ghcr.io/{repo.lower()}-gpu-candidate:{sha}'
+assert image['image'] == f'ghcr.io/{repo.split("/", 1)[0].lower()}/scenebuilder-gpu-candidate:{sha}'
 assert '@sha256:' in image['digest']
 assert image['worker_startup'] == image['authenticated_capabilities'] == 'passed'
 Path('matching-release.json').write_text(json.dumps({'source_sha': sha, 'windows': windows, 'gpu': image, 'gpu_workflow': workflow_url}, indent=2))

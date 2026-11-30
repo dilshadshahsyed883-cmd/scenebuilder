@@ -31,6 +31,7 @@
 mod job;
 pub mod native_production;
 pub mod typography;
+pub mod sfx;
 pub mod gpu_preflight;
 pub mod message;
 pub mod rpc;

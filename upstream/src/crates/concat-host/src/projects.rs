@@ -642,10 +642,31 @@ pub fn rename(config: &Path, path: &str, new_name: &str) -> Result<ProjectInfo, 
 fn read_recents(config: &Path) -> Vec<ProjectInfo> {
     // A missing or corrupt list is not an error worth showing anyone; it just
     // means there is no history yet.
-    std::fs::read(config.join(RECENTS))
+    let raw: Vec<ProjectInfo> = std::fs::read(config.join(RECENTS))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let count = raw.len();
+    let mut entries: Vec<ProjectInfo> = Vec::with_capacity(count);
+    for entry in raw {
+        if let Some(index) = entries.iter().position(|old| same_path(&old.path, &entry.path)) {
+            // Preserve the newest opening record, including its metadata.
+            if entry.opened_at > entries[index].opened_at {
+                entries[index] = entry;
+            }
+        } else {
+            entries.push(entry);
+        }
+    }
+    // Repair legacy duplicate history on read. Never remove project folders,
+    // and continue to show the repaired list even if config is read-only.
+    if entries.len() != count {
+        entries.sort_by(|a, b| b.opened_at.cmp(&a.opened_at));
+        if let Err(error) = write_recents(config, &entries) {
+            log::warn!("Could not repair duplicate recent projects: {error}");
+        }
+    }
+    entries
 }
 
 fn write_recents(config: &Path, entries: &[ProjectInfo]) -> Result<(), String> {
@@ -665,13 +686,41 @@ fn write_recents(config: &Path, entries: &[ProjectInfo]) -> Result<(), String> {
 pub fn same_path(left: &str, right: &str) -> bool {
     fn spelled(path: &str) -> String {
         let path = if cfg!(windows) {
-            path.replace('/', "\\")
+            let path = path.replace('/', "\\");
+            // Windows canonicalize() returns verbatim drive or UNC paths,
+            // while file pickers and discovery often return ordinary paths.
+            // Strip only those recognized prefixes; retain device namespaces.
+            if path.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
+                format!(r"\\{}", &path[8..])
+            } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+                let bytes = rest.as_bytes();
+                if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':' && bytes[2] == b'\\'
+                {
+                    rest.to_owned()
+                } else {
+                    path
+                }
+            } else {
+                path
+            }
         } else {
             path.to_owned()
         };
         path.trim_end_matches(['/', '\\']).to_owned()
     }
-    spelled(left).eq_ignore_ascii_case(&spelled(right))
+    if spelled(left).eq_ignore_ascii_case(&spelled(right)) {
+        return true;
+    }
+    // On Windows a temporary directory, file picker or canonicalize() can
+    // spell the same existing directory with a short (8.3) name, junction,
+    // or long name. Resolve both when lexical normalization is insufficient.
+    // Missing/disconnected folders retain their remembered lexical identity.
+    #[cfg(windows)]
+    if let (Ok(a), Ok(b)) = (Path::new(left).canonicalize(), Path::new(right).canonicalize()) {
+        return spelled(&a.to_string_lossy()).eq_ignore_ascii_case(&spelled(&b.to_string_lossy()));
+    }
+    false
 }
 
 /// Turns a project name into something a filesystem will accept. Also used
@@ -730,6 +779,45 @@ fn count_files(dir: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_paths_match_only_equivalent_project_paths() {
+        assert!(same_path(r"\\?\C:\Users\Computer Surgeon\Desktop\Concat\jov", r"C:\Users\Computer Surgeon\Desktop\Concat\jov"));
+        assert!(same_path(r"\\?\UNC\Server\Share\jov", r"\\server\share\jov\"));
+        assert!(!same_path(r"\\?\C:\Concat\jov", r"C:\Concat\other\jov"));
+        assert!(!same_path(r"\\?\UNC\Server\Share\jov", r"\\server\other\jov"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn home_repairs_duplicate_headless_history_without_touching_projects() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let output = temp.path().join("Concat");
+        let ordinary = create(output.to_str().unwrap(), "jov", 1920, 1080, 30, 1).unwrap();
+        let manifest = manifest_path(Path::new(&ordinary.path));
+        let before = std::fs::read(&manifest).unwrap();
+        let mut older = ordinary.clone();
+        older.path = Path::new(&ordinary.path).canonicalize().unwrap().to_string_lossy().into_owned();
+        older.opened_at = 1;
+        assert!(same_path(&older.path, &ordinary.path), "canonical and ordinary paths must identify the same folder: {} vs {}", older.path, ordinary.path);
+        let mut newer = ordinary.clone();
+        newer.opened_at = 2;
+        let mut missing = ordinary.clone();
+        missing.path = output.join("unplugged").to_string_lossy().into_owned();
+        missing.opened_at = 0;
+        write_recents(&config, &[older, newer.clone(), missing]).unwrap();
+        let found = recents_in_folders(&config, &[output]);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found.iter().filter(|r| r.present).count(), 1);
+        assert_eq!(found[0].info.opened_at, 2);
+        let persisted: Vec<ProjectInfo> = serde_json::from_slice(&std::fs::read(config.join(RECENTS)).unwrap()).unwrap();
+        assert_eq!(persisted.len(), 2);
+        remember(&config, &newer).unwrap();
+        assert_eq!(recents(&config).len(), 2);
+        assert_eq!(std::fs::read(manifest).unwrap(), before);
+    }
 
     #[test]
     fn exclusive_home_creation_never_overwrites_existing_folders() {

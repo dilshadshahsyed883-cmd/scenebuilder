@@ -1,6 +1,6 @@
 # #94 Canvas Presets — implementation and acceptance record
 
-**Scope owner:** [#94](https://github.com/dilshadshahsyed883-cmd/concat/issues/94), integrated with [#93 shared library/inspector](https://github.com/dilshadshahsyed883-cmd/concat/issues/93).
+**Scope owner:** [#94](https://github.com/dilshadshahsyed883-cmd/scenebuilder/issues/94), integrated with [#93 shared library/inspector](https://github.com/dilshadshahsyed883-cmd/scenebuilder/issues/93).
 
 **Status (November 21, 2026):** source implementation prepared alongside #93. Native Slint/Rust, actual Windows EXE, preview and GPU export validation are separate acceptance gates; the existence of a source implementation alone does not certify these runs.
 

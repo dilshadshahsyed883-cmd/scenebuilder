@@ -3,10 +3,10 @@ name: Concat Linux verification
 on:
   push:
     branches: ['gpu/**', '!gpu/final-integration', 'desktop/whole-timeline-filter-presets']
-    paths: ['cloud_render/concat/**', 'upstream/src/crates/concat*/**', '.github/workflows/concat-linux.yml']
+    paths: ['cloud_render/scenebuilder/**', 'upstream/src/crates/concat*/**', '.github/workflows/concat-linux.yml']
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths: ['cloud_render/concat/**', '.github/workflows/concat-linux.yml']
+    paths: ['cloud_render/scenebuilder/**', '.github/workflows/concat-linux.yml']
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
           components: rustfmt
       - name: Parse random GPU Rust module before native Windows compilation
         run: rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio/bulk_presets.rs > /dev/null
-      - run: python -m pip install -r cloud_render/concat/hybrid/requirements-captions.txt
+      - run: python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt
       - run: python -m pip install numpy==2.2.6
       - name: Parse desktop filter editor changes without building an EXE
         run: rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio.rs > /dev/null
@@ -53,7 +53,7 @@ jobs:
                         upstream/src/crates/concat-project/src/physics_motion.rs; do
             rustfmt --edition 2024 --emit stdout "$module" > /dev/null
           done
-      - run: python -m compileall -q cloud_render/concat
+      - run: python -m compileall -q cloud_render/scenebuilder
       - name: Desktop background uploads and Recent Projects regressions
         run: |
           python upstream/src/crates/concat/tests/test_cloud_gpu_background_uploads.py
@@ -61,7 +61,7 @@ jobs:
       - name: Build shared animation generator for CUDA manifest parity
         working-directory: upstream/src
         run: cargo build --locked -p concat-project --bin concat-motion-expand
-      - run: python -m unittest discover -v -s cloud_render/concat/tests
+      - run: python -m unittest discover -v -s cloud_render/scenebuilder/tests
         env:
           CONCAT_MOTION_EXPAND: ${{ github.workspace }}/upstream/src/target/debug/concat-motion-expand
   worker-image:
@@ -72,5 +72,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: docker build -t concat-worker:ci -f cloud_render/concat/gpu/Dockerfile .
-      - run: docker run --rm --entrypoint python3 concat-worker:ci -c 'from cloud_render.concat.gpu.worker import RenderWorker'
+      - run: docker build -t concat-worker:ci -f cloud_render/scenebuilder/gpu/Dockerfile .
+      - run: docker run --rm --entrypoint python3 concat-worker:ci -c 'from cloud_render.scenebuilder.gpu.worker import RenderWorker'

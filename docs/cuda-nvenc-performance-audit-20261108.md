@@ -1,6 +1,6 @@
 # CUDA / NVENC performance audit — 2026-11-08
 
-Scope: Salad RTX 3060 Ti-class renderer, 1080p30 SDR, `cloud_render/concat/hybrid/`.
+Scope: Salad RTX 3060 Ti-class renderer, 1080p30 SDR, `cloud_render/scenebuilder/hybrid/`.
 This document concerns Agent 2 only. Do not confuse CI validation with live NVIDIA throughput.
 
 ## Observed baseline
@@ -40,7 +40,7 @@ figure has been measured**. Do not infer throughput from a passed CPU-only test.
 ## Diagnostic profiling
 
 ```bash
-CONCAT_CUDA_PROFILE=1 python -m cloud_render.concat.hybrid.render \
+CONCAT_CUDA_PROFILE=1 python -m cloud_render.scenebuilder.hybrid.render \
   /absolute/project/folder /absolute/output/profile-run.mp4
 ```
 

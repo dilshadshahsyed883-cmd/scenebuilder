@@ -9,7 +9,7 @@ const LIMIT:usize=8*1024*1024;
 const RECEIPT_LIMIT:usize=8192;
 const SCRIPT:&str=r#"
 import hashlib,json,sys
-from cloud_render.concat.hybrid.project import validate_gpu_manifest
+from cloud_render.scenebuilder.hybrid.project import validate_gpu_manifest
 raw=sys.stdin.buffer.read(8*1024*1024+1)
 if len(raw)>8*1024*1024: raise ValueError("manifest too large")
 validate_gpu_manifest(json.loads(raw))

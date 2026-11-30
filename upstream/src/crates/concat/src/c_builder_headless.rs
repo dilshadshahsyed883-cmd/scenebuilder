@@ -86,6 +86,48 @@ fn opening(v:&Value, duration:f64)->Result<Value,String>{
     if out.is_empty() && max>=1.0 {return Err("No timestamped opening narration available".into());}
     Ok(json!(out))
 }
+// Older headless projects referenced library files in place. Never move
+// a source that an existing Desktop/Concat project still references.
+fn existing_sources(desktop:&Path)->Result<BTreeSet<PathBuf>,String>{
+    let mut sources=BTreeSet::new();
+    let output=desktop.join("Concat");
+    match fs::symlink_metadata(&output){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(sources),
+        Err(e)=>return Err(err(e)),Ok(_)=>{}
+    }
+    let output=direct_dir(desktop,"Concat")?;
+    for entry in fs::read_dir(&output).map_err(err)?{
+        let entry=entry.map_err(err)?;
+        if !entry.file_type().map_err(err)?.is_dir(){continue;}
+        let dir=entry.path();
+        if dir.canonicalize().map_err(err)?!=dir{return Err("Unsafe existing project folder".into());}
+        let mut manifest=dir.join("concat.json");
+        if !manifest.exists(){manifest=dir.join("wolfcut.json");}
+        if !manifest.exists(){continue;}
+        let meta=fs::symlink_metadata(&manifest).map_err(err)?;
+        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>128*1024*1024{
+            return Err(format!("Cannot safely inspect existing project: {}",dir.display()));
+        }
+        let mut bytes=Vec::new();
+        fs::File::open(&manifest).map_err(err)?.take(128*1024*1024+1).read_to_end(&mut bytes).map_err(err)?;
+        if bytes.len()>128*1024*1024{return Err("Existing project manifest too large".into());}
+        let doc:Value=serde_json::from_slice(&bytes).map_err(err)?;
+        let media=doc["media"].as_array().ok_or("Existing project missing media table")?;
+        for item in media{
+            if let Some(raw)=item["path"].as_str().filter(|s|!s.is_empty()){
+                let p=PathBuf::from(raw);
+                let p=if p.is_absolute(){p}else{dir.join(p)};
+                match p.canonicalize(){
+                    Ok(p)=>{sources.insert(p);},
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                    Err(e)=>return Err(err(e)),
+                }
+            }
+        }
+    }
+    Ok(sources)
+}
+
 fn assert_asset(asset:&Asset,root:&Path)->Result<(),String>{
     let path=Path::new(&asset.path);
     if path.canonicalize().map_err(err)?!=path || !path.starts_with(root)
@@ -135,12 +177,15 @@ impl Snapshot {
             Err(e)=>return Err(err(e)),
         };
         let scratch=Scratch::create()?;
-        let normal=c_builder::scan(&media,&scratch.0.join("normal.json"),|_,_|{})?;
-        let (intros,failures)=if let Some(root)=&intro {
+        let mut normal=c_builder::scan(&media,&scratch.0.join("normal.json"),|_,_|{})?;
+        let (mut intros,failures)=if let Some(root)=&intro {
             let r=c_builder::scan_intro(root,&scratch.0.join("intro.json"),|_,_|{})?;
             (r.assets, r.failures.len())
         }else{(Vec::new(),0)};
-        if normal.assets.is_empty(){return Err("No usable visuals in clips".into());}
+        let protected=existing_sources(&desktop)?;
+        normal.assets.retain(|a|!protected.contains(Path::new(&a.path)));
+        intros.retain(|a|!protected.contains(Path::new(&a.path)));
+        if normal.assets.is_empty(){return Err("No unused visuals in clips; existing project sources are protected".into());}
         for a in &normal.assets{assert_asset(a,&media)?;}
         if let Some(root)=&intro{for a in &intros{assert_asset(a,root)?;}}
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
@@ -177,6 +222,10 @@ impl Snapshot {
         let (p,selected)=intro_plan(profile.unwrap_or_else(||self.profile.clone()),self.duration,seconds,ids,&self.intros)?;
         let (shots,summary)=c_builder::plan_profile_with_intro(&self.assets,Some(&selected),self.duration,"","",&p)?;
         verify_pools(&shots,p.video_intro_seconds,&selected,&self.assets)?;
+        let protected=existing_sources(&self.desktop)?;
+        if shots.iter().any(|s|protected.contains(Path::new(&s.asset.path))){
+            return Err("Existing project now references a selected source; inspect again".into());
+        }
         let output=self.desktop.join("Concat");
         match fs::create_dir(&output){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
         let output=direct_dir(&self.desktop,"Concat")?;
@@ -228,11 +277,33 @@ impl Snapshot {
             Ok(())
         })();
         let ready=copy.is_ok();
+        // Use the same journaled relocation as GUI C Builder. Only actual
+        // selected visual sources are consumed; narration remains in place.
+        // Each pool is independently recoverable, and a failed second pool
+        // must not conceal a successful first pool.
+        let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path))
+            .filter(|p|p.starts_with(&self.media)).collect::<BTreeSet<_>>().into_iter().collect();
+        let intro:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path))
+            .filter(|p|self.intro.as_ref().is_some_and(|root|p.starts_with(root)))
+            .collect::<BTreeSet<_>>().into_iter().collect();
+        let mut moved=0usize;
+        let archive=(||->Result<(),String>{
+            if !ready{return Err("Narration sidecar was not saved; used media left untouched".into());}
+            if !normal.is_empty(){
+                moved+=crate::c_builder_used::relocate_used(&self.media,&project,&normal)?.entries.len();
+            }
+            if let Some(root)=self.intro.as_ref().filter(|_|!intro.is_empty()){
+                moved+=crate::c_builder_used::relocate_used(root,&project,&intro)?.entries.len();
+            }
+            Ok(())
+        })();
+        let archived=archive.is_ok()&&moved==normal.len()+intro.len();
         Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":format!("c{}",shots.len()+1),
             "narrationJson":if ready{Some(json_name)}else{None},"narrationJsonError":copy.err(),
             "introSeconds":p.video_intro_seconds,
             "introFallback":seconds>0&&p.video_intro_seconds==0,"durationSeconds":self.duration,
-            "shotCount":shots.len(),"summary":summary,"verified":true,"sourcesMoved":false}))
+            "shotCount":shots.len(),"summary":summary,"verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,
+            "usedMediaExpectedCount":normal.len()+intro.len(),"usedMediaError":archive.err()}))
     }
 }
 fn intro_plan(mut p:Profile,duration:f64,seconds:u32,ids:&[usize],pool:&[Asset])->Result<(Profile,Vec<Asset>),String>{
@@ -274,6 +345,16 @@ mod tests{
             "duration":if kind=="video"{Some(30.)}else{None},"width":1920,"height":1080,
             "frame_rate":30.,"frame_rate_fraction":"30/1","video_codec":"h264","audio_codec":null,
             "has_audio":false,"used_count":0})).unwrap()
+    }
+    #[test] fn legacy_project_references_are_detected_without_moving_files(){
+        let scratch=Scratch::create().unwrap();
+        let desktop=scratch.0.canonicalize().unwrap();
+        let old=desktop.join("Concat").join("legacy");
+        fs::create_dir_all(&old).unwrap();
+        let media=desktop.join("old.jpg");fs::write(&media,b"legacy").unwrap();
+        fs::write(old.join("concat.json"),serde_json::to_vec(&json!({"media":[{"path":media}]})).unwrap()).unwrap();
+        assert!(existing_sources(&desktop).unwrap().contains(&media.canonicalize().unwrap()));
+        assert!(media.is_file());
     }
     #[test] fn exact_selected_intro_and_body_use_existing_engine(){
         let body=vec![asset("/body.jpg","image")];

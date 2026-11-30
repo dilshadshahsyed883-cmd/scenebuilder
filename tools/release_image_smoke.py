@@ -12,15 +12,15 @@ import threading
 import unittest
 import wave
 
-from cloud_render.concat.gpu.worker import Handler, RenderWorker, SaladDualStackHTTPServer
-from cloud_render.concat.gpu.caption_jobs import preset_template
-from cloud_render.concat.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION
+from cloud_render.scenebuilder.gpu.worker import Handler, RenderWorker, SaladDualStackHTTPServer
+from cloud_render.scenebuilder.gpu.caption_jobs import preset_template
+from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION
 
 expected = os.environ['EXPECTED_SOURCE_SHA']
 assert os.environ['CONCAT_SOURCE_SHA'] == expected
 # Prove tests use the exact application sources actually copied into the image.
 for folder in ('hybrid', 'gpu'):
-    for installed in (Path('/opt/app/cloud_render/concat') / folder).rglob('*.py'):
+    for installed in (Path('/opt/app/cloud_render/scenebuilder') / folder).rglob('*.py'):
         relative = installed.relative_to('/opt/app')
         assert hashlib.sha256(installed.read_bytes()).digest() == hashlib.sha256((Path('/src') / relative).read_bytes()).digest(), str(relative)
 for name in ('classic-subtitle', 'bold-highlight', 'cinematic-title', 'minimal-clean',
@@ -68,15 +68,15 @@ with tempfile.TemporaryDirectory() as work:
 # Add only the test source namespace; application modules above came from /opt/app.
 sys.path.append('/src')
 suite = unittest.defaultTestLoader.loadTestsFromNames([
-    'cloud_render.concat.tests.test_render_contract',
-    'cloud_render.concat.tests.test_hybrid_last_frame_hold',
-    'cloud_render.concat.tests.test_asr_pyav_compat',
-    'cloud_render.concat.tests.test_asr_timestamp_types',
-    'cloud_render.concat.tests.test_gpu_asr_alignment',
-    'cloud_render.concat.tests.test_gpu_karaoke_timing',
-    'cloud_render.concat.tests.test_gpu_png_support',
-    'cloud_render.concat.tests.test_gpu_caption_jobs',
-    'cloud_render.concat.tests.test_gpu_compat_validation',
+    'cloud_render.scenebuilder.tests.test_render_contract',
+    'cloud_render.scenebuilder.tests.test_hybrid_last_frame_hold',
+    'cloud_render.scenebuilder.tests.test_asr_pyav_compat',
+    'cloud_render.scenebuilder.tests.test_asr_timestamp_types',
+    'cloud_render.scenebuilder.tests.test_gpu_asr_alignment',
+    'cloud_render.scenebuilder.tests.test_gpu_karaoke_timing',
+    'cloud_render.scenebuilder.tests.test_gpu_png_support',
+    'cloud_render.scenebuilder.tests.test_gpu_caption_jobs',
+    'cloud_render.scenebuilder.tests.test_gpu_compat_validation',
 ])
 result = unittest.TextTestRunner(stream=sys.stderr, verbosity=2).run(suite)
 assert result.wasSuccessful(), 'image contract regressions failed'
