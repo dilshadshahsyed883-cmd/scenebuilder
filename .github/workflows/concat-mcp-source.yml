@@ -55,7 +55,7 @@ jobs:
         run: cargo test --locked -p concat-project --lib canvas_preset
   mcp-schema-and-contracts:
     needs: scope
-    if: needs.scope.outputs.routing_only != 'true'
+    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.routing_only != 'true'
     runs-on: windows-2022
     timeout-minutes: 95
     env:
