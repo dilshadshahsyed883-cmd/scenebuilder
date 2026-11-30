@@ -372,9 +372,11 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     layers = draw_caption_rank(layers, captions_by_rank[caption_rank], index, background)
                     caption_rank = next(caption_ranks, None)
                 if child_path is not None:
-                    pixels = render_scope(child_path, index, active_cuts, entries_by_scope)
                     parent = plan.compound_parents[child_path[-1]][1]
                     transform = parent.transform(index)
+                    if transform.opacity <= 0:
+                        continue
+                    pixels = render_scope(child_path, index, active_cuts, entries_by_scope)
                     mask = parent.mask_at(index)
                     if mask is not None:
                         pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
@@ -410,7 +412,26 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                 effect=filter_picture(effect, FilterSettings(gaussian_radius=settings.radius.at_frame(index)))
                             else:
                                 effect=filter_picture(effect,settings)
-                        layers = [Layer(below), Layer(effect, opacity=clip.transform(index).opacity)]
+                        opacity = clip.transform(index).opacity
+                        if scope:
+                            # A treatment replaces/mixes the isolated stack;
+                            # source-over of the same translucent content
+                            # would incorrectly increase its alpha.
+                            if opacity <= 0 or effect is below:
+                                layers = [Layer(below)]
+                            elif opacity >= 1:
+                                layers = [Layer(effect)]
+                            else:
+                                cp = cuda()
+                                wa = below[...,3:4] * cp.float32(1-opacity)
+                                wb = effect[...,3:4] * cp.float32(opacity)
+                                alpha = wa + wb
+                                mixed = cp.empty_like(below)
+                                mixed[...,:3] = (below[...,:3]*wa + effect[...,:3]*wb) / cp.where(alpha > 0, alpha, 1)
+                                mixed[...,3:4] = alpha
+                                layers = [Layer(mixed)]
+                        else:
+                            layers = [Layer(below), Layer(effect, opacity=opacity)]
                     continue
                 clip_layers = picture_layers(
                     sources, clip, index,
