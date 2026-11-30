@@ -837,6 +837,40 @@ impl Studio {
         }
     }
 
+    /// The GUI's independent slots use precisely the same command composer
+    /// as Live and Headless MCP, retaining native keys and undo history.
+    pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool){
+        if !self.gpu_bulk_ready(){return;}
+        let ids:Vec<_>=self.timeline().clips.iter()
+            .filter(|c|requested_picture(c,images,videos)&&!c.extra.contains_key("canvasOwner")
+                && !self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
+                && (!selected_only||self.selection.contains(&c.id)))
+            .map(|c|c.id.clone()).collect();
+        if ids.is_empty(){self.notify("Select eligible original picture clips.",true);return;}
+        let make_slot=|index:i32,seconds:f32|{
+            if index<0{return serde_json::Value::Null;}
+            serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)})
+        };
+        let op=serde_json::json!({"action":"bulk_animation","mode":"in_out","clipIds":ids,
+            "settings":{"in":make_slot(in_index,in_seconds),"out":make_slot(out_index,out_seconds)}});
+        let first=self.timeline().clips.iter().filter(|c|ids.contains(&c.id)).map(|c|c.start).min_by(f64::total_cmp);
+        let result=concat_api::native_production::NativeEditor::saved_preset_operation(self,&op,&serde_json::json!({}),Path::new(""),&[]);
+        match result{
+            Ok(_)=>{
+                self.notify("IN / OUT motion applied.",false);
+                if play {
+                    if let Some(start)=first{
+                        self.close_source();
+                        if self.playing{self.pause();}
+                        self.seek(start as f32);
+                        self.play_toggle();
+                    }
+                }
+            },
+            Err(e)=>self.notify(&e.message,true),
+        }
+    }
+
     pub fn animation_settings(&self,index:i32)->concat_project::animation_settings::Settings {
         let value=animation_favourite_id(index).and_then(|id|
             self.prefs.animation_preset_settings.get(id)
