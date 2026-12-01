@@ -2002,11 +2002,11 @@ fn passes_at(
         let x=(after.offset_x-before.offset_x)*aspect;
         let y=after.offset_y-before.offset_y;
         let values=[
-            ("motionX",((x*a.cos()+y*a.sin())/aspect/scale/center.stretch_x.max(0.1)*strength).clamp(-2.0,2.0)),
-            ("motionY",((-x*a.sin()+y*a.cos())/scale/center.stretch_y.max(0.1)*strength).clamp(-2.0,2.0)),
-            ("motionZoom",((after.scale.max(0.0001)/before.scale.max(0.0001)).ln()*strength).clamp(-2.0,2.0)),
-            ("motionAngle",((after.rotation-before.rotation)*strength).clamp(-180.0,180.0)),
-            ("canvasAspect",aspect.clamp(0.1,10.0)),
+            ("motion_x",((x*a.cos()+y*a.sin())/aspect/scale/center.stretch_x.max(0.1)*strength).clamp(-2.0,2.0)),
+            ("motion_y",((-x*a.sin()+y*a.cos())/scale/center.stretch_y.max(0.1)*strength).clamp(-2.0,2.0)),
+            ("motion_zoom",((after.scale.max(0.0001)/before.scale.max(0.0001)).ln()*strength).clamp(-2.0,2.0)),
+            ("motion_angle",((after.rotation-before.rotation)*strength).clamp(-180.0,180.0)),
+            ("canvas_aspect",aspect.clamp(0.1,10.0)),
         ];
         for (key,value) in values {effect.keys.remove(key);effect.params.insert(key.into(),value);}
     }

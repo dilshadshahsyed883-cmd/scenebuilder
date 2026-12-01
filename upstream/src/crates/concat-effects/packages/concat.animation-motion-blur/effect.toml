@@ -20,35 +20,35 @@ unit = "%"
 animate = true
 
 [[param]]
-key = "motionX"
+key = "motion_x"
 label = "motionX"
 min = -2
 max = 2
 default = 0
 
 [[param]]
-key = "motionY"
+key = "motion_y"
 label = "motionY"
 min = -2
 max = 2
 default = 0
 
 [[param]]
-key = "motionZoom"
+key = "motion_zoom"
 label = "motionZoom"
 min = -2
 max = 2
 default = 0
 
 [[param]]
-key = "motionAngle"
+key = "motion_angle"
 label = "motionAngle"
 min = -180
 max = 180
 default = 0
 
 [[param]]
-key = "canvasAspect"
+key = "canvas_aspect"
 label = "canvasAspect"
 min = 0.1
 max = 10
