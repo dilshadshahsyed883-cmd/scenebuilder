@@ -376,7 +376,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
 
     def render_scope(scope, index, active_cuts, entries_by_scope, boundaries,
                      *, selected_entries=None, overrides=None, initial_layers=(),
-                     selected_captions=None):
+                     selected_captions=None, selected_boundaries=None):
         background = (0,0,0,0) if scope else (0,0,0,1)
         captions_by_rank = (captions_by_scope.get(scope, {}) if selected_captions is None
                             else selected_captions)
@@ -387,24 +387,27 @@ def timeline_frames(plan, temporary, log, profiler=None):
         # direct children are still handled once on the final scope surface.
         full_canvas_entries = entries.copy()
         segments = {}
-        if selected_entries is None:
-            claimed_ranks = []
-            for cut in boundaries.get(scope, ()):
+        active_boundaries = (boundaries.get(scope, ()) if selected_boundaries is None
+                             else selected_boundaries)
+        if active_boundaries:
+            # Resolve the highest atomic branch first. Lower independent cuts
+            # are recursively evaluated in both variants, rather than rejected
+            # when their compound lane ranges intersect.
+            def top_rank(cut):
                 _, old, new = boundary_scope(cut)
-                branches = {p[:len(scope)+1] for p in (old,new) if len(p)>len(scope)}
-                ranks = [cut.rank, *(plan.compound_parents[p[-1]][0] for p in branches)]
-                low, high = min(ranks), max(ranks)
-                if any(low <= end and start <= high for start,end in claimed_ranks):
-                    raise ValueError("Simultaneous compound boundary transitions overlap in layer order")
-                claimed_ranks.append((low,high))
-                # Keep unrelated layers between the two atomic branches at
-                # their original ranks in both transition inputs. Only the
-                # affected endpoints are switched between the two variants.
-                rows = [row for row in entries if low <= row[0] <= high]
-                entries = [row for row in entries if not low <= row[0] <= high]
-                segments[id(cut)] = (high,rows)
-                entries.append((low,cut.incoming.span.start,cut,None))
-            entries.sort(key=lambda row: (row[0],row[1]))
+                branches = (p[:len(scope)+1] for p in (old,new) if len(p)>len(scope))
+                return max([cut.rank, *(plan.compound_parents[p[-1]][0] for p in branches)])
+            cut = max(active_boundaries, key=lambda c: (top_rank(c), c.rank,
+                      c.transition.span.start, c.incoming.id))
+            high = top_rank(cut)
+            remaining = tuple(c for c in active_boundaries if c is not cut)
+            rows = [row for row in entries if row[0] <= high]
+            entries = [row for row in entries if row[0] > high]
+            # The prefix includes captions and treatments below the cut.
+            low = min([cut.rank, *(row[0] for row in rows),
+                       *(rank for rank in captions_by_rank if rank <= high)])
+            segments[id(cut)] = (high,rows,remaining)
+            entries.insert(0,(low,cut.incoming.span.start,cut,None))
         with profiler.stage("scene_build", index):
             layers = list(initial_layers)
             caption_ranks = iter(sorted(captions_by_rank))
@@ -420,7 +423,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     # child in isolation or to a sibling outside its branch.
                     cut = clip
                     _, old_path, new_path = boundary_scope(cut)
-                    high, segment_rows = segments[id(cut)]
+                    high, segment_rows, remaining = segments[id(cut)]
                     segment_captions = {r: rs for r,rs in captions_by_rank.items() if rank <= r <= high}
                     # This segment includes all captions through its top lane.
                     while caption_rank is not None and caption_rank <= high:
@@ -440,7 +443,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         return render_scope(scope,index,active_cuts,variant_entries,boundaries,
                                             selected_entries=sorted(rows,key=lambda item:(item[0],item[1])),
                                             overrides=variant_overrides, initial_layers=layers,
-                                            selected_captions=segment_captions)
+                                            selected_captions=segment_captions,
+                                            selected_boundaries=remaining)
                     outgoing_stack = variant(cut.outgoing,old_path,True)
                     incoming_stack = variant(cut.incoming,new_path,False)
                     layers = [Layer(render_transition(outgoing_stack,incoming_stack,cut.transition,index))]
