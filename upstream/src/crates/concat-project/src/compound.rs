@@ -569,6 +569,9 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
             return Err(refused("Scoped edit created an invalid compound parent appearance"));
         }
     }
+    // A drag preview and a committed scoped edit must agree after the
+    // detached ancestors are restored, including active render depth.
+    render_specs(after.active())?;
     Ok(())
 }
 pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],command:Command)->Result<Outcome,CommandError>{
