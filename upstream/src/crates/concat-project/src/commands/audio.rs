@@ -32,6 +32,12 @@ pub(super) fn apply_with_locks(
                 let Some(clip) = timeline.clip(&clip_id) else {
                     return Ok(Outcome::default());
                 };
+                // A collapsed parent selection is not an audio source. Physical
+                // extraction creates a new independent lane and is not admitted
+                // by scoped child transactions; refuse before materializing files.
+                if independent && crate::drag_edit::visible_compound_group(clip).is_some() {
+                    return Err(CommandError::UnsafeEdit{reason:"Expand the compound before extracting audio from an explicit video child".into()});
+                }
                 let media = project.media_by_id(&clip.media_id);
                 if independent && (
                     locked.contains(&clip.track_id)
