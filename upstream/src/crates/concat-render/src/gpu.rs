@@ -2504,6 +2504,17 @@ impl WgpuCompositor {
             && self.output != Signal::Sdr;
         let identity = frame.id() | if keep { 1 << 63 } else { 0 };
         let used = self.used.get(&key).copied().unwrap_or(0);
+        // Uploaded sources are immutable for the duration of a composite.
+        // Repeated uses (including the white mask and shared compound
+        // surfaces) can bind an already claimed slot without consuming
+        // another texture or uploading the same pixels again. Scratch
+        // claims always clear holds and cannot match a frame identity.
+        if let Some(pool) = self.pool.get_mut(&key)
+            && let Some(found) = (0..used.min(pool.len())).find(|&slot| pool[slot].holds == identity)
+        {
+            pool[found].drawn = self.composites;
+            return found;
+        }
         if let Some(pool) = self.pool.get_mut(&key)
             && let Some(found) = (used..pool.len()).find(|&slot| pool[slot].holds == identity)
         {
