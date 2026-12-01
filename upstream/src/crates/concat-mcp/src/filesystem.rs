@@ -496,13 +496,13 @@ mod windows {
         #[test]
         fn small_batches_continue_without_recounting(){
             let temp=tempfile::tempdir().unwrap();
-            let root=pin(temp.path()).unwrap();
-            let roots=vec![Root{alias:None,path:root.path.clone()}];
             fs::create_dir(temp.path().join("nested")).unwrap();
             for i in 0..5{
                 fs::write(temp.path().join("nested").join(format!("{i}.txt")),b"abc").unwrap();
             }
             fs::write(temp.path().join("root.txt"),b"z").unwrap();
+            let root=pin(temp.path()).unwrap();
+            let roots=vec![Root{alias:None,path:root.path.clone()}];
             let cancel=AtomicBool::new(false);
             let mut args=json!({"path":root.path,"resume":true,"countsOnly":true,"maxEntries":2});
             let mut batches=0;
