@@ -1011,6 +1011,12 @@ pub fn apply_with_confirmation(project: &mut Project, mint: &mut IdMint, config:
         if !original.kind.is_visual() || original.extra.contains_key("canvasOwner") {
             return Err(error("Canvas targets must be original image/video clips"));
         }
+        // Canvas layout creates and removes owned lanes and companion clips.
+        // It cannot safely introduce those layers into a persistent compound
+        // without the scoped hierarchy transaction supporting layout commands.
+        if crate::drag_edit::group_of(&original).is_some() {
+            return Err(error("Canvas layout presets cannot create companion layers inside a compound; ungroup first or use parent Canvas Motion"));
+        }
         if locked.contains(&original.track_id) {
             return Err(error("Canvas target is on a locked track"));
         }
@@ -1511,6 +1517,7 @@ const DECODABLE_PRESETS: [u32; 20] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15,
 pub fn can_clear(project: &Project, clip: &Clip, locked: &[String]) -> bool {
     if !matches!(clip.kind, ClipKind::Image | ClipKind::Video)
         || clip.extra.contains_key("canvasOwner")
+        || crate::drag_edit::group_of(clip).is_some()
         || !crate::motion_preset::has_canvas_preset(clip)
         || locked.contains(&clip.track_id)
         || !project.active().tracks.iter().any(|t| t.id == clip.track_id && t.visible)
