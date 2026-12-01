@@ -685,9 +685,15 @@ fn resolve_transitions_at(
                 "fade-black" => Some("concat.fade-black"),
                 "fade-white" => Some("concat.fade-white"),
                 "push" => Some("concat.push"),
+                "zoom" => Some("concat.smooth-zoom"),
+                "wipe-left" | "wipe-right" => Some("concat.linear-wipe"),
                 _ => None,
             };
             if let Some(package) = package {
+                if matches!(cut.kind.as_str(),"wipe-left"|"wipe-right") {
+                    cut.params.entry("direction".into()).or_insert(if cut.kind=="wipe-left"{1.0}else{0.0});
+                    cut.params.entry("softness".into()).or_insert(0.0);
+                }
                 cut.kind = package.to_owned();
             }
         }
