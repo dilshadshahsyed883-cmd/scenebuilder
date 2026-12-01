@@ -6,43 +6,7 @@ use serde_json::{Value,json};
 use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
 pub const MODEL:&str="whisper-large-v3-turbo";
 
-/// Validate a portable caption export without an API call or cache write.
-/// The chosen narration clip's playback duration is the authoritative bound.
-pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
-    if value["timeBase"].is_null() && value.get("words").is_some() {
-        return import_raw_words(value,limit);
-    }
-    if limit==0 || limit>14_400_000
-        || value["timeBase"].as_str()!=Some("source-clip-playback-ms")
-        || value["durationMs"].as_u64()!=Some(limit)
-        || !valid_transcript(value,limit) {
-        return Err("Invalid caption JSON or timing does not match the selected narration duration".into());
-    }
-    let cues:Vec<_>=value["cues"].as_array().ok_or("Missing cues")?.iter().map(|cue|{
-        let words:Vec<_>=cue["words"].as_array().expect("validated words").iter()
-            .map(|word|json!({"text":word["text"],"startMs":word["startMs"],"endMs":word["endMs"]})).collect();
-        json!({"startMs":cue["startMs"],"endMs":cue["endMs"],"text":cue["text"],"words":words})
-    }).collect();
-    let mut imported=json!({"version":1,"timing":"imported-word-timestamps","cues":cues});
-    // Preserve report and original segment metadata from generated sidecars.
-    if let Some(segments)=value.get("sourceSegments").filter(|v|v.is_array()) {
-        imported["sourceSegments"]=segments.clone();
-    }
-    // A portable file can carry a historical report, but never echo arbitrary
-    // caller-controlled objects or errors into MCP diagnostic responses.
-    if let Some(report)=value.get("normalization").filter(|v|v.is_object()) {
-        let mut bounded=json!({"remainingValidationErrors":[],"normalizationReady":true,
-            "timelineTimingReady":true,"historicalReport":true});
-        for key in ["originalWordCount","overlapCount","backwardTimestampCount","invalidDurationCount",
-                    "outOfBoundsTimestampCount","correctedTimestampCount","maximumTimingAdjustmentMs","repairLimitMs"] {
-            if let Some(n)=report.get(key).filter(|v|v.as_f64().is_some_and(|n|n.is_finite()&&n>=0.0)) {
-                bounded[key]=n.clone();
-            }
-        }
-        imported["normalization"]=bounded;
-    }
-    Ok(imported)
-}
+pub use crate::groq_timing::{import_transcript,import_narration,import_segment_transcript,word_timing_available};
 
 pub use crate::groq_timing::import_raw_words;
 
