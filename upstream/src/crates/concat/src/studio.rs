@@ -9072,30 +9072,31 @@ impl Studio {
     /// clip at all when nothing is selected.
     pub fn split_at(&mut self, at: f32, only_selected: bool) {
         let selection = self.selection.clone();
-        if self.timeline().clips.iter().any(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_some()
-            && (!only_selected||selection.is_empty()||selection.contains(&c.id))
-            && c.start<f64::from(at)&&c.start+c.duration>f64::from(at)){
-            self.notify("Open the compound clip before splitting its contents",true);return;
-        }
         let at = f64::from(at);
-        let victims: Vec<String> = self
-            .timeline()
-            .clips
-            .iter()
-            .filter(|clip| {
-                self.scoped_clip(clip)&&clip.start + f64::from(MIN_DURATION) < at
-                    && at < clip.start + clip.duration - f64::from(MIN_DURATION)
-                    && (!only_selected || selection.is_empty() || selection.contains(&clip.id))
-                    && !self.locked(&clip.track_id)
-            })
-            .map(|clip| clip.id.clone())
-            .collect();
-        if !victims.is_empty() {
-            self.apply(Command::SplitClips {
-                clip_ids: victims,
-                time: at,
-            });
+        let mut victims: Vec<String> = self.timeline().clips.iter().filter(|clip| {
+            self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none()
+                && clip.start + f64::from(MIN_DURATION) < at
+                && at < clip.start + clip.duration - f64::from(MIN_DURATION)
+                && (!only_selected || selection.is_empty() || selection.contains(&clip.id))
+                && !self.locked(&clip.track_id)
+        }).map(|clip|clip.id.clone()).collect();
+        let groups:HashSet<String>=self.timeline().clips.iter().filter(|c|self.scoped_clip(c)
+            && (!only_selected||selection.is_empty()||selection.contains(&c.id)))
+            .filter_map(|c|self.scoped_collapsed(c).map(str::to_owned)).collect();
+        if !groups.is_empty(){
+            let Ok(nodes)=concat_project::compound::nodes(self.timeline())else{self.notify("Invalid compound hierarchy",true);return;};
+            for group in groups{
+                let Some(node)=nodes.get(&group)else{continue;};
+                if at<=node.origin||at>=node.origin+node.duration{continue;}
+                if self.compound_edit_scope.is_some(){self.notify("Exit the compound before splitting a nested parent",true);return;}
+                if node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){
+                    self.notify("A compound member is locked",true);return;
+                }
+                victims.extend(node.member_ids.iter().cloned());
+            }
         }
+        victims.sort();victims.dedup();
+        if !victims.is_empty(){self.apply(Command::SplitClips{clip_ids:victims,time:at});}
     }
 
     /// Delete Left / Delete Right, CapCut's Q and W: the selected clips the
@@ -9316,23 +9317,26 @@ impl Studio {
     /// or the lane is locked.
     /// https://github.com/jub0t/Concat/issues/241
     pub fn split_clip_at(&mut self, id: &str, seconds: f32) {
-        let Some(clip) = self.clip(id).cloned() else {
-            return;
-        };
-        if self.locked(&clip.track_id) {
-            return;
-        }
+        let Some(clip) = self.clip(id).cloned() else { return; };
+        if self.locked(&clip.track_id) { return; }
         let fps = f64::from(self.frame_rate().max(1.0));
         let at = (f64::from(seconds) * fps).round() / fps;
         let edge = f64::from(MIN_DURATION);
-        if at <= clip.start + edge || at >= clip.start + clip.duration - edge {
-            return;
-        }
+        let ids=if let Some(group)=self.scoped_collapsed(&clip){
+            if self.compound_edit_scope.is_some(){self.notify("Exit the compound before splitting a nested parent",true);return;}
+            let Ok(nodes)=concat_project::compound::nodes(self.timeline())else{return;};
+            let Some(node)=nodes.get(group)else{return;};
+            if at<=node.origin+edge||at>=node.origin+node.duration-edge{return;}
+            if node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){
+                self.notify("A compound member is locked",true);return;
+            }
+            node.member_ids.clone()
+        }else{
+            if at<=clip.start+edge||at>=clip.start+clip.duration-edge{return;}
+            vec![id.to_owned()]
+        };
         self.flush_commit();
-        self.apply(Command::SplitClips {
-            clip_ids: vec![id.to_owned()],
-            time: at,
-        });
+        self.apply(Command::SplitClips{clip_ids:ids,time:at});
     }
 
     /// Delete: the selection goes, and the hole stays unless the timeline
