@@ -665,6 +665,11 @@ export component App inherits Window {
                 open => { root.start-open(); }
                 open-settings => { root.open-settings(); }
                 open-c-builder => {root.start-c-builder();}
+                mcp-headless: root.settings.tunnel-headless;
+                mcp-switch-enabled: root.settings.tunnel-active && root.settings.tunnel-ready && root.settings.tunnel-key-saved;
+                switch-mcp(headless) => {
+                    root.settings-chatgpt-connect(root.settings.tunnel-binary, root.settings.tunnel-id, "", headless);
+                }
                 open-recent(path) => { root.start-open-recent(path); }
                 reveal-recent(path) => { root.start-reveal-recent(path); }
                 rename-recent(path) => { root.start-rename-recent(path); }
