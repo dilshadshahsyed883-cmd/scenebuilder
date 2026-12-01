@@ -340,6 +340,7 @@ pub(super) fn apply(
                 ));
             }
             let delta = new_duration - before.duration;
+            let group_before=(delta!=0.0&&staged.active().clips.iter().any(|c|crate::drag_edit::group_of(c).is_some())).then(||staged.clone());
             if delta != 0.0 {
                 links(&staged, &tracks, before.start)?;
             }
@@ -395,6 +396,7 @@ pub(super) fn apply(
                     Arc::make_mut(c).start += delta;
                 }
             }
+            if let Some(previous)=group_before{crate::drag_edit::validate_group_motion(&previous,&staged)?;}
             Outcome {
                 created_id: Some(clip_id),
                 applied: true,
