@@ -735,6 +735,9 @@ pub(super) fn apply(
                 if !matches!(source.kind, ClipKind::Audio | ClipKind::Video) {
                     return Err(refused("GPU captions need audio or video"));
                 }
+                if crate::drag_edit::visible_compound_group(source).is_some(){
+                    return Err(refused("Expand the compound before requesting captions for its narration child"));
+                }
             }
             let previous = match request.clone() {
                 Some(value) => staged.extra.insert("gpuCaptionRequest".into(), value),
@@ -752,6 +755,12 @@ pub(super) fn apply(
                 .active()
                 .clip(&artifact.source_clip_id)
                 .ok_or(CommandError::MediaGone)?;
+            if crate::drag_edit::visible_compound_group(source).is_some(){
+                return Err(refused("Expand the compound before importing captions for its narration child"));
+            }
+            if staged.active().clips.iter().any(|c|c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str)==Some(artifact.source_clip_id.as_str()) && crate::drag_edit::group_of(c).is_some()) {
+                return Err(refused("Existing generated captions belong to a compound; ungroup before replacing them"));
+            }
             if (source.start * 1000. - artifact.timeline_start_ms as f64).abs() > 1.
                 || artifact
                     .cues
