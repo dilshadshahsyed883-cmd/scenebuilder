@@ -14,9 +14,9 @@ from pathlib import Path
 
 # Works both as a Python module and when invoked directly as an offline CLI.
 try:
-    from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION
+    from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION
 except ModuleNotFoundError:
-    from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION
+    from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION
 
 PROJECT_NAMES = ("concat.json", "wolfcut.json")
 SAFE_MEDIA = re.compile(r"media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?")
@@ -49,6 +49,17 @@ def _load_project(root: Path):
                 raise TransferError("Invalid Concat project media list")
             return filename, doc
     raise TransferError("No concat.json or legacy wolfcut.json found")
+
+
+def requires_compound_renderer(project: dict) -> bool:
+    timelines = project.get("timelines") or [project]
+    if not isinstance(timelines, list) or not all(isinstance(t, dict) for t in timelines):
+        raise TransferError("Invalid project timelines")
+    active = next((t for t in timelines if t.get("id") == project.get("activeTimelineId")), timelines[0])
+    styles = active.get("concatCompoundStylesV1", {})
+    if not isinstance(styles, dict):
+        raise TransferError("Invalid compound parent styles")
+    return bool(styles)
 
 
 def pack(root: Path, destination: Path) -> dict:
@@ -88,7 +99,7 @@ def pack(root: Path, destination: Path) -> dict:
         member, _, digest, size = seen[identity]
         references.append({"index": index, "member": member, "sha256": digest, "size": size})
     control = {"version": 1, "project_file": manifest_name, "references": references,
-               "render_contract": {"id": RENDER_CONTRACT_ID, "version": RENDER_CONTRACT_VERSION}}
+               "render_contract": {"id": RENDER_CONTRACT_ID, "version": COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
         with zipfile.ZipFile(destination, "x", allowZip64=True) as bundle:
@@ -127,7 +138,7 @@ def restore(archive: Path, destination: Path) -> dict:
             if "render_contract" in control and (not isinstance(declared, dict)
                     or declared.get("id") != RENDER_CONTRACT_ID
                     or type(declared.get("version")) is not int
-                    or declared["version"] not in (1, RENDER_CONTRACT_VERSION)):
+                    or declared["version"] not in (1, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION)):
                 raise TransferError("Concat ZIP render contract does not match this Salad worker image")
             project_name = control["project_file"]
             refs = control.get("references")

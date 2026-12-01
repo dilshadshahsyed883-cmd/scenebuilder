@@ -17,6 +17,8 @@ RENDER_CONTRACT_ID = "concat-cuda-hybrid-v1"
 RENDER_CONTRACT_VERSION = 2
 # Additive capability; legacy v1/v2 bundles remain readable.
 COMPOUND_PARENT_VERSION = 1
+# Styled bundles require this contract; unstyled bundles keep version 2.
+COMPOUND_BUNDLE_CONTRACT_VERSION = 3
 
 
 @dataclass(frozen=True)
