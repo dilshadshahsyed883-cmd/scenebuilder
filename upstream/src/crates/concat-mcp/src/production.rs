@@ -392,7 +392,7 @@ pub fn schema(name:&str)->Value{
     if !read_only(name){props["expectedRevision"]=json!({"type":"string","description":"Reject stale revision."});}
     let mut result=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     if result["properties"].get("target").is_some(){result["oneOf"]=json!([{"required":["clipIds"]},{"required":["target"]}]);}
-    result
+    if name=="batch_edit" { crate::schema::share_repeated_batch_nodes(result) } else { result }
 }
 pub fn build_request(name:&str,mut args:Value)->Result<Request,ApiError>{
     let fields=args.as_object_mut().ok_or_else(||ApiError::invalid("Arguments must be an object"))?;
