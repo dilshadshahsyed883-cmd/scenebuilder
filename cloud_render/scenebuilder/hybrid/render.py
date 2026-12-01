@@ -482,6 +482,23 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     del outgoing_stack,incoming_stack
                     continue
                 if child_path is not None:
+                    # An excluded endpoint may have been the only active
+                    # child of its branch. Do not render empty parent effects
+                    # (especially full-canvas particles) on the opposite side.
+                    if excluded_ids:
+                        def has_content(path):
+                            if any(r.active(index, RATE)
+                                   for rs in captions_by_scope.get(path, {}).values() for r in rs):
+                                return True
+                            for _, _, item, child in entries_by_scope.get(path, ()):
+                                if child is not None:
+                                    if has_content(child):
+                                        return True
+                                elif item is not None and item.id not in excluded_ids:
+                                    return True
+                            return False
+                        if not has_content(child_path):
+                            continue
                     parent = plan.compound_parents[child_path[-1]][1]
                     transform = parent.transform(index)
                     if transform.opacity <= 0:
