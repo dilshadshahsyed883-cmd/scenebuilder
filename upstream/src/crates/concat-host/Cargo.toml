@@ -67,6 +67,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Registry",
   # jobs.rs: whether the process that left a mark is still running.
   "Win32_System_Threading",
+  "Win32_Security", # named project-open/recycle handoff mutex
 ] }
 
 [dev-dependencies]

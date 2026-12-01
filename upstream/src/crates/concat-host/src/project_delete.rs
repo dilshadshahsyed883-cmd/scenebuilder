@@ -307,11 +307,26 @@ pub fn recycle(
     expected_name: &str,
     active_path: Option<&str>,
 ) -> Result<(), String> {
+    // Serialize the handoff with every current Windows ProjectLock::acquire.
+    // The gate is a kernel object, not an open file in the directory being moved.
+    #[cfg(windows)]
+    let _open_gate = crate::lock::ProjectOpenGate::acquire()
+        .map_err(|e| format!("Cannot protect project recycling: {e}"))?;
     let target = prepare(config, selected_path, expected_name, active_path)?;
-    // Hold the same exclusive OS lock used by GUI, API, and headless
-    // editors until the shell completes. No open project can be recycled.
-    let _guard = crate::lock::ProjectLock::acquire(&target.path, "recycle")
+    let guard = crate::lock::ProjectLock::acquire(&target.path, "recycle")
         .map_err(|e| format!("Project is locked or unavailable: {e}"))?;
+    // Revalidate while the editing lock is held, before releasing its handle.
+    let verified = prepare(config, selected_path, expected_name, active_path)?;
+    if verified.path != target.path {
+        return Err("Project folder changed during delete confirmation; nothing was recycled".into());
+    }
+    // On Windows an open descendant handle can prevent the shell from moving
+    // its parent folder, even when FILE_SHARE_DELETE is enabled. Keep the
+    // external gate held until shell completion and Recent metadata update.
+    #[cfg(windows)]
+    drop(guard);
+    #[cfg(not(windows))]
+    let _guard = guard;
     recycle_directory(&target.path)?;
     match fs::symlink_metadata(&target.path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

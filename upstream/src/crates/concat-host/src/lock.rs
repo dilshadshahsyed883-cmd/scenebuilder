@@ -82,6 +82,10 @@ impl ProjectLock {
     /// when another live process holds it; a lock file left by a process
     /// that is gone is taken over.
     pub fn acquire(folder: &Path, role: &str) -> Result<ProjectLock, LockError> {
+        // The Windows shell cannot move a directory with an open child handle.
+        // Serialize the lock-acquisition handoff with native project recycling.
+        #[cfg(windows)]
+        let _open_gate = ProjectOpenGate::acquire()?;
         let path = folder.join(FILE);
         let could_not =
             |error: &dyn std::fmt::Display| LockError::Io(format!("{}: {error}", path.display()));
@@ -166,6 +170,57 @@ impl Drop for ProjectLock {
         if let Some(file) = self.file.take() {
             unlock(&file);
         }
+    }
+}
+
+/// Short-lived Windows cross-process gate for opening and recycling projects.
+/// It lives outside every project directory. A global name intentionally
+/// covers all aliases of a path and all cooperating GUI/API/headless sessions.
+/// The existing per-project file lock still protects the entire editing session.
+#[cfg(windows)]
+pub(crate) struct ProjectOpenGate {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    // Win32 mutex ownership is thread-affine.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(windows)]
+impl ProjectOpenGate {
+    pub(crate) fn acquire() -> Result<Self, LockError> {
+        Self::acquire_for(5000)
+    }
+
+    fn acquire_for(timeout_ms: u32) -> Result<Self, LockError> {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        let name: Vec<u16> = "Global\\SceneBuilder.ProjectOpenRecycle.v1".encode_utf16().chain(Some(0)).collect();
+        // No initial ownership; always wait, including when the name exists.
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(LockError::Io(format!("Cannot open project/recycle gate: {}", std::io::Error::last_os_error())));
+        }
+        match unsafe { WaitForSingleObject(handle, timeout_ms) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self { handle, _thread: std::marker::PhantomData }),
+            status => {
+                let error = std::io::Error::last_os_error();
+                unsafe { CloseHandle(handle); }
+                if status == WAIT_TIMEOUT {
+                    Err(LockError::Io("Another project open/recycle operation is busy; retry shortly".into()))
+                } else {
+                    Err(LockError::Io(format!("Cannot acquire project/recycle gate: {error}")))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProjectOpenGate {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::ReleaseMutex;
+        // SAFETY: acquired on this thread, which cannot transfer this guard.
+        unsafe { ReleaseMutex(self.handle); CloseHandle(self.handle); }
     }
 }
 
@@ -266,6 +321,21 @@ fn same_file(_file: &File, path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    #[cfg(windows)]
+    #[test]
+    fn recycle_gate_prevents_a_concurrent_open_handoff() {
+        let gate = ProjectOpenGate::acquire().expect("gate taken");
+        // A recursive acquisition on the same thread is required for the
+        // recycle path to also take the ordinary project lock.
+        let nested = ProjectOpenGate::acquire().expect("recursive gate");
+        drop(nested);
+        let refused = std::thread::spawn(|| ProjectOpenGate::acquire_for(0).is_err())
+            .join().expect("competing thread");
+        assert!(refused, "gate must exclude the other thread");
+        drop(gate);
+        assert!(ProjectOpenGate::acquire().is_ok());
+    }
 
     #[test]
     fn a_lock_is_taken_named_and_given_back() {
