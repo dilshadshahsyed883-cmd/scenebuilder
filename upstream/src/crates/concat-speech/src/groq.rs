@@ -23,7 +23,7 @@ pub fn normalization_preview(result:Result<Value,String>)->Value {
                 "correctedTimestampCount":0,"maximumTimingAdjustmentMs":0,
                 "remainingValidationErrors":[],"normalizationReady":true,"timelineTimingReady":true
             }));
-            json!({"preview":true,"normalizationReady":true,"timelineTimingReady":true,"normalization":report})
+            json!({"preview":true,"normalizationReady":true,"timelineTimingReady":true,"wordTimingAvailable":word_timing_available(&value),"normalization":report})
         }
         Err(error)=>json!({"preview":true,"normalizationReady":false,"timelineTimingReady":false,
             "remainingValidationErrors":[error]})
