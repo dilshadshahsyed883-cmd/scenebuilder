@@ -3679,8 +3679,17 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             std::fs::create_dir_all(&output).map_err(|e|format!("Could not create output folder: {e}"))?;
             let shots=match cached{Some(shots)=>shots,None=>c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&image_weights,&video_weights,&profile)?.0};
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
+            // On desktop, normalize an existing matching narration sidecar
+            // before creating the project; audio-only projects remain supported.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let prepared = c_builder_headless::PreparedNarration::optional_for_audio(&audio,duration)?;
             let folder = c_builder::write_native_with_profile(&shots, &audio, duration, &output,
                 &project_name, Some(&profile))?;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Some(prepared)=prepared {
+                prepared.write(&audio,&folder,&format!("c{}",shots.len()+1))
+                    .map_err(|e|format!("Native project retained at {}; narration sidecar failed before used-media archival: {e}",folder.display()))?;
+            }
             std::fs::write(folder.join("planning-profile.json"),
                 serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("Native project retained at {}; profile snapshot failed before used-media archival: {e}",folder.display()))?;

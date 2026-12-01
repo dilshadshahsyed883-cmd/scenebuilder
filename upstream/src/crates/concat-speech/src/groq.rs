@@ -25,8 +25,21 @@ pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
     }).collect();
     let mut imported=json!({"version":1,"timing":"imported-word-timestamps","cues":cues});
     // Preserve report and original segment metadata from generated sidecars.
-    for key in ["normalization","sourceSegments"] {
-        if let Some(field)=value.get(key) { imported[key]=field.clone(); }
+    if let Some(segments)=value.get("sourceSegments").filter(|v|v.is_array()) {
+        imported["sourceSegments"]=segments.clone();
+    }
+    // A portable file can carry a historical report, but never echo arbitrary
+    // caller-controlled objects or errors into MCP diagnostic responses.
+    if let Some(report)=value.get("normalization").filter(|v|v.is_object()) {
+        let mut bounded=json!({"remainingValidationErrors":[],"normalizationReady":true,
+            "timelineTimingReady":true,"historicalReport":true});
+        for key in ["originalWordCount","overlapCount","backwardTimestampCount","invalidDurationCount",
+                    "outOfBoundsTimestampCount","correctedTimestampCount","maximumTimingAdjustmentMs","repairLimitMs"] {
+            if let Some(n)=report.get(key).filter(|v|v.as_f64().is_some_and(|n|n.is_finite()&&n>=0.0)) {
+                bounded[key]=n.clone();
+            }
+        }
+        imported["normalization"]=bounded;
     }
     Ok(imported)
 }

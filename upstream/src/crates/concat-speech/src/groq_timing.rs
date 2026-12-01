@@ -319,6 +319,29 @@ mod tests {
         assert!(!valid_transcript(&json!({"version":1,"cues":[{"startMs":0,"endMs":500,"text":"x","words":[]}]}),2000));
     }
     #[test]
+    fn raw_repair_recovers_overlaps_backwards_collapsed_and_audio_boundary() {
+        let raw=json!({"duration":4.0,"segments":[{"start":0.0,"end":4.0,"text":"example"}],
+            "words":[{"word":"a","start":0.1,"end":1.0},
+            {"word":"b","start":0.28,"end":1.3},{"word":"c","start":0.25,"end":0.25},
+            {"word":"d","start":1.8,"end":1.7},{"word":"e","start":3.8,"end":4.1}]});
+        let before=raw.clone();
+        let repaired=import_raw_words(&raw,4000).unwrap();
+        assert_eq!(raw,before);
+        assert!(valid_transcript(&repaired,4000));
+        assert_eq!(repaired["sourceSegments"],raw["segments"]);
+        assert_eq!(repaired["normalization"]["originalWordCount"],5);
+        assert_eq!(repaired["normalization"]["invalidDurationCount"],2);
+        assert_eq!(repaired["normalization"]["outOfBoundsTimestampCount"],1);
+        assert_eq!(repaired,import_raw_words(&raw,4000).unwrap());
+        let words:Vec<Value>=repaired["cues"].as_array().unwrap().iter().flat_map(|c|
+            c["words"].as_array().unwrap().iter()).map(|w|json!({
+                "word":w["text"],"start":w["startMs"].as_u64().unwrap() as f64/1000.0,
+                "end":w["endMs"].as_u64().unwrap() as f64/1000.0})).collect();
+        let again=import_raw_words(&json!({"words":words}),4000).unwrap();
+        assert_eq!(again["cues"],repaired["cues"]);
+        assert_eq!(again["normalization"]["correctedTimestampCount"],0);
+    }
+    #[test]
     fn rejects_words_outside_source_or_overlapping() {
         assert!(!valid_transcript(&json!({"version":1,"cues":[{"startMs":0,"endMs":500,"text":"x","words":[{"text":"x","startMs":0,"endMs":501}]}]}),2000));
         let mut words=vec![];
