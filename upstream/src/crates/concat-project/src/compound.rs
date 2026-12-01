@@ -224,6 +224,8 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
         if styles.get(id)==Some(&style){return Ok(Outcome::default());}
         styles.insert(id.to_owned(),style);
         if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+        // Reject an incompatible active render hierarchy before committing a parent edit.
+        render_specs_with_styles(t,&styles)?;
     }else if styles.remove(id).is_none(){return Ok(Outcome::default());}
     write_styles(project.active_mut(),&styles)?;
     Ok(Outcome{created_id:None,applied:true})
@@ -302,19 +304,26 @@ impl CompoundRenderSpec{
 /// styles and the canonical group hierarchy. Stale styles do not activate
 /// unrelated clips; callers may prune orphaned ids on a subsequent edit.
 pub fn render_specs(t:&Timeline)->Result<BTreeMap<String,CompoundRenderSpec>,CommandError>{
-    let styles=parent_styles(t)?;
+    render_specs_with_styles(t,&parent_styles(t)?)
+}
+fn render_specs_with_styles(t:&Timeline,styles:&BTreeMap<String,CompoundStyle>)->Result<BTreeMap<String,CompoundRenderSpec>,CommandError>{
     if styles.is_empty(){return Ok(BTreeMap::new());}
     let hierarchy=nodes(t)?;
     let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
     let mut specs=BTreeMap::new();
     for (id,style) in styles{
-        let Some(node)=hierarchy.get(&id)else{continue;};
+        let Some(node)=hierarchy.get(id)else{continue;};
         style.validate()?;
         let track=node.member_ids.iter().filter_map(|id|t.clip(id)).filter(|c|c.kind!=crate::model::ClipKind::Audio)
             .filter_map(|c|ranks.get(c.track_id.as_str()).copied()).max();
         if let Some(track)=track{
-            specs.insert(id.clone(),CompoundRenderSpec{id,origin:node.origin,duration:node.duration,track,style});
+            specs.insert(id.clone(),CompoundRenderSpec{id:id.clone(),origin:node.origin,duration:node.duration,track,style:style.clone()});
         }
+    }
+    // Match the desktop and CUDA renderer limit without rejecting legacy,
+    // grouping-only ancestors that do not allocate a compositing surface.
+    if t.clips.iter().any(|c|path(c).iter().filter(|id|specs.contains_key(*id)).count()>16){
+        return Err(refused("Compound render depth exceeds 16"));
     }
     Ok(specs)
 }
