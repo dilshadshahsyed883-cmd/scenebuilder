@@ -1150,11 +1150,14 @@ def _plan_project(document, timeline, resolve_media):
             compound_cut = bool(compound_paths.get(previous.id, ()) or compound_paths.get(incoming.id, ()))
             # Use the same exact native package equivalents as desktop for
             # explicitly styled compounds, including handle-aware timing.
+            legacy_ident = ident
             if compound_cut:
                 ident = {"cross-fade": "concat.cross-dissolve",
                          "fade-black": "concat.fade-black",
                          "fade-white": "concat.fade-white",
-                         "push": "concat.push"}.get(ident, ident)
+                         "push": "concat.push", "zoom": "concat.smooth-zoom",
+                         "wipe-left": "concat.linear-wipe",
+                         "wipe-right": "concat.linear-wipe"}.get(ident, ident)
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
             intensity = (None if "intensity" not in spec else
@@ -1169,6 +1172,9 @@ def _plan_project(document, timeline, resolve_media):
                 cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id], intensity)
                 parameters=spec.get("params",{})
                 if not isinstance(parameters,dict):raise ValueError("Invalid transition parameters")
+                if compound_cut and legacy_ident in ("wipe-left", "wipe-right"):
+                    parameters = {"direction": 1 if legacy_ident == "wipe-left" else 0,
+                                  "softness": 0, **parameters}
                 if parameters:
                     cut=replace(cut,transition=replace(cut.transition,params=tuple(sorted(parameters.items()))))
                 native_cuts.append(cut)
