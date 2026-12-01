@@ -182,10 +182,11 @@ impl Snapshot {
         let duration=c_builder::narration_seconds(&narration)?;
         if duration>86400.0 {return Err("Narration exceeds 24 hours".into());}
         let (transcript,transcript_hash)=transcript(&json_path)?;
-        let normalization=if transcript["timeBase"].is_null() && transcript.get("words").is_some() {
-            narration_timing::import_raw_words(&transcript,(duration*1000.0).round() as u64)?["normalization"].clone()
-        } else { Value::Null };
-        let opening=opening(&transcript,duration)?;
+        let normalized=if transcript["timeBase"].is_null() && transcript.get("words").is_some() {
+            Some(narration_timing::import_raw_words(&transcript,(duration*1000.0).round() as u64)?)
+        } else { None };
+        let normalization=normalized.as_ref().map(|v|v["normalization"].clone()).unwrap_or(Value::Null);
+        let opening=opening(normalized.as_ref().unwrap_or(&transcript),duration)?;
         let intro=match fs::symlink_metadata(library.join("intro")) {
             Ok(_)=>Some(direct_dir(&library,"intro")?),
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,

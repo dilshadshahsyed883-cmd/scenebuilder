@@ -33,6 +33,26 @@ pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
 
 pub use crate::groq_timing::import_raw_words;
 
+/// Produce a bounded diagnostic-only response; never return the full source
+/// transcript or claim a failed parse is ready for timeline timing.
+pub fn normalization_preview(result:Result<Value,String>)->Value {
+    match result {
+        Ok(value)=>{
+            let word_count=value["cues"].as_array().map(|cues|cues.iter().map(|c|
+                c["words"].as_array().map_or(0,Vec::len)).sum::<usize>()).unwrap_or(0);
+            let report=value.get("normalization").cloned().unwrap_or_else(||json!({
+                "originalWordCount":word_count,"overlapCount":0,"backwardTimestampCount":0,
+                "invalidDurationCount":0,"outOfBoundsTimestampCount":0,
+                "correctedTimestampCount":0,"maximumTimingAdjustmentMs":0,
+                "remainingValidationErrors":[],"normalizationReady":true,"timelineTimingReady":true
+            }));
+            json!({"preview":true,"normalizationReady":true,"timelineTimingReady":true,"normalization":report})
+        }
+        Err(error)=>json!({"preview":true,"normalizationReady":false,"timelineTimingReady":false,
+            "remainingValidationErrors":[error]})
+    }
+}
+
 /// Wrap already validated cues for the existing native editable caption engine.
 pub fn local_caption_artifact(transcript:&Value,source:&str,start:u64,preset:Option<&str>)->Value{
     json!({"version":1,"sourceClipId":source,"timelineStartMs":start,
