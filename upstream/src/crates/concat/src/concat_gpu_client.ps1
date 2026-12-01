@@ -521,6 +521,18 @@ function Validate-WorkerProject([string]$manifest,[string]$domain,$headers,$capa
         throw "GPU project JSON is $(Format-ByteSize $size), above worker limit $(Format-ByteSize $maxBytes). Reduce the project or update the Salad worker image."
     }
     $payload=[IO.File]::ReadAllBytes($manifest)
+    # Older hybrid workers may silently ignore the new parent style metadata.
+    # Check only the active timeline; legacy grouping-only projects still work.
+    if ($capabilities.compound_parent_version -ne 1) {
+        $document=[Text.Encoding]::UTF8.GetString($payload).TrimStart([char]0xFEFF) | ConvertFrom-Json
+        $active=@($document.timelines | Where-Object {$_.id -ceq $document.activeTimelineId} | Select-Object -First 1)
+        if ($active.Count -eq 0) {$active=@($document.timelines | Select-Object -First 1)}
+        $timeline=if ($active.Count -gt 0 -and $null -ne $active[0]) {$active[0]} else {$document}
+        $styles=$timeline.concatCompoundStylesV1
+        if ($null -ne $styles -and @($styles.PSObject.Properties).Count -gt 0) {
+            throw "The Salad worker lacks compound parent rendering. Start a matching GPU image before uploading this project."
+        }
+    }
     try {
         $result=Invoke-RestMethod -MaximumRedirection 0 -Method Post -Uri "$domain/api/validate" -Headers $headers -ContentType "application/json" -Body $payload -TimeoutSec 150
     } catch {
