@@ -45,10 +45,15 @@ pub(super) fn apply_with_locks(
                 }
                 ids.insert(source.id.clone(), next.next("c"));
             }
+            let mut snapshot: Option<serde_json::Value> = None;
             let mut last = None;
             let mut groups=std::collections::HashMap::<String,String>::new();
             let mut touched=HashSet::new();
             for mut copy in copies {
+                if let Some(raw)=copy.extra.remove(crate::compound::CLIPBOARD_STYLES_KEY){
+                    if snapshot.as_ref().is_some_and(|previous|previous!=&raw){return Err(CommandError::UnsafeEdit{reason:"Inconsistent compound clipboard snapshot".into()});}
+                    snapshot=Some(raw);
+                }
                 copy.id = ids[&copy.id].clone();
                 if crate::drag_edit::group_of(&copy).is_some() {
                     crate::drag_edit::remap_clip_groups(&mut copy,&mut groups,&mut next);
@@ -73,9 +78,13 @@ pub(super) fn apply_with_locks(
             if !touched.is_empty(){crate::drag_edit::validate_exact_geometry(project,&staged,&touched)?;}
             // Clipboard clips may have originated on another timeline. Group
             // IDs are project-wide; import only complete copied source groups.
-            for source in &project.timelines {
-                if !source.clips.iter().any(|c| ids.contains_key(&c.id)) { continue; }
-                crate::compound::copy_parent_styles(source,staged.active_mut(),&groups,&ids)?;
+            if let Some(raw)=snapshot{
+                crate::compound::paste_clipboard_styles(staged.active_mut(),raw,&groups)?;
+            }else{
+                for source in &project.timelines {
+                    if !source.clips.iter().any(|c| ids.contains_key(&c.id)) { continue; }
+                    crate::compound::copy_parent_styles(source,staged.active_mut(),&groups,&ids)?;
+                }
             }
             let applied = last.is_some();
             *project = staged;
