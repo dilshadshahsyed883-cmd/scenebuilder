@@ -846,6 +846,8 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
     let mut target=style.motion_target(duration).map_err(|e|refused(&e.to_string()))?;
     let expected=target.keys.clone();
     let mode=raw["mode"].as_str().ok_or_else(||invalid("Missing parent motion mode"))?;
+    if !frame.is_finite()||frame<=0.0{return Err(invalid("Invalid parent frame interval"));}
+    if mode!="preset"&&(raw.get("presetId").is_some()||raw.get("presetIndex").is_some())||mode=="clear"&&raw.get("settings").is_some(){return Err(invalid("Unexpected settings for parent motion mode"));}
     if mode=="clear"{
         if concat_project::motion_preset::generated_ownership(&target).is_none(){return Err(refused("No intact generated parent motion; authored keys are protected"));}
         concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;
@@ -1932,7 +1934,12 @@ pub trait NativeEditor {
                     let id=raw["presetId"].as_str().ok_or_else(||invalid("Missing effect preset ID"))?;
                     if raw["mode"]=="remove"{style.effects.retain(|e|e.id!=id);}
                     else if raw["mode"]=="apply"{
-                        let settings=effect_overrides(id,raw.get("settings"))?;
+                        let settings=if gpu_catalogue_has("filters",id){
+                            // Native look presets carry their packaged settings.
+                            if raw.get("settings").is_some(){return Err(invalid("Named filter looks use their native preset defaults"));}
+                            if concat_effects::Catalogue::builtin().get(id).is_none(){return Err(invalid("Unknown filter preset"));}
+                            Default::default()
+                        }else{effect_overrides(id,raw.get("settings"))?};
                         let mut entry=AppliedFilter::new(id);entry.params=settings;
                         model::upsert_effect(&mut style.effects,entry);
                     }else{return Err(invalid("Unknown parent effect mode"));}
