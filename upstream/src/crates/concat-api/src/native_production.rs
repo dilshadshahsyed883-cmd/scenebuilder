@@ -104,7 +104,8 @@ pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], 
             let mut seen = HashSet::with_capacity(timeline.clips.len());
             for clip in &timeline.clips {
                 if !seen.insert(clip.id.as_str()) { return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing")); }
-                if eligible(clip)
+                // An inferred bulk filter is not an explicit child scope.
+                if eligible(clip) && concat_project::drag_edit::visible_compound_group(clip).is_none()
                     && (kind == "both" || (kind == "image" && clip.kind == model::ClipKind::Image)
                         || (kind == "video" && clip.kind == model::ClipKind::Video))
                     && track.is_none_or(|id| clip.track_id == id)
@@ -1066,6 +1067,11 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
     let t=project.active();
     let mut members=t.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
     if !(2..=24).contains(&members.len()) {return Err(invalid("Select a native overlay group of 2–24 layers"));}
+    let styles=concat_project::compound::parent_styles(t).map_err(|e|refused(&e.to_string()))?;
+    if members.iter().any(|c|concat_project::drag_edit::group_ancestors(c).into_iter()
+        .chain(concat_project::drag_edit::group_of(c)).any(|id|styles.contains_key(id))) {
+        return Err(refused("Portable overlay presets cannot represent compound parent appearance; preserve the original project or reset the parent style first"));
+    }
     members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));
     let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
     let end=members.iter().map(|c|c.start+c.duration).fold(f64::NEG_INFINITY,f64::max);
@@ -2440,6 +2446,9 @@ pub trait NativeEditor {
                 || !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
                 return Err(refused("Overlay group contains protected, locked or unrelated clips"));
             }
+        }
+        if mode=="transform" && members.iter().any(|c|concat_project::drag_edit::visible_compound_group(c).is_some()) {
+            return Err(refused("Use compound parent transform for a collapsed overlay group, or expand it to edit individual layers"));
         }
         let ids=members.iter().map(|c|c.id.clone()).collect::<Vec<_>>();
         let fields=["offsetX","offsetY","scaleFactor","rotation","opacityFactor"];
