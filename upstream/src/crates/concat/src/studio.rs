@@ -4366,8 +4366,9 @@ impl Studio {
 
     /// Compose a canvas from native editable media, rectangle and title clips.
     pub fn apply_canvas_preset(&mut self, json: &str, all: bool, images:bool, videos:bool) {
-        if !all&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only. Open the compound to edit its contents, or use parent Canvas Motion.",true);return;}
-        if !all&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
+        if !self.production_transaction && (self.compound_edit_scope.is_some() || (!all && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
+            self.notify("Canvas layout presets need ungrouped media; use parent Canvas Motion for a compound.",true);return;
+        }
         let config = match concat_project::canvas_preset::Config::from_json(json) {
             Ok(config) => config, Err(e) => { self.notify(&e, true); return; }
         };
@@ -4379,13 +4380,15 @@ impl Studio {
             ((c.kind==model::ClipKind::Image && images)||(c.kind==model::ClipKind::Video && videos)) && !c.extra.contains_key("canvasOwner")
             && !self.locked(&c.track_id)
             && self.timeline().track(&c.track_id).is_some_and(|t| t.visible)
+            && concat_project::drag_edit::group_of(c).is_none()
             && (all || self.selection.contains(&c.id))).map(|c|c.id.clone()).collect();
         self.stage_canvas_plans(vec![(config,targets)]);
     }
 
     pub fn apply_canvas_favourites_randomly(&mut self, images:bool,videos:bool,selected_only:bool) {
-        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Open the compound to apply child Canvas layout presets.",true);return;}
-        if selected_only&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
+        if !self.production_transaction && (self.compound_edit_scope.is_some() || (selected_only && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
+            self.notify("Canvas layout presets need ungrouped media; use parent Canvas Motion for a compound.",true);return;
+        }
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         let pool:Vec<_>=concat_project::canvas_preset::ACTIVE_PRESETS.into_iter().filter(|preset|self.prefs.canvas_preset_favourites.contains(&format!("canvas:{preset}")))
             .filter_map(concat_project::canvas_preset::Config::editor_default).collect();
@@ -4395,6 +4398,7 @@ impl Studio {
             ((c.kind==model::ClipKind::Image && images)||(c.kind==model::ClipKind::Video && videos))
             && !c.extra.contains_key("canvasOwner") && !self.locked(&c.track_id)
             && self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
+            && concat_project::drag_edit::group_of(c).is_none()
             && (!selected_only || self.selection.contains(&c.id)))
             .map(|c|(pool[draw(pool.len())].clone(),vec![c.id.clone()])).collect();
         if plans.is_empty() {self.notify("No eligible media in the chosen scope.",true);return;}
@@ -4402,8 +4406,9 @@ impl Studio {
     }
 
     pub fn clear_canvas_presets(&mut self, selected_only:bool, images:bool, videos:bool) {
-        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Open the compound to clear child Canvas layout presets.",true);return;}
-        if selected_only&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
+        if !self.production_transaction && (self.compound_edit_scope.is_some() || (selected_only && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
+            self.notify("Ungroup media before clearing owned Canvas layout layers.",true);return;
+        }
         if !images && !videos { self.notify("Choose Images or Video Clips first.",true);return; }
         self.flush_commit();
         let locked_tracks:Vec<_>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
@@ -4514,6 +4519,10 @@ impl Studio {
     }
 
     pub fn apply_caption_preset(&mut self, preset: &str, all: bool) {
+        if all && self.compound_edit_scope.is_some() {self.notify("Return to the main timeline before changing the project-wide caption look.",true);return;}
+        if !all && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|self.scoped_collapsed(c).is_some())) {
+            self.notify("Open the compound and select its caption children to edit their text look.",true);return;
+        }
         self.flush_commit();
         let Some(style) = self.caption_effective_style(preset).filter(|_| {
             self.text_presets.iter().any(|p|
@@ -4525,6 +4534,7 @@ impl Studio {
         let selected_caption_lane = self.selection.iter()
             .filter_map(|id| self.clip(id))
             .find(|c| c.kind == model::ClipKind::Text
+                && self.scoped_clip(c) && self.scoped_collapsed(c).is_none()
                 && !c.extra.contains_key("canvasOwner")
                 && !self.locked(&c.track_id))
             .map(|c| c.track_id.clone());
@@ -4534,6 +4544,7 @@ impl Studio {
             // otherwise style only positively identified captions, never titles.
             self.timeline().clips.iter()
                 .filter(|clip| clip.kind == model::ClipKind::Text
+                    && self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none()
                     && !self.locked(&clip.track_id)
                     && !clip.extra.contains_key("canvasOwner")
                     && self.timeline().track(&clip.track_id).is_some_and(|t| t.visible)
@@ -4547,6 +4558,7 @@ impl Studio {
             self.edit_targets().into_iter()
                 .filter(|id| self.clip(id).is_some_and(|clip|
                     clip.kind == model::ClipKind::Text
+                    && self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none()
                     && !self.locked(&clip.track_id)
                     && !clip.extra.contains_key("canvasOwner")
                     && self.timeline().track(&clip.track_id).is_some_and(|t| t.visible)))
@@ -4683,6 +4695,7 @@ impl Studio {
     }
 
     fn place_builtin_overlay_inner(&mut self, id: &str) -> Result<(), String> {
+        if self.compound_edit_scope.is_some(){return Err("Return to the main timeline before inserting overlay layers".into());}
         let media_id=self.import_portable_overlay_asset(id)?;
         self.place_overlay_png_media(&media_id,5.0)
     }
@@ -4723,6 +4736,7 @@ impl Studio {
     }
 
     fn place_overlay_png_media(&mut self,media_id:&str,duration:f32)->Result<(),String>{
+        if self.compound_edit_scope.is_some(){return Err("Return to the main timeline before inserting overlay layers".into());}
         let start=f64::from(self.playhead.max(0.0));
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
         let op=serde_json::json!({"action":"overlay_add","start":start,"duration":duration,
@@ -4743,6 +4757,7 @@ impl Studio {
     /// Insert native overlay presets through the same atomic path as MCP.
     pub(crate) fn place_overlay_preset(&mut self, id: &str) {
         if self.session.is_none() { return; }
+        if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting overlay presets.",true);return;}
         let start=f64::from(self.playhead.max(0.0));
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
         let spec=serde_json::json!({"action":"batch_edit","operations":[{"action":"overlay_add",
@@ -4759,6 +4774,7 @@ impl Studio {
 
     pub(crate) fn apply_overlay_with_motion(&mut self,id:&str,duration:f32,background:i32,color:&str,opacity:f32,fade_in:f32,fade_out:f32,motion_in:i32,motion_out:i32,in_seconds:f32,out_seconds:f32,strength:f32) {
         if self.session.is_none(){return;}
+        if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting overlay presets.",true);return;}
         let start=f64::from(self.playhead.max(0.0));
         let mut op=if let Some(name)=id.strip_prefix("custom:"){
             let lib=match concat_mcp::production::overlay_library::load(&self.host.dirs.config){Ok(v)=>v,Err(e)=>{self.notify(&e.message,true);return;}};
@@ -5033,7 +5049,7 @@ impl Studio {
     }
 
     pub(crate) fn edit_selected_overlay_gradient(&mut self,from:&str,to:&str,angle:f32){
-        let candidates=self.selection.iter().filter_map(|id|self.clip(id)).filter(|c|c.kind==model::ClipKind::Image&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)==Some(true)).collect::<Vec<_>>();
+        let candidates=self.selection.iter().filter_map(|id|self.clip(id)).filter(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_none()&&c.kind==model::ClipKind::Image&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)==Some(true)).collect::<Vec<_>>();
         let marked=candidates.iter().filter(|c|c.extra.contains_key("concatOverlayGradient")).collect::<Vec<_>>();
         let id=if marked.len()==1{Some(marked[0].id.clone())}else if candidates.len()==1{Some(candidates[0].id.clone())}else{None};
         let Some(id)=id else{self.notify("Select exactly one gradient or overlay PNG layer",true);return;};
@@ -5042,6 +5058,7 @@ impl Studio {
     }
 
     pub(crate) fn edit_overlay_controls(&mut self,id:&str,mode:&str,x:f32,y:f32,scale:f32,rotation:f32,opacity:f32){
+        if self.compound_edit_scope.is_some(){self.notify("Edit individual overlay children here, or return to the main timeline for group controls.",true);return;}
         if self.selected_overlay_group().as_deref()!=Some(id){self.notify("Select a current overlay group first",true);return;}
         let mut op=serde_json::json!({"action":"overlay_group","groupId":id,"mode":mode});
         if mode=="transform"{op["offsetX"]=serde_json::json!(x);op["offsetY"]=serde_json::json!(y);
@@ -5249,6 +5266,7 @@ impl Studio {
     /// nothing until a knob moves - called `label`, and opens the
     /// inspector on its Adjust page, where those knobs are.
     pub fn place_adjustment_layer(&mut self, label: &str) {
+        if self.compound_edit_scope.is_some()&&self.selected_parent_id().is_none(){self.notify("Return to the main timeline before inserting an adjustment layer.",true);return;}
         self.place_filter_layer(ADJUST_ID, label);
         self.inspector_jump = (self.inspector_jump.0 + 1, "Layer", "Adjust");
     }
@@ -8728,6 +8746,8 @@ impl Studio {
         let Some(clip) = self.clip(id).cloned() else {
             return;
         };
+        if !self.scoped_clip(&clip)||self.scoped_collapsed(&clip).is_some(){self.notify("Open the compound and select an individual media child to reverse.",true);return;}
+        if clip.speed_curve.is_some(){self.notify("Reverse is unavailable for variable-speed clips; clear the speed curve first.",true);return;}
         let audio_only = match clip.kind {
             model::ClipKind::Video => false,
             model::ClipKind::Audio => true,
@@ -8768,6 +8788,10 @@ impl Studio {
             target,
         };
         let clip_id = clip.id.clone();
+        let expected_media_id=clip.media_id.clone();
+        let expected_media_path=media.path.clone();
+        let expected_timeline=self.timeline().id.clone();
+        let expected_scope=self.compound_edit_scope.clone();
         self.reverse_jobs.insert(clip_id.clone(), 0.0);
         self.notify(&tf("studio.reversing", &[&media.name]), false);
         let reversers = Arc::clone(&self.host.reversers);
@@ -8789,10 +8813,15 @@ impl Studio {
                 });
                 (clip_id, start, covered, result)
             },
-            |studio, _, _, (clip_id, start, covered, result)| {
+            move |studio, _, _, (clip_id, start, covered, result)| {
                 studio.reverse_jobs.remove(&clip_id);
                 match result {
-                    Ok(path) => studio.adopt_reversed(&clip_id, &path, start, covered),
+                    Ok(path) => {
+                        let valid=studio.timeline().id==expected_timeline && studio.compound_edit_scope==expected_scope
+                            && studio.clip(&clip_id).is_some_and(|c|c.media_id==expected_media_id&&c.speed_curve.is_none()&&studio.scoped_clip(c)&&studio.scoped_collapsed(c).is_none())
+                            && studio.project().media_by_id(&expected_media_id).is_some_and(|m|m.path==expected_media_path);
+                        if valid{studio.adopt_reversed(&clip_id, &path, start, covered)}else{studio.notify("Clip or compound scope changed while reversing; apply again.",true);}
+                    },
                     Err(error) if error.contains("cancelled") => {}
                     Err(error) => studio.notify(&tf("studio.reverse", &[&error]), true),
                 }
@@ -8826,12 +8855,12 @@ impl Studio {
             item.name = format!("{} (reversed)", original.name);
         }
         item.origin = Some(model::MediaOrigin::Processed);
-        self.apply(Command::ReplaceClipMedia {
+        if let Err(error)=self.apply_result(Command::ReplaceClipMedia {
             clip_id: id.to_owned(),
             item,
             source_start: Some(0.0),
             enhanced: false,
-        });
+        }) {self.notify(&error,true);return;}
         self.request_preview();
         self.notify(&t("studio.reversedClipNowShows"), false);
     }
