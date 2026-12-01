@@ -1032,10 +1032,12 @@ mod tests{
         assert_eq!(native_command_targets(&json!([{"op":"setClipKey","clipId":"a","property":"scale","at":0,"value":1.1},{"op":"moveClips","moves":[{"clipId":"a","trackId":"v","start":2}]}])).unwrap(),vec!["a".to_owned()]);
         for bad in [
             json!([{"op":"deleteClip","clipId":"a"}]),
-            json!([{"op":"trimClip","clipId":"a","edge":"end","delta":1,"ripple":true}]),
+            json!([{"op":"trimClip","clipId":"a","edge":"end","delta":1,"ripple":"true"}]),
             json!([{"op":"setClipKey","clipId":"a","property":"scale","at":2,"value":1}]),
             json!([{"op":"moveClips","moves":[{"clipId":"a","trackId":"v","start":0},{"clipId":"a","trackId":"v","start":1}]}])
         ] {assert!(native_command_targets(&bad).is_err());}
+        // Ripple is structurally valid; execution requires explicit compound scope.
+        assert_eq!(native_command_targets(&json!([{"op":"trimClip","clipId":"a","edge":"end","delta":1,"ripple":true}])).unwrap(),vec!["a".to_owned()]);
     }
     #[test]
     fn recipe_plan_is_seeded_scoped_revision_bound_and_read_only() {
@@ -1068,7 +1070,15 @@ mod tests{
         invalid["recipe"]["operations"][0]=json!({"action":"bulk_adjustment","mode":"set","clipIds":["g"],"settings":{"scale":1.2}});
         assert!(plan_recipe(&view,&invalid).is_err());
         invalid["recipe"]["operations"][0]=json!({"action":"bulk_animation","mode":"random","clipIds":["a"]});
+        let random_plan=plan_recipe(&view,&invalid).unwrap();
+        assert_eq!(random_plan,plan_recipe(&view,&invalid).unwrap());
+        assert_eq!(random_plan["batch"]["operations"][0]["clipIds"],json!(["a"]));
+        invalid["recipe"]["operations"][0]["mode"]=json!("unsupported");
         assert!(plan_recipe(&view,&invalid).is_err());
+        invalid["recipe"]["samplePercent"]=json!(100);
+        invalid["recipe"]["operations"][0]=json!({"action":"native_commands","commands":[{"op":"trimClip","clipId":"a","edge":"end","delta":1,"ripple":true}]});
+        assert!(plan_recipe(&view,&invalid).is_err(),"unscoped ripple must be refused");
+        invalid["recipe"]["operations"][0]=json!({"action":"bulk_animation","mode":"random","clipIds":["a"]});
         invalid["recipe"]["version"]=json!(2);
         assert!(plan_recipe(&view,&invalid).is_err());
     }
