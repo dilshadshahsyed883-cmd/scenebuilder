@@ -132,8 +132,11 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(status["output_sha256"], "")
         self.assertEqual(status["output_size"], 0)
         self.assertEqual(self.delivered, [])
-        self.assertTrue((self.worker.inputs / "cancelrender/project.zip").is_file())
-        self.assertTrue((self.worker.outputs / "cancelrender.mp4").is_file())
+        # Cancellation must retain the exact source ZIP, but must never
+        # publish the uncommitted attempt as a completed downloadable MP4.
+        self.assertEqual((self.worker.inputs / "cancelrender/project.zip").read_bytes(), self.data)
+        self.assertFalse((self.worker.outputs / "cancelrender.mp4").exists())
+        self.assertEqual(list(self.worker.outputs.glob(".render-attempt-*")), [])
 
     def test_cancel_completed_result_leaves_it_available(self):
         self.add("completed")
