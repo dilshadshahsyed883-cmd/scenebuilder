@@ -12,7 +12,7 @@ from .creative_transitions import CREATIVE_IDS, CREATIVE_KINDS, render_creative_
 
 _KINDS = {"dissolve": 0, "fade": 1, "wipe": 2, "slide": 3, "zoom": 4,
           "native-fade-black": 5, "native-fade-white": 6,
-          "native-push": 205}
+          "native-push": 205, "native-linear-wipe": 206}
 _KINDS.update({slug: index + 7 for slug, index in CAPCUT_KINDS.items()})
 _KINDS.update({slug: index + 100 for slug, index in CREATIVE_KINDS.items()})
 PROFESSIONAL_KINDS = {"cross-dissolve": 200, "dip-to-color": 201, "smooth-zoom": 202,
@@ -43,7 +43,7 @@ _DIRECTIONS = {"left": 0, "right": 1, "up": 2, "down": 3}
 NATIVE_FADES = {"concat.fade-black": "native-fade-black",
                 "concat.fade-white": "native-fade-white"}
 NATIVE_TRANSITIONS = {**NATIVE_FADES, **CAPCUT_IDS, **CREATIVE_IDS, **PROFESSIONAL_IDS,
-                      "concat.push": "native-push"}
+                      "concat.push": "native-push", "concat.linear-wipe": "native-linear-wipe"}
 
 
 @dataclass(frozen=True)
@@ -61,10 +61,14 @@ class Transition:
             raise ValueError("Unknown transition kind")
         if self.kind in PROFESSIONAL_KINDS:
             professional_controls(self.kind, dict(self.params))
-        elif self.kind == "native-push":
+        elif self.kind in ("native-push", "native-linear-wipe"):
             params = dict(self.params)
-            if set(params) - {"direction"} or params.get("direction", 0) not in (0, 1, 2, 3):
-                raise ValueError("Invalid native push direction")
+            allowed = {"direction", "softness"} if self.kind == "native-linear-wipe" else {"direction"}
+            softness = params.get("softness", 20)
+            if (set(params) - allowed or params.get("direction", 0) not in (0, 1, 2, 3)
+                    or type(softness) not in (int, float) or not isfinite(softness)
+                    or not 0 <= softness <= 100):
+                raise ValueError("Invalid native directional transition controls")
         elif self.params:
             from .creative_transitions import controls
             if self.kind not in CREATIVE_KINDS or self.kind=="clock-wipe":raise ValueError("Unsupported transition controls")
@@ -84,7 +88,7 @@ class Transition:
             raise ValueError("Frame index must be a nonnegative integer")
         if frame_index < self.span.start:
             return 0.0
-        if self.kind in NATIVE_FADES.values() or self.kind == "native-push" or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS:
+        if self.kind in NATIVE_FADES.values() or self.kind in ("native-push", "native-linear-wipe") or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS:
             return min((frame_index - self.span.start) / (self.span.end - self.span.start), 1.0)
         last = self.span.end - 1
         if frame_index >= last:
@@ -197,6 +201,16 @@ extern "C" __global__ void transition_rgba(
                                   pro_blur(incoming,u,v,radius/width,radius/height,width,height),p);
             output[i]=make_float4(display_channel(mixed.x),display_channel(mixed.y),display_channel(mixed.z),mixed.w);
         }
+    } else if (kind == 206) {
+        // Native linear wipe: the same eased clock, direction and edge
+        // softness as the desktop package; blend straight-alpha surfaces.
+        float p=progress*progress*(3.f-2.f*progress);
+        float u=(x+.5f)/width,v=(y+.5f)/height;
+        float coord=direction==0?u:direction==1?1.f-u:direction==2?1.f-v:v;
+        float soft=fmaxf(softness*.003f,.001f);
+        float q=pro_sat((coord-(p-soft))/(2.f*soft));
+        float m=q*q*(3.f-2.f*q);
+        output[i]=blend_rgba(outgoing[i],incoming[i],1.f-m);
     } else if (kind == 205) {
         // Existing desktop concat.push: both surfaces move together with
         // a smoothstep clock; retain each selected surface's own alpha.
@@ -280,8 +294,10 @@ def render_transition(outgoing, incoming, transition: Transition, frame_index: i
 
     professional = transition.kind in PROFESSIONAL_KINDS
     cfg = professional_controls(transition.kind, dict(transition.params)) if professional else _PRO_DEFAULTS
-    direction = (int(dict(transition.params).get("direction", _DIRECTIONS[transition.direction]))
-                 if transition.kind == "native-push" else
+    if transition.kind == "native-linear-wipe":
+        cfg = {**cfg, "softness": dict(transition.params).get("softness", 20)}
+    direction = (int(dict(transition.params).get("direction", 0))
+                 if transition.kind in ("native-push", "native-linear-wipe") else
                  int(cfg["direction"]) if professional else _DIRECTIONS[transition.direction])
     strength = transition.intensity if transition.intensity is not None else (.7 if professional else 1.)
     cp = cuda()
