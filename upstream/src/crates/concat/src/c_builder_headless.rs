@@ -59,11 +59,6 @@ fn transcript(path:&Path)->Result<(Value,String),String>{
 mod narration_timing;
 
 fn opening(v:&Value, duration:f64)->Result<Value,String>{
-    let normalized;
-    let v=if v["timeBase"].is_null() && v.get("words").is_some(){
-        normalized=narration_timing::import_raw_words(v,(duration*1000.0).round() as u64)?;
-        &normalized
-    }else{v};
     let rows=v.get("segments").and_then(Value::as_array)
         .or_else(||v.get("cues").and_then(Value::as_array))
         .or_else(||v.as_array()).ok_or("Expected timestamped narration segments or cues")?;
@@ -160,29 +155,10 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  // Use the same portable conversion and source-bound sidecar writer in GUI
  // and shared-folder headless C Builder.
  fn portable_narration(value:Value,duration:f64)->Result<Value,String>{
-            let portable=if value["timeBase"].is_null() && value.get("words").is_some(){
-                let duration_ms=(duration*1000.0).round() as u64;
-                let mut converted=narration_timing::import_raw_words(&value,duration_ms)?;
-                converted["timeBase"]=json!("source-clip-playback-ms");
-                converted["durationMs"]=json!(duration_ms);
-                converted
-            }else if value["timeBase"].is_null(){
-                let rows=value.get("segments").or_else(||value.get("cues")).or_else(||value.is_array().then_some(&value))
-                    .and_then(Value::as_array).ok_or("Expected timed narration segments")?;
-                if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
-                let duration_ms=(duration*1000.0).round() as u64;
-                let mut cues=Vec::with_capacity(rows.len());let mut previous=0;
-                for row in rows{
-                    let time=|s:&str,ms:&str|row[ms].as_u64().or_else(||row[s].as_f64().filter(|v|v.is_finite()&&*v>=0.0&&*v*1000.0<=duration_ms as f64+0.5).map(|v|(v*1000.0).round() as u64));
-                    let start=time("start","startMs").ok_or("Missing segment start")?;
-                    let end=time("end","endMs").ok_or("Missing segment end")?;
-                    let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
-                    if start<previous||end<=start||end>duration_ms{return Err("Invalid segment timings".into());}
-                    previous=end;cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
-                }
-                json!({"version":1,"timeBase":"source-clip-playback-ms","timing":"segment-timestamps","durationMs":duration_ms,"cues":cues})
-            }else{value};
-
+    let duration_ms=(duration*1000.0).round() as u64;
+    let mut portable=narration_timing::import_transcript(&value,duration_ms)?;
+    portable["timeBase"]=json!("source-clip-playback-ms");
+    portable["durationMs"]=json!(duration_ms);
     Ok(portable)
  }
  pub(crate) struct PreparedNarration {
@@ -252,11 +228,10 @@ impl Snapshot {
         let duration=c_builder::narration_seconds(&narration)?;
         if duration>86400.0 {return Err("Narration exceeds 24 hours".into());}
         let (transcript,transcript_hash)=transcript(&json_path)?;
-        let normalized=if transcript["timeBase"].is_null() && transcript.get("words").is_some() {
-            Some(narration_timing::import_raw_words(&transcript,(duration*1000.0).round() as u64)?)
-        } else { None };
-        let normalization=normalized.as_ref().map(|v|v["normalization"].clone()).unwrap_or(Value::Null);
-        let opening=opening(normalized.as_ref().unwrap_or(&transcript),duration)?;
+        // Validate every segment/cue/word before the bounded opening analysis.
+        let validated=portable_narration(transcript,duration)?;
+        let normalization=validated["normalization"].clone();
+        let opening=opening(&validated,duration)?;
         let intro=match fs::symlink_metadata(library.join("intro")) {
             Ok(_)=>Some(direct_dir(&library,"intro")?),
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,

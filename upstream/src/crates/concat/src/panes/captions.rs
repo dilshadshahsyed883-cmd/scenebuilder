@@ -695,6 +695,7 @@ impl CaptionsPane {
         else if self.groq_state.error.is_some() {"failed"}else{"idle"};
         serde_json::json!({"state":state,"sourceClipId":request.map(|r|r.source_id.as_str()),
             "durationSeconds":request.map(|r|r.duration),"transcriptReady":ready,
+            "wordTimingAvailable":ready&&self.groq_state.transcript.as_ref().is_some_and(|t|t["timing"]!="segment-timestamps"),
             "error":self.groq_state.error.as_deref(),
             "applyCaptions":self.groq_state.apply_captions,
             "model":if self.groq_state.imported {"imported-json"}else{concat_speech::groq::MODEL}})
@@ -707,6 +708,7 @@ impl CaptionsPane {
         if !self.groq_source_matches(studio,request){return Err("Narration changed; prepare it again".into());}
         let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
         let mut page=concat_mcp::production::narration_page(transcript,offset,limit,words)?;
+        page["wordTimingAvailable"]=serde_json::json!(transcript["timing"]!="segment-timestamps");
         page["sourceClipId"]=serde_json::json!(source);
         page["timelineStartMs"]=serde_json::json!((studio.clip(source).ok_or("Narration clip removed")?.start*1000.0).round() as u64);
         page["durationMs"]=serde_json::json!((request.duration*1000.0).round() as u64);
@@ -733,7 +735,7 @@ impl CaptionsPane {
             "timelineStartMs":(clip.start*1000.0).round() as u64,
             "durationMs":(request.duration*1000.0).round() as u64,
             "timeBase":"source-clip-playback-ms","model":if self.groq_state.imported {"imported-json"}else{concat_speech::groq::MODEL},
-            "cues":cues
+            "timing":transcript["timing"],"cues":cues
         });
         let bytes=serde_json::to_vec_pretty(&document).map_err(|e|e.to_string())?;
         if bytes.len()>32*1024*1024 {return Err("Narration JSON exceeds 32 MiB".into());}
@@ -805,10 +807,11 @@ impl CaptionsPane {
         let stamp=media_stamp(&request.path).ok_or("Narration source file is unavailable")?;
         let count=transcript["cues"].as_array().map_or(0,Vec::len);
         let normalization=transcript["normalization"].clone();
+        let word_timing=transcript["timing"]!="segment-timestamps";
         self.groq_state=GroqState{request:Some(request),stamp:Some(stamp),transcript:Some(transcript),
             imported:true,..GroqState::default()};
         Ok(serde_json::json!({"imported":true,"filename":filename,"sourceClipId":source,
-            "cueCount":count,"transcriptReady":true,"normalization":normalization,"apiCalled":false,"gpuCacheWritten":false}))
+            "cueCount":count,"transcriptReady":true,"wordTimingAvailable":word_timing,"normalization":normalization,"apiCalled":false,"gpuCacheWritten":false}))
     }
 
     fn read_narration_import(studio:&Studio,source:&str,path:&Path)->Result<serde_json::Value,String>{
@@ -876,7 +879,7 @@ impl CaptionsPane {
         if !self.groq_source_matches(studio,request){return Err("Narration changed after import".into());}
         let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
         let start=(studio.clip(source).ok_or("Narration clip missing")?.start*1000.0).round() as u64;
-        let artifact=concat_speech::groq::local_caption_artifact(transcript,source,start,preset);
+        let artifact=concat_speech::groq::local_caption_artifact(transcript,source,start,preset)?;
         studio.apply_result(Command::ImportGpuCaptions{artifact})?;
         self.groq_state.apply_captions=true;
         Ok(serde_json::json!({"captionsApplied":true,"apiCalled":false,"sourceClipId":source}))

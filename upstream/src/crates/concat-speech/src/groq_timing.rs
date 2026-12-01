@@ -2,6 +2,81 @@
 //! Convert provider word timestamps to the existing GPU transcript contract.
 use serde_json::{Value, json};
 
+/// Parse and validate the entire narration without an API call or cache write.
+/// Segment-only narration remains analysis-only; never synthesize word timing.
+/// The chosen narration clip's playback duration is the authoritative bound.
+pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
+    if limit==0 {return Err("Invalid narration duration".into());}
+    if value["timeBase"].is_null() {
+        if value.get("words").is_some() {
+            let imported=import_raw_words(value,limit)?;
+            if let Some(segments)=value.get("segments") { import_segments(segments,limit)?; }
+            return Ok(imported);
+        }
+        return import_segments(value,limit);
+    }
+    if value["timeBase"].as_str()!=Some("source-clip-playback-ms")
+        || value["durationMs"].as_u64()!=Some(limit) {
+        return Err("Narration JSON does not match the selected narration duration".into());
+    }
+    if value["timing"]=="segment-timestamps" {
+        return import_segments(value,limit);
+    }
+    if limit>14_400_000 || !valid_transcript(value,limit) {
+        return Err("Invalid caption JSON or timing does not match the selected narration duration".into());
+    }
+    let cues:Vec<_>=value["cues"].as_array().ok_or("Missing cues")?.iter().map(|cue|{
+        let words:Vec<_>=cue["words"].as_array().expect("validated words").iter()
+            .map(|word|json!({"text":word["text"],"startMs":word["startMs"],"endMs":word["endMs"]})).collect();
+        json!({"startMs":cue["startMs"],"endMs":cue["endMs"],"text":cue["text"],"words":words})
+    }).collect();
+    let mut imported=json!({"version":1,"timing":"imported-word-timestamps","cues":cues});
+    // Preserve report and original segment metadata from generated sidecars.
+    if let Some(segments)=value.get("sourceSegments") {
+        import_segments(segments,limit)?;
+        imported["sourceSegments"]=segments.clone();
+    }
+    // A portable file can carry a historical report, but never echo arbitrary
+    // caller-controlled objects or errors into MCP diagnostic responses.
+    if let Some(report)=value.get("normalization").filter(|v|v.is_object()) {
+        let mut bounded=json!({"remainingValidationErrors":[],"normalizationReady":true,
+            "timelineTimingReady":true,"historicalReport":true});
+        for key in ["originalWordCount","overlapCount","backwardTimestampCount","invalidDurationCount",
+                    "outOfBoundsTimestampCount","correctedTimestampCount","maximumTimingAdjustmentMs","repairLimitMs"] {
+            if let Some(n)=report.get(key).filter(|v|v.as_f64().is_some_and(|n|n.is_finite()&&n>=0.0)) {
+                bounded[key]=n.clone();
+            }
+        }
+        imported["normalization"]=bounded;
+    }
+    Ok(imported)
+}
+
+/// Timed phrases from a shared narration sidecar; never invent word timing.
+/// A phrase-only transcript is analysis-only, not a trusted Groq/GPU cache.
+fn import_segments(value:&Value,duration:u64)->Result<Value,String>{
+    let rows=value.get("segments").and_then(Value::as_array)
+        .or_else(||value.get("cues").and_then(Value::as_array))
+        .or_else(||value.as_array()).ok_or("No timed narration segments")?;
+    if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
+    let mut cues=Vec::new();
+    let mut prev=0;
+    for row in rows {
+        let ms=|seconds:&str,millis:&str|->Option<u64>{
+            if let Some(ms)=row.get(millis){return ms.as_u64();}
+            let s=row.get(seconds)?.as_f64()?;
+            (s.is_finite()&&s>=0.0&&s*1000.0<=duration as f64+0.5).then(||(s*1000.0).round() as u64)
+        };
+        let start=ms("start","startMs").ok_or("Missing segment start")?;
+        let end=ms("end","endMs").ok_or("Missing segment end")?;
+        let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
+        if start<prev||end<=start||end>duration{return Err("Invalid, overlapping or out-of-range segments".into());}
+        prev=end;
+        cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
+    }
+    Ok(json!({"version":1,"timing":"segment-timestamps","cues":cues}))
+}
+
 pub fn append_words(
     words: &Value, offset: f64, window: f64, speed: f64,
     limit: u64, output: &mut Vec<Value>,

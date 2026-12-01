@@ -342,6 +342,7 @@ impl SharedBuilder {
                 return Ok(json!({"state":job.state,"sourceClipId":job.source,"error":job.error,"transcriptReady":false,"headless":true}));
             }}
             return Ok(json!({"state":if ready.is_some(){"ready"}else{"idle"},"transcriptReady":ready.is_some(),
+                "wordTimingAvailable":ready.is_some_and(|n|n.transcript["timing"]!="segment-timestamps"),
                 "sourceClipId":ready.map(|n|n.source.as_str()),"headless":true}));
         }
         let source=args["sourceClipId"].as_str().ok_or_else(||ApiError::invalid("Specify sourceClipId"))?;
@@ -362,10 +363,11 @@ impl SharedBuilder {
                 let transcript=n.transcript.clone();
                 let apply=args["applyCaptions"]==true;
                 if apply{
-                    let artifact=concat_speech::groq::local_caption_artifact(&transcript,source,start,None);
+                    let artifact=concat_speech::groq::local_caption_artifact(&transcript,source,start,None).map_err(ApiError::invalid)?;
                     self.inner.call(Request::EditApply{path:path.to_owned(),command:Box::new(concat_project::Command::ImportGpuCaptions{artifact})})?;
                 }
-                return Ok(json!({"state":"ready","sourceClipId":source,"transcriptReady":true,"apiCalled":false,"captionsApplied":apply}));
+                return Ok(json!({"state":"ready","sourceClipId":source,"transcriptReady":true,"apiCalled":false,"captionsApplied":apply,
+                    "wordTimingAvailable":transcript["timing"]!="segment-timestamps"}));
             }
             let mut candidates=vec![dir.join(&default_name),dir.join("narration.captions.json")];
             if let Some(media)=fingerprint["path"].as_str().map(PathBuf::from){
@@ -446,34 +448,26 @@ impl SharedBuilder {
             if self.narration_source(&dir,&view,source)?.0!=fingerprint {
                 return Err(denied("Narration changed during import; retry with the current audio"));
             }
-            let result:Result<Value,String>=if value["timeBase"].is_null() {
-                // The builder copies the original sidecar into the project.
-                // Phrase timing refers to the entire original normal-speed audio.
-                if fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
-                    return Err(denied("Raw narration JSON requires untrimmed normal-speed narration"));
-                }
-                if value.get("words").is_some(){concat_speech::groq::import_raw_words(&value,duration)}
-                else{shared_segments(&value,duration)}
-            }else if value["timing"]=="segment-timestamps"{
-                if value["timeBase"]!="source-clip-playback-ms"||value["durationMs"].as_u64()!=Some(duration){
-                    return Err(ApiError::invalid("Segment JSON does not match narration duration"));
-                }
-                shared_segments(&value,duration)
-            }else{concat_speech::groq::import_transcript(&value,duration)};
+            if value["timeBase"].is_null()
+                && (fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0)) {
+                return Err(denied("Raw narration JSON requires untrimmed normal-speed narration"));
+            }
+            let result=concat_speech::groq::import_transcript(&value,duration);
             if preview {return Ok(concat_speech::groq::normalization_preview(result));}
             let transcript=result.map_err(ApiError::invalid)?;
             let count=transcript["cues"].as_array().map_or(0,Vec::len);
             let normalization=transcript["normalization"].clone();
+            let word_timing=transcript["timing"]!="segment-timestamps";
             let apply=args["applyCaptions"]==true;
             if apply{
-                let artifact=concat_speech::groq::local_caption_artifact(&transcript,source,start,args["presetId"].as_str());
+                let artifact=concat_speech::groq::local_caption_artifact(&transcript,source,start,args["presetId"].as_str()).map_err(ApiError::invalid)?;
                 self.inner.call(Request::EditApply{path:path.to_owned(),command:Box::new(concat_project::Command::ImportGpuCaptions{artifact})})?;
             }
             let revision=if apply {let current=self.inner.call(Request::ProjectGet{path:path.to_owned()})?;concat_mcp::production::revision(&current["project"])}else{revision};
             self.groq_terminal=None;
             self.narration=Some(LocalNarration{dir,source:source.to_owned(),fingerprint,transcript});
             return Ok(json!({"imported":true,"transcriptReady":true,"cueCount":count,"sourceClipId":source,
-                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"captionsApplied":apply,"revision":revision,"normalization":normalization}));
+                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"captionsApplied":apply,"revision":revision,"normalization":normalization,"wordTimingAvailable":word_timing}));
         }
         let n=self.narration.as_ref().filter(|n|n.dir==dir&&n.source==source&&n.fingerprint==fingerprint)
             .ok_or_else(||denied("Import narration JSON again; no matching local transcript"))?;
@@ -501,31 +495,6 @@ impl SharedBuilder {
     }
 }
 
-
-/// Timed phrases from a shared narration sidecar; never invent word timing.
-/// A phrase-only transcript is analysis-only, not a trusted Groq/GPU cache.
-fn shared_segments(value:&Value,duration:u64)->Result<Value,String>{
-    let rows=value.get("segments").and_then(Value::as_array)
-        .or_else(||value.get("cues").and_then(Value::as_array))
-        .or_else(||value.as_array()).ok_or("No timed narration segments")?;
-    if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
-    let mut cues=Vec::new();
-    let mut prev=0;
-    for row in rows {
-        let ms=|seconds:&str,millis:&str|->Option<u64>{
-            if let Some(ms)=row.get(millis){return ms.as_u64();}
-            let s=row.get(seconds)?.as_f64()?;
-            (s.is_finite()&&s>=0.0&&s*1000.0<=duration as f64+0.5).then(||(s*1000.0).round() as u64)
-        };
-        let start=ms("start","startMs").ok_or("Missing segment start")?;
-        let end=ms("end","endMs").ok_or("Missing segment end")?;
-        let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
-        if start<prev||end<=start||end>duration{return Err("Invalid, overlapping or out-of-range segments".into());}
-        prev=end;
-        cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
-    }
-    Ok(json!({"version":1,"timing":"segment-timestamps","cues":cues}))
-}
 
 #[cfg(test)]
 mod local_narration_tests{
@@ -573,10 +542,10 @@ mod local_narration_tests{
     #[test]
     fn shared_phrase_timing_is_bounded_and_never_invents_words(){
         let v=json!({"segments":[{"start":0.0,"end":0.75,"text":"Opening"}]});
-        let t=shared_segments(&v,1000).unwrap();
+        let t=concat_speech::groq::import_transcript(&v,1000).unwrap();
         assert_eq!(t["cues"][0]["endMs"],750);
         assert_eq!(t["cues"][0]["words"],json!([]));
-        assert!(shared_segments(&v,500).is_err());
-        assert!(shared_segments(&json!({"segments":[{"start":0,"end":0.7,"text":"one"},{"start":0.6,"end":0.9,"text":"two"}]}),1000).is_err());
+        assert!(concat_speech::groq::import_transcript(&v,500).is_err());
+        assert!(concat_speech::groq::import_transcript(&json!({"segments":[{"start":0,"end":0.7,"text":"one"},{"start":0.6,"end":0.9,"text":"two"}]}),1000).is_err());
     }
 }
