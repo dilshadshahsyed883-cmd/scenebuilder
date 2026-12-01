@@ -41,6 +41,7 @@ MOTION_BLUR = "concat.motion-blur"
 ANIMATION_BLUR = "concat.animation-motion-blur"
 NATIVE_COLOR_PARAMS = {EXPOSURE: ("stops", -4, 4), CONTRAST: ("amount", -100, 100)}
 TRANSITIONS = {"cross-fade": ("dissolve", "left"), "fade-black": ("fade", "left"),
+               "fade-white": ("native-fade-white", "left"),
                "push": ("slide", "left"), "zoom": ("zoom", "left"),
                "wipe-left": ("wipe", "left"), "wipe-right": ("wipe", "right")}
 
