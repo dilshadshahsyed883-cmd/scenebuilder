@@ -50,13 +50,22 @@ impl Studio {
             _=>{self.notify("Unsupported canvas background",true);return;}
         };
         self.flush_commit();
-        let selected:std::collections::HashSet<_>=self.selection.iter().cloned().collect();
-        if selected_only && selected.is_empty(){self.notify("Select timeline media first",true);return;}
+        if selected_only && self.selection.is_empty(){self.notify("Select timeline media first",true);return;}
+        if selected_only && self.timeline().clips.iter().any(|c|self.selection.contains(&c.id)&&self.scoped_collapsed(c).is_some()) {
+            self.notify("Canvas backgrounds are child-only; open the compound first.",true);return;
+        }
+        let selected:std::collections::HashSet<_>=self.timeline().clips.iter()
+            .filter(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_none()&&(!selected_only||self.selection.contains(&c.id)))
+            .map(|c|c.id.clone()).collect();
+        let compounds_skipped=self.timeline().clips.iter().any(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_some());
         let locked:std::collections::HashSet<_>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        let (commands,skipped)=canvas_background_commands(self.timeline(), &locked, &selected, images,videos,selected_only, &background);
+        let (commands,skipped)=canvas_background_commands(self.timeline(), &locked, &selected, images,videos,true, &background);
         let count=commands.len();
-        if count>0 {self.apply(Command::Batch {commands});}
-        self.notify(&format!("Updated {count} canvas backgrounds. {skipped} overlay/preset clips skipped; edit their Canvas preset instead."),count==0);
+        if count>0 {
+            if let Err(error)=self.apply_result(Command::Batch {commands}) {self.notify(&error,true);return;}
+        }
+        let scope_note=if compounds_skipped&&!selected_only {" Collapsed compounds skipped."}else{""};
+        self.notify(&format!("Updated {count} canvas backgrounds. {skipped} overlay/preset clips skipped; edit their Canvas preset instead.{scope_note}"),count==0);
     }
 
     /// The bin's stills, in the bin's order: the rows of the still picker,
@@ -75,7 +84,8 @@ impl Studio {
         let id = self.sole_selection()?;
         let timeline = self.timeline();
         let clip = timeline.clip(&id)?;
-        (clip.kind.is_visual() && timeline.background_lane() == Some(clip.track_id.as_str()))
+        (self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none()
+            && clip.kind.is_visual() && timeline.background_lane() == Some(clip.track_id.as_str()))
             .then_some(clip)
     }
 
@@ -155,6 +165,7 @@ impl Studio {
     /// None following the timeline's again. A `knob` is a value dragged or
     /// picked through, which folds into the step its last edit made.
     fn backdrop_write(&mut self, clip: bool, background: Option<Background>, knob: Option<&str>) {
+        if !clip && self.compound_edit_scope.is_some(){self.notify("Exit the compound before changing the timeline background.",true);return;}
         let command = if clip {
             let Some(target) = self.backdrop_clip() else {
                 return;
@@ -231,6 +242,7 @@ impl Studio {
     /// becomes the timeline's, and every picture on the main lane follows
     /// it, any of their own let go. One undo step.
     pub fn backdrop_apply_to_all(&mut self) {
+        if self.compound_edit_scope.is_some(){self.notify("Exit the compound before changing the timeline background.",true);return;}
         let Some(clip) = self.backdrop_clip() else {
             return;
         };
@@ -249,7 +261,7 @@ impl Studio {
                 .clips
                 .iter()
                 .filter(|other| {
-                    other.background.is_some() && Some(other.track_id.as_str()) == lane.as_deref()
+                    self.scoped_collapsed(other).is_none() && other.background.is_some() && Some(other.track_id.as_str()) == lane.as_deref()
                 })
                 .map(|other| Command::UpdateClip {
                     clip_id: other.id.clone(),
