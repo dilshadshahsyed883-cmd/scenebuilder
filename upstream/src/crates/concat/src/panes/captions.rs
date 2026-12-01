@@ -202,6 +202,9 @@ impl CaptionsPane {
                             return;
                         }
                         let Some(clip)=studio.clip(&request.source_id) else {return;};
+                        if studio.compound_view_bounds().is_some() || concat_project::drag_edit::visible_compound_group(clip).is_some() {
+                            studio.notify("Transcript cached; expand the compound and return to the main timeline before creating captions.",true);return;
+                        }
                         let start=(clip.start*1000.0).round() as u64;
                         let preset=studio.project().extra.get("captionPreset")
                             .and_then(|p|p.get("presetId")).and_then(|p|p.as_str())
@@ -279,22 +282,28 @@ impl CaptionsPane {
                     if meta.len()>16*1024*1024 { return Err("Caption artifact exceeds 16 MiB".into()); }
                     let source=std::fs::read_to_string(path).map_err(|e|e.to_string())?;
                     let artifact: serde_json::Value = serde_json::from_str(&source).map_err(|e|e.to_string())?;
+                    if studio.compound_view_bounds().is_some() || artifact["sourceClipId"].as_str().and_then(|id|studio.clip(id)).is_some_and(|c|concat_project::drag_edit::visible_compound_group(c).is_some()) {
+                        return Err("Expand the compound and return to the main timeline before importing captions".into());
+                    }
                     Ok(Command::ImportGpuCaptions { artifact })
                 });
-                match result { Ok(command) => { studio.apply(command); self.open=false; },
+                match result.and_then(|command|studio.apply_result(command)) { Ok(_) => { self.open=false; },
                     Err(error) => self.message=error }
             }
             CaptionsMsg::PlacementChanged(index) => {
                 self.placement = (index.max(0) as usize).min(2);
             }
             CaptionsMsg::SizeChanged(index) => self.size = (index.max(0) as usize).min(2),
+            CaptionsMsg::Begin if studio.compound_view_bounds().is_some() => {
+                self.message="Return to the main timeline before creating captions".into();
+            }
             CaptionsMsg::Begin if self.gpu && self.from_voice => {
                 let available = sources(studio);
                 if let Some(source_id) = self.subject_clip(studio, &available) {
                     let request = serde_json::json!({"version":1,"sourceClipId":source_id,
                         "model":"small","language":null,"wordTimestamps":true,
                         "preset":if self.preset==0 {"purple-word"} else {"yellow-bar"},"renderAfter":self.render_after});
-                    studio.apply(Command::SetGpuCaptionRequest { request: Some(request) });
+                    if let Err(error)=studio.apply_result(Command::SetGpuCaptionRequest { request: Some(request) }) {self.message=error;return;}
                     self.message="GPU caption task prepared. Save this project, use File → Send to GPU, then Start Queue. Import the returned caption JSON to edit and preview before rendering.".into();
                 } else { self.message="Select an audio/video source before preparing GPU captions".into(); }
             }
@@ -323,6 +332,7 @@ impl CaptionsPane {
                         let Some(subject) = subject else {
                             return;
                         };
+                        if studio.compound_view_bounds().is_some(){studio.notify("Return to the main timeline and generate captions again.",true);return;}
                         let look = subject.look;
                         let base = studio.prefs.title_style.clone();
                         // Never mislabel guessed character-length pacing as
@@ -359,8 +369,10 @@ impl CaptionsPane {
                         if count == 0 {
                             studio.notify(&t("captions.nothingSaidClip"), true);
                         } else {
-                            studio.apply(Command::Batch { commands });
-                            studio.notify(&tf("captions.addedCaptions", &[&count]), false);
+                            match studio.apply_result(Command::Batch { commands }) {
+                                Ok(_)=>studio.notify(&tf("captions.addedCaptions", &[&count]), false),
+                                Err(error)=>studio.notify(&error,true),
+                            }
                         }
                     }
                     // Asked for: the sheet is already on its way down.
@@ -437,6 +449,7 @@ impl CaptionsPane {
     /// the sheet's look: one batch, one undo step. A file that is not
     /// UTF-8 is read as best it can be.
     fn import_srt(&mut self, studio: &mut Studio, path: &Path) {
+        if studio.compound_view_bounds().is_some(){self.message="Return to the main timeline before importing captions".into();return;}
         let cues = std::fs::read(path)
             .map_err(|error| error.to_string())
             .and_then(|bytes| {
@@ -839,6 +852,9 @@ impl CaptionsPane {
     }
 
     pub(crate) fn apply_imported_captions(&mut self,studio:&mut Studio,source:&str,preset:Option<&str>)->Result<serde_json::Value,String>{
+        if studio.compound_view_bounds().is_some() || studio.clip(source).is_some_and(|c|concat_project::drag_edit::visible_compound_group(c).is_some()) {
+            return Err("Expand the compound and return to the main timeline before creating captions".into());
+        }
         let request=self.groq_state.request.as_ref().filter(|r|r.source_id==source).ok_or("Import matching narration first")?;
         if !self.groq_source_matches(studio,request){return Err("Narration changed after import".into());}
         let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
@@ -866,6 +882,9 @@ impl CaptionsPane {
                     .ok_or("Select one narration audio clip before generating captions")?
             }
         };
+        if apply_captions && (studio.compound_view_bounds().is_some() || concat_project::drag_edit::visible_compound_group(clip).is_some()) {
+            return Err("Expand the compound and return to the main timeline before creating captions".into());
+        }
         if clip.speed_curve.is_some(){return Err("Variable-speed narration is unsupported for timed captions".into());}
         let selected_source=clip.id.clone();
         if self.groq_state.imported && self.groq_state.transcript.is_some() &&
@@ -1171,7 +1190,7 @@ fn sources(studio: &Studio) -> Vec<Source> {
         .timeline()
         .clips
         .iter()
-        .filter(|clip| studio.clip_has_sound(clip))
+        .filter(|clip| studio.clip_has_sound(clip) && concat_project::drag_edit::visible_compound_group(clip).is_none())
         .map(|clip| {
             let name = project
                 .media_by_id(&clip.media_id)
