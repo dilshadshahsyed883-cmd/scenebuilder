@@ -366,6 +366,12 @@ pub(super) fn apply(
                     before.start,
                 )
             };
+            // Membership is structural, not an optional visual edit. Resetting
+            // child edits must never detach the child from its compound.
+            for key in [crate::drag_edit::GROUP_KEY, crate::drag_edit::GROUP_ANCESTORS_KEY,
+                crate::drag_edit::COLLAPSED_GROUP_KEY, crate::drag_edit::COLLAPSED_GROUPS_KEY] {
+                if let Some(value) = before.extra.get(key) { after.extra.insert(key.into(), value.clone()); }
+            }
             after.media_id = media_id;
             after.kind = if media.kind == MediaKind::Image {
                 ClipKind::Image
