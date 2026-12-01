@@ -591,6 +591,20 @@ mod tests {
         let next:serde_json::Value=serde_json::from_slice(&fs::read(second.join("concat.json")).unwrap()).unwrap();
         assert_eq!(next["name"],"Demo (2)");
         assert_eq!(doc::from_document(&next).unwrap().active().name,"Demo (2)");
+        let failed=write_native_with_profile_and_sidecars(&shots,&narration,17.4,&root,"Failed",None,|folder|{
+            assert!(!folder.join("concat.json").exists());
+            fs::write(folder.join("narration.captions.json"),b"partial").map_err(|e|e.to_string())?;
+            Err("simulated sidecar write failure".into())
+        });
+        assert!(failed.is_err());
+        assert!(!root.join("Failed").exists());
+        assert!(picture.exists()&&narration.exists());
+        let complete=write_native_with_profile_and_sidecars(&shots,&narration,17.4,&root,"Complete",None,|folder|{
+            assert!(!folder.join("concat.json").exists());
+            fs::write(folder.join("narration.captions.json"),b"{}").map_err(|e|e.to_string())
+        }).unwrap();
+        assert!(complete.join("concat.json").is_file());
+        assert!(complete.join("narration.captions.json").is_file());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
