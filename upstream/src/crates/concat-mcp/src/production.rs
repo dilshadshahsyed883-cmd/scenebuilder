@@ -468,6 +468,11 @@ fn compact_page(view:&Value,offset:usize,limit:usize)->Result<Value,ApiError>{
     Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"overlayGroupCount":overlay_group_count,"overlayGroups":overlay_groups,"clipGroups":clip_groups,"clipGroupCount":group_count,"groupOffset":offset,"nextGroupOffset":(next<group_count.max(overlay_group_count)).then_some(next),"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
 }
 fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
+    select_with_scope(view,args,false)
+}
+// Recipe inference must match the native bulk target resolver, while ordinary
+// discovery still exposes children for explicit, scoped native operations.
+fn select_with_scope(view:&Value,args:&Value,visible_only:bool)->Result<Value,ApiError>{
     let t=active(view)?;let kind=args["kind"].as_str().unwrap_or("both");
     if !matches!(kind,"image"|"video"|"both"|"text"|"audio"|"shape"|"layer"|"overlay"|"any"){return Err(ApiError::invalid("Invalid media kind"));}
     let start=args["start"].as_f64().unwrap_or(0.0);let end=args["end"].as_f64().unwrap_or(f64::MAX);
@@ -481,7 +486,13 @@ fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     } else { None };
     let group=args["compoundGroupId"].as_str();
     if args.get("compoundGroupId").is_some() && group.is_none_or(|g|g.is_empty()||g.len()>128){return Err(ApiError::invalid("Invalid compound group ID"));}
-    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|group.is_none_or(|g|c["concatClipGroup"].as_str()==Some(g)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(g)))) && (match kind {"overlay"=>c["concatOverlayMember"]==true,"any"=>c.get("canvasOwner").is_none(),"text"=>custom_text(c),"audio"|"shape"|"layer"=>c["kind"]==kind && c.get("canvasOwner").is_none(),"image"|"video"|"both" if group.is_some()=>matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none(),_=>original(c)})&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(matches!(kind,"both"|"overlay"|"any")||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
+    let collapsed: HashSet<String> = if visible_only {
+        let project:concat_project::model::Project=serde_json::from_value(view["project"].clone())
+            .map_err(|e|ApiError::invalid(e.to_string()))?;
+        project.active().clips.iter().filter(|c|concat_project::drag_edit::visible_compound_group(c).is_some())
+            .map(|c|c.id.clone()).collect()
+    } else {HashSet::new()};
+    let mut clips:Vec<_>=t["clips"].as_array().into_iter().flatten().filter(|c|!c["id"].as_str().is_some_and(|id|collapsed.contains(id)) && group.is_none_or(|g|c["concatClipGroup"].as_str()==Some(g)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(g)))) && (match kind {"overlay"=>c["concatOverlayMember"]==true,"any"=>c.get("canvasOwner").is_none(),"text"=>custom_text(c),"audio"|"shape"|"layer"=>c["kind"]==kind && c.get("canvasOwner").is_none(),"image"|"video"|"both" if group.is_some()=>matches!(c["kind"].as_str(),Some("image"|"video"))&&c.get("canvasOwner").is_none(),_=>original(c)})&&selection.as_ref().is_none_or(|ids|c["id"].as_str().is_some_and(|id|ids.contains(id)))&&editable.as_ref().is_none_or(|ids|c["trackId"].as_str().is_some_and(|id|ids.contains(id)))&&(matches!(kind,"both"|"overlay"|"any")||c["kind"]==kind)&&args["trackId"].as_str().is_none_or(|id|c["trackId"]==id)&&num(c,"start")<end&&clip_end(c)>start).collect();
     clips.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
     let total=clips.len();let ids:Vec<_>=clips.into_iter().skip(offset).take(limit).map(|c|c["id"].clone()).collect();let next=offset.saturating_add(ids.len());
     Ok(json!({"timelineId":t["id"],"total":total,"offset":offset,"clipIds":ids,"nextOffset":(next<total).then_some(next)}))
@@ -713,7 +724,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             let mut filter = target_args(&op["target"])?;
             // Do not silently skip locked tracks: inspect the entire requested scope.
             filter["editableOnly"] = json!(false);
-            let page = select(view,&filter)?;
+            let page = select_with_scope(view,&filter,true)?;
             if page["nextOffset"] != Value::Null {
                 return Err(ApiError::invalid("Recipe target exceeds 1024 original clips"));
             }
@@ -726,6 +737,9 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             let c = by_id.get(id.as_str()).ok_or_else(|| ApiError::invalid("Recipe target must be an existing original picture"))?;
             if c["trackId"].as_str().is_none_or(|track| !editable.contains(track)) {
                 return Err(ApiError::invalid("Recipe target contains locked or non-editable tracks"));
+            }
+            if op["action"]=="bulk_canvas" && c["concatClipGroup"].as_str().is_some_and(|g|!g.is_empty()) {
+                return Err(ApiError::invalid("Canvas layout requires ungrouped media; use compound parent Canvas Motion instead"));
             }
         }
         // A reusable recipe can omit a missing media family. For cuts, only
@@ -850,6 +864,15 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "commands":["setClipKey","clearClipKey","setEffectKey","clearEffectKey","clearEffectKeys","setClipTransform","setClipSpeed","moveClips","trimClip","splitClips","removeClips","insertMedia","dragClips"],
             "time":"Absolute timeline seconds for move/split/insert; trim delta in seconds; clip keys use normalized clip progress.",
             "limitations":"Insert and explicit nonmagnetic duplication are separate scoped operations; linked-audio insert, out-of-scope targets, locked/hidden tracks and unsafe linked-layer edits are refused. Bulk target filters do not accept compoundGroupId."
+        });
+        out["compoundFeatureCompatibility"] = json!({
+            "implicitBulkTargets":"Collapsed compound children are excluded from inferred native bulk filters and smart templates.",
+            "explicitChildTargets":"Discover exact child IDs; use native_commands with compoundGroupId for isolated supported operations.",
+            "canvasLayout":"Ungrouped media only; parent Canvas Motion remains available.",
+            "overlayPresets":"Portable snapshots reject compound parent appearance that cannot be represented.",
+            "captions":"Create or import on main timeline; collapsed narration source is not an implicit target.",
+            "audioExtraction":"Explicit video child on the expanded main timeline only; physical extraction inside a scoped compound is unsupported.",
+            "speedReverse":"Child-level only; parent speed and reverse are unsupported."
         });
         out["compoundValidation"] = json!({"tool":"timeline_validate","valid":"compoundHierarchyValid","error":"compoundHierarchyError","note":"Structural hierarchy and active parent render-descriptor validation, not filesystem or visual verification."});
     }
