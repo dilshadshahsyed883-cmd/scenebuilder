@@ -116,7 +116,7 @@ impl Session {
                     ));
                 }
                 None => {
-                    return Err(format!("{path} holds a document this build cannot read"));
+                    return Err(format!("{path}: {}. Original project retained.", concat_project::doc::document_read_error(&document)));
                 }
             },
             // No document yet - a project created moments ago.
