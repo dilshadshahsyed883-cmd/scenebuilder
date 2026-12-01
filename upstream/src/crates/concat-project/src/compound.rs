@@ -442,7 +442,7 @@ fn scoped_targets(scope:&Scope,command:&Command)->bool{
         Command::Batch{commands}=>commands.iter().all(|c|scoped_targets(scope,c)),
         Command::DragClips{request}=>drag_in_scope(scope,request),
         Command::MoveClips{moves}=>moves.iter().all(|m|scope.members.contains(&m.clip_id)),
-        Command::TrimClip{clip_id,..}|Command::ReplaceMediaInSlot{clip_id,..}=>scope.members.contains(clip_id),
+        Command::TrimClip{clip_id,..}|Command::ReplaceMediaInSlot{clip_id,..}|Command::ReplaceMediaFromFile{clip_id,..}|Command::ReplaceClipMedia{clip_id,..}=>scope.members.contains(clip_id),
         Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}=>!clip_ids.is_empty()&&clip_ids.iter().all(|id|scope.members.contains(id)),
         _=>true,
     }
@@ -451,7 +451,7 @@ fn allowed(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed),
         Command::DragClips{request}=>!request.magnetic,
-        Command::InsertMedia{linked_audio:false,..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
+        Command::InsertMedia{linked_audio:false,..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::ReplaceMediaFromFile{linked_audio:false,..}|Command::ReplaceClipMedia{..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
         Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
         Command::ClearClipKeys{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..}|
         Command::ApplyGeneratedMotion{..}|Command::ClearGeneratedMotion{..}|Command::SetClipSpeed{..}|Command::SetClipSpeedCurve{..}|Command::FrameClip{..}=>true,
@@ -462,7 +462,7 @@ fn allowed(command:&Command)->bool{
 fn requires_isolation(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>commands.iter().any(requires_isolation),
-        Command::InsertMedia{..}|Command::ReplaceMediaInSlot{..}|Command::CopyClips{..}|Command::TrimClip{ripple:true,..}|Command::RemoveClips{ripple:true,..}=>true,
+        Command::InsertMedia{..}|Command::ReplaceMediaInSlot{..}|Command::ReplaceMediaFromFile{..}|Command::CopyClips{..}|Command::TrimClip{ripple:true,..}|Command::RemoveClips{ripple:true,..}=>true,
         Command::DragClips{request}=>request.mode==drag_edit::DragMode::Ripple,
         _=>false,
     }
@@ -470,7 +470,7 @@ fn requires_isolation(command:&Command)->bool{
 fn validate_insert(project:&Project,scope:&Scope,locked:&[String],command:&Command)->Result<(),CommandError>{
     match command{
         Command::Batch{commands}=>{for c in commands{validate_insert(project,scope,locked,c)?;}},
-        Command::ReplaceMediaInSlot{clip_id,tracks,..}=>{
+        Command::ReplaceMediaInSlot{clip_id,tracks,..}|Command::ReplaceMediaFromFile{clip_id,tracks,..}=>{
             let clip=project.active().clip(clip_id).ok_or(CommandError::MediaGone)?;
             for id in tracks.iter().chain(std::iter::once(&clip.track_id)){
                 if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible){return Err(refused("Replacement lane is hidden or locked"));}
@@ -508,7 +508,7 @@ fn rejoin(before:&Project,after:&mut Project,scope:&Scope)->Result<(),CommandErr
     Ok(())
 }
 fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Result<(),CommandError>{
-    if before.media!=after.media||before.fonts!=after.fonts||before.active_timeline_id!=after.active_timeline_id||before.extra!=after.extra
+    if !after.media.starts_with(&before.media)||before.fonts!=after.fonts||before.active_timeline_id!=after.active_timeline_id||before.extra!=after.extra
         ||before.timelines.len()!=after.timelines.len()||before.active().tracks!=after.active().tracks
         ||before.active().extra.iter().filter(|(k,_)|k.as_str()!=PARENT_STYLES_KEY).ne(after.active().extra.iter().filter(|(k,_)|k.as_str()!=PARENT_STYLES_KEY))
         ||before.active().video!=after.active().video
@@ -516,6 +516,11 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
     for t in &before.timelines{if t.id!=before.active_timeline_id&&after.timelines.iter().find(|v|v.id==t.id)!=Some(t){return Err(refused("Compound edit changed another timeline"));}}
     for c in &before.active().clips{
         if !scope.members.contains(&c.id)&&after.active().clip(&c.id)!=Some(c.as_ref()){return Err(refused("Compound edit would change a clip outside the scope"));}
+    }
+    for media in after.media.iter().skip(before.media.len()){
+        if !after.active().clips.iter().any(|c|c.media_id==media.id&&(scope.members.contains(&c.id)||before.active().clip(&c.id).is_none())){
+            return Err(refused("Compound edit added unused media"));
+        }
     }
     let mut touched=HashSet::new();let mut remaining=0;
     for c in &mut after.active_mut().clips{
