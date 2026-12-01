@@ -996,7 +996,10 @@ impl Studio {
             let saved=self.animation_settings(index);
             let canvas=canvas_preset_index(index).is_some();
             let mut settings=if canvas{serde_json::to_value(saved.canvas)}else{serde_json::to_value(saved.physics)}.unwrap_or_default();
-            if canvas{settings["corners"]=serde_json::json!(saved.corners);settings["blur"]=serde_json::json!(0.0);}
+            if canvas{
+                if saved.canvas.blur>0.0{self.notify("Canvas background blur is omitted on transparent compound parents; use a parent Blur effect.",false);}
+                settings["corners"]=serde_json::json!(saved.corners);settings["blur"]=serde_json::json!(0.0);
+            }
             else{settings["auto_fit"]=serde_json::json!(saved.canvas.auto_fit);}
             self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index,"settings":settings}));
             return;
@@ -1257,6 +1260,8 @@ impl Studio {
             let Some(index)=(0..59).find(|i|animation_favourite_id(*i)==Some(preset.id()))else{return;};
             let mut settings=serde_json::to_value(controls).unwrap_or_default();
             settings["corners"]=serde_json::json!(corners);
+            if controls.blur>0.0{self.notify("Canvas background blur is omitted on transparent compound parents; use a parent Blur effect.",false);}
+            settings["blur"]=serde_json::json!(0.0);
             self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index,"settings":settings}));return;
         }
         let selected: HashSet<_> = self.selection.iter().cloned().collect();
