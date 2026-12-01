@@ -709,6 +709,12 @@ impl Studio {
         }
     }
 
+    // Native production has explicit clip IDs; interactive bulk editing must
+    // never infer hidden children from a collapsed parent selection.
+    fn bulk_visible_child(&self, clip: &Clip) -> bool {
+        self.production_transaction || (self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none())
+    }
+
     /// Explicit None actions clear manual and generated visual effects in one Undo.
     /// The button selects scope; the shared Apply scope dropdown is not consulted.
     pub fn clear_visual_effects_scoped(&mut self, selected_only: bool, images: bool, videos: bool) {
@@ -735,7 +741,7 @@ impl Studio {
             .filter(|track| track.visible && !self.locked(&track.id))
             .map(|track| track.id.as_str()).collect();
         let changes: Vec<_> = timeline.clips.iter()
-            .filter(|clip| tracks.contains(clip.track_id.as_str())
+            .filter(|clip| self.bulk_visible_child(clip) && tracks.contains(clip.track_id.as_str())
                 && (!selected_only || selected.contains(&clip.id)))
             .filter_map(|clip| visual_effect_clear_patch(clip, images, videos)
                 .map(|patch| (clip.id.clone(), patch)))
@@ -794,7 +800,7 @@ impl Studio {
             .clips
             .iter()
             .filter(|clip| {
-                chosen_media_type(clip,images,videos)
+                self.bulk_visible_child(clip) && chosen_media_type(clip,images,videos)
                     && (!selected_only || selected.contains(&clip.id))
                     && tracks.contains(clip.track_id.as_str())
                     && media.contains(clip.media_id.as_str())
@@ -878,7 +884,7 @@ impl Studio {
                     .and_then(|o|o.recipe)
                     .is_some_and(|recipe|recipe.get("slotSettings").and_then(|slots|slots.get(phase)).is_some())
             }))
-            .filter(|c|requested_picture(c,images,videos)&&!c.extra.contains_key("canvasOwner")
+             .filter(|c|self.bulk_visible_child(c)&&requested_picture(c,images,videos)&&!c.extra.contains_key("canvasOwner")
                 && !self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
                 && (!selected_only||self.selection.contains(&c.id)))
             .map(|c|c.id.clone()).collect();
@@ -967,7 +973,7 @@ impl Studio {
         }
         let media = self.gpu_picture_media();
         let commands: Vec<_> = self.timeline().clips.iter()
-            .filter(|clip| requested_picture(clip, images, videos)
+            .filter(|clip| self.bulk_visible_child(clip) && requested_picture(clip, images, videos)
                 && (!selected_only || selected.contains(&clip.id))
                 && !self.locked(&clip.track_id)
                 && self.timeline().track(&clip.track_id).is_some_and(|track| track.visible)
@@ -1022,7 +1028,7 @@ impl Studio {
         let mut plans=Vec::new();
         let mut blocked=0usize;
         for clip in &self.timeline().clips {
-            if !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
+            if !self.bulk_visible_child(clip) || !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
                 || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible)
                 || !media.contains(clip.media_id.as_str()) {continue;}
             if !permitted.iter().any(|(preset,_)| animation_allowed(clip,*preset)) {
@@ -1078,7 +1084,7 @@ impl Studio {
         let auto_fit=canvas.auto_fit;
         let mut seconds=Vec::new();
         for clip in &self.timeline().clips {
-            if !chosen_media_type(clip,ui.get_animation_images(),ui.get_animation_videos())
+            if !self.bulk_visible_child(clip) || !chosen_media_type(clip,ui.get_animation_images(),ui.get_animation_videos())
                 || (ui.get_animation_scope()==1 && !self.selection.contains(&clip.id)) || self.locked(&clip.track_id)
                 || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible) {continue;}
             if ((9..30).contains(&index) || (45..59).contains(&index))
@@ -1166,7 +1172,7 @@ impl Studio {
             .map(|track| track.id.as_str())
             .collect();
         let mut plans: Vec<_> = timeline.clips.iter()
-            .filter(|clip| requested_picture(clip, images, videos)
+            .filter(|clip| self.bulk_visible_child(clip) && requested_picture(clip, images, videos)
                 && tracks.contains(clip.track_id.as_str())
                 && media.contains(clip.media_id.as_str())
                 && (!selected_only || selected.contains(&clip.id)))
@@ -1270,7 +1276,7 @@ impl Studio {
         let mut plans = Vec::new();
         let mut blocked=0usize;
         for clip in &timeline.clips {
-            if !requested_picture(clip, images, videos) || self.locked(&clip.track_id)
+            if !self.bulk_visible_child(clip) || !requested_picture(clip, images, videos) || self.locked(&clip.track_id)
                 || timeline.track(&clip.track_id).is_none_or(|t| !t.visible)
                 || !media.contains(clip.media_id.as_str()) || (selected_only && !selected.contains(&clip.id)) { continue; }
             if concat_project::motion_preset::has_canvas_preset(clip) {
@@ -1392,7 +1398,7 @@ impl Studio {
             .clips
             .iter()
             .filter(|clip| {
-                chosen_media_type(clip, images, videos)
+                self.bulk_visible_child(clip) && chosen_media_type(clip, images, videos)
                     && (!selected_only || selected.contains(&clip.id))
                     && tracks.contains(clip.track_id.as_str())
                     && media.contains(clip.media_id.as_str())
@@ -1484,7 +1490,7 @@ impl Studio {
         self.flush_commit();
         let selected: HashSet<_> = self.selection.iter().cloned().collect();
         let commands: Vec<_> = self.timeline().clips.iter()
-            .filter(|clip| selected.contains(&clip.id) && chosen_media_type(clip,true,true)
+            .filter(|clip| self.bulk_visible_child(clip) && selected.contains(&clip.id) && chosen_media_type(clip,true,true)
                 && !clip.extra.contains_key("canvasOwner") && !self.locked(&clip.track_id)
                 && self.timeline().track(&clip.track_id).is_some_and(|t|t.visible)
                 && self.project().media_by_id(&clip.media_id).is_some_and(|m|!m.placeholder))
@@ -1510,7 +1516,7 @@ impl Studio {
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
         let mut commands=Vec::new();
         for clip in &self.timeline().clips {
-            if !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
+            if !self.bulk_visible_child(clip) || !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
                 || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible)
                 || self.project().media_by_id(&clip.media_id).is_none_or(|m|m.placeholder) {continue;}
             if page==3 {
@@ -1567,7 +1573,7 @@ impl Studio {
             .map(|track| track.id.as_str())
             .collect();
         let commands: Vec<_> = timeline.clips.iter()
-            .filter(|clip| chosen_media_type(clip, images, videos)
+            .filter(|clip| self.bulk_visible_child(clip) && chosen_media_type(clip, images, videos)
                 && (!selected_only || selected.contains(&clip.id))
                 && tracks.contains(clip.track_id.as_str())
                 && media.contains(clip.media_id.as_str()))
