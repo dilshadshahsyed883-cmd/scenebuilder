@@ -64,13 +64,13 @@ impl State{
             let view=api.production_snapshot(path)?;
             if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
             let preset=args["presetId"].as_str().ok_or_else(||invalid("Missing CUDA caption preset"))?;
-            let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(ApiError::failed)?;
+            let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e| ApiError::failed(e.to_string()))?;
             let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let commands=concat_api::caption_presets::builtin_caption_commands(&project,preset,&editable)?;
             if commands.len()>2048{return Err(invalid("Caption configuration exceeds bounded native workload"));}
             return api.production_transaction(path,false,|session|{
                 session.apply(concat_project::Command::Batch{commands}).map_err(ApiError::failed)?;
-                Ok(json!({"presetId":preset,"saved":true,"revision":production::revision(&serde_json::to_value(session.project()).map_err(ApiError::failed)?)}))
+                Ok(json!({"presetId":preset,"saved":true,"revision":production::revision(&serde_json::to_value(session.project()).map_err(|e| ApiError::failed(e.to_string()))?)}))
             });
         }
         if spec["action"]=="caption_preset_library"{
