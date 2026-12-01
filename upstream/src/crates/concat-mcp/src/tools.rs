@@ -184,7 +184,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "filesystem_inspect",
             title: "Inspect directory recursively",
-            description: "Reports folder and file counts and logical byte size across all descendant levels by default; optional maxDepth and pagination; partial counts are flagged.",
+            description: "Reports folder/file counts and logical bytes across descendants. For complete large-tree counts use resume:true, countsOnly:true and repeat with scanCursor from nextScanCursor until null; counts are cumulative. Optional maxDepth. Partial counts are flagged.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -193,7 +193,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "filesystem_search",
             title: "Search filesystem",
-            description: "Searches authorized directories by filename substring, extension and/or keyword in filenames and bounded supported text files; reports skipped content.",
+            description: "Searches authorized directories by filename substring, extension and/or keyword in filenames and bounded text. Use resume:true and repeat identical arguments with scanCursor for large scans. Reports skipped content.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -719,7 +719,7 @@ impl Toolbox {
             "schemaBytes":discovery_size(&listed),"toolNames":names,
             "sfx":{"library":self.find("sfx_library").is_some(),"catalogue":sfx_family,
                 "batchAdd":sfx_add,"narrationSync":self.find("narration_sync_plan").is_some()},
-            "filesystem":{"readOnly":true,"rootScope":"SceneBuilder Desktop folder only","windowsOnly":true,"recursive":true,"unlimitedDepthByDefault":true,"search":true,"pagination":true},
+            "filesystem":{"readOnly":true,"rootScope":"SceneBuilder Desktop folder only","windowsOnly":true,"recursive":true,"unlimitedDepthByDefault":true,"search":true,"pagination":true,"resumable":true},
             "scope":"local stdio registry; remote client discovery must be verified separately"})
     }
 
