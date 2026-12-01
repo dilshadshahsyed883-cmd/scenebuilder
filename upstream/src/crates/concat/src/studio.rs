@@ -9494,9 +9494,11 @@ impl Studio {
         if sources.is_empty() {
             return;
         }
-        let ids=concat_project::drag_edit::expand_groups(self.timeline(),&sources.iter().map(|c|c.id.clone()).collect::<Vec<_>>());
+        let ids=self.scoped_group_selection(&sources.iter().map(|c|c.id.clone()).collect::<Vec<_>>());
         if ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){self.notify("A selected group member is locked",true);return;}
         sources=ids.iter().filter_map(|id|self.clip(id).cloned()).collect();
+        if let Some(group)=&self.compound_edit_scope{for clip in &mut sources{concat_project::compound::detach_copy_scope(clip,group);}}
+        if let Err(error)=concat_project::compound::snapshot_clipboard_styles(self.timeline(),&mut sources){self.notify(&error.to_string(),true);return;}
         let grouped=sources.iter().any(|c|concat_project::drag_edit::group_of(c).is_some());
         let first=sources.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
         let last=sources.iter().map(|c|c.start+c.duration).fold(0.0,f64::max);
@@ -9527,7 +9529,7 @@ impl Studio {
         {
             ids = vec![anchor.to_owned()];
         }
-        let ids=concat_project::drag_edit::expand_groups(self.timeline(),&ids);
+        let ids=self.scoped_group_selection(&ids);
         let tracks = &self.timeline().tracks;
         let mut held: Vec<Held> = ids
             .iter()
@@ -9547,6 +9549,7 @@ impl Studio {
                 .then(left.row.cmp(&right.row))
         });
         let mut snapshots:Vec<Clip>=held.iter().map(|entry|entry.clip.clone()).collect();
+        if let Some(group)=&self.compound_edit_scope{for clip in &mut snapshots{concat_project::compound::detach_copy_scope(clip,group);}}
         if let Err(error)=concat_project::compound::snapshot_clipboard_styles(self.timeline(),&mut snapshots){
             self.notify(&error.to_string(),true);return;
         }
