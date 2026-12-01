@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT.parent / "concat-project" / "src"
 STUDIO = (ROOT / "src/studio.rs").read_text(encoding="utf-8")
 PREVIEW = (ROOT / "src/studio/caption_preview.rs").read_text(encoding="utf-8")
+API = (ROOT.parent / "concat-api/src/caption_presets.rs").read_text(encoding="utf-8")
+CONFIGURATION = API.split("pub fn gpu_caption_configuration", 1)[1].split("pub fn builtin_caption_commands", 1)[0]
 UI = (ROOT / "ui/workspace/caption-preset-preview.slint").read_text(encoding="utf-8")
 PRESETS = (ROOT / "src/presets.rs").read_text(encoding="utf-8")
 STAGING = (PROJECT / "caption_preview.rs").read_text(encoding="utf-8")
@@ -18,18 +20,24 @@ COMMANDS = (PROJECT / "commands/mod.rs").read_text(encoding="utf-8")
 class CaptionPresetRegression(unittest.TestCase):
     def test_all_can_apply_with_zero_caption_segments(self):
         self.assertIn("ui.set_can_apply_all(!concat_api::caption_presets::is_custom(chosen)", PREVIEW)
-        self.assertIn("Command::SetCaptionPresetSettings", STUDIO)
-        self.assertIn('settings: serde_json::json!({', STUDIO)
-        self.assertIn("sourceClipId", STUDIO)
-        self.assertIn('generateOnGpu', STUDIO)
+        body = STUDIO.split("pub fn apply_caption_preset", 1)[1].split("fn add_title", 1)[0]
+        self.assertRegex(body, r'if all\s*\{\s*commands.extend\(concat_api::caption_presets::gpu_caption_configuration\(self.project\(\),\s*preset,\s*&style\)\);')
+        self.assertIn("Command::SetCaptionPresetSettings", CONFIGURATION)
+        self.assertIn('settings: serde_json::json!({', CONFIGURATION)
+        self.assertIn("sourceClipId", CONFIGURATION)
+        self.assertIn('generateOnGpu', CONFIGURATION)
         self.assertIn("SetCaptionPresetSettings { settings: serde_json::Value }", COMMANDS)
 
     def test_no_synthetic_words_are_saved_as_project_captions(self):
         body = STUDIO.split("pub fn apply_caption_preset", 1)[1].split("fn add_title", 1)[0]
         self.assertNotIn("AddTextClip", body)
         self.assertNotIn("SetClipTransform", body)
-        self.assertIn('fields.remove("content")', body)
-        self.assertIn('fields.remove("karaokeWords")', body)
+        self.assertIn('fields.remove("content")', CONFIGURATION)
+        self.assertIn('fields.remove("karaokeWords")', CONFIGURATION)
+        self.assertIn('fields.remove("karaokeWord")', CONFIGURATION)
+        self.assertNotIn("AddTextClip", CONFIGURATION)
+        self.assertNotIn("SetClipTransform", CONFIGURATION)
+        self.assertIn("gpu_caption_configuration(self.project(),preset,&style)", body)
         self.assertIn("Command::Batch { commands }", body)
         self.assertIn('style.contains_key("content")', EDITING)
         self.assertIn('style.contains_key("karaokeWords")', EDITING)
@@ -38,11 +46,12 @@ class CaptionPresetRegression(unittest.TestCase):
         self.assertIn('if file.id.starts_with("cuda-caption.") { Some(0.35) }', PRESETS)
         self.assertNotIn('clip.offset_y = -0.35;', STAGING)
         self.assertIn('clip.offset_y = offset_y.unwrap_or(0.35);', STAGING)
-        self.assertIn('"anchor": "bottom-center"', STUDIO)
-        self.assertIn('"safeMargin": 0.08', STUDIO)
+        self.assertIn('"anchor": "bottom-center"', CONFIGURATION)
+        self.assertIn('"safeMargin": 0.08', CONFIGURATION)
+        self.assertIn('.and_then(|old| old.get("position")).cloned()', CONFIGURATION)
 
     def test_apply_all_matches_pr76_worker_v1_contract(self):
-        body = STUDIO.split("pub fn apply_caption_preset", 1)[1].split("fn add_title", 1)[0]
+        body = CONFIGURATION
         for token in ('"model": "small"', '"wordTimestamps": true',
                       '"renderAfter": true', '"preset": preset',
                       '"position": gpu_position', '"style": gpu_style',
