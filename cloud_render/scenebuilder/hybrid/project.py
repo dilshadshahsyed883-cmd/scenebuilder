@@ -421,7 +421,7 @@ class NativeCut:
     outgoing: Picture
     incoming: Picture
     hold_outgoing: bool
-    # Legacy cuts use the same scheduling object at a compound boundary,
+    # Legacy cuts use the same scheduling object in compound scopes,
     # but must not change their original audio or source-handle behavior.
     extend_audio: bool = True
 
@@ -1146,7 +1146,7 @@ def _plan_project(document, timeline, resolve_media):
             if not spec:
                 continue
             ident = spec["id"]
-            boundary = compound_paths.get(previous.id, ()) != compound_paths.get(incoming.id, ())
+            compound_cut = bool(compound_paths.get(previous.id, ()) or compound_paths.get(incoming.id, ()))
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
             intensity = (None if "intensity" not in spec else
@@ -1170,7 +1170,10 @@ def _plan_project(document, timeline, resolve_media):
             if not 2 <= length <= span.end - span.start:
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
             transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1])
-            if boundary:
+            if compound_cut:
+                # All compound cuts, even legacy cuts between siblings, must
+                # blend two independently composed scope surfaces. Keep the
+                # legacy timing and audio contract, not the leaf-only shortcut.
                 native_cuts.append(NativeCut(rank, transition, previous, incoming, False, False))
             else:
                 incoming.transition = transition
