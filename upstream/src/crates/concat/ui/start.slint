@@ -1744,6 +1744,9 @@ component WideHome inherits Rectangle {
     callback link(name: string);
     callback open-settings();
     callback open-c-builder();
+    in property <bool> mcp-headless;
+    in property <bool> mcp-switch-enabled;
+    callback switch-mcp(headless: bool);
 
     /// The margin the page keeps from the window's edges.
     property <length> pad: Math.max(24px, Math.min(64px, root.width / 18));
@@ -1816,6 +1819,11 @@ component WideHome inherits Rectangle {
                     HorizontalLayout {
                         alignment: center;
                         spacing: 8px;
+                        Button {
+                            label: root.mcp-headless ? "MCP: Headless" : "MCP: Live";
+                            enabled: !root.busy && root.mcp-switch-enabled;
+                            clicked => { root.switch-mcp(!root.mcp-headless); }
+                        }
                         Button {
                             glyph: Glyph.slot;
                             label: "C Builder";
@@ -2034,6 +2042,9 @@ component NarrowHome inherits Rectangle {
     callback open();
     callback open-settings();
     callback open-c-builder();
+    in property <bool> mcp-headless;
+    in property <bool> mcp-switch-enabled;
+    callback switch-mcp(headless: bool);
     callback open-recent(path: string);
     callback delete-recent(path: string);
     callback remove-missing-recent(path: string);
@@ -2103,6 +2114,11 @@ component NarrowHome inherits Rectangle {
             // Full labels stay usable in compact Windows layouts too.
             HorizontalLayout {
                 spacing: 8px;
+                if !root.phone: Button {
+                    label: root.mcp-headless ? "MCP: Headless" : "MCP: Live";
+                    enabled: !root.busy && root.mcp-switch-enabled;
+                    clicked => { root.switch-mcp(!root.mcp-headless); }
+                }
                 Button {
                     glyph: Glyph.slot;
                     label: "C Builder";
@@ -2246,6 +2262,9 @@ export component StartScreen inherits Rectangle {
     callback remove-missing-recent(path: string);
     callback open-settings();
     callback open-c-builder();
+    in property <bool> mcp-headless;
+    in property <bool> mcp-switch-enabled;
+    callback switch-mcp(headless: bool);
     callback search-edited(query: string);
     callback sort-changed(sort: int);
     /// One of the page's links, by name; see `start::link` in Rust.
@@ -2278,6 +2297,9 @@ export component StartScreen inherits Rectangle {
         link(name) => { root.link(name); }
         open-settings => { root.open-settings(); }
         open-c-builder => { root.open-c-builder(); }
+        mcp-headless: root.mcp-headless;
+        mcp-switch-enabled: root.mcp-switch-enabled;
+        switch-mcp(headless) => { root.switch-mcp(headless); }
     }
 
     if root.narrow: NarrowHome {
@@ -2293,6 +2315,9 @@ export component StartScreen inherits Rectangle {
         open => { root.open(); }
         open-settings => { root.open-settings(); }
         open-c-builder => { root.open-c-builder(); }
+        mcp-headless: root.mcp-headless;
+        mcp-switch-enabled: root.mcp-switch-enabled;
+        switch-mcp(headless) => { root.switch-mcp(headless); }
         open-recent(path) => { root.open-recent(path); }
         delete-recent(path) => { root.delete-recent(path); }
         remove-missing-recent(path) => { root.remove-missing-recent(path); }
