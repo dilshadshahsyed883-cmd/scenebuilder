@@ -184,7 +184,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "filesystem_inspect",
             title: "Inspect directory recursively",
-            description: "Reports folder and file counts and logical byte size across all descendant levels by default; optional maxDepth and pagination; partial counts are flagged.",
+            description: "Reports folder/file counts and logical bytes across descendants. For complete large-tree counts use resume:true, countsOnly:true and repeat with scanCursor from nextScanCursor until null; counts are cumulative. Optional maxDepth. Partial counts are flagged.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -193,7 +193,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "filesystem_search",
             title: "Search filesystem",
-            description: "Searches authorized directories by filename substring, extension and/or keyword in filenames and bounded supported text files; reports skipped content.",
+            description: "Searches authorized directories by filename substring, extension and/or keyword in filenames and bounded text. Use resume:true and repeat identical arguments with scanCursor for large scans. Reports skipped content.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -294,7 +294,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "narration_status", title: "Narration status", description: "Live or desktop headless. Check the current narration job state, exact source clip, error, and transcript availability. Does not contact Groq.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_status") },
         Tool { name: "narration_read", title: "Read timed narration", description: "Live or desktop headless. Read a bounded page of validated timestamped phrases for the current sourceClipId. Optional includeWords:true returns word timing. No audio, credentials or API call; use narration_status first.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_read") },
         Tool { name: "narration_normalization_preview", title: "Preview narration normalization", description: "Live or desktop headless. Read and normalize the selected narration JSON in memory against its exact sourceClipId duration; report corrections and readiness without importing, modifying source, creating captions or contacting Groq.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_normalization_preview") },
-        Tool { name: "narration_import", title: "Import narration JSON", description: "Live edit grant or desktop headless. Read raw word-level or portable local JSON for the chosen sourceClipId; auto-detect matching sidecar. confirmImport:true authorizes in-memory normalization and import; applyCaptions:true creates native editable karaoke captions. Original JSON never rewritten. No Groq call or upload.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_import") },
+        Tool { name: "narration_import", title: "Import narration JSON", description: "Live edit grant or desktop headless. Read raw word-level, segment-only, or portable local JSON for the chosen sourceClipId; auto-detect matching sidecar. confirmImport:true authorizes in-memory normalization and import; applyCaptions:true requires word timings and creates native editable karaoke captions. Segment-only is analysis-only. Original JSON never rewritten. No Groq call or upload.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_import") },
         Tool { name: "narration_export", title: "Export narration JSON", description: "Live edit grant or desktop headless. Export the validated transcript to a project-named local JSON file; confirmExport:true. Never overwrites or uploads.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_export") },
         Tool { name: "narration_cancel", title: "Cancel narration job", description: "Live or desktop headless. Request cancellation of the active Groq transcription, without cancelling unrelated GPU rendering or other editor jobs.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_cancel") },
         Tool { name: "project_summary", title: "Project overview", description: "Read compact project counts and paged clipGroups/overlayGroups using groupOffset/groupLimit and nextGroupOffset. Discover compound groupId, parentGroupId, recursive clipIds, parentStyle, parentCompositing, editability and absolute time bounds. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_summary") },
@@ -719,7 +719,7 @@ impl Toolbox {
             "schemaBytes":discovery_size(&listed),"toolNames":names,
             "sfx":{"library":self.find("sfx_library").is_some(),"catalogue":sfx_family,
                 "batchAdd":sfx_add,"narrationSync":self.find("narration_sync_plan").is_some()},
-            "filesystem":{"readOnly":true,"rootScope":"SceneBuilder Desktop folder only","windowsOnly":true,"recursive":true,"unlimitedDepthByDefault":true,"search":true,"pagination":true},
+            "filesystem":{"readOnly":true,"rootScope":"SceneBuilder Desktop folder only","windowsOnly":true,"recursive":true,"unlimitedDepthByDefault":true,"search":true,"pagination":true,"resumable":true},
             "scope":"local stdio registry; remote client discovery must be verified separately"})
     }
 

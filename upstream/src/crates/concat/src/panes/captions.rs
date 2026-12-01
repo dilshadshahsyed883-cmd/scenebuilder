@@ -414,6 +414,7 @@ impl CaptionsPane {
                     studio.notify("Project changed; import cancelled",true);return;
                 }
                 match self.narration_import_path(studio,&source,&path) {
+                    Ok(result) if result["wordTimingAvailable"]==false=>studio.notify("Segment narration imported for timeline analysis (no karaoke word timestamps)",false),
                     Ok(_)=>match self.apply_imported_captions(studio,&source,None) {
                         Ok(_)=>studio.notify("Local JSON imported — editable karaoke captions created",false),
                         Err(error)=>studio.notify(&error,true),

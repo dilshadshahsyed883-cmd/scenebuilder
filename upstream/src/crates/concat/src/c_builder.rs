@@ -332,6 +332,12 @@ pub fn write_native(shots: &[Shot], narration: &Path, duration: f64,
 }
 pub fn write_native_with_profile(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
     profile:Option<&concat_project::planning::Profile>)->Result<PathBuf,String>{
+    write_native_with_profile_and_sidecars(shots,narration,duration,parent,name,profile,|_|Ok(()))
+}
+/// Publish concat.json last, only after all required companion files succeed.
+pub fn write_native_with_profile_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
     if let Some(profile)=profile {profile.validate()?;}
 
     let base_name=concat_project::naming::basename(name);
@@ -364,6 +370,7 @@ pub fn write_native_with_profile(shots:&[Shot],narration:&Path,duration:f64,pare
         let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&pending).map_err(|e|e.to_string())?;
         file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
         drop(file);
+        sidecars(&root)?;
         fs::rename(&pending,root.join("concat.json")).map_err(|e|e.to_string())?;
         Ok(())
     })();
@@ -584,6 +591,20 @@ mod tests {
         let next:serde_json::Value=serde_json::from_slice(&fs::read(second.join("concat.json")).unwrap()).unwrap();
         assert_eq!(next["name"],"Demo (2)");
         assert_eq!(doc::from_document(&next).unwrap().active().name,"Demo (2)");
+        let failed=write_native_with_profile_and_sidecars(&shots,&narration,17.4,&root,"Failed",None,|folder|{
+            assert!(!folder.join("concat.json").exists());
+            fs::write(folder.join("narration.captions.json"),b"partial").map_err(|e|e.to_string())?;
+            Err("simulated sidecar write failure".into())
+        });
+        assert!(failed.is_err());
+        assert!(!root.join("Failed").exists());
+        assert!(picture.exists()&&narration.exists());
+        let complete=write_native_with_profile_and_sidecars(&shots,&narration,17.4,&root,"Complete",None,|folder|{
+            assert!(!folder.join("concat.json").exists());
+            fs::write(folder.join("narration.captions.json"),b"{}").map_err(|e|e.to_string())
+        }).unwrap();
+        assert!(complete.join("concat.json").is_file());
+        assert!(complete.join("narration.captions.json").is_file());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

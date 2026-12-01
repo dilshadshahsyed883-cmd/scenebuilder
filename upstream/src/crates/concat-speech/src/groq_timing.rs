@@ -423,3 +423,23 @@ mod tests {
         assert!(append_words(&json!([{"word":"x","start":0.0,"end":0.9},{"word":"y","start":0.1,"end":0.8}]),0.0,2.0,1.0,2000,&mut words).is_err());
     }
 }
+
+#[cfg(test)]
+ mod shared_import_tests {
+     use super::*;
+     #[test]
+     fn segment_import_validates_entire_narration_and_round_trips(){
+         let raw=json!({"segments":[{"start":0,"end":1,"text":"opening"},{"start":900,"end":901,"text":"ending"}]});
+         let good=import_transcript(&raw,901_000).unwrap();
+         assert_eq!(good["timing"],"segment-timestamps");
+         assert_eq!(good["cues"][1]["words"],json!([]));
+         let mut portable=good.clone();
+         portable["timeBase"]=json!("source-clip-playback-ms");
+         portable["durationMs"]=json!(901_000);
+         assert_eq!(import_transcript(&portable,901_000).unwrap(),good);
+         assert!(import_transcript(&portable,900_000).is_err());
+         let mut invalid=raw;
+         invalid["segments"][1]["end"]=json!(899);
+         assert!(import_transcript(&invalid,901_000).is_err());
+     }
+ }

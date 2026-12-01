@@ -164,6 +164,8 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  pub(crate) struct PreparedNarration {
     audio_stamp:(u64,u64),
     portable:Value,
+    input:PathBuf,
+    transcript_hash:String,
  }
  impl PreparedNarration {
     pub(crate) fn optional_for_audio(audio:&Path,duration:f64)->Result<Option<Self>,String>{
@@ -177,13 +179,14 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
             return Err("Narration sidecar must be a regular JSON file".into());
         }
         let audio_stamp=file_stamp(audio)?;
-        let (value,_)=transcript(&path)?;
+        let (value,transcript_hash)=transcript(&path)?;
         let portable=portable_narration(value,duration)?;
         if file_stamp(audio)?!=audio_stamp{return Err("Narration audio changed during preparation".into());}
-        Ok(Some(Self{audio_stamp,portable}))
+        Ok(Some(Self{audio_stamp,portable,input:path,transcript_hash}))
     }
     pub(crate) fn write(self,audio:&Path,project:&Path,source_clip_id:&str)->Result<(),String>{
         if file_stamp(audio)?!=self.audio_stamp{return Err("Narration audio changed during generation".into());}
+        if transcript(&self.input)?.1!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
         write_bound_sidecar(self.portable,self.audio_stamp,project,source_clip_id)
     }
  }
@@ -228,10 +231,10 @@ impl Snapshot {
         let duration=c_builder::narration_seconds(&narration)?;
         if duration>86400.0 {return Err("Narration exceeds 24 hours".into());}
         let (transcript,transcript_hash)=transcript(&json_path)?;
-        // Validate every segment/cue/word before the bounded opening analysis.
-        let validated=portable_narration(transcript,duration)?;
-        let normalization=validated["normalization"].clone();
-        let opening=opening(&validated,duration)?;
+        // Validate every cue and word before announcing timeline readiness.
+        let normalized=portable_narration(transcript,duration)?;
+        let normalization=normalized["normalization"].clone();
+        let opening=opening(&normalized,duration)?;
         let intro=match fs::symlink_metadata(library.join("intro")) {
             Ok(_)=>Some(direct_dir(&library,"intro")?),
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
@@ -292,19 +295,14 @@ impl Snapshot {
         let output=library.join("Projects");
         match fs::create_dir(&output){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
         let output=direct_dir(&library,"Projects")?;
-        let project=c_builder::write_native_with_profile(&shots,&self.narration,self.duration,&output,&self.story,Some(&p))?;
-        // Keep the existing JSON alongside the generated project; import it
-        // explicitly for the selected narration clip. Never modify the source.
         let json_name="narration.captions.json";
-        let copy=(||->Result<(),String>{
-            let (value,hash)=transcript(&self.json_path)?;
-            if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
-            let portable=portable_narration(value,self.duration)?;
-            PreparedNarration{audio_stamp:self.audio_stamp,portable}.write(
-                &self.narration,&project,&format!("c{}",shots.len()+1))?;
-            Ok(())
-        })();
-        let ready=copy.is_ok();
+        let (value,hash)=transcript(&self.json_path)?;
+        if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
+        let prepared=PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,
+            input:self.json_path.clone(),transcript_hash:hash};
+        let source_clip_id=format!("c{}",shots.len()+1);
+        let project=c_builder::write_native_with_profile_and_sidecars(&shots,&self.narration,self.duration,&output,&self.story,Some(&p),
+            |folder|prepared.write(&self.narration,folder,&source_clip_id))?;
         // Use the same journaled relocation as GUI C Builder. Only actual
         // selected visual sources are consumed; narration remains in place.
         // Each pool is independently recoverable, and a failed second pool
@@ -316,7 +314,6 @@ impl Snapshot {
             .collect::<BTreeSet<_>>().into_iter().collect();
         let mut moved=0usize;
         let archive=(||->Result<(),String>{
-            if !ready{return Err("Narration sidecar was not saved; used media left untouched".into());}
             if !normal.is_empty(){
                 moved+=crate::c_builder_used::relocate_used(&self.media,&project,&normal)?.entries.len();
             }
@@ -327,7 +324,7 @@ impl Snapshot {
         })();
         let archived=archive.is_ok()&&moved==normal.len()+intro.len();
         Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":format!("c{}",shots.len()+1),
-            "narrationJson":if ready{Some(json_name)}else{None},"narrationJsonError":copy.err(),
+            "narrationJson":json_name,"narrationJsonError":Value::Null,
             "introSeconds":p.video_intro_seconds,
             "introFallback":seconds>0&&p.video_intro_seconds==0,"durationSeconds":self.duration,
             "shotCount":shots.len(),"summary":summary,"verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,
