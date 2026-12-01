@@ -1183,28 +1183,11 @@ def _plan_project(document, timeline, resolve_media):
         raise ValueError(f"GPU transition {spec.get('id')} lacks an adjacent clip on {ident}")
     native_cuts.sort(key=lambda cut: cut.transition.span.start)
     last_by_rank = {}
-    boundary_windows = {}
     for cut in native_cuts:
         previous_cut = last_by_rank.get(cut.rank)
         if previous_cut and previous_cut.transition.span.end > cut.transition.span.start:
             raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition on its track")
         last_by_rank[cut.rank] = cut
-        old = compound_paths.get(cut.outgoing.id, ())
-        new = compound_paths.get(cut.incoming.id, ())
-        if old != new:
-            common = 0
-            while common < min(len(old), len(new)) and old[common] == new[common]:
-                common += 1
-            scope = old[:common]
-            ranks = [cut.rank, *(compound_parents[p[common]][0]
-                                 for p in (old, new) if len(p) > common)]
-            low, high = min(ranks), max(ranks)
-            span = cut.transition.span
-            windows = [row for row in boundary_windows.get(scope, ()) if row[0] > span.start]
-            if any(low <= end and start <= high for _, start, end in windows):
-                raise ValueError("Simultaneous compound boundary transitions overlap in layer order")
-            windows.append((span.end, low, high))
-            boundary_windows[scope] = windows
     for cut in native_cuts:
         previous = cut.outgoing.transition
         if previous and previous.span.end > cut.transition.span.start:
