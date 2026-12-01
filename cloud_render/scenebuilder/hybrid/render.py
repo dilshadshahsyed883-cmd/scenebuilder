@@ -386,7 +386,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
     def render_scope(scope, index, active_cuts, entries_by_scope, boundaries,
                      *, selected_entries=None, overrides=None, initial_layers=(),
                      selected_captions=None, selected_boundaries=None,
-                     effect_endpoint=None, budget=None):
+                     effect_endpoint=None, budget=None,
+                     excluded_ids=frozenset(), excluded_cuts=frozenset()):
         # Bound recursive per-frame variant work without retiming cuts.
         if budget is None:
             budget = [4096]
@@ -400,11 +401,15 @@ def timeline_frames(plan, temporary, log, profiler=None):
         # The scope's rows are read-only. Boundary variants build a new
         # prefix/suffix list below, so no per-scope defensive copy is needed.
         entries = entries_by_scope.get(scope, ()) if selected_entries is None else selected_entries
+        if excluded_ids:
+            entries = [row for row in entries if row[2] is None or row[2].id not in excluded_ids]
         # Retain the original rows for scope-wide particle passes.
         full_canvas_entries = entries
         segments = {}
-        active_boundaries = (boundaries.get(scope, ()) if selected_boundaries is None
-                             else selected_boundaries)
+        active_boundaries = tuple(c for c in
+            (boundaries.get(scope, ()) if selected_boundaries is None else selected_boundaries)
+            if id(c) not in excluded_cuts)
+        cut_endpoint_ids = {clip.id for c in active_boundaries for clip in (c.outgoing,c.incoming)}
         if active_boundaries:
             # Resolve the highest atomic branch first. Lower independent cuts
             # are recursively evaluated in both variants, rather than rejected
@@ -438,32 +443,41 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     # and visible in both variants; no parent is applied to a
                     # child in isolation or to a sibling outside its branch.
                     cut = clip
-                    _, old_path, new_path = boundary_scope(cut)
                     high, segment_rows, remaining = segments[id(cut)]
                     segment_captions = {r: rs for r,rs in captions_by_rank.items() if rank <= r <= high}
                     # This segment includes all captions through its top lane.
                     while caption_rank is not None and caption_rank <= high:
                         caption_rank = next(caption_ranks, None)
-                    def variant(endpoint, path, outgoing):
-                        rows = list(segment_rows)
-                        variant_entries = dict(entries_by_scope)
-                        row = (cut.rank, endpoint.span.start, endpoint, None)
-                        if path == scope:
-                            rows.append(row)
-                        else:
-                            variant_entries[path] = sorted([*variant_entries.get(path, ()), row],
-                                                           key=lambda item: (item[0],item[1]))
-                        sample = cut.outgoing_frame(index) if outgoing else index
-                        placement = endpoint.span.end if outgoing and sample != index else None
-                        variant_overrides = {**overrides, endpoint.id: (sample, outgoing, placement)}
-                        return render_scope(scope,index,active_cuts,variant_entries,boundaries,
-                                            selected_entries=sorted(rows,key=lambda item:(item[0],item[1])),
-                                            overrides=variant_overrides, initial_layers=layers,
+                    def variant(endpoint, outgoing):
+                        # Keep predecessor cuts on the outgoing side and
+                        # successor cuts on the incoming side through nesting.
+                        removed = set(excluded_ids)
+                        removed.add(cut.incoming.id if outgoing else cut.outgoing.id)
+                        consumed = set(excluded_cuts)
+                        consumed.add(id(cut))
+                        changed = True
+                        while changed:
+                            changed = False
+                            for links in boundaries.values():
+                                for link in links:
+                                    if id(link) in consumed:
+                                        continue
+                                    near, far = ((link.outgoing, link.incoming) if outgoing
+                                                 else (link.incoming, link.outgoing))
+                                    if near.id in removed:
+                                        consumed.add(id(link))
+                                        removed.add(far.id)
+                                        changed = True
+                        return render_scope(scope,index,active_cuts,entries_by_scope,boundaries,
+                                            selected_entries=segment_rows,
+                                            overrides=overrides, initial_layers=layers,
                                             selected_captions=segment_captions,
                                             selected_boundaries=remaining,
-                                            effect_endpoint=endpoint.id, budget=budget)
-                    outgoing_stack = variant(cut.outgoing,old_path,True)
-                    incoming_stack = variant(cut.incoming,new_path,False)
+                                            effect_endpoint=endpoint.id, budget=budget,
+                                            excluded_ids=frozenset(removed),
+                                            excluded_cuts=frozenset(consumed))
+                    outgoing_stack = variant(cut.outgoing,True)
+                    incoming_stack = variant(cut.incoming,False)
                     layers = [Layer(render_transition(outgoing_stack,incoming_stack,cut.transition,index))]
                     del outgoing_stack,incoming_stack
                     continue
@@ -473,7 +487,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     if transform.opacity <= 0:
                         continue
                     pixels = render_scope(child_path, index, active_cuts, entries_by_scope, boundaries,
-                                          overrides=overrides, budget=budget)
+                                          overrides=overrides, budget=budget,
+                                          excluded_ids=excluded_ids, excluded_cuts=excluded_cuts)
                     mask = parent.mask_at(index)
                     if mask is not None:
                         pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
@@ -485,7 +500,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                               height=HEIGHT, background=background))]
                     del pixels
                     continue
-                cut = None if clip.id in overrides else active_cuts.get(rank)
+                cut = None if clip.id in overrides else active_cuts.get(clip.id)
                 # The incoming clip owns the cut. Never composite it twice
                 # if the outgoing clip is also present in the active stack.
                 if cut and clip is cut.outgoing:
@@ -575,6 +590,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
         for _, _, clip, child_path in full_canvas_entries:
             if child_path is not None or isinstance(clip, NativeCut) or clip.kind not in ("image", "video") or clip.transform(index).opacity <= 0:
                 continue
+            if clip.id in cut_endpoint_ids:
+                continue
             if selected_entries is not None and clip.id != effect_endpoint:
                 continue
             for settings in clip.filters:
@@ -602,7 +619,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
         return result
 
     def frame_entries(active, index, active_cuts):
-        entries, boundaries = {}, {}
+        entries, boundaries, overrides = {}, {}, {}
         seen = set()
         def activate(path):
             for owner, row in ancestors(path):
@@ -625,10 +642,16 @@ def timeline_frames(plan, temporary, log, profiler=None):
             entries.setdefault(path, []).append((rank, clip.span.start, clip, None))
         for cut in active_cuts.values():
             scope, old_path, new_path = boundary_scope(cut)
-            if old_path != new_path:
-                activate(old_path)
-                activate(new_path)
+            if cut.compound or old_path or new_path:
                 boundaries.setdefault(scope, []).append(cut)
+                for clip, path, outgoing in ((cut.outgoing,old_path,True),(cut.incoming,new_path,False)):
+                    activate(path)
+                    if clip.id not in overrides:
+                        entries.setdefault(path, []).append((cut.rank, clip.span.start, clip, None))
+                    if clip.id not in overrides or (outgoing and index >= clip.span.end):
+                        sample = cut.outgoing_frame(index) if outgoing else index
+                        placement = clip.span.end if outgoing and sample != index else None
+                        overrides[clip.id] = (sample, outgoing, placement)
             else:
                 clip = cut.incoming
                 activate(new_path)
@@ -638,15 +661,14 @@ def timeline_frames(plan, temporary, log, profiler=None):
                 activate(path)
         for values in entries.values():
             values.sort(key=lambda row: (row[0], row[1]))
-        return entries, boundaries
+        return entries, boundaries, overrides
 
     starts = sorted(((clip.span.start, rank, clip) for rank, lane in enumerate(plan.lanes)
                      for clip in lane), key=lambda row: (row[0], row[1]))
     events = iter(groupby(starts, key=lambda row: row[0]))
     event = next(events, None)
     active = []
-    # Independent tracks may have overlapping transition spans. Consume the
-    # start events once and keep at most one active cut per track.
+    # Keep each active cut by its incoming identity, not its track.
     cuts = iter(plan.native_cuts)
     upcoming = next(cuts, None)
     active_cuts = {}
@@ -655,15 +677,15 @@ def timeline_frames(plan, temporary, log, profiler=None):
                        if index < cut.transition.span.end}
         while upcoming is not None and upcoming.transition.span.start <= index:
             if upcoming.transition.span.contains(index):
-                active_cuts[upcoming.rank] = upcoming
+                active_cuts[upcoming.incoming.id] = upcoming
             upcoming = next(cuts, None)
         active = [item for item in active if item[1].span.end > index]
         if event is not None and event[0] == index:
             active.extend((rank, clip) for _, rank, clip in event[1])
             active.sort(key=lambda row: (row[0], row[1].span.start))
             event = next(events, None)
-        entries, boundaries = frame_entries(active, index, active_cuts)
-        canvas = render_scope((), index, active_cuts, entries, boundaries)
+        entries, boundaries, overrides = frame_entries(active, index, active_cuts)
+        canvas = render_scope((), index, active_cuts, entries, boundaries, overrides=overrides)
         if index and index % 300 == 0:
             log(f"CUDA rendered {index}/{plan.frames} frames")
         yield canvas

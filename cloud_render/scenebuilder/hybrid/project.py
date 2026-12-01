@@ -425,6 +425,8 @@ class NativeCut:
     # Legacy cuts use the same scheduling object in compound scopes,
     # but must not change their original audio or source-handle behavior.
     extend_audio: bool = True
+    # Render-only connected chain, including any root clips touching it.
+    compound: bool = False
 
     def outgoing_frame(self, index):
         return min(index, self.outgoing.span.end - 1) if self.hold_outgoing else index
@@ -1142,12 +1144,19 @@ def _plan_project(document, timeline, resolve_media):
     # Native track index zero is the bottom of the picture stack.
     for rank, lane in enumerate(lanes.values()):
         lane.sort(key=lambda clip: clip.span.start)
+        # Propagate explicit compound membership through adjacent cuts.
+        connected = {clip.id for clip in lane if compound_paths.get(clip.id)}
+        for pairs in (zip(lane, lane[1:]), zip(reversed(lane[:-1]), reversed(lane[1:]))):
+            for previous, incoming in pairs:
+                if (incoming.id in pending and previous.span.end == incoming.span.start
+                        and (previous.id in connected or incoming.id in connected)):
+                    connected.update((previous.id, incoming.id))
         for previous, incoming in zip(lane, lane[1:]):
             spec = pending.pop(incoming.id, None)
             if not spec:
                 continue
             ident = spec["id"]
-            compound_cut = bool(compound_paths.get(previous.id, ()) or compound_paths.get(incoming.id, ()))
+            compound_cut = previous.id in connected or incoming.id in connected
             # Use the same exact native package equivalents as desktop for
             # explicitly styled compounds, including handle-aware timing.
             legacy_ident = ident
@@ -1177,7 +1186,7 @@ def _plan_project(document, timeline, resolve_media):
                                   "softness": 0, **parameters}
                 if parameters:
                     cut=replace(cut,transition=replace(cut.transition,params=tuple(sorted(parameters.items()))))
-                native_cuts.append(cut)
+                native_cuts.append(replace(cut, compound=compound_cut))
                 continue
             mode = TRANSITIONS[ident]
             length = round(duration * FPS)
@@ -1188,7 +1197,7 @@ def _plan_project(document, timeline, resolve_media):
                 # All compound cuts, even legacy cuts between siblings, must
                 # blend two independently composed scope surfaces. Keep the
                 # legacy timing and audio contract, not the leaf-only shortcut.
-                native_cuts.append(NativeCut(rank, transition, previous, incoming, False, False))
+                native_cuts.append(NativeCut(rank, transition, previous, incoming, False, False, True))
             else:
                 incoming.transition = transition
                 incoming.outgoing = previous
@@ -1199,7 +1208,8 @@ def _plan_project(document, timeline, resolve_media):
     last_by_rank = {}
     for cut in native_cuts:
         previous_cut = last_by_rank.get(cut.rank)
-        if previous_cut and previous_cut.transition.span.end > cut.transition.span.start:
+        if (previous_cut and previous_cut.transition.span.end > cut.transition.span.start
+                and not (previous_cut.compound and cut.compound)):
             raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition on its track")
         last_by_rank[cut.rank] = cut
     for cut in native_cuts:
