@@ -1820,7 +1820,7 @@ component WideHome inherits Rectangle {
                         alignment: center;
                         spacing: 8px;
                         Button {
-                            label: root.mcp-headless ? "MCP: Headless" : "MCP: Live";
+                            label: root.mcp-headless ? "Headless" : "Live";
                             enabled: !root.busy && root.mcp-switch-enabled;
                             clicked => { root.switch-mcp(!root.mcp-headless); }
                         }
@@ -2115,7 +2115,7 @@ component NarrowHome inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 if !root.phone: Button {
-                    label: root.mcp-headless ? "MCP: Headless" : "MCP: Live";
+                    label: root.mcp-headless ? "Headless" : "Live";
                     enabled: !root.busy && root.mcp-switch-enabled;
                     clicked => { root.switch-mcp(!root.mcp-headless); }
                 }
