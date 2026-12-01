@@ -747,7 +747,31 @@ impl SettingsPane {
 
     fn connect_chatgpt(&mut self, studio: &mut Studio, binary: String, id: String, key: String, headless: bool, explicit: bool) {
         self.tunnel_error.clear();
-        if studio.host.chatgpt_tunnel.status().active { self.tunnel_error = "Disconnect the current ChatGPT tunnel first".into(); return; }
+        if studio.host.chatgpt_tunnel.status().active {
+            // Only a deliberate selection of the opposite mode may replace
+            // an active connection. Reuse the saved profile, not edited fields.
+            if !explicit || studio.host.chatgpt_tunnel.saved_headless() == headless { return; }
+            if !headless && !studio.prefs.server.listen.trim().parse::<std::net::SocketAddr>()
+                .is_ok_and(|address| address.ip().is_loopback()) {
+                self.tunnel_error = "Live ChatGPT requires loopback Automation".into();
+                return;
+            }
+            let binary = studio.host.chatgpt_tunnel.saved_binary();
+            let id = studio.host.chatgpt_tunnel.saved_id().to_owned();
+            if let Some(grant) = self.live_grant.as_ref() {
+                crate::host::set_live_access(grant, crate::host::LIVE_REVOKED);
+            }
+            self.revoke_remembered_live(studio);
+            studio.prefs.save(&studio.host.dirs);
+            let stopped = studio.host.chatgpt_tunnel.stop_for_switch();
+            self.apply_server(studio);
+            if let Err(error) = stopped {
+                self.tunnel_error = error;
+                return;
+            }
+            self.connect_chatgpt(studio, binary, id, String::new(), headless, true);
+            return;
+        }
         if headless {
             match studio.host.chatgpt_tunnel.start_detached(&binary, &id, key) {
                 Ok(()) => {

@@ -1368,6 +1368,28 @@ export component SettingsDialog inherits Modal {
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
                     }
+                    // Mode selection is independent of Connect / Disconnect.
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            label: (root.data.tunnel-active ? root.data.tunnel-headless : root.tunnel-headless) ? "Live" : "Live (selected)";
+                            clicked => {
+                                root.tunnel-headless = false;
+                                if root.data.tunnel-active && root.data.tunnel-headless {
+                                    root.chatgpt-connect(root.data.tunnel-binary, root.data.tunnel-id, "", false);
+                                }
+                            }
+                        }
+                        Button {
+                            label: (root.data.tunnel-active ? root.data.tunnel-headless : root.tunnel-headless) ? "Headless (selected)" : "Headless";
+                            clicked => {
+                                root.tunnel-headless = true;
+                                if root.data.tunnel-active && !root.data.tunnel-headless {
+                                    root.chatgpt-connect(root.data.tunnel-binary, root.data.tunnel-id, "", true);
+                                }
+                            }
+                        }
+                    }
                     if !root.data.tunnel-active: VerticalLayout {
                         spacing: 6px;
                         Text {
@@ -1423,17 +1445,6 @@ export component SettingsDialog inherits Modal {
                                 font-size: Theme.fs;
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Button {
-                                label: root.tunnel-headless ? "Live" : "Live (selected)";
-                                clicked => { root.tunnel-headless = false; }
-                            }
-                            Button {
-                                label: root.tunnel-headless ? "Headless (selected)" : "Headless";
-                                clicked => { root.tunnel-headless = true; }
-                            }
-                        }
                         Button {
                             label: "Connect ChatGPT";
                             enabled: root.tunnel-binary != "" && root.tunnel-id != "";
@@ -1442,12 +1453,12 @@ export component SettingsDialog inherits Modal {
                                 root.tunnel-key = "";
                             }
                         }
-                        Text {
-                            text: root.tunnel-headless ? "Headless creates and edits separate projects, even after the editor closes." : "Live connects to the open editor and authorizes editing. This choice is remembered.";
-                            color: Theme.fg-muted;
-                            font-size: Theme.fs-sm;
-                            wrap: word-wrap;
-                        }
+                    }
+                    Text {
+                        text: (root.data.tunnel-active ? root.data.tunnel-headless : root.tunnel-headless) ? "Headless creates and edits separate projects, even after the editor closes." : "Live connects to the open editor and authorizes editing. This choice is remembered.";
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
                     }
                     if root.data.tunnel-active: Button {
                         label: "Disconnect ChatGPT";
@@ -1458,7 +1469,7 @@ export component SettingsDialog inherits Modal {
                         clicked => { root.chatgpt-link(2); }
                     }
                     Text {
-                        text: "Connection details are saved in Windows Credential Manager when you connect. A new key replaces the previous one; the saved key is never displayed. Local readiness and OpenAI polling are separate. Live reconnects with remembered authorization. Headless stays running after the editor closes. Disconnect stops the connection and revokes live editing.";
+                        text: "Connection details are saved in Windows Credential Manager when you connect. A new key replaces the previous one; the saved key is never displayed. Local readiness and OpenAI polling are separate. Live reconnects with remembered authorization. Headless stays running after the editor closes. Switch modes directly using the selector above. Disconnect stops the connection and revokes live editing.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
