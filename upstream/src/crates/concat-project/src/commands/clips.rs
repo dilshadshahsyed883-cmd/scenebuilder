@@ -71,7 +71,12 @@ pub(super) fn apply_with_locks(
                 staged.active_mut().clips.push(Arc::new(copy));
             }
             if !touched.is_empty(){crate::drag_edit::validate_exact_geometry(project,&staged,&touched)?;}
-            crate::compound::copy_parent_styles(project.active(),staged.active_mut(),&groups,&ids)?;
+            // Clipboard clips may have originated on another timeline. Group
+            // IDs are project-wide; import only complete copied source groups.
+            for source in &project.timelines {
+                if !source.clips.iter().any(|c| ids.contains_key(&c.id)) { continue; }
+                crate::compound::copy_parent_styles(source,staged.active_mut(),&groups,&ids)?;
+            }
             let applied = last.is_some();
             *project = staged;
             *mint = next;
