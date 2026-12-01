@@ -676,10 +676,55 @@ fn resolve_transitions_at(
         }
     }
 
+    // Freeze the authored duration before extending any neighboring handles.
+    // A middle clip participates in both adjacent cuts, but its first cut
+    // must not lengthen the second cut's requested overlap.
+    let compound_render = clips.iter().any(|clip| !clip.compound_path.is_empty());
+    let mut compound_chain: std::collections::HashSet<usize> = clips.iter().enumerate()
+        .filter_map(|(i,c)| (!c.compound_path.is_empty()).then_some(i)).collect();
+    if compound_render {
+        // Propagate through connected cuts so a root-to-root cut in the same
+        // chain uses the same atomic transition semantics.
+        loop {
+            let before=compound_chain.len();
+            for cut in &cuts {
+                if compound_chain.contains(&cut.outgoing)||compound_chain.contains(&cut.incoming) {
+                    compound_chain.insert(cut.outgoing);
+                    compound_chain.insert(cut.incoming);
+                }
+            }
+            if compound_chain.len()==before { break; }
+        }
+        // Reserve render-only sublanes per authored lane. A chain can have
+        // three simultaneously decoded clips; never let an incoming clip
+        // spill into the next authored track. These ranks are not persisted.
+        let mut widths=BTreeMap::<usize,usize>::new();
+        for cut in &cuts {
+            let rank=clips[cut.incoming].track/2;
+            *widths.entry(rank).or_insert(2)+=1;
+        }
+        let highest=clips.iter().flat_map(|c|std::iter::once(c.track/2)
+            .chain(c.compound_path.iter().map(|p|p.track))).max().unwrap_or(0);
+        let mut bases=Vec::with_capacity(highest+1);
+        let mut base=0usize;
+        for rank in 0..=highest {
+            bases.push(base);
+            base+=widths.get(&rank).copied().unwrap_or(2);
+        }
+        for clip in clips.iter_mut() {
+            clip.track=bases[clip.track/2];
+            for spec in &mut clip.compound_path {spec.track=bases[spec.track];}
+        }
+        cuts.sort_by(|a,b|clips[a.incoming].start.total_cmp(&clips[b.incoming].start));
+        for cut in &mut cuts {
+            cut.duration=cut.duration.min(clips[cut.outgoing].duration).min(clips[cut.incoming].duration);
+        }
+    }
     for mut cut in cuts {
-        // Exact native package equivalents for legacy compound cuts. Flat
-        // projects retain their historical resolver and timing behavior.
-        if !clips[cut.outgoing].compound_path.is_empty() || !clips[cut.incoming].compound_path.is_empty() {
+        // Exact native package equivalents for compound-connected cuts.
+        // Flat projects retain their historical resolver and timing.
+        let compound_cut=compound_chain.contains(&cut.incoming)||compound_chain.contains(&cut.outgoing);
+        if compound_cut {
             let package = match cut.kind.as_str() {
                 "cross-fade" => Some("concat.cross-dissolve"),
                 "fade-black" => Some("concat.fade-black"),
@@ -828,8 +873,6 @@ fn resolve_transitions_at(
                 else {
                     continue;
                 };
-                let compound_cut = !clips[cut.outgoing].compound_path.is_empty()
-                    || !clips[incoming].compound_path.is_empty();
                 let b = &mut clips[incoming];
                 // Compound cuts use two independent RGBA variants. Do not
                 // bake a fallback fade into the authored child opacity.
@@ -843,6 +886,7 @@ fn resolve_transitions_at(
                     start,
                     end,
                     to_track: b.track,
+                    compound: compound_cut,
                     id: cut.kind.clone(),
                     params: cut.params.clone(),
                 });
@@ -2068,7 +2112,7 @@ fn partition_compound_transitions(
                 let depth=a.iter().zip(b).take_while(|(a,b)|a.id==b.id).count();
                 let rank=|layer:&PlannedLayer,path:&[concat_project::compound::CompoundRenderSpec]|->Result<usize,String>{
                     let Some(branch)=path.get(depth)else{return Ok(layer.track);};
-                    let saved=branch.track.checked_mul(2).ok_or("Invalid compound transition lane")?;
+                    let saved=branch.track;
                     Ok(plan.layers.iter().filter(|l|path_of(l).get(depth).is_some_and(|p|p.id==branch.id))
                         .map(|l|l.track).fold(saved.max(layer.track),usize::max))
                 };
@@ -2077,16 +2121,10 @@ fn partition_compound_transitions(
                 let x=rank(from,a)?;let y=rank(to,b)?;
                 let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,high:x.max(y)};
                 let common=&a[..depth];
-                // Independent cuts can overlap in their atomic layer ranges.
-                // Reject only shared endpoints, which require a three-way cut.
-                if scoped.iter().any(|t|t.boundary.as_ref().is_some_and(|other|
-                    [range.outgoing,range.incoming].iter().any(|id|*id==other.outgoing||*id==other.incoming))){
-                    return Err("Simultaneous compound transitions share a clip endpoint".into());
-                }
                 boundary=Some(range);
                 common
             },
-            (Some(a),Some(b)) if !a.is_empty() && a==b=>{
+            (Some(a),Some(b)) if a==b && (!a.is_empty()||span.compound)=>{
                 // A sibling cut is also a two-variant composition: retaining
                 // the outgoing leaf under the incoming leaf would fill holes
                 // in its alpha and cause a pop at the end of the transition.
@@ -2094,10 +2132,6 @@ fn partition_compound_transitions(
                 let to=incoming.ok_or("Missing incoming compound child")?;
                 let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,
                     high:from.track.max(to.track)};
-                if scoped.iter().any(|t|t.boundary.as_ref().is_some_and(|other|
-                    [range.outgoing,range.incoming].iter().any(|id|*id==other.outgoing||*id==other.incoming))){
-                    return Err("Simultaneous compound transitions share a clip endpoint".into());
-                }
                 boundary=Some(range);
                 a
             },
@@ -2147,7 +2181,7 @@ fn resolve_compound_plan(
         let mut parent=PlannedLayer::picture(concat_render::detached_clip(),Arc::new(Frame::transparent(1,1)));
         parent.source=None;parent.clip_start=start;
         // Native transition planning reserves an odd lane above each original lane.
-        parent.track=spec.track.checked_mul(2).ok_or("Invalid compound track")?;
+        parent.track=spec.track;
         parent.transform=clip.transform_at(time);parent.opacity=clip.opacity_at(time);
         parent.shape=clip.mask_at(time);
         let at=spec.progress_at(time.as_f64());
@@ -2176,7 +2210,7 @@ fn resolve_compound_plan(
             let mut ranks=BTreeMap::<&str,usize>::new();
             for row in rows{
                 if let Some(branch)=row.path.get(depth){
-                    let rank=branch.track.checked_mul(2).ok_or("Invalid compound transition lane")?.max(row.track);
+                    let rank=branch.track.max(row.track);
                     let saved=ranks.entry(branch.id.as_str()).or_insert(rank);
                     *saved=(*saved).max(rank);
                 }
@@ -2187,12 +2221,37 @@ fn resolve_compound_plan(
                 let rank=row.path.get(depth).and_then(|p|ranks.get(p.id.as_str()).copied()).unwrap_or(row.track);
                 if rank<=b.high{prefix.push(row);}else{suffix.push(row);}
             }
-            // The two variants differ only in which endpoint is present.
-            // Other children and intervening adjustment lanes are identical.
-            let from:Vec<_>=prefix.iter().copied().filter(|row|!matches!(row.leaf,Leaf::Picture(l,_) if l.clip==b.incoming)).collect();
-            // The transition resolver leaves authored opacity intact for
-            // compound cuts; no inverse fade or forced opacity is needed.
-            let to:Vec<_>=prefix.iter().copied().filter(|row|!matches!(row.leaf,Leaf::Picture(l,_) if l.clip==b.outgoing)).collect();
+            // Shared-endpoint chains are ordered compositions, not a pair
+            // of independent source-over blends. An earlier cut stays on
+            // the outgoing side, a later cut stays on the incoming side.
+            // Keep all unrelated children, treatments and ancestor effects.
+            let side = |outgoing:bool| {
+                let mut excluded=vec![if outgoing {b.incoming}else{b.outgoing}];
+                let mut cuts:Vec<&ScopedCompoundTransition>=Vec::new();
+                loop {
+                    let before=excluded.len();
+                    for row in &prefix {
+                        if let Leaf::Transition(t)=row.leaf {
+                            if let Some(link)=&t.boundary {
+                                let (near,far)=if outgoing {(link.outgoing,link.incoming)}
+                                    else {(link.incoming,link.outgoing)};
+                                if excluded.contains(&near) && !cuts.iter().any(|old|std::ptr::eq(*old,t)) {
+                                    cuts.push(t);
+                                    if !excluded.contains(&far){excluded.push(far);}
+                                }
+                            }
+                        }
+                    }
+                    if excluded.len()==before{break;}
+                }
+                prefix.iter().copied().filter(|row|match row.leaf{
+                    Leaf::Picture(l,_)=>!excluded.contains(&l.clip),
+                    Leaf::Transition(t)=>!cuts.iter().any(|old|std::ptr::eq(*old,t)),
+                    _=>true,
+                }).collect::<Vec<_>>()
+            };
+            let from=side(true);
+            let to=side(false);
             let pass=Catalogue::builtin().transition_pass(&cut.span.id,&cut.span.params,cut.span.progress(local_time))
                 .ok_or("Unsupported compound boundary transition")?;
             let from=descend(&from,depth,time,local_time,budget)?;

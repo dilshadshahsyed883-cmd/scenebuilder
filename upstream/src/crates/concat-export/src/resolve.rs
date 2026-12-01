@@ -191,6 +191,8 @@ pub(crate) struct TransitionSpan {
     pub(crate) start: Rational,
     pub(crate) end: Rational,
     pub(crate) to_track: usize,
+    /// Render-only marker for a chain connected to an explicit compound.
+    pub(crate) compound: bool,
     pub(crate) id: String,
     pub(crate) params: BTreeMap<String, f64>,
 }
