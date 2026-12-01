@@ -5,3 +5,5 @@ No EXE rebuild, release tag, or Salad deployment.
 2026-11-30: Owner requests latest main GPU candidate after successful Windows EXE packaging (run 46361867319). GPU image only; no EXE rebuild, release or deployment.
 
 2026-12-01: Owner requests main-only GPU worker rebuild after portable title/caption font compatibility expansion and full packaged font regression coverage. No EXE rebuild or Salad deployment; development branch unchanged.
+
+2026-12-01: Rebuild main GPU candidate with bundled grapheme glyph fallback after CJK subset blank-glyph regression. Preserve all existing project ZIPs and improvement branch.

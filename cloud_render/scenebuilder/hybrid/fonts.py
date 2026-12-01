@@ -140,4 +140,6 @@ def font_capabilities():
         "aliases": dict(ALIASES),
         "unknown_family_fallback": DEFAULT_FAMILY,
         "custom_font_files_supported": False,
+        "glyph_fallback": "bundled-grapheme-runs",
+        "missing_glyph_policy": "visible-replacement-with-warning",
     }

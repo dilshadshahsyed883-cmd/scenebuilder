@@ -301,7 +301,8 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
                    frame_width: int, frame_height: int):
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-    font = (ImageFont.truetype(style.font, style.font_size) if style.font
+    from .font_layout import FontLayout
+    font = (FontLayout(style.font, style.font_size) if style.font
             else ImageFont.load_default(size=style.font_size))
     px = style.padding if style.padding_x is None else style.padding_x
     py = style.padding if style.padding_y is None else style.padding_y
@@ -360,9 +361,14 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
         x = ((pad_x if style.align=="left" else width-pad_x-(right-left) if style.align=="right"
               else (width-(right-left))//2)-left)
         y = pad_y + ascent + row * line_height + vertical_extra
-        outline_draw.text((x, y), line, fill=255, stroke_fill=255,
-                          stroke_width=style.outline_width, font=font, anchor="ls")
-        fill_draw.text((x, y), line, fill=255, font=font, anchor="ls")
+        if isinstance(font, FontLayout):
+            font.draw(outline_draw, (x, y), line, fill=255, stroke_fill=255,
+                      stroke_width=style.outline_width, anchor="ls")
+            font.draw(fill_draw, (x, y), line, fill=255, anchor="ls")
+        else:
+            outline_draw.text((x, y), line, fill=255, stroke_fill=255,
+                              stroke_width=style.outline_width, font=font, anchor="ls")
+            fill_draw.text((x, y), line, fill=255, font=font, anchor="ls")
         if active is not None and first <= active < first + count:
             words = tuple(re.finditer(r"\S+", line))
             word = words[active - first]

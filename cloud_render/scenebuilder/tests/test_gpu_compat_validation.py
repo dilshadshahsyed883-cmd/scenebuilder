@@ -326,6 +326,39 @@ class GpuManifestValidationTests(unittest.TestCase):
                     tile = _glyph_texture(cue, None, style, 1920, 1080)
                     self.assertIsNotNone(tile.getbbox())
 
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "caption glyph dependency unavailable")
+    def test_glyph_fallback_preserves_selected_face_and_shapes_mixed_scripts(self):
+        from cloud_render.scenebuilder.hybrid.fonts import resolve_font
+        from cloud_render.scenebuilder.hybrid.font_layout import FontLayout
+        from PIL import Image, ImageDraw
+        primary = str(resolve_font("Noto Sans CJK SC", 400))
+        layout = FontLayout(primary, 48)
+        runs = layout.runs("中文 FIRST WTA TITLE")
+        self.assertTrue(any(path == primary and "中" in value for path, value, _ in runs))
+        self.assertTrue(any(path != primary and "FIRST" in value for path, value, _ in runs))
+        for family, text in (("Inter", "English 中文"), ("Inter", "English اردو"),
+                             ("Inter", "हिन्दी English"), ("Inter", "ไทย English"),
+                             ("Inter", "עברית English"), ("Inter", "বাংলা English")):
+            with self.subTest(family=family, text=text):
+                font = FontLayout(str(resolve_font(family, 400)), 48)
+                runs = font.runs(text)
+                self.assertGreater(len(runs), 1)
+                self.assertNotIn("\uFFFD", "".join(value for _, value, _ in runs))
+                self.assertGreater(font.getlength(text), 0)
+                left, top, right, bottom = font.getbbox(text)
+                canvas = Image.new("L", (right-left+8, bottom-top+8))
+                font.draw(ImageDraw.Draw(canvas), (4-left, 4-top), text, fill=255, anchor="ls")
+                self.assertIsNotNone(canvas.getbbox())
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "caption glyph dependency unavailable")
+    def test_glyph_fallback_replacement_is_visible(self):
+        from cloud_render.scenebuilder.hybrid.fonts import resolve_font
+        from cloud_render.scenebuilder.hybrid.font_layout import FontLayout
+        font = FontLayout(str(resolve_font("Inter", 400)), 40)
+        runs = font.runs(chr(0x10FFFF))
+        self.assertIn(runs[0][1], ("\uFFFD", "?"))
+        self.assertGreater(font.getlength(chr(0x10FFFF)), 0)
+
     def test_system_alias_and_unknown_family_are_deterministic(self):
         from cloud_render.scenebuilder.hybrid.fonts import resolve_font
         self.assertEqual(resolve_font(' "Arial" ', 800), resolve_font("Inter", 800))
