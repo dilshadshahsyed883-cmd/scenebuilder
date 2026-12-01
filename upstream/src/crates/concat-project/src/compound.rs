@@ -313,6 +313,84 @@ pub fn render_specs(t:&Timeline)->Result<BTreeMap<String,CompoundRenderSpec>,Com
 pub fn render_path(c:&Clip,specs:&BTreeMap<String,CompoundRenderSpec>)->Vec<CompoundRenderSpec>{
     path(c).iter().rev().filter_map(|id|specs.get(id).cloned()).collect()
 }
+/// Detect complete collapsed parents targeted by a timeline split.
+pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,CommandError>{
+    let selected:HashSet<_>=ids.iter().map(String::as_str).collect();
+    let hierarchy=nodes(t)?;
+    let mut roots=HashSet::new();
+    for c in &t.clips{
+        if !selected.contains(c.id.as_str()){continue;}
+        if let Some(group)=drag_edit::visible_compound_group(c){
+            let node=hierarchy.get(group).ok_or_else(||refused("Missing compound split target"))?;
+            if time>node.origin&&time<node.origin+node.duration{
+                if !node.member_ids.iter().all(|id|selected.contains(id.as_str())){return Err(refused("Select the complete compound before splitting"));}
+                roots.insert(group.to_owned());
+            }
+        }
+    }
+    if roots.is_empty(){return Ok(roots);}
+    let members:HashSet<_>=t.clips.iter().filter(|c|roots.iter().any(|id|contains(c,id))).map(|c|c.id.as_str()).collect();
+    for c in &t.clips{
+        if members.contains(c.id.as_str())&&protected(c){return Err(refused("Split linked compound contents explicitly"));}
+        if !members.contains(c.id.as_str())&&(c.detached_from.as_ref().is_some_and(|id|members.contains(id.as_str()))||
+            ["canvasOwner","gpuCaptionSource"].iter().any(|key|c.extra.get(*key).and_then(serde_json::Value::as_str).is_some_and(|id|members.contains(id)))){
+            return Err(refused("Split linked compound contents explicitly"));
+        }
+    }
+    Ok(roots)
+}
+/// Partition the native split's leaves. Crossing nested nodes receive fresh
+/// right-side IDs; parent key windows reuse the native clip evaluator.
+pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:&HashSet<String>,time:f64)->Result<Option<String>,CommandError>{
+    if roots.is_empty(){return Ok(None);}
+    let old_nodes=nodes(before)?;
+    let mut crossing=BTreeMap::<String,(usize,usize)>::new();
+    let mut right_clip=None;
+    for c in &after.clips{
+        let ids=path(c);
+        let Some(root)=ids.iter().rposition(|id|roots.contains(id))else{continue;};
+        if c.start<time-1e-6&&c.start+c.duration>time+1e-6{return Err(refused("Compound split would leave a sub-frame child fragment"));}
+        let right=c.start>=time-1e-6;
+        if right&&right_clip.is_none(){right_clip=Some(c.id.clone());}
+        for id in &ids[..=root]{
+            let counts=crossing.entry(id.clone()).or_default();
+            if right{counts.1+=1;}else{counts.0+=1;}
+        }
+    }
+    let mut remap=BTreeMap::new();
+    for (id,(left,right)) in crossing{
+        if left>0&&right>0{
+            if left<2||right<2{return Err(refused("Each split compound must retain at least two members; split its contents instead"));}
+            remap.insert(id,mint.next("g"));
+        }
+    }
+    if roots.iter().any(|id|!remap.contains_key(id)){return Err(refused("Compound split requires content on both sides"));}
+    for c in &mut after.clips{
+        if c.start<time-1e-6{continue;}
+        let ids=path(c);
+        if !ids.iter().any(|id|roots.contains(id)){continue;}
+        let mapped=ids.into_iter().map(|id|remap.get(&id).cloned().unwrap_or(id)).collect();
+        let collapsed=drag_edit::collapsed_group_ids(c).into_iter().map(|id|remap.get(&id).cloned().unwrap_or(id)).collect();
+        set_path(Arc::make_mut(c),mapped,collapsed);
+    }
+    let new_nodes=nodes(after)?;
+    let mut styles=parent_styles(after)?;
+    for (old,new) in remap{
+        let Some(style)=styles.get(&old).cloned()else{continue;};
+        let original=old_nodes.get(&old).ok_or_else(||refused("Missing original compound"))?;
+        for id in [old,new]{
+            let node=new_nodes.get(&id).ok_or_else(||refused("Missing split compound"))?;
+            let mut target=style.motion_target(original.duration)?;
+            target.rewindow_keys(original.duration,node.origin-original.origin,node.origin+node.duration-original.origin);
+            let mut windowed=style.clone();
+            windowed.update_from_target(target);windowed.validate()?;
+            styles.insert(id,windowed);
+        }
+    }
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    write_styles(after,&styles)?;
+    Ok(right_clip)
+}
 fn protected(c:&Clip)->bool{
     ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))||c.detached_from.is_some()
 }
