@@ -232,11 +232,12 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
 /// Partial selections remain ordinary grouping-only copies.
 pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
     if groups.is_empty()||!before.extra.contains_key(PARENT_STYLES_KEY){return Ok(());}
-    let mut styles=parent_styles(before)?;
+    let source_styles=parent_styles(before)?;
+    let mut styles=parent_styles(after)?;
     let hierarchy=nodes(before)?;
     for (old,new) in groups{
         if hierarchy.get(old).is_some_and(|node|node.member_ids.iter().all(|id|clips.contains_key(id))){
-            if let Some(style)=styles.get(old).cloned(){styles.insert(new.clone(),style);}
+            if let Some(style)=source_styles.get(old).cloned(){styles.insert(new.clone(),style);}
         }
     }
     if styles.len()>512{return Err(refused("Too many compound parent styles"));}
