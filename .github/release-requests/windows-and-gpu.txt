@@ -1,3 +1,4 @@
-Approved final SceneBuilder Windows EXE and matching GPU candidate build.
-Reviewed source: 8d46bcf7613c5563b3d81e44e158087e615cf64c
-2026-11-30
+Approved SceneBuilder Windows EXE and matching GPU candidate build.
+Reviewed source: ccc9360171493785e08b81dca0a1ff87b850b172
+2026-12-01
+Require exact-SHA compatibility gate; candidate only, no production deployment.
