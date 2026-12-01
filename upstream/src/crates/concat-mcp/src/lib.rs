@@ -17,6 +17,9 @@
 //! server when the Automation page has it on, or an API in this process
 //! when it does not.
 
+// Large native-command JSON schemas require a deeper macro expansion limit.
+#![recursion_limit = "256"]
+
 pub mod backend;
 mod headless_production;
 pub mod protocol;

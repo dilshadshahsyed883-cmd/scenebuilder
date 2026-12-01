@@ -48,18 +48,21 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn("if studio.on_start && !studio.cb_home {", settings)
         self.assertIn("SettingsDialog {", app)
 
-    def test_recycle_process_has_no_console(self):
-        self.assertIn("use std::os::windows::process::CommandExt;", BACKEND)
-        self.assertIn(".creation_flags(0x08000000)", BACKEND)
+    def test_recycle_uses_native_com_without_child_process(self):
+        self.assertIn("IFileOperation", BACKEND)
+        self.assertIn("CoInitializeEx", BACKEND)
+        self.assertIn("CoUninitialize", BACKEND)
+        self.assertNotIn("powershell.exe", BACKEND)
+        self.assertIn("TSF_DELETE_RECYCLE_IF_POSSIBLE", BACKEND)
 
     def test_separate_visible_delete_with_no_card_open_callback(self):
         card = HOME.split("component PosterCard inherits Pressable {", 1)[1].split(
             "component ProjectsGrid inherits Rectangle {", 1
         )[0]
-        self.assertIn('label: "Delete";', card)
+        self.assertIn('label: root.project.missing ? "Remove from Recent" : "Delete";', card)
         self.assertIn("glyph: Glyph.trash;", card)
         self.assertIn("root.delete-requested();", card)
-        self.assertIn("clicked => { root.opened(); }", card)
+        self.assertIn("clicked => { if !root.project.missing { root.opened(); } }", card)
         self.assertNotIn("root.forgotten();", card)
         delete = card.split('// This is a child hit target', 1)[1]
         self.assertNotIn("root.opened()", delete)
@@ -78,7 +81,16 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn('text: root.project.missing ? root.project.path : root.project.detail;', card)
         self.assertIn('text: root.project.missing ? I18n.t("start.folderNotFound") : root.project.when;', card)
         self.assertIn("root.width - 2 * root.inset - 103px", card)
-        self.assertIn("root.width - 94px", card)
+        self.assertIn("x: root.width - self.width - 12px;", card)
+        self.assertIn("width: root.project.missing ? 160px : 82px;", card)
+        self.assertIn("visible: !root.project.missing;", card)
+        for card_width in (220, 260, 320, 400):
+            for button_width in (82, 160):
+                x = card_width - button_width - 12
+                self.assertGreaterEqual(x, 0)
+                self.assertEqual(x + button_width, card_width - 12)
+                if button_width == 82:
+                    self.assertEqual(x, card_width - 94)
 
     def test_yes_cancel_and_resolved_path_before_recycle(self):
         self.assertIn('root.data.required-name == "" || root.typed-name == root.data.required-name', CONFIRM)
@@ -96,7 +108,7 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn('concat_host::project_delete::recycle(', STUDIO)
         self.assertIn("let target = prepare(config, selected_path, expected_name, active_path)?;", BACKEND)
 
-    def test_remove_from_list_is_not_exposed(self):
+    def test_remove_from_list_only_exposed_for_missing_projects(self):
         app = (ROOT / "concat/ui/app.slint").read_text(encoding="utf-8")
         lib = (ROOT / "concat/src/lib.rs").read_text(encoding="utf-8")
         for token in ("start.removeFromList", "forget-recent", "callback forgotten", "root.forgotten", "root.deleted", "Key.Backspace", "Key.Delete"):
@@ -104,6 +116,9 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertNotIn("start-forget-recent", app)
         self.assertNotIn("on_start_forget_recent", lib)
         self.assertNotIn("ForgetRecent", PANE)
+        self.assertIn("RemoveMissingRecent", PANE)
+        self.assertIn("projects::forget_missing(", PANE)
+        self.assertIn("start-remove-missing-recent", app)
         self.assertNotIn("projects::forget(&studio.host.dirs.config, &path)", PANE)
 
     def test_tooltip_clears_on_screen_changes(self):
@@ -117,7 +132,9 @@ class HomeProjectManagement(unittest.TestCase):
         self.assertIn("pub fn forget(", HOST_PROJECTS)
         self.assertIn("pub fn recycle(", BACKEND)
         self.assertNotIn("remove_dir_all(", BACKEND)
-        self.assertIn("RecycleOption]::SendToRecycleBin", BACKEND)
+        self.assertIn("FOFX_RECYCLEONDELETE", BACKEND)
+        self.assertIn("GetAnyOperationsAborted", BACKEND)
+        self.assertIn("PostDeleteItem", BACKEND)
         self.assertIn("Project moved to Recycle Bin, but Recent metadata", BACKEND)
 
     def test_no_independent_editor_c_builder_tab_is_added(self):

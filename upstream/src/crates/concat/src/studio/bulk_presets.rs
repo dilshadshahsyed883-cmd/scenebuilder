@@ -462,6 +462,12 @@ impl Studio {
     /// Explicit application replaces only eligible incoming cuts, in one
     /// Undo step. Clicking a catalogue card never calls this method.
     pub fn apply_transition_scoped(&mut self, id: &str, images: bool, videos: bool, selected_only: bool) {
+        let intensity = self.transition_draft_intensity;
+        self.apply_transition_scoped_with_controls(id, images, videos, selected_only, intensity, &Default::default());
+    }
+
+    pub(super) fn apply_transition_scoped_with_controls(&mut self, id: &str, images: bool, videos: bool, selected_only: bool,
+        intensity: Option<f64>, params: &std::collections::BTreeMap<String,f64>) {
         if !images && !videos { self.notify("Choose Images or Video Clips first.", true); return; }
         if id.is_empty() || id == "__none_transition__" {
             self.notify("Choose a transition preset to apply.", true);
@@ -515,8 +521,8 @@ impl Studio {
             let transition = Transition {
                 id: id.to_owned(),
                 duration,
-                intensity: self.transition_draft_intensity,
-                params: Default::default(),
+                intensity,
+                params: params.clone(),
             };
             if incoming.transition_in.as_ref() == Some(&transition) {
                 unchanged += 1;
@@ -703,9 +709,22 @@ impl Studio {
         }
     }
 
+    // Native production has explicit clip IDs; interactive bulk editing must
+    // never infer hidden children from a collapsed parent selection.
+    fn bulk_visible_child(&self, clip: &Clip) -> bool {
+        self.production_transaction || (self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none())
+    }
+
     /// Explicit None actions clear manual and generated visual effects in one Undo.
     /// The button selects scope; the shared Apply scope dropdown is not consulted.
     pub fn clear_visual_effects_scoped(&mut self, selected_only: bool, images: bool, videos: bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            self.flush_commit();
+            let Some((id,mut clip))=self.parent_inspector_clip()else{return;};
+            if !clip.video_effects.is_empty(){clip.video_effects.clear();self.stage_parent_clip(id,clip);self.flush_commit();}
+            return;
+        }
         if !images && !videos {
             self.notify("Choose Images or Video Clips first.", true);
             return;
@@ -722,7 +741,7 @@ impl Studio {
             .filter(|track| track.visible && !self.locked(&track.id))
             .map(|track| track.id.as_str()).collect();
         let changes: Vec<_> = timeline.clips.iter()
-            .filter(|clip| tracks.contains(clip.track_id.as_str())
+            .filter(|clip| self.bulk_visible_child(clip) && tracks.contains(clip.track_id.as_str())
                 && (!selected_only || selected.contains(&clip.id)))
             .filter_map(|clip| visual_effect_clear_patch(clip, images, videos)
                 .map(|patch| (clip.id.clone(), patch)))
@@ -748,6 +767,12 @@ impl Studio {
         self.apply_random_gpu_effects_scoped(true,true,false);
     }
     pub fn apply_random_gpu_effects_scoped(&mut self,images:bool,videos:bool,selected_only:bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            let ids:Vec<_>=Catalogue::builtin().of_kind(PackageKind::Effect).map(|p|p.id()).filter(|id|gpu_catalogue_has("video_effects",id)&&gpu_effect_preset(id).is_some()).collect();
+            if !ids.is_empty(){self.apply_catalogue(ids[fresh_draw()(ids.len())],true);}
+            return;
+        }
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
@@ -775,7 +800,7 @@ impl Studio {
             .clips
             .iter()
             .filter(|clip| {
-                chosen_media_type(clip,images,videos)
+                self.bulk_visible_child(clip) && chosen_media_type(clip,images,videos)
                     && (!selected_only || selected.contains(&clip.id))
                     && tracks.contains(clip.track_id.as_str())
                     && media.contains(clip.media_id.as_str())
@@ -840,9 +865,26 @@ impl Studio {
     /// The GUI's independent slots use precisely the same command composer
     /// as Live and Headless MCP, retaining native keys and undo history.
     pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool){
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            let slot=|index:i32,seconds:f32|if index<0{serde_json::Value::Null}else{serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)})};
+            let mut settings=serde_json::Map::new();
+            if in_index!=-2{settings.insert("in".into(),slot(in_index,in_seconds));}
+            if out_index!=-2{settings.insert("out".into(),slot(out_index,out_seconds));}
+            self.apply_parent_motion(&serde_json::json!({"mode":"slots","settings":settings}));
+            return;
+        }
         if !self.gpu_bulk_ready(){return;}
+        // -2 omits a phase (retain its persisted settings); -1 explicitly clears it.
+        let clear_phase = if in_index == -1 && out_index == -2 { Some("in") }
+            else if out_index == -1 && in_index == -2 { Some("out") } else { None };
         let ids:Vec<_>=self.timeline().clips.iter()
-            .filter(|c|requested_picture(c,images,videos)&&!c.extra.contains_key("canvasOwner")
+            .filter(|c| clear_phase.is_none_or(|phase| {
+                concat_project::motion_preset::generated_ownership(c)
+                    .and_then(|o|o.recipe)
+                    .is_some_and(|recipe|recipe.get("slotSettings").and_then(|slots|slots.get(phase)).is_some())
+            }))
+             .filter(|c|self.bulk_visible_child(c)&&requested_picture(c,images,videos)&&!c.extra.contains_key("canvasOwner")
                 && !self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
                 && (!selected_only||self.selection.contains(&c.id)))
             .map(|c|c.id.clone()).collect();
@@ -851,13 +893,16 @@ impl Studio {
             if index<0{return serde_json::Value::Null;}
             serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)})
         };
+        let mut settings=serde_json::Map::new();
+        if in_index != -2 { settings.insert("in".into(),make_slot(in_index,in_seconds)); }
+        if out_index != -2 { settings.insert("out".into(),make_slot(out_index,out_seconds)); }
         let op=serde_json::json!({"action":"bulk_animation","mode":"in_out","clipIds":ids,
-            "settings":{"in":make_slot(in_index,in_seconds),"out":make_slot(out_index,out_seconds)}});
+            "settings":settings});
         let first=self.timeline().clips.iter().filter(|c|ids.contains(&c.id)).map(|c|c.start).min_by(f64::total_cmp);
         let result=concat_api::native_production::NativeEditor::saved_preset_operation(self,&op,&serde_json::json!({}),Path::new(""),&[]);
         match result{
             Ok(_)=>{
-                self.notify("IN / OUT motion applied.",false);
+                self.notify(if clear_phase.is_some() {"Selected animation phase cleared."} else {"IN / OUT motion applied."},false);
                 if play {
                     if let Some(start)=first{
                         self.close_source();
@@ -911,6 +956,10 @@ impl Studio {
     /// Only exact persisted generated ownership is eligible.  Unowned/manual
     /// keys, hidden/locked lanes and non-GPU picture targets are never touched.
     pub fn clear_generated_motion_bulk(&mut self, images: bool, videos: bool, selected_only: bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if images||videos{self.apply_parent_motion(&serde_json::json!({"mode":"clear"}));}
+            return;
+        }
         if !images && !videos {
             self.notify("Choose Images or Video Clips first.", true);
             return;
@@ -924,12 +973,13 @@ impl Studio {
         }
         let media = self.gpu_picture_media();
         let commands: Vec<_> = self.timeline().clips.iter()
-            .filter(|clip| requested_picture(clip, images, videos)
+            .filter(|clip| self.bulk_visible_child(clip) && requested_picture(clip, images, videos)
                 && (!selected_only || selected.contains(&clip.id))
                 && !self.locked(&clip.track_id)
                 && self.timeline().track(&clip.track_id).is_some_and(|track| track.visible)
                 && media.contains(clip.media_id.as_str())
-                && concat_project::motion_preset::generated_ownership(clip).is_some())
+                && concat_project::motion_preset::generated_ownership(clip).is_some_and(|owned|
+                    !owned.recipe.as_ref().is_some_and(|recipe|recipe.get("slotSettings").is_some())))
             .map(|clip| Command::ClearGeneratedMotion {
                 clip_id: clip.id.clone(),
                 expected_keys: clip.keys.clone(),
@@ -944,6 +994,22 @@ impl Studio {
     }
 
     pub fn apply_animation_favourites(&mut self,pool:Vec<i32>,images:bool,videos:bool,selected_only:bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            let indices:Vec<_>=pool.into_iter().filter(|i|animation_favourite_id(*i).is_some_and(|id|self.prefs.physics_motion_favourites.iter().any(|f|f==id))).collect();
+            if indices.is_empty(){self.notify("Select at least one starred parent animation.",true);return;}
+            let index=indices[fresh_draw()(indices.len())];
+            let saved=self.animation_settings(index);
+            let canvas=canvas_preset_index(index).is_some();
+            let mut settings=if canvas{serde_json::to_value(saved.canvas)}else{serde_json::to_value(saved.physics)}.unwrap_or_default();
+            if canvas{
+                if saved.canvas.blur>0.0{self.notify("Canvas background blur is omitted on transparent compound parents; use a parent Blur effect.",false);}
+                settings["corners"]=serde_json::json!(saved.corners);settings["blur"]=serde_json::json!(0.0);
+            }
+            else{settings["auto_fit"]=serde_json::json!(saved.canvas.auto_fit);}
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index,"settings":settings}));
+            return;
+        }
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         if !self.gpu_bulk_ready() {return;}
         let permitted:Vec<_>=pool.into_iter().filter_map(|index|{
@@ -962,7 +1028,7 @@ impl Studio {
         let mut plans=Vec::new();
         let mut blocked=0usize;
         for clip in &self.timeline().clips {
-            if !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
+            if !self.bulk_visible_child(clip) || !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
                 || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible)
                 || !media.contains(clip.media_id.as_str()) {continue;}
             if !permitted.iter().any(|(preset,_)| animation_allowed(clip,*preset)) {
@@ -1018,7 +1084,7 @@ impl Studio {
         let auto_fit=canvas.auto_fit;
         let mut seconds=Vec::new();
         for clip in &self.timeline().clips {
-            if !chosen_media_type(clip,ui.get_animation_images(),ui.get_animation_videos())
+            if !self.bulk_visible_child(clip) || !chosen_media_type(clip,ui.get_animation_images(),ui.get_animation_videos())
                 || (ui.get_animation_scope()==1 && !self.selection.contains(&clip.id)) || self.locked(&clip.track_id)
                 || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible) {continue;}
             if ((9..30).contains(&index) || (45..59).contains(&index))
@@ -1086,6 +1152,13 @@ impl Studio {
             return;
         }
         self.flush_commit();
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            let preset=permitted[if mode==0{0}else{fresh_draw()(permitted.len())}];
+            let Some(index)=(0..59).find(|i|animation_favourite_id(*i)==Some(motion_id(preset)))else{return;};
+            let mut settings=serde_json::to_value(controls).unwrap_or_default();
+            settings["auto_fit"]=serde_json::json!(auto_fit);
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index,"settings":settings}));return;
+        }
         let selected: HashSet<String> = self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {
             self.notify("Select at least one timeline clip first.", true);
@@ -1099,7 +1172,7 @@ impl Studio {
             .map(|track| track.id.as_str())
             .collect();
         let mut plans: Vec<_> = timeline.clips.iter()
-            .filter(|clip| requested_picture(clip, images, videos)
+            .filter(|clip| self.bulk_visible_child(clip) && requested_picture(clip, images, videos)
                 && tracks.contains(clip.track_id.as_str())
                 && media.contains(clip.media_id.as_str())
                 && (!selected_only || selected.contains(&clip.id)))
@@ -1188,13 +1261,22 @@ impl Studio {
             (mode != 0 || Some(*preset) == CanvasMotionPreset::from_index(index))
             && (mode != 3 || self.prefs.physics_motion_favourites.iter().any(|id| id == preset.id()))).collect();
         if permitted.is_empty() { self.notify("Choose a Canvas Motion preset or star one first.", true); return; }
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            let preset=permitted[if mode==0{0}else{fresh_draw()(permitted.len())}];
+            let Some(index)=(0..59).find(|i|animation_favourite_id(*i)==Some(preset.id()))else{return;};
+            let mut settings=serde_json::to_value(controls).unwrap_or_default();
+            settings["corners"]=serde_json::json!(corners);
+            if controls.blur>0.0{self.notify("Canvas background blur is omitted on transparent compound parents; use a parent Blur effect.",false);}
+            settings["blur"]=serde_json::json!(0.0);
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index,"settings":settings}));return;
+        }
         let selected: HashSet<_> = self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() { self.notify("Select at least one timeline clip.", true); return; }
         let timeline = self.timeline(); let frame = self.frame_seconds(); let media = self.gpu_picture_media();
         let mut plans = Vec::new();
         let mut blocked=0usize;
         for clip in &timeline.clips {
-            if !requested_picture(clip, images, videos) || self.locked(&clip.track_id)
+            if !self.bulk_visible_child(clip) || !requested_picture(clip, images, videos) || self.locked(&clip.track_id)
                 || timeline.track(&clip.track_id).is_none_or(|t| !t.visible)
                 || !media.contains(clip.media_id.as_str()) || (selected_only && !selected.contains(&clip.id)) { continue; }
             if concat_project::motion_preset::has_canvas_preset(clip) {
@@ -1265,6 +1347,14 @@ impl Studio {
         &mut self, mode: i32, preset: i32,
         images: bool, videos: bool, selected_only: bool,
     ) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if !images&&!videos{return;}
+            let indices:Vec<_>=(0..59).filter(|i|animation_from_index(*i).is_some()&&(mode!=0||*i==preset)&&(mode!=2||animation_favourite_id(*i).is_some_and(|id|self.prefs.physics_motion_favourites.iter().any(|f|f==id)))).collect();
+            if indices.is_empty()||!(0..=2).contains(&mode){self.notify("No eligible parent motion presets.",true);return;}
+            let index=indices[fresh_draw()(indices.len())];
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetIndex":index}));
+            return;
+        }
         if mode == 0 && animation_from_index(preset).is_none() {
             self.notify("Choose a supported animation preset.", true);
             return;
@@ -1308,7 +1398,7 @@ impl Studio {
             .clips
             .iter()
             .filter(|clip| {
-                chosen_media_type(clip, images, videos)
+                self.bulk_visible_child(clip) && chosen_media_type(clip, images, videos)
                     && (!selected_only || selected.contains(&clip.id))
                     && tracks.contains(clip.track_id.as_str())
                     && media.contains(clip.media_id.as_str())
@@ -1385,11 +1475,22 @@ impl Studio {
     /// Explicit transform/orientation replacement with the shared target semantics.
     /// Native partial adjustment, preserving unspecified and authored keyed channels.
     pub(super) fn apply_scoped_adjustment(&mut self, settings: &ScopedAdjustment, canvas: bool) {
+        if !self.production_transaction&&self.selected_parent_id().is_some(){
+            if !settings.valid(canvas)||canvas||settings.flip_h.is_some()||settings.flip_v.is_some(){self.notify("Use parent transform or open the compound for child-only controls.",true);return;}
+            self.flush_commit();
+            let Some((id,mut clip))=self.parent_inspector_clip()else{return;};
+            if let Some(v)=settings.scale.filter(|_|!clip.is_keyed(KeyProperty::Scale)){clip.scale=v;}
+            if let Some(v)=settings.x.filter(|_|!clip.is_keyed(KeyProperty::OffsetX)){clip.offset_x=v;}
+            if let Some(v)=settings.y.filter(|_|!clip.is_keyed(KeyProperty::OffsetY)){clip.offset_y=v;}
+            if let Some(v)=settings.rotation.filter(|_|!clip.is_keyed(KeyProperty::Rotation)){clip.rotation=v;}
+            if let Some(v)=settings.opacity.filter(|_|!clip.is_keyed(KeyProperty::Opacity)){clip.opacity=v;}
+            self.stage_parent_clip(id,clip);self.flush_commit();return;
+        }
         if !settings.valid(canvas) { self.notify("Invalid adjustment settings.", true); return; }
         self.flush_commit();
         let selected: HashSet<_> = self.selection.iter().cloned().collect();
         let commands: Vec<_> = self.timeline().clips.iter()
-            .filter(|clip| selected.contains(&clip.id) && chosen_media_type(clip,true,true)
+            .filter(|clip| self.bulk_visible_child(clip) && selected.contains(&clip.id) && chosen_media_type(clip,true,true)
                 && !clip.extra.contains_key("canvasOwner") && !self.locked(&clip.track_id)
                 && self.timeline().track(&clip.track_id).is_some_and(|t|t.visible)
                 && self.project().media_by_id(&clip.media_id).is_some_and(|m|!m.placeholder))
@@ -1405,12 +1506,17 @@ impl Studio {
             || !(0.05..=8.0).contains(&scale) || !(-1.0..=1.0).contains(&x)
             || !(-1.0..=1.0).contains(&y) || !(-180.0..=180.0).contains(&rotation)
             || !(0.0..=1.0).contains(&opacity) {self.notify("Invalid adjustment settings.",true);return;}
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if page!=0 {self.notify("This adjustment is child-only; open the compound first.",true);return;}
+            self.apply_scoped_adjustment(&ScopedAdjustment{scale:Some(scale.into()),x:Some(x.into()),y:Some(y.into()),rotation:Some(rotation.into()),opacity:Some(opacity.into()),..Default::default()},false);
+            return;
+        }
         self.flush_commit();
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {self.notify("Select eligible timeline media first.",true);return;}
         let mut commands=Vec::new();
         for clip in &self.timeline().clips {
-            if !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
+            if !self.bulk_visible_child(clip) || !chosen_media_type(clip,images,videos) || (selected_only && !selected.contains(&clip.id))
                 || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible)
                 || self.project().media_by_id(&clip.media_id).is_none_or(|m|m.placeholder) {continue;}
             if page==3 {
@@ -1449,6 +1555,11 @@ impl Studio {
             self.notify("Bulk scale/position values are out of range.", true);
             return;
         }
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            if mode>=4{self.notify("Fit/Fill is child-only; open the compound first.",true);return;}
+            let settings=ScopedAdjustment{scale:matches!(mode,0|3).then_some(scale),x:matches!(mode,1|3).then_some(x),y:matches!(mode,1|3).then_some(y),rotation:matches!(mode,2|3).then_some(rotation),..Default::default()};
+            self.apply_scoped_adjustment(&settings,false);return;
+        }
         let selected: HashSet<String> = self.selection.iter().cloned().collect();
         if selected_only && selected.is_empty() {
             self.notify("Select one or more timeline media clips first.", true);
@@ -1462,7 +1573,7 @@ impl Studio {
             .map(|track| track.id.as_str())
             .collect();
         let commands: Vec<_> = timeline.clips.iter()
-            .filter(|clip| chosen_media_type(clip, images, videos)
+            .filter(|clip| self.bulk_visible_child(clip) && chosen_media_type(clip, images, videos)
                 && (!selected_only || selected.contains(&clip.id))
                 && tracks.contains(clip.track_id.as_str())
                 && media.contains(clip.media_id.as_str()))

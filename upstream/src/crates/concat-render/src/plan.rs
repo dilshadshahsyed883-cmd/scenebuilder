@@ -279,6 +279,9 @@ pub struct PlannedLayer {
     /// this frame. The GPU runs the shader; the CPU runs its kernel for the
     /// package, or draws the picture untreated when it has none.
     pub effects: Vec<ShaderPass>,
+    /// An explicit compound parent already represents a full canvas; its
+    /// effect chain remains on that source rather than lifting to the root.
+    pub effects_are_local:bool,
     /// A matte over the picture, its alpha the coverage, sampled across the
     /// picture whatever its own size: what a cutout leaves. `None` keeps
     /// the picture whole.
@@ -296,6 +299,39 @@ pub struct PlannedLayer {
     pub blend: Blend,
     /// Blend strength over everything beneath, in `0.0..=1.0`.
     pub opacity: f32,
+}
+
+/// One entry in an explicit compound render tree. The parent template has
+/// no decoded source; its transform, opacity and effects are resolved by the
+/// caller at the current frame time. Legacy flat plans are unaffected.
+#[derive(Clone, Debug)]
+pub enum CompoundLayer {
+    /// A normal decoded picture.
+    Picture(PlannedLayer),
+    /// Adjustment confined to the immediate compound scope.
+    Treatment(PlannedTreatment),
+    /// A packaged transition confined to this immediate scope. The existing
+    /// shader combines transparent stages before the parent is evaluated.
+    ScopedTransition {
+        track: usize,
+        pass: concat_core::shader::TransitionPass,
+    },
+    /// A cut between different atomic branches. Both variants include the
+    /// scope prefix through the highest affected lane, preserving intervening
+    /// siblings and evaluating each branch's parent before the transition.
+    BoundaryTransition {
+        track: usize,
+        from: Vec<CompoundLayer>,
+        to: Vec<CompoundLayer>,
+        pass: concat_core::shader::TransitionPass,
+    },
+    /// Composite children into a transparent source before applying the parent.
+    Group {
+        /// Source-free parent layer defining its placement and treatment.
+        parent: PlannedLayer,
+        /// Child layers in their original composition order.
+        children: Vec<CompoundLayer>,
+    },
 }
 
 impl PlannedLayer {
@@ -318,6 +354,7 @@ impl PlannedLayer {
             flip_v: false,
             transform: Transform::default(),
             effects: Vec::new(),
+            effects_are_local:false,
             mask: None,
             shape: None,
             aperture:None,
@@ -855,6 +892,7 @@ pub fn plan_frame(timeline: &Timeline, time: Rational) -> FramePlan {
             flip_v: false,
             transform: clip.transform_at(time),
             effects: Vec::new(),
+            effects_are_local:false,
             mask: None,
             shape: clip.mask_at(time),
             aperture:clip.canvas_frame.map(|frame|frame.aperture()),

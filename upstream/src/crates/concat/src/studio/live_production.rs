@@ -15,6 +15,13 @@ fn candidate_replay_mode(spec: &Value) -> bool {
     !matches!(spec["mode"].as_str(), Some("random" | "favorites" | "canvas_random" | "canvas_favorites"))
 }
 
+fn native_replay_random(spec:&Value)->bool {
+    matches!((spec["action"].as_str(),spec["mode"].as_str()),
+        (Some("bulk_animation"),Some("random"|"favorites"|"canvas_random"|"canvas_favorites"))|
+        (Some("bulk_transition"),Some("random"|"favorites"))|
+        (Some("bulk_effects"),Some("random")))
+}
+
 fn candidate_effect_seed(before: &Value, spec: &Value) -> u64 {
     let revision = concat_mcp::production::revision(before);
     let key = spec.to_string();
@@ -27,9 +34,11 @@ fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, messag
 fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), ApiError> {
     let incompatible = match action {
         "bulk_animation" => (mode != "apply" && spec.get("presetIndex").is_some())
-            || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random") && spec.get("settings").is_some()),
+            || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random" | "in_out") && spec.get("settings").is_some())
+            || (mode!="apply" && spec.get("durationSeconds").is_some()),
         "bulk_transition" => (mode != "apply" && spec.get("presetId").is_some())
-            || (mode == "remove" && spec.get("duration").is_some()),
+            || (mode == "remove" && spec.get("duration").is_some())
+            || (mode != "apply" && (spec.get("settings").is_some() || spec.get("intensity").is_some())),
         "bulk_effects" => (!matches!(mode, "particle" | "apply" | "remove_preset") && spec.get("presetId").is_some())
             || (!matches!(mode, "particle" | "apply") && spec.get("settings").is_some()),
         "bulk_canvas" => mode != "apply" && (spec.get("presetNumber").is_some() || spec.get("settings").is_some()),
@@ -95,6 +104,100 @@ fn catalogue_page(mut entries: Vec<Value>, args: &Value) -> Result<Value, ApiErr
 }
 
 impl Studio {
+    pub(crate) fn smart_recipe(&self,name:&str)->Result<Value,String>{
+        concat_mcp::production::smart_templates::get(&self.host.dirs.config,name).map_err(|e|e.message)
+    }
+    pub(crate) fn smart_template_names(&self,category:i32)->Vec<slint::SharedString>{
+        concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,false).unwrap_or_default().iter()
+            .filter(|r|category==0||category==1&&r["custom"]==true||category==2&&r["favorite"]==true)
+            .filter_map(|r|r["name"].as_str().map(slint::SharedString::from)).collect()
+    }
+    pub(crate) fn is_custom_smart_template(&self,name:&str)->bool{
+        concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,false).unwrap_or_default().iter()
+            .any(|r|r["name"].as_str()==Some(name)&&r["custom"]==true)
+    }
+
+    pub(crate) fn smart_template_defaults(&self, name: &str) -> Result<(i32, bool, bool), String> {
+        let recipe = self.smart_recipe(name)?;
+        let ops = recipe["operations"].as_array().ok_or("Invalid recipe")?;
+        Ok((recipe["samplePercent"].as_i64().unwrap_or(100) as i32,
+            ops.iter().any(|op| op["action"] == "bulk_animation"),
+            ops.iter().any(|op| matches!(op["action"].as_str(),Some("bulk_effects"|"bulk_color"|"bulk_transition"|"bulk_canvas"|"bulk_adjustment")))))
+    }
+
+    fn configured_smart_recipe(&self, name: &str, percent: i32, motion: bool, effects: bool) -> Result<Value, String> {
+        if !(1..=100).contains(&percent) { return Err("Invalid sampling percentage".into()); }
+        let mut recipe = self.smart_recipe(name)?;
+        recipe["samplePercent"] = serde_json::json!(percent);
+        let ops = recipe["operations"].as_array_mut().ok_or("Invalid template operations")?;
+        ops.retain(|op| match op["action"].as_str() {
+            Some("bulk_animation") => motion, Some("bulk_effects"|"bulk_color"|"bulk_transition"|"bulk_canvas"|"bulk_adjustment") => effects, _ => true,
+        });
+        if ops.is_empty() { return Err("Enable at least one available operation".into()); }
+        Ok(recipe)
+    }
+
+    pub(crate) fn smart_template_edit(&mut self,mode:&str,id:&str,name:&str,percent:i32,motion:bool,effects:bool){
+        let result=(||->Result<(),String>{
+            let mut spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            if matches!(mode,"save"|"update"){spec["recipe"]=self.configured_smart_recipe(id,percent,motion,effects)?;}
+            concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map_err(|e|e.message)?;Ok(())
+        })();
+        match result{Ok(())=>self.notify("Editing template library updated",false),Err(e)=>self.notify(&e,true)}
+    }
+
+    fn apply_smart_recipe(&mut self, recipe:Value)->Result<String,String>{
+        self.flush_commit();
+        let path=self.session.as_ref().ok_or("Project closed")?.path().to_owned();
+        let args=serde_json::json!({"path":path,"recipe":recipe});
+        let Reply::Document(plan)=self.live_inspect("recipe_plan",&args).map_err(|e|e.message)? else {
+            return Err("Recipe planner returned no document".into());
+        };
+        let mut batch=plan["batch"].clone();
+        let fields=batch.as_object_mut().ok_or("Recipe planner returned no batch")?;
+        fields.remove("path");
+        fields.insert("action".to_owned(),serde_json::json!("batch_edit"));
+        let Reply::Document(dry)=self.live_production(batch.clone()).map_err(|e|e.message)? else {
+            return Err("Template dry-run returned no report".into());
+        };
+        let candidate=dry["productionCompact"]["batchReport"]["candidateRevision"].as_str()
+            .ok_or("Template dry-run returned no candidate revision")?;
+        batch["dryRun"]=serde_json::json!(false);
+        batch["expectedCandidateRevision"]=serde_json::json!(candidate);
+        let Reply::Document(applied)=self.live_production(batch).map_err(|e|e.message)? else {
+            return Err("Template apply returned no report".into());
+        };
+        let skipped=plan["operations"].as_array().into_iter().flatten().filter(|r|r.get("skipped").is_some()).count();
+        let report=&applied["productionCompact"]["batchReport"];
+        let changed:u64=report["operations"].as_array().into_iter().flatten()
+            .filter_map(|r|r["report"]["changed"].as_u64()).sum();
+        let requested:u64=report["operations"].as_array().into_iter().flatten()
+            .filter_map(|r|r["report"]["requested"].as_u64()).sum();
+        Ok(format!("Applied template: {changed}/{requested} operation targets changed; {skipped} empty scopes skipped"))
+    }
+
+    pub(crate) fn apply_smart_template(&mut self,name:&str,percent:i32,motion:bool,effects:bool){
+        let result=self.configured_smart_recipe(name,percent,motion,effects).and_then(|recipe|self.apply_smart_recipe(recipe));
+        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
+    }
+
+    pub(crate) fn smart_template_advanced(&mut self,mode:&str,id:&str,name:&str,draft:&str){
+        let result=(||->Result<String,String>{
+            if draft.len()>256*1024{return Err("Recipe draft exceeds 256 KiB".into());}
+            let recipe:Value=serde_json::from_str(draft).map_err(|e|format!("Invalid recipe JSON: {e}"))?;
+            match mode{
+                "apply"=>self.apply_smart_recipe(recipe),
+                "save"|"update"=>{
+                    let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true,"recipe":recipe});
+                    concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map_err(|e|e.message)?;
+                    Ok("Advanced editing template saved".into())
+                },
+                _=>Err("Unknown advanced template action".into()),
+            }
+        })();
+        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
+    }
+
     fn live_preset_catalogue(&self, args: &Value) -> Result<Reply, ApiError> {
         use serde_json::json;
         let fields = args.as_object().ok_or_else(|| invalid("Catalogue arguments must be an object"))?;
@@ -108,8 +211,17 @@ impl Studio {
         let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
         let mut entries = Vec::new();
         match family {
+            "editing-template" => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
+            "overlay-asset" => {entries=concat_api::native_production::overlay_asset_catalogue()?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;},
+            "overlay" => {
+                entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?;
+                let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
+                let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;
+                entries.extend(concat_api::native_production::custom_overlay_catalogue(&custom,settings));
+                for row in &mut entries{row["favorite"]=json!(row["id"].as_str().is_some_and(|id|lib.favourites.iter().any(|s|s==id)));}
+            },
             "sfx" => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
-            "typography"|"font"|"text-position"|"text-motion"|"text-highlight" => {
+            "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"|"text-decoration"|"text-backdrop" => {
                 entries=concat_api::typography::catalogue(family,settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
             },
             "adjustment" => {
@@ -123,7 +235,7 @@ impl Studio {
                     let mut entry = json!({"id":id,"name":readable_preset_name(id),"family":group,
                         "presetIndex":index,"tool":"bulk_animation","mode":"apply",
                         "favorite":self.prefs.physics_motion_favourites.iter().any(|f| f==id),
-                        "durationUnit":if canvas {"seconds"} else {"clip fraction"}});
+                        "durationUnit":"seconds","durationField":"durationSeconds","legacyDurationUnit":if canvas {"seconds"} else {"clip fraction"},"supportedModes":["apply","in_out"],"slotDurationField":"durationSeconds"});
                     if settings {
                         let native = self.animation_settings(index);
                         let mut controls = if canvas {serde_json::to_value(native.canvas)} else {serde_json::to_value(native.physics)}
@@ -177,11 +289,12 @@ impl Studio {
                         "favorite":self.prefs.favourites.iter().any(|f| f==id),
                         "tool":if transition {"bulk_transition"} else {"bulk_effects"},
                         "mode":if transition {"apply"} else if particle {"particle"} else if explicit {"apply"} else if random {"random"} else {"gui_only"},
-                        "explicitPresetSupported":explicit,"customSettingsSupported":!transition && explicit,"randomPool":transition || random});
+                        "explicitPresetSupported":explicit,"customSettingsSupported":explicit,"randomPool":transition || random});
+                    if transition && !matches!(id,"concat.cross-dissolve"|"concat.blur-dissolve") {entry["intensityRange"]=json!([0.0,1.0]);}
                     if settings {
                         entry["parameters"] = json!(package.manifest.params.iter().map(|p|json!({"key":&p.key,"label":&p.label,
                             "min":p.min,"max":p.max,"default":p.default,"step":p.step,"unit":&p.unit,
-                            "compound":p.kind.is_compound(),"scalarOverrideSupported":!transition && explicit && !p.kind.is_compound() && p.kind!=ParamType::Color,"values":&p.values})).collect::<Vec<_>>());
+                            "compound":p.kind.is_compound(),"scalarOverrideSupported":explicit && !p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity"),"values":&p.values})).collect::<Vec<_>>());
                     }
                     entries.push(entry);
                 }
@@ -191,6 +304,7 @@ impl Studio {
                     entries.push(json!({"id":&preset.id,"name":&preset.name,"tool":"caption_configure",
                         "mode":"apply","customSettingsSupported":false}));
                 }
+                entries.extend(concat_api::caption_presets::list(&self.host.dirs.config)?.iter().map(|p|p.catalogue(settings)));
             },
             _ => return Err(invalid("Unknown preset family")),
         }
@@ -248,6 +362,8 @@ impl Studio {
         }
         let operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
             .ok_or_else(|| invalid("Supply 1 to 128 scoped operations"))?;
+        let resolved_operations=concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,operations)?;
+        let operations=&resolved_operations;
         let require_all = match spec.get("requireAll") {
             None => false,
             Some(v) => v.as_bool().ok_or_else(|| invalid("requireAll must be boolean"))?,
@@ -272,15 +388,24 @@ impl Studio {
         if require_gpu && !dry_run && (expected_candidate.is_none() || spec["expectedRevision"].as_str().is_none()) {
             return Err(refused("GPU-gated commit requires the original and dry-run candidate revisions"));
         }
+        let parent_edit=operations.iter().any(|op|op["action"]=="native_commands"&&op["commands"].as_array().is_some_and(|rows|rows.iter().any(|row|matches!(row["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect")))));
+        if parent_edit&&!dry_run&&(expected_candidate.is_none()||spec["expectedRevision"].as_str().is_none()){
+            return Err(refused("Compound parent commit requires the original revision and dry-run candidate revision"));
+        }
         let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
         let mut native_work=0usize;
         for op in operations {
-            if op["action"]=="sfx_add" {native_work=native_work.saturating_add(2);}
+            if matches!(op["action"].as_str(),Some("overlay_add"|"overlay_group")) {
+                concat_mcp::production::validate_overlay_operation(op)?;
+                native_work=native_work.saturating_add(concat_mcp::production::overlay_operation_cost(op));
+            }
+            if op["action"]=="clip_group" {native_work=native_work.saturating_add(512);}
+            if matches!(op["action"].as_str(),Some("sfx_add"|"adjustment_layer_add")) {native_work=native_work.saturating_add(2);}
             if op["action"]=="visual_pacing" {
                 concat_mcp::production::validate_pacing(op)?;
                 native_work=native_work.saturating_add(op["spans"].as_array().map_or(0,Vec::len).saturating_mul(3));
             }
-            if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+            if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
                 concat_mcp::production::validate_text_operation(op)?;
                 let targets=op["clipIds"].as_array().map_or(1,Vec::len);
                 let keys=op["keys"].as_array().map_or(0,Vec::len);
@@ -289,16 +414,16 @@ impl Studio {
             if op["action"]=="native_commands" {
                 concat_mcp::production::native_command_targets(&op["commands"])?;
                 for command in op["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
-                    native_work=native_work.saturating_add(command["moves"].as_array().map_or(1,Vec::len));
+                    native_work=native_work.saturating_add(command["moves"].as_array().or_else(||command["request"]["moves"].as_array()).or_else(||command["clipIds"].as_array()).map_or_else(||if command["op"]=="insertMedia"{512}else{1},Vec::len));
                 }
             }
             if native_work>concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
                 return Err(invalid("Native command workload exceeds 2048; split the plan"));
             }
-            if candidate_bound && !candidate_replay_mode(op) {
+            if candidate_bound && !candidate_replay_mode(op) && !native_replay_random(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "visual_pacing" | "sfx_add"))
+            if !matches!(op["action"].as_str(), Some("bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_canvas" | "bulk_adjustment" | "native_commands" | "bulk_color" | "text_add" | "text_edit" | "text_remove" | "text_group" | "visual_pacing" | "sfx_add" | "overlay_add" | "overlay_group" | "clip_group" | "adjustment_layer_add"))
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
             }
@@ -328,12 +453,23 @@ impl Studio {
                     self.live_native_commands(operation)
                 } else if operation["action"]=="visual_pacing" {
                     self.live_visual_pacing(operation)
+                } else if operation["action"]=="overlay_group" {
+                    concat_api::native_production::NativeEditor::native_overlay_group(self,operation)
+                } else if operation["action"]=="overlay_add" {
+                    concat_api::native_production::NativeEditor::native_overlay_add(self,operation)
+                } else if operation["action"]=="clip_group" {
+                    concat_api::native_production::NativeEditor::native_clip_group(self,operation)
+                } else if operation["action"]=="adjustment_layer_add" {
+                    concat_api::native_production::NativeEditor::native_adjustment_layer_add(self,operation)
                 } else if operation["action"]=="sfx_add" {
                     concat_api::native_production::NativeEditor::native_sfx_add(self,operation)
                 } else if operation["action"]=="bulk_color" {
                     self.live_color_operation(operation)
-                } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove")) {
+                } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
                     self.live_text_operation(operation)
+                } else if native_replay_random(operation) {
+                    let prefs=serde_json::json!({"favourites":&self.prefs.favourites,"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"canvasPresetFavourites":&self.prefs.canvas_preset_favourites});
+                    concat_api::native_production::NativeEditor::saved_preset_operation(self,operation,&prefs,std::path::Path::new(""),&[])
                 } else {
                     self.live_production_operation(operation.clone(), candidate_bound)
                 }.map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
@@ -417,6 +553,81 @@ impl Studio {
     fn live_production_operation(&mut self, spec: Value, candidate_bound: bool) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected an operation object"))?;
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing action"))?;
+        if action=="smart_template_library"{
+            if self.production_transaction{return Err(refused("Edit template library outside timeline batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"recipe"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown editing-template library field"));}
+            self.flush_commit();
+            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            return concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map(Reply::Document);
+        }
+        if action=="caption_preset_library"{
+            if self.production_transaction{return Err(refused("Edit preset library outside production batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"sourceClipId"|"clipIds"|"confirm"|"expectedRevision")){return Err(invalid("Unknown caption preset library field"));}
+            if spec["confirm"]!=true{return Err(invalid("Confirm caption preset library action"));}
+            self.flush_commit();
+            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            if spec["mode"]=="apply"{
+                if concat_api::caption_presets::pending_gpu_request(self.project()){return Err(refused("Finish or clear the pending GPU caption request before applying a custom look"));}
+                let id=spec["id"].as_str().ok_or_else(||invalid("Missing preset ID"))?;
+                let preset=concat_api::caption_presets::get(&self.host.dirs.config,id)?;
+                let mut ids=std::collections::HashSet::new();let mut commands=Vec::new();
+                for value in spec["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=1024).ok_or_else(||invalid("Specify caption clip IDs"))?{
+                    let id=value.as_str().ok_or_else(||invalid("Invalid caption ID"))?;
+                    if !ids.insert(id){return Err(invalid("Duplicate caption target"));}
+                    let clip=self.clip(id).filter(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)).ok_or_else(||refused("Caption target missing, hidden or locked"))?;
+                    commands.extend(preset.commands(clip)?);
+                    if commands.len()>2048{return Err(invalid("Split caption batch into smaller groups"));}
+                }
+                self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+                return Ok(Reply::Document(serde_json::json!({"applied":ids.len(),"presetId":preset.id,"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)})));
+            }
+            let source=spec["sourceClipId"].as_str().and_then(|id|self.clip(id));
+            let result=concat_api::caption_presets::edit(&self.host.dirs.config,&spec,source)?;
+            self.reload_custom_caption_presets();
+            return Ok(Reply::Document(result));
+        }
+        if action=="overlay_preset_library"{
+            if self.production_transaction{return Err(refused("Edit overlay library outside production batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"groupId"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown overlay library field"));}
+            if spec["confirm"]!=true{return Err(invalid("Confirm overlay library change"));}
+            self.flush_commit();
+            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let recipe=if matches!(spec["mode"].as_str(),Some("save"|"update")){
+                let group=spec["groupId"].as_str().ok_or_else(||invalid("Specify an overlay group ID"))?;
+                if self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){
+                    return Err(refused("Overlay group contains hidden or locked clips"));
+                }
+                Some(concat_api::native_production::overlay_snapshot(self.project(),group,&self.host.dirs.config)?)
+            }else{None};
+            let result=concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe)?;
+            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
+            self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
+            return Ok(Reply::Document(result));
+        }
+        if action=="overlay_gradient_edit"{
+            if self.production_transaction{return Err(refused("Edit gradient outside timeline batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"clipId"|"gradient"|"confirm"|"expectedRevision")){return Err(invalid("Unknown gradient edit field"));}
+            if spec["confirm"]!=true{return Err(invalid("Confirm gradient edit"));}
+            self.flush_commit();
+            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let id=spec["clipId"].as_str().ok_or_else(||invalid("Missing overlay clip ID"))?;
+            self.replace_overlay_gradient(id,&spec["gradient"]).map_err(ApiError::failed)?;
+            return Ok(Reply::Document(serde_json::json!({"clipId":id,"gradient":spec["gradient"],"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)})));
+        }
+        if action=="overlay_asset_prepare"{
+            if self.production_transaction{return Err(refused("Prepare overlay assets outside timeline batches"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"id"|"gradient"|"confirm"|"expectedRevision")){return Err(invalid("Unknown PNG preparation field"));}
+            if let Some(expected)=spec.get("expectedRevision"){
+                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed"));}
+            }
+            let session=self.session.as_ref().ok_or_else(||refused("Project closed"))?;
+            return concat_api::native_production::prepare_overlay_asset(&self.host.dirs.config,std::path::Path::new(session.path()),&spec).map(Reply::Document);
+        }
         if action=="sfx_library"{
             if self.production_transaction{return Err(refused("Prepare local sounds outside timeline batch transactions"));}
             if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown SFX library field"));}
@@ -473,8 +684,8 @@ impl Studio {
             return Ok(Reply::Document(self.captions.narration_status(self)));
         }
         let allowed: &[&str] = match action {
-            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings"],
-            "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration"],
+            "bulk_animation" => &["action", "clipIds", "target", "mode", "presetIndex", "settings", "durationSeconds"],
+            "bulk_transition" => &["action", "clipIds", "target", "mode", "presetId", "duration", "settings", "intensity"],
             "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId", "settings"],
             "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber", "settings"],
             "bulk_adjustment" => &["action", "clipIds", "target", "mode", "settings"],
@@ -488,11 +699,21 @@ impl Studio {
             let expected = expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))?;
             if expected != concat_mcp::production::revision(&before) { return Err(refused("Project revision changed; inspect and plan again")); }
         }
-        // Explicit IN/OUT uses exactly the same native composer as saved
-        // sessions; existing single-preset GUI behavior remains unchanged.
-        if action=="bulk_animation" && spec["mode"]=="in_out"{
-            return concat_api::native_production::NativeEditor::saved_preset_operation(
-                self,&spec,&serde_json::json!({}),std::path::Path::new(""),&[]);
+        // Both explicit seconds and independent IN/OUT use the same native
+        // composer as saved sessions. A direct Live call needs a compact
+        // project response, whereas a transaction needs only its report.
+        if action=="bulk_animation" && (spec["mode"]=="in_out" || spec.get("durationSeconds").is_some()){
+            let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing animation mode"))?;
+            validate_mode_fields(action,mode,&spec)?;
+            let reply=concat_api::native_production::NativeEditor::saved_preset_operation(
+                self,&spec,&serde_json::json!({}),std::path::Path::new(""),&[])?;
+            if self.production_transaction{return Ok(reply);}
+            let Reply::Document(report)=reply else{return Err(invalid("Missing animation report"));};
+            if report["productionReport"]["changed"].as_u64().unwrap_or(0)==0{return Err(refused("No eligible animation change"));}
+            let session=self.session.as_ref().ok_or_else(||refused("Project closed"))?;
+            let mut view=serde_json::to_value(session.view()).map_err(|e|ApiError::failed(e.to_string()))?;
+            view["productionReport"]=report["productionReport"].clone();
+            return compact_reply(&view);
         }
         let mut report_targets = Vec::new();
         if action == "c_builder_plan" {
@@ -601,6 +822,9 @@ impl Studio {
                 }
                 return reported_view(&before, result, &report_targets, self.production_transaction);
             }
+            let transition_controls = if action=="bulk_transition" && mode=="apply" && (spec.get("settings").is_some() || spec.get("intensity").is_some()) {
+                Some(concat_api::native_production::transition_overrides(preset.expect("validated transition ID"),spec.get("settings"),spec.get("intensity"))?)
+            } else {None};
             let selection = std::mem::replace(&mut self.selection, targets);
             let transition_selection = self.transition_selected.take();
             let old_duration = self.transition_draft_duration;
@@ -634,7 +858,12 @@ impl Studio {
                     }
                 },
                 ("bulk_transition", "remove") => self.clear_transitions_scoped(true, true, true),
-                ("bulk_transition", "apply") => { self.transition_draft_duration = duration; self.apply_transition_scoped(preset.unwrap_or_default(), true, true, true); },
+                ("bulk_transition", "apply") => {
+                    self.transition_draft_duration = duration;
+                    if let Some((intensity,params))=transition_controls {
+                        self.apply_transition_scoped_with_controls(preset.unwrap_or_default(),true,true,true,intensity,&params);
+                    } else { self.apply_transition_scoped(preset.unwrap_or_default(),true,true,true); }
+                },
                 ("bulk_transition", "random") => { if spec.get("duration").is_some() { self.transition_draft_duration = duration; } self.apply_random_gpu_transitions(true, true, true, false); },
                 ("bulk_transition", "favorites") => { if spec.get("duration").is_some() { self.transition_draft_duration = duration; } self.apply_random_gpu_transitions(true, true, true, true); },
                 ("bulk_effects", "random") => self.apply_random_gpu_effects_scoped(true, true, true),
@@ -752,6 +981,8 @@ mod production_report_tests {
             ("bulk_animation", "remove", serde_json::json!({"settings":{"strength":1.0}})),
             ("bulk_transition", "favorites", serde_json::json!({"presetId":"cross-fade"})),
             ("bulk_transition", "remove", serde_json::json!({"duration":0.9})),
+            ("bulk_transition", "random", serde_json::json!({"settings":{"speed":2}})),
+            ("bulk_transition", "remove", serde_json::json!({"intensity":0.5})),
             ("bulk_effects", "random", serde_json::json!({"presetId":null})),
             ("bulk_canvas", "remove", serde_json::json!({"presetNumber":1})),
             ("bulk_adjustment", "fit", serde_json::json!({"settings":{"scale":2}})),

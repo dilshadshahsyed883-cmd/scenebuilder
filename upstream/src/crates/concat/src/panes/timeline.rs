@@ -183,10 +183,11 @@ impl TimelinePane {
                 self.recentre(studio.playhead);
             }
             TimelineMsg::ZoomToFit(width) => {
-                let span = studio.duration().max(1.0) * 1.05;
+                let (origin,end)=studio.compound_view_bounds().unwrap_or((0.0,studio.duration()));
+                let span = (end-origin).max(1.0) * 1.05;
                 if width > 1.0 {
                     self.seconds_per_pixel = (span / width).clamp(ZOOM_IN_LIMIT, ZOOM_OUT_LIMIT);
-                    self.scroll_left = 0.0;
+                    self.scroll_left = origin;
                     self.recentre(studio.playhead);
                 }
             }
@@ -208,6 +209,11 @@ impl TimelinePane {
                 self.scroll_left = 0.0;
                 self.lane_view.clear();
                 self.recentre(studio.playhead);
+            }
+        }
+        if !self.centred {
+            if let Some((start,end))=studio.compound_view_bounds(){
+                self.scroll_left=self.scroll_left.clamp(start,(end-self.width*self.seconds_per_pixel).max(start));
             }
         }
     }

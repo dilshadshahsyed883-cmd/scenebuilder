@@ -770,6 +770,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.on_start_delete_recent(on_window!(|state, path: SharedString| {
         state.handle(Msg::Start(StartMsg::PromptDelete(path.to_string())));
     }));
+    app.on_start_remove_missing_recent(on_window!(|state, path: SharedString| {
+        state.handle(Msg::Start(StartMsg::RemoveMissingRecent(path.to_string())));
+    }));
     app.on_start_rename_edited(on_window!(|state, name: SharedString| {
         state.handle(Msg::Start(StartMsg::RenameEdited(name.to_string())));
     }));
@@ -894,6 +897,28 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.global::<TransitionControls>().on_apply(on_window!(|state, json:SharedString| {
         state.set_transition_controls(&json);
     }));
+    app.global::<OverlayControls>().on_refresh(on_window!(|_state| {}));
+    app.global::<OverlayControls>().on_place_selected_png(on_window!(|state,duration:f32| {state.place_selected_overlay_png(duration); }));
+    {
+        let weak=app.as_weak();
+        app.global::<OverlayControls>().on_choose_custom(move |id:SharedString| {
+            if let Some(app)=weak.upgrade(){
+                if let Some(name)=id.as_str().strip_prefix("custom:"){app.global::<OverlayControls>().set_selected_custom(name.into());}
+            }
+        });
+    }
+    app.global::<OverlayControls>().on_library_edit(on_window!(|state, mode:SharedString,id:SharedString,name:SharedString| {
+        state.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str());
+    }));
+    app.global::<OverlayControls>().on_apply_preset(on_window!(|state, id:SharedString, duration:f32, background:i32, color:SharedString, opacity:f32, fade_in:f32, fade_out:f32,motion_in:i32,motion_out:i32,in_seconds:f32,out_seconds:f32,strength:f32| {
+        state.apply_overlay_with_motion(id.as_str(),duration,background,color.as_str(),opacity,fade_in,fade_out,motion_in,motion_out,in_seconds,out_seconds,strength);
+    }));
+    app.global::<OverlayControls>().on_edit_gradient(on_window!(|state, from:SharedString,to:SharedString,angle:f32| {
+        state.edit_selected_overlay_gradient(from.as_str(),to.as_str(),angle);
+    }));
+    app.global::<OverlayControls>().on_edit_group(on_window!(|state, id:SharedString, mode:SharedString, x:f32,y:f32,scale:f32,rotation:f32,opacity:f32| {
+        state.edit_overlay_controls(id.as_str(),mode.as_str(),x,y,scale,rotation,opacity);
+    }));
     app.global::<ParticleBulk>().on_select_effect(on_window!(|state, id:SharedString| {
         state.effect_select(id.as_str());
     }));
@@ -916,10 +941,11 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         state.apply_particle_bulk(preset,selected_only,images,videos);
     }));
     app.global::<ParticleBulk>().on_toggle_favourite(on_window!(|state, index: i32| {
-        const PARTICLE_IDS: [&str; 12] = [
+        const PARTICLE_IDS: [&str; 20] = [
             "stars", "gold-sparkles", "embers", "fireflies", "bokeh",
             "dust-motes", "snow", "rain", "ash", "light-leaks",
             "shooting-stars", "confetti",
+            "black-dust", "dark-ash", "black-smoke", "dark-debris", "black-confetti", "dark-grunge", "dark-film-grain", "dark-ink",
         ];
         if let Some(id) = usize::try_from(index)
             .ok().and_then(|index| PARTICLE_IDS.get(index)) {
@@ -1406,7 +1432,16 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     // A figure from the Stickers page, named in the interface's language.
     editor.on_library_add_shape(on_window!(
         |state, shape: SharedString, label: SharedString| {
-            state.place_at_playhead(&format!("shape:{shape}:{label}"));
+            if let Some(id) = shape.as_str().strip_prefix("overlay-favorite-") {
+                if let Some(png)=id.strip_prefix("png:"){state.place_builtin_overlay(png);}
+                else{state.apply_overlay_controls(id,5.0,0,"#000000",1.0,0.0,0.0);}
+            } else if let Some(id) = shape.as_str().strip_prefix("overlay-png-") {
+                state.place_builtin_overlay(id);
+            } else if let Some(id) = shape.as_str().strip_prefix("overlay-preset-") {
+                state.place_overlay_preset(id);
+            } else {
+                state.place_at_playhead(&format!("shape:{shape}:{label}"));
+            }
         }
     ));
     // A filter is a layer over a span of the timeline; an effect goes on
@@ -1451,6 +1486,23 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     editor.on_library_clear_effects(on_window!(|state, selected_only: bool, images: bool, videos: bool| {
         state.clear_visual_effects_scoped(selected_only, images, videos);
+    }));
+    editor.on_library_select_smart_template(on_window!(|state, _name: SharedString| { let _ = state; }));
+    editor.on_library_advanced_smart_template(on_window!(|state, mode: SharedString, id: SharedString, name: SharedString, draft: SharedString| {
+        state.smart_template_advanced(mode.as_str(),id.as_str(),name.as_str(),draft.as_str());
+    }));
+    editor.on_library_reload_smart_template(move || {
+        Shell::with(|shell, app| {
+            let editor=app.global::<Editor>();
+            editor.set_smart_template_loaded("".into());
+            shell.studio.borrow().publish(&app,&shell.models);
+        });
+    });
+    editor.on_library_apply_smart_template(on_window!(|state, name: SharedString, percent: i32, motion: bool, effects: bool| {
+        state.apply_smart_template(name.as_str(), percent, motion, effects);
+    }));
+    editor.on_library_edit_smart_template(on_window!(|state, mode: SharedString, name: SharedString, new_name: SharedString, percent: i32, motion: bool, effects: bool| {
+        state.smart_template_edit(mode.as_str(), name.as_str(), new_name.as_str(), percent, motion, effects);
     }));
     editor.on_library_save_template(on_window!(|state| {
         state.save_template();

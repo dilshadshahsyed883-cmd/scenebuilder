@@ -19,7 +19,7 @@ fn favorite_preferences(api:&Api)->Value{
     let mut bytes=Vec::new();
     if file.take(1024*1024+1).read_to_end(&mut bytes).is_err()||bytes.len()>1024*1024{return json!({});}
     let Ok(value)=serde_json::from_slice::<Value>(&bytes) else{return json!({});};
-    json!({"favourites":value["favourites"],"physicsMotionFavourites":value["physicsMotionFavourites"],"canvasPresetFavourites":value["canvasPresetFavourites"]})
+    json!({"favourites":value["favourites"],"physicsMotionFavourites":value["physicsMotionFavourites"],"canvasPresetFavourites":value["canvasPresetFavourites"],"overlayPresets":value["overlayPresets"],"overlayFavourites":value["overlayFavourites"]})
 }
 #[derive(Default)]
 pub struct State;
@@ -30,9 +30,12 @@ impl State{
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            let mut entries=if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
-            let prefs=favorite_preferences(api);
-            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            let mut entries=if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::overlay_asset_catalogue()?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
+                {let settings=args["includeSettings"]==true;let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));json!(rows)}
+            }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
+            let mut prefs=favorite_preferences(api);
+            if family=="overlay"{let lib=production::overlay_library::load(&api.dirs().config)?;prefs["overlayFavourites"]=json!(lib.favourites);if let Some(rows)=entries.as_array_mut(){let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));}}
+            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let query=args["query"].as_str().unwrap_or("").to_lowercase();
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
@@ -41,11 +44,119 @@ impl State{
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
-        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; caption configuration remains unavailable. Local GPU preflight is not deployed render verification.");}
+        if action=="editing_capabilities"{out["backend"]=json!("headless");out["headless"]=json!(true);out["supportedBatchActions"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["supportedBatchOperations"]=json!(["native_commands","visual_pacing","text_add","text_edit","text_remove","text_group","overlay_add","overlay_group","clip_group","adjustment_layer_add","sfx_add","bulk_color","bulk_adjustment","bulk_canvas","bulk_animation","bulk_transition","bulk_effects"]);out["guiSelection"]=json!(false);out["note"]=json!("Use deterministic native presets, including replay-stable random modes and persisted starred presets. Headless has no GUI selection; adaptive Canvas uses original source pixels within authorized roots; built-in caption configuration is revision-bound. Local GPU preflight is not deployed render verification.");}
         Ok(out)
     }
 
     pub fn mutate(&mut self,api:&mut Api,path:&str,spec:&Value)->Result<Value,ApiError>{
+        if spec["action"]=="smart_template_library"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid template action"))?.remove("action");
+            args["path"]=json!(path);checked("smart_template_library",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Editing-template library outside authorized roots"));}
+            return production::smart_templates::edit(&config,&args);
+        }
+        if spec["action"]=="caption_configure"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid caption configuration"))?.remove("action");
+            args["path"]=json!(path);checked("caption_configure",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let preset=args["presetId"].as_str().ok_or_else(||invalid("Missing CUDA caption preset"))?;
+            let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e| ApiError::failed(e.to_string()))?;
+            let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let commands=concat_api::caption_presets::builtin_caption_commands(&project,preset,&editable)?;
+            if commands.len()>2048{return Err(invalid("Caption configuration exceeds bounded native workload"));}
+            return api.production_transaction(path,false,|session|{
+                session.apply(concat_project::Command::Batch{commands}).map_err(ApiError::failed)?;
+                Ok(json!({"presetId":preset,"saved":true,"revision":production::revision(&serde_json::to_value(session.project()).map_err(|e| ApiError::failed(e.to_string()))?)}))
+            });
+        }
+        if spec["action"]=="caption_preset_library"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid preset action"))?.remove("action");
+            args["path"]=json!(path);checked("caption_preset_library",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Caption preset library outside authorized roots"));}
+            let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if args["mode"]=="apply"{
+                if concat_api::caption_presets::pending_gpu_request(&project){return Err(refused("Finish or clear the pending GPU caption request before applying a custom look"));}
+                let id=args["id"].as_str().ok_or_else(||invalid("Missing preset ID"))?;
+                let preset=concat_api::caption_presets::get(&config,id)?;
+                let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let mut ids=HashSet::new();let mut commands=Vec::new();
+                for value in args["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=1024).ok_or_else(||invalid("Specify caption clip IDs"))?{
+                    let id=value.as_str().ok_or_else(||invalid("Invalid caption ID"))?;
+                    if !ids.insert(id){return Err(invalid("Duplicate caption target"));}
+                    let clip=project.active().clip(id).filter(|c|editable.contains(c.track_id.as_str())).ok_or_else(||refused("Caption target missing, hidden or locked"))?;
+                    commands.extend(preset.commands(clip)?);
+                    if commands.len()>2048{return Err(invalid("Split caption batch into smaller groups"));}
+                }
+                let count=ids.len();
+                return api.production_transaction(path,false,|session|{
+                    session.apply(concat_project::Command::Batch{commands}).map_err(ApiError::failed)?;
+                    Ok(json!({"applied":count,"presetId":preset.id,"revision":production::revision(&serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?),"saved":true}))
+                });
+            }
+            let source=args["sourceClipId"].as_str().and_then(|id|project.active().clip(id));
+            return concat_api::caption_presets::edit(&config,&args,source);
+        }
+        if spec["action"]=="overlay_preset_library"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid overlay library action"))?.remove("action");
+            args["path"]=json!(path);checked("overlay_preset_library",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Overlay library outside authorized roots"));}
+            let recipe=if matches!(args["mode"].as_str(),Some("save"|"update")){
+                let group=args["groupId"].as_str().ok_or_else(||invalid("Specify an overlay group ID"))?;
+                let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
+                let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                for c in project.active().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)){
+                    if !editable.contains(c.track_id.as_str()){return Err(refused("Overlay group contains hidden or locked clips"));}
+                    if matches!(c.kind,concat_project::model::ClipKind::Image|concat_project::model::ClipKind::Video){
+                        let media=project.media_by_id(&c.media_id).ok_or_else(||refused("Overlay media missing"))?;
+                        let source=std::path::Path::new(&media.path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+                        if !api.roots().iter().any(|root|source.starts_with(root)){return Err(refused("Overlay media outside authorized roots"));}
+                    }
+                }
+                Some(native_production::overlay_snapshot(&project,group,&config)?)
+            }else{None};
+            return production::overlay_library::edit(&config,&args,recipe);
+        }
+        if spec["action"]=="overlay_gradient_edit"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid gradient edit"))?.remove("action");
+            args["path"]=json!(path);checked("overlay_gradient_edit",&args)?;
+            let view=api.production_snapshot(path)?;
+            if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            let project_dir=std::path::Path::new(path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root))||!api.roots().iter().any(|root|project_dir.starts_with(root)){return Err(refused("Gradient path outside authorized roots"));}
+            let id=args["clipId"].as_str().ok_or_else(||invalid("Missing overlay clip ID"))?;
+            let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if !project.active().clip(id).is_some_and(|c|editable.contains(c.track_id.as_str())){return Err(refused("Overlay layer missing, hidden or locked"));}
+            let command=native_production::overlay_gradient_edit_command(&project,&config,&project_dir,id,&args["gradient"])?;
+            return api.production_transaction(path,false,|session|{
+                session.apply(command).map_err(ApiError::failed)?;
+                Ok(json!({"clipId":id,"gradient":args["gradient"],"saved":true,"revision":production::revision(&serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?)}))
+            });
+        }
+        if spec["action"]=="overlay_asset_prepare"{
+            let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid asset action"))?.remove("action");
+            args["path"]=json!(path);checked("overlay_asset_prepare",&args)?;
+            let view=api.production_snapshot(path)?;
+            if let Some(expected)=args.get("expectedRevision"){if expected.as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Project revision changed"));}}
+            let project=std::path::Path::new(path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|project.starts_with(root)){return Err(refused("Overlay project outside authorized roots"));}
+            if args.get("gradient").is_some()||args["id"].as_str().is_some_and(|id|id.starts_with("custom-")||id.starts_with("video-")){
+                let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+                if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Custom overlay library outside authorized roots"));}
+            }
+            return native_production::prepare_overlay_asset(&api.dirs().config,&project,&args);
+        }
         if spec["action"]=="sfx_library"{
             let mut args=spec.clone();args.as_object_mut().ok_or_else(||invalid("Invalid library action"))?.remove("action");
             args["path"]=json!(path);checked("sfx_library",&args)?;
@@ -71,15 +182,25 @@ impl State{
         if include&&!dry{return Err(invalid("includeCandidate requires dryRun"));}
         let gpu=args["requireGpuPreflight"]==true;
         let editable:HashSet<String>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        let ops=args["operations"].as_array().ok_or_else(||invalid("Missing operations"))?;
+        let raw_ops=args["operations"].as_array().ok_or_else(||invalid("Missing operations"))?;
+        if production::overlay_library::needs_resolution(raw_ops){
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Overlay library outside authorized roots"));}
+        }
+        let resolved_ops=production::overlay_library::resolve_operations(&api.dirs().config,raw_ops)?;
+        let ops=&resolved_ops;
         let mut work=0usize;
         for op in ops{
             let cost=match op["action"].as_str(){
                 Some("native_commands")=>{production::native_command_targets(&op["commands"])?;
-                    op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().map_or(1,Vec::len)).sum()},
+                    op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().or_else(||c["request"]["moves"].as_array()).or_else(||c["clipIds"].as_array()).map_or_else(||if c["op"]=="insertMedia"{512}else{1},Vec::len)).sum()},
+                Some("overlay_add")=>{production::validate_overlay_operation(op)?;production::overlay_operation_cost(op)},
+                Some("overlay_group")=>{production::validate_overlay_operation(op)?;512},
+                Some("clip_group")=>512,
+                Some("adjustment_layer_add")=>2,
                 Some("sfx_add")=>2,
                 Some("visual_pacing")=>{production::validate_pacing(op)?;op["spans"].as_array().map_or(0,Vec::len)*3},
-                Some("text_add"|"text_edit"|"text_remove")=>{production::validate_text_operation(op)?;
+                Some("text_add"|"text_edit"|"text_remove"|"text_group")=>{production::validate_text_operation(op)?;
                     op["clipIds"].as_array().map_or(1,Vec::len)*(2+op["keys"].as_array().map_or(0,Vec::len)+if op["replaceMotion"]==true{5}else{0})},
                 Some("bulk_color"|"bulk_adjustment"|"bulk_canvas"|"bulk_animation"|"bulk_transition"|"bulk_effects")=>{
                     if op["target"]["selectedOnly"]==true{return Err(refused("No GUI selection in headless mode"));}
@@ -100,8 +221,12 @@ impl State{
                 let reply=match op["action"].as_str(){
                     Some("native_commands")=>editor.live_native_commands(op),
                     Some("visual_pacing")=>editor.live_visual_pacing(op),
+                    Some("overlay_add")=>editor.native_overlay_add(op),
+                    Some("overlay_group")=>editor.native_overlay_group(op),
+                    Some("clip_group")=>editor.native_clip_group(op),
+                    Some("adjustment_layer_add")=>editor.native_adjustment_layer_add(op),
                     Some("sfx_add")=>editor.native_sfx_add(op),
-                    Some("text_add"|"text_edit"|"text_remove")=>editor.live_text_operation(op),
+                    Some("text_add"|"text_edit"|"text_remove"|"text_group")=>editor.live_text_operation(op),
                     Some("bulk_color")=>editor.live_color_operation(op),
                     _=>editor.saved_preset_operation(op,&prefs,&project_dir,&roots),
                 }?;

@@ -1582,7 +1582,46 @@ impl Default for ShapeStyle {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct TextAccent {
+    /// 1,2,3 select a family preset; zero disables it.
+    pub kind: u8,
+    pub color: String,
+    /// Width as frame width; height/thickness and spacing as frame height.
+    pub width: f64,
+    pub height: f64,
+    pub spacing: f64,
+    /// Local offset from the text block center (frame fractions).
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub opacity: f64,
+    pub feather: f64,
+}
+impl Default for TextAccent {
+    fn default()->Self{Self{kind:0,color:"#F6C648".into(),width:0.30,height:0.018,spacing:0.012,offset_x:0.0,offset_y:0.0,opacity:0.9,feather:0.25}}
+}
+impl TextAccent {
+    pub fn backdrop()->Self{Self{color:"#000000".into(),width:0.45,height:0.22,opacity:0.65,feather:0.65,..Self::default()}}
+    pub fn tidy(mut self)->Self{
+        fn bound(v:f64,lo:f64,hi:f64,default:f64)->f64{if v.is_finite(){v.clamp(lo,hi)}else{default}}
+        self.kind=self.kind.min(3);
+        self.width=bound(self.width,0.01,1.0,0.3);self.height=bound(self.height,0.002,1.0,0.018);
+        self.spacing=bound(self.spacing,0.0,0.2,0.012);
+        self.offset_x=bound(self.offset_x,-0.5,0.5,0.0);self.offset_y=bound(self.offset_y,-0.5,0.5,0.0);
+        self.opacity=bound(self.opacity,0.0,1.0,0.9);self.feather=bound(self.feather,0.0,1.0,0.25);
+        self
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TextStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoration: Option<TextAccent>,
+    /// Fit solid backgrounds to shaped words plus padding, not the wrap box.
+    pub background_fit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<TextAccent>,
     /// The words themselves, newlines included. The clip's display name is
     /// snapshotted from the first non-empty line.
     pub content: String,
@@ -1674,6 +1713,8 @@ impl TextStyle {
             if value.is_finite() { value } else { fallback }
         }
         let base = TextStyle::default();
+        self.decoration=self.decoration.map(TextAccent::tidy);
+        self.backdrop=self.backdrop.map(TextAccent::tidy);
         self.font_size = finite(self.font_size, base.font_size).clamp(0.01, 1.0);
         self.font_weight = finite(self.font_weight, base.font_weight).clamp(100.0, 900.0);
         self.opacity = finite(self.opacity, base.opacity).clamp(0.0, 1.0);
@@ -1694,6 +1735,9 @@ impl TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
+            decoration:None,
+            background_fit:true,
+            backdrop:None,
             content: "Your text".to_owned(),
             font_family: "\"Cabinet Grotesk\"".to_owned(),
             font_size: 0.09,

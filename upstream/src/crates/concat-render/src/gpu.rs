@@ -285,6 +285,48 @@ fn fs_darken(in: VsOut) -> @location(0) vec4<f32> {
     let s = shade(in);
     return vec4<f32>(min(s.rgb, ground_at(in.position)) * s.a, s.a);
 }
+
+// Inside a transparent parent, blend only where the backdrop has alpha.
+// The canvas is premultiplied; recover the backdrop's straight colour
+// before evaluating the blend function and return premultiplied source-over.
+fn isolated_blend(in: VsOut, mode: u32) -> vec4<f32> {
+    let s = shade(in);
+    let size = vec2<f32>(textureDimensions(ground_texture));
+    let ground = textureSample(ground_texture, ground_sampler, in.position.xy / size);
+    var b = vec3<f32>(0.0);
+    if (ground.a > 1e-6) { b = ground.rgb / ground.a; }
+    var blended = s.rgb;
+    switch mode {
+        case 0u: { blended = s.rgb * b; }
+        case 1u: { blended = s.rgb + b - s.rgb * b; }
+        case 2u: { blended = min(vec3<f32>(1.0), s.rgb + b); }
+        case 3u: { blended = max(s.rgb, b); }
+        case 4u: { blended = min(s.rgb, b); }
+        default: {}
+    }
+    return vec4<f32>(mix(s.rgb, blended, ground.a) * s.a, s.a);
+}
+@fragment
+fn fs_iso_multiply(in: VsOut) -> @location(0) vec4<f32> { return isolated_blend(in, 0u); }
+@fragment
+fn fs_iso_screen(in: VsOut) -> @location(0) vec4<f32> { return isolated_blend(in, 1u); }
+@fragment
+fn fs_iso_add(in: VsOut) -> @location(0) vec4<f32> { return isolated_blend(in, 2u); }
+@fragment
+fn fs_iso_lighten(in: VsOut) -> @location(0) vec4<f32> { return isolated_blend(in, 3u); }
+@fragment
+fn fs_iso_darken(in: VsOut) -> @location(0) vec4<f32> { return isolated_blend(in, 4u); }
+
+// Interpolate untreated and treated premultiplied RGBA. This is a
+// replacement draw, not a second source-over that would increase alpha.
+@fragment
+fn fs_iso_treatment(in: VsOut) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(ground_texture));
+    let base = textureSample(ground_texture, ground_sampler, in.position.xy / size);
+    let treated = textureSample(layer_texture, layer_sampler, in.uv);
+    let premultiplied = vec4<f32>(treated.rgb * treated.a, treated.a);
+    return mix(base, premultiplied, clamp(in.opacity, 0.0, 1.0));
+}
 "#;
 
 /// The format everything is drawn in: half floats a channel, so a stack
@@ -356,6 +398,26 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(pow(clipped, vec3<f32>(1.0 / 2.4)), colour.a);
 }
 
+// An isolated SDR surface is composited in premultiplied linear light.
+ // Recover straight RGB before encoding; never divide the gamma-encoded value.
+@fragment
+fn fs_resolve_rgba(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
+    let alpha = clamp(colour.a, 0.0, 1.0);
+    if (alpha <= 1e-6) { return vec4<f32>(0.0); }
+    let straight = clamp(colour.rgb / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(pow(straight, vec3<f32>(1.0 / 2.4)), alpha);
+}
+
+// A fitted source is drawn on transparent ground in premultiplied linear
+// light. Effects and subsequent layer placement consume straight RGB.
+@fragment
+fn fs_straighten(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
+    if (colour.a <= 1e-6) { return vec4<f32>(0.0); }
+    return vec4<f32>(colour.rgb / colour.a, colour.a);
+}
+
 // An HDR file: the light on Rec. 2020's primaries, encoded HLG or PQ, and
 // handed back as sixteen-bit integers for the encoder, opaque.
 fn to_2020(rgb: vec3<f32>) -> vec3<f32> {
@@ -395,6 +457,28 @@ fn fs_resolve_pq(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32> {
     let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
     let nits = max(to_2020(colour.rgb), vec3<f32>(0.0)) * 203.0;
     return deep_out(vec3<f32>(pq_signal(nits.r), pq_signal(nits.g), pq_signal(nits.b)));
+}
+
+// Internal HDR surfaces use PQ RGBA16, even for an HLG timeline: preserve
+// the full PQ highlight range and straight alpha until the final resolve.
+@fragment
+fn fs_resolve_pq_rgba(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32> {
+    let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
+    let alpha = clamp(colour.a, 0.0, 1.0);
+    if (alpha <= 1e-6) { return vec4<u32>(0u); }
+    let nits = max(to_2020(colour.rgb / alpha), vec3<f32>(0.0)) * 203.0;
+    let rgb = deep_out(vec3<f32>(pq_signal(nits.r), pq_signal(nits.g), pq_signal(nits.b)));
+    return vec4<u32>(rgb.rgb, u32(round(alpha * 65535.0)));
+}
+
+@fragment
+fn fs_resolve_pq_straight(@builtin(position) at: vec4<f32>) -> @location(0) vec4<u32> {
+    let colour = textureLoad(picture, vec2<i32>(at.xy), 0);
+    let alpha = clamp(colour.a, 0.0, 1.0);
+    if (alpha <= 1e-6) { return vec4<u32>(0u); }
+    let nits = max(to_2020(colour.rgb), vec3<f32>(0.0)) * 203.0;
+    let rgb = deep_out(vec3<f32>(pq_signal(nits.r), pq_signal(nits.g), pq_signal(nits.b)));
+    return vec4<u32>(rgb.rgb, u32(round(alpha * 65535.0)));
 }
 
 // An HDR timeline for an SDR screen: its light rolled off by BT.2390 as an
@@ -589,6 +673,7 @@ struct Draw {
     /// size, that the ground is copied into just before the draw, for its
     /// fragment stage to sample. See `fs_lighten` in [`SHADER`].
     ground: Option<usize>,
+    treatment_mix:bool,
 }
 
 /// A cached layer texture and its bind group, reusable for any layer of the
@@ -704,12 +789,18 @@ pub struct WgpuCompositor {
     /// Lighten, then Darken: the two blends that sample the ground, drawn
     /// with a third bind group and plain source-over.
     ground_pipelines: [wgpu::RenderPipeline; 2],
+    isolated_ground_pipelines: [wgpu::RenderPipeline; 5],
+    isolated_treatment_pipeline:wgpu::RenderPipeline,
     /// An uploaded frame into the working format.
     upload_pipeline: wgpu::RenderPipeline,
     /// A finished frame out of the working format into eight bits: as it
     /// is for an SDR timeline, and rolled off for an HDR one on an SDR
     /// screen.
     resolve_pipeline: wgpu::RenderPipeline,
+    resolve_rgba_pipeline: wgpu::RenderPipeline,
+    resolve_pq_rgba_pipeline: wgpu::RenderPipeline,
+    resolve_pq_straight_pipeline: wgpu::RenderPipeline,
+    straighten_pipeline: wgpu::RenderPipeline,
     tone_mapped_pipeline: wgpu::RenderPipeline,
     /// What the plan being drawn is output in (`FramePlan::output`): taken
     /// up by `prepare`, and read by the uploads and the resolve after it.
@@ -1197,7 +1288,7 @@ impl WgpuCompositor {
             bind_group_layouts: &[Some(&bind_layout), Some(&bind_layout), Some(&bind_layout)],
             immediate_size: 0,
         });
-        let ground_pipelines = ["fs_lighten", "fs_darken"].map(|entry| {
+        let make_ground_pipeline = |entry,replace:bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&ground_layout),
@@ -1213,7 +1304,7 @@ impl WgpuCompositor {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: work,
-                        blend: Some(wgpu::BlendState {
+                        blend: (!replace).then_some(wgpu::BlendState {
                             color: wgpu::BlendComponent {
                                 src_factor: wgpu::BlendFactor::One,
                                 dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -1230,7 +1321,10 @@ impl WgpuCompositor {
                 multiview_mask: None,
                 cache: None,
             })
-        });
+        };
+        let ground_pipelines=["fs_lighten","fs_darken"].map(|entry|make_ground_pipeline(entry,false));
+        let isolated_ground_pipelines=["fs_iso_multiply","fs_iso_screen","fs_iso_add","fs_iso_lighten","fs_iso_darken"].map(|entry|make_ground_pipeline(entry,false));
+        let isolated_treatment_pipeline=make_ground_pipeline("fs_iso_treatment",true);
 
         // The two copies in and out of the working format; see COPY_SHADER.
         let copy_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1271,6 +1365,10 @@ impl WgpuCompositor {
         };
         let upload_pipeline = copy_into(work, "fs_upload");
         let resolve_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve");
+        let resolve_rgba_pipeline = copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_rgba");
+        let resolve_pq_rgba_pipeline = copy_into(wgpu::TextureFormat::Rgba16Uint, "fs_resolve_pq_rgba");
+        let resolve_pq_straight_pipeline = copy_into(wgpu::TextureFormat::Rgba16Uint, "fs_resolve_pq_straight");
+        let straighten_pipeline = copy_into(work, "fs_straighten");
         let tone_mapped_pipeline =
             copy_into(wgpu::TextureFormat::Rgba8Unorm, "fs_resolve_tone_mapped");
         let hdr_pipelines = ["fs_resolve_hlg", "fs_resolve_pq"]
@@ -1373,8 +1471,14 @@ impl WgpuCompositor {
             queue,
             pipelines,
             ground_pipelines,
+            isolated_ground_pipelines,
+            isolated_treatment_pipeline,
             upload_pipeline,
             resolve_pipeline,
+            resolve_rgba_pipeline,
+            resolve_pq_rgba_pipeline,
+            resolve_pq_straight_pipeline,
+            straighten_pipeline,
             tone_mapped_pipeline,
             output: concat_core::frame::Signal::Sdr,
             hdr_pipelines,
@@ -1508,6 +1612,35 @@ impl WgpuCompositor {
         self.composites += 1;
         let (width, height) = (plan.width, plan.height);
         let seconds = plan.seconds();
+        // Keep local effects on their fitted pictures. Lift canvas particles
+        // out of picture chains before any fit, crop, mask or transform can
+        // restrict them. A backdrop may repeat a clip's chain; emit it once.
+        let mut canvas_effects = Vec::new();
+        let scoped_plan = if plan.layers.iter().any(|layer|
+            !layer.effects_are_local&&layer.effects.iter().any(ShaderPass::is_canvas_particle))
+        {
+            let mut scoped = plan.clone();
+            let mut seen = std::collections::HashSet::new();
+            for layer in &mut scoped.layers {
+                if layer.effects_are_local{continue;}
+                let collect = layer.source.is_some()
+                    && layer.weight() > 0.0
+                    && layer.effects.iter().any(ShaderPass::is_canvas_particle)
+                    && seen.insert(layer.clip.clone());
+                layer.effects.retain(|pass| {
+                    if pass.is_canvas_particle() {
+                        if collect { canvas_effects.push(pass.clone()); }
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            Some(scoped)
+        } else {
+            None
+        };
+        let plan = scoped_plan.as_ref().unwrap_or(plan);
         let mut treatments: Vec<&PlannedTreatment> = plan.treatments.iter().collect();
         treatments.sort_by_key(|treatment| treatment.track);
         let mut ground: Option<usize> = None;
@@ -1519,7 +1652,7 @@ impl WgpuCompositor {
                 self.push_pooled(&mut draws, &mut vertices, width, height, index, 1.0);
             }
             while next < plan.layers.len() && plan.layers[next].track < treatment.track {
-                self.push_layer(&mut draws, &mut vertices, plan, &plan.layers[next]);
+                self.push_layer(&mut draws, &mut vertices, plan, &plan.layers[next],false);
                 next += 1;
             }
             let below = self.render_pooled(width, height, &draws, &vertices, wgpu::Color::BLACK);
@@ -1549,7 +1682,16 @@ impl WgpuCompositor {
             self.push_pooled(&mut draws, &mut vertices, width, height, index, 1.0);
         }
         for layer in &plan.layers[next..] {
-            self.push_layer(&mut draws, &mut vertices, plan, layer);
+            self.push_layer(&mut draws, &mut vertices, plan, layer,false);
+        }
+        // The existing shader chain now sees the actual output dimensions,
+        // including any fitted-picture margins and canvas backgrounds.
+        if !canvas_effects.is_empty() {
+            let below = self.render_pooled(width, height, &draws, &vertices, wgpu::Color::BLACK);
+            let treated = self.run_passes(width, height, below, &canvas_effects, seconds, 0.0);
+            draws.clear();
+            vertices.clear();
+            self.push_pooled(&mut draws, &mut vertices, width, height, treated, 1.0);
         }
         (draws, vertices)
     }
@@ -1566,6 +1708,7 @@ impl WgpuCompositor {
         vertices: &mut Vec<Vertex>,
         plan: &FramePlan,
         layer: &PlannedLayer,
+        isolated:bool,
     ) {
         let opacity = layer.weight();
         if opacity <= 0.0 {
@@ -1620,7 +1763,7 @@ impl WgpuCompositor {
             )
         };
         let mask = self.mask_of(layer.mask.as_deref());
-        let ground = matches!(layer.blend, Blend::Lighten | Blend::Darken)
+        let ground = (if isolated{layer.blend!=Blend::Normal}else{matches!(layer.blend, Blend::Lighten | Blend::Darken)})
             .then(|| self.claim(plan.width, plan.height));
         draws.push(Draw {
             size,
@@ -1628,6 +1771,7 @@ impl WgpuCompositor {
             blend: layer.blend,
             mask,
             ground,
+            treatment_mix:false,
         });
         vertices.extend_from_slice(&Self::quad(
             &geometry,
@@ -1673,6 +1817,7 @@ impl WgpuCompositor {
             texture: source,
             blend: Blend::Normal,
             ground: None,
+            treatment_mix:false,
             mask,
         }];
         let corner = |x: f32, y: f32, u: f32, v: f32| {
@@ -1700,7 +1845,19 @@ impl WgpuCompositor {
             corner(1.0, -1.0, 1.0, 1.0),
             corner(-1.0, -1.0, 0.0, 1.0),
         ];
-        self.render_pooled(width, height, &draws, &vertices, wgpu::Color::TRANSPARENT)
+        let premultiplied=self.render_pooled(width, height, &draws, &vertices, wgpu::Color::TRANSPARENT);
+        self.straighten_pooled(width,height,premultiplied)
+    }
+
+    /// Convert an isolated working texture to straight linear RGBA before
+    /// it is sampled again as a source. Opaque pixels remain identical.
+    fn straighten_pooled(&mut self,width:u32,height:u32,source:usize)->usize{
+        let target=self.claim(width,height);
+        let view=self.pool[&(width,height)][target].texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("concat straight alpha")});
+        Self::copy(&mut encoder,&self.straighten_pipeline,&self.pool[&(width,height)][source].bind_group,&view);
+        self.queue.submit([encoder.finish()]);
+        target
     }
 
     /// A draw of a pooled texture the size of the output, over the whole
@@ -1720,6 +1877,7 @@ impl WgpuCompositor {
             texture: index,
             blend: Blend::Normal,
             ground: None,
+            treatment_mix:false,
             mask,
         });
         let corner = |x: f32, y: f32, u: f32, v: f32| Vertex {
@@ -2062,6 +2220,7 @@ impl WgpuCompositor {
                 label: Some("concat composite"),
             });
         let size = (target.width(), target.height());
+        let isolated=clear.a==0.0;
         let mut load = wgpu::LoadOp::Clear(clear);
         let mut pending: Vec<(usize, &Draw)> = Vec::new();
         for (index, draw) in draws.iter().enumerate() {
@@ -2069,7 +2228,7 @@ impl WgpuCompositor {
                 pending.push((index, draw));
                 continue;
             };
-            self.draw_segment(&mut encoder, view, size, load, &pending);
+            self.draw_segment(&mut encoder, view, size, load, &pending,isolated);
             pending.clear();
             load = wgpu::LoadOp::Load;
             encoder.copy_texture_to_texture(
@@ -2081,10 +2240,10 @@ impl WgpuCompositor {
                     depth_or_array_layers: 1,
                 },
             );
-            self.draw_segment(&mut encoder, view, size, load, &[(index, draw)]);
+            self.draw_segment(&mut encoder, view, size, load, &[(index, draw)],isolated);
         }
         if !pending.is_empty() || matches!(load, wgpu::LoadOp::Clear(_)) {
-            self.draw_segment(&mut encoder, view, size, load, &pending);
+            self.draw_segment(&mut encoder, view, size, load, &pending,isolated);
         }
         encoder
     }
@@ -2098,6 +2257,7 @@ impl WgpuCompositor {
         size: (u32, u32),
         load: wgpu::LoadOp<wgpu::Color>,
         draws: &[(usize, &Draw)],
+        isolated:bool,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("concat composite"),
@@ -2119,8 +2279,15 @@ impl WgpuCompositor {
         for &(index, draw) in draws {
             match draw.ground {
                 Some(ground) => {
-                    let which = usize::from(draw.blend == Blend::Darken);
-                    pass.set_pipeline(&self.ground_pipelines[which]);
+                    if draw.treatment_mix{
+                        pass.set_pipeline(&self.isolated_treatment_pipeline);
+                    }else if isolated{
+                        let which=match draw.blend{Blend::Multiply=>0,Blend::Screen=>1,Blend::Add=>2,Blend::Lighten=>3,Blend::Darken=>4,Blend::Normal=>0};
+                        pass.set_pipeline(&self.isolated_ground_pipelines[which]);
+                    }else{
+                        let which = usize::from(draw.blend == Blend::Darken);
+                        pass.set_pipeline(&self.ground_pipelines[which]);
+                    }
                     pass.set_bind_group(2, &self.pool[&size][ground].bind_group, &[]);
                 }
                 None => {
@@ -2337,6 +2504,17 @@ impl WgpuCompositor {
             && self.output != Signal::Sdr;
         let identity = frame.id() | if keep { 1 << 63 } else { 0 };
         let used = self.used.get(&key).copied().unwrap_or(0);
+        // Uploaded sources are immutable for the duration of a composite.
+        // Repeated uses (including the white mask and shared compound
+        // surfaces) can bind an already claimed slot without consuming
+        // another texture or uploading the same pixels again. Scratch
+        // claims always clear holds and cannot match a frame identity.
+        if let Some(pool) = self.pool.get_mut(&key)
+            && let Some(found) = (0..used.min(pool.len())).find(|&slot| pool[slot].holds == identity)
+        {
+            pool[found].drawn = self.composites;
+            return found;
+        }
         if let Some(pool) = self.pool.get_mut(&key)
             && let Some(found) = (used..pool.len()).find(|&slot| pool[slot].holds == identity)
         {
@@ -2456,7 +2634,7 @@ impl WgpuCompositor {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2489,7 +2667,7 @@ impl WgpuCompositor {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let group = self.bind_group_of(&texture, "concat staging");
@@ -3473,6 +3651,10 @@ impl WgpuCompositor {
     /// map's own result is what decides, not the poll's: a poll can return
     /// without the map having been served.
     fn read_back(&mut self) -> Option<Frame> {
+        self.read_back_alpha(false)
+    }
+
+    fn read_back_alpha(&mut self, preserve_alpha:bool) -> Option<Frame> {
         let deep = self.delivering_hdr();
         let target = if deep {
             self.deep_target.as_ref()?
@@ -3533,8 +3715,8 @@ impl WgpuCompositor {
             }
             // The output goes to a screen or an encoder; neither has anything
             // to show through, and blending may have left alpha short of one.
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel[3] = 255;
+            if !preserve_alpha {
+                for pixel in pixels.chunks_exact_mut(4) { pixel[3] = 255; }
             }
         }
         target.staging.unmap();
@@ -3543,6 +3725,9 @@ impl WgpuCompositor {
 }
 
 impl Compositor for WgpuCompositor {
+    fn resolve_compounds(&mut self,base:&FramePlan,tree:&[crate::plan::CompoundLayer])->Option<Vec<PlannedLayer>>{
+        self.resolve_compound_layers(base,tree)
+    }
     fn render(&mut self, plan: &FramePlan) -> Frame {
         // A dead device never comes back for this instance. What it hands
         // back is black, never a mid-export panic, and `lost` says so: the
@@ -3564,7 +3749,7 @@ impl Compositor for WgpuCompositor {
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let (draws, vertices) = self.prepare(plan);
         self.write_vertices(&vertices);
-        let frame = self.render_and_read(plan.width, plan.height, &draws);
+        let frame = self.render_and_read(plan.width, plan.height, &draws, false);
         let refused = pollster::block_on(validation.pop());
         let exhausted = pollster::block_on(memory.pop());
         let errors = [exhausted, refused].into_iter().flatten();
@@ -3609,6 +3794,21 @@ impl Compositor for WgpuCompositor {
         to: &Frame,
         pass: &TransitionPass,
     ) -> Option<Frame> {
+        self.combine_frames(width,height,time,from,to,pass,false)
+    }
+}
+
+impl WgpuCompositor {
+    fn combine_frames(
+        &mut self,
+        width: u32,
+        height: u32,
+        time: f32,
+        from: &Frame,
+        to: &Frame,
+        pass: &TransitionPass,
+        transparent: bool,
+    ) -> Option<Frame> {
         if self.dead {
             return None;
         }
@@ -3624,6 +3824,16 @@ impl Compositor for WgpuCompositor {
         let to_index = self.upload(to);
         let from_view = view_of(self, from, from_index);
         let to_view = view_of(self, to, to_index);
+        self.combine_views(width,height,time,&from_view,&to_view,pass,transparent)
+    }
+
+    /// Combine resident working-space inputs using the existing transition
+    /// pipeline. Only the result needs to cross the Frame interface.
+    fn combine_views(
+        &mut self,width:u32,height:u32,time:f32,
+        from_view:&wgpu::TextureView,to_view:&wgpu::TextureView,
+        pass:&TransitionPass,transparent:bool,
+    )->Option<Frame>{
         let (canvas, _, canvas_view) = self.canvas(width, height);
         self.target(width, height);
         let target_texture = self.current_target().texture.clone();
@@ -3632,12 +3842,15 @@ impl Compositor for WgpuCompositor {
             width,
             height,
             time,
-            &from_view,
-            &to_view,
+            from_view,
+            to_view,
             pass,
             &canvas_view,
         )?;
-        self.resolve(&mut encoder, (width, height), canvas, &view);
+        if transparent {
+            let pipeline=if self.delivering_hdr(){&self.resolve_pq_straight_pipeline}else{&self.resolve_pipeline};
+            Self::copy(&mut encoder,pipeline,&self.pool[&(width,height)][canvas].bind_group,&view);
+        }else{self.resolve(&mut encoder,(width,height),canvas,&view);}
         {
             let target = self.current_target();
             encoder.copy_texture_to_buffer(
@@ -3663,26 +3876,357 @@ impl Compositor for WgpuCompositor {
             );
         }
         self.queue.submit([encoder.finish()]);
-        let frame = self.read_back();
+        let frame = self.read_back_alpha(transparent);
         if frame.is_none() {
             self.dead = true;
         }
         frame
     }
-}
 
-impl WgpuCompositor {
+    /// Draw the existing packaged transition on two transparent stages of
+    /// one compound scope, then keep its RGBA result as an ordinary layer.
+    fn scoped_transition(&mut self,base:&FramePlan,layers:&mut Vec<PlannedLayer>,treatments:&mut Vec<PlannedTreatment>,track:usize,pass:&TransitionPass)->Option<()>{
+        // Only copy the scope prefix actually used by each transition variant.
+        // The root plan may hold unrelated decoded frames and effect chains.
+        let mut from=FramePlan::empty(base.width,base.height);
+        from.time=base.time;
+        from.output=base.output;
+        from.layers=layers.iter().filter(|l|l.track<track).cloned().collect();
+        from.treatments=treatments.iter().filter(|t|t.track<track).cloned().collect();
+        let mut to=FramePlan::empty(base.width,base.height);
+        to.time=base.time;
+        to.output=base.output;
+        to.layers=from.layers.clone();
+        to.layers.extend(layers.iter().filter(|l|l.track==track).cloned().map(|mut l|{l.opacity=1.0;l}));
+        to.treatments=treatments.iter().filter(|t|t.track<=track).cloned().collect();
+        let surface=self.combine_scoped_surfaces(base,&from,&to,pass)?;
+        layers.retain(|l|l.track>track);
+        treatments.retain(|t|t.track>track);
+        let mut layer=PlannedLayer::picture(crate::plan::detached_clip(),std::sync::Arc::new(surface));
+        layer.track=track;
+        layers.insert(0,layer);
+        Some(())
+    }
+
+    /// Transition inputs are evaluated on isolated straight-alpha surfaces.
+    /// Use the existing shader for both ordinary scoped and boundary cuts.
+    fn combine_scoped_surfaces(&mut self,base:&FramePlan,from:&FramePlan,to:&FramePlan,pass:&TransitionPass)->Option<Frame>{
+        use concat_core::frame::Signal;
+        if self.dead{return None;}
+        let uncaught=self.uncaught.load(std::sync::atomic::Ordering::Relaxed);
+        let memory=self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let old_output=self.output;
+        let old_delivery=self.deliver_hdr;
+        let (w,h)=(base.width,base.height);
+        let [a,b]=self.stages(w,h);
+        for (plan,stage) in [(from,&a),(to,&b)]{
+            let (draws,vertices)=self.prepare_isolated(plan);
+            let canvas=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
+            // Preserve the previous quantized straight-alpha intermediate
+            // exactly, including SDR clipping and HDR PQ encoding. Resolve
+            // into the reusable upload staging texture, then decode it
+            // into a resident transition stage, with no CPU mapping.
+            let deep=plan.output!=Signal::Sdr;
+            let (staging,group)=if deep{self.deep_staging_for(w,h)}else{self.staging_for(w,h)};
+            let staging_view=staging.create_view(&wgpu::TextureViewDescriptor::default());
+            let stage_view=stage.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("concat isolated transition stage")});
+            let resolve=if deep{&self.resolve_pq_rgba_pipeline}else{&self.resolve_rgba_pipeline};
+            Self::copy(&mut encoder,resolve,&self.pool[&(w,h)][canvas].bind_group,&staging_view);
+            let upload=if deep{&self.deep_pipelines[4]}else{&self.upload_pipeline};
+            Self::copy(&mut encoder,upload,&group,&stage_view);
+            self.queue.submit([encoder.finish()]);
+            self.retire();
+        }
+        // Stage textures are not part of the claim pool and remain valid
+        // when the second plan or transition result reuses its slots.
+        self.used.values_mut().for_each(|used|*used=0);
+        self.output=base.output;
+        if base.output!=Signal::Sdr{
+            self.output=Signal::Pq;self.deliver_hdr=true;
+        }
+        let av=a.create_view(&wgpu::TextureViewDescriptor::default());
+        let bv=b.create_view(&wgpu::TextureViewDescriptor::default());
+        let result=self.combine_views(w,h,base.seconds(),&av,&bv,pass,true);
+        self.output=old_output;self.deliver_hdr=old_delivery;
+        let refused=pollster::block_on(validation.pop());
+        let exhausted=pollster::block_on(memory.pop());
+        if refused.is_some()||exhausted.is_some()
+            ||self.uncaught.load(std::sync::atomic::Ordering::Relaxed)!=uncaught{
+            self.dead=true;
+            return None;
+        }
+        result
+    }
+
+    /// Flatten one explicit compound render tree from the leaves upwards.
+    /// Each parent is drawn as one RGBA source, so its opacity and effects
+    /// are evaluated once, after its children have been composited.
+    pub fn resolve_compound_layers(
+        &mut self, base:&FramePlan, tree:&[crate::plan::CompoundLayer],
+    )->Option<Vec<PlannedLayer>>{
+        use crate::plan::CompoundLayer;
+        use std::sync::Arc;
+
+        // Only share effect-free child surfaces between variants of this
+        // frame. A plan with treatments or shaders is deliberately not
+        // memoized. Arc identity avoids comparing or copying pixel buffers.
+        fn same_source(a:&Option<Arc<Frame>>,b:&Option<Arc<Frame>>)->bool{
+            match (a,b){
+                (Some(a),Some(b))=>Arc::ptr_eq(a,b),
+                (None,None)=>true,
+                _=>false,
+            }
+        }
+        fn same_layer(a:&PlannedLayer,b:&PlannedLayer)->bool{
+            a.clip==b.clip && a.clip_start==b.clip_start && a.track==b.track
+                && a.media==b.media && a.source_time==b.source_time
+                && a.speed==b.speed && a.paced==b.paced
+                && same_source(&a.source,&b.source) && a.warp==b.warp
+                && a.crop==b.crop && a.flip_h==b.flip_h && a.flip_v==b.flip_v
+                && a.transform==b.transform && a.effects.is_empty() && b.effects.is_empty()
+                && a.effects_are_local==b.effects_are_local && same_source(&a.mask,&b.mask)
+                && a.shape==b.shape && a.aperture==b.aperture
+                && a.transitions==b.transitions && a.blend==b.blend && a.opacity==b.opacity
+        }
+
+        // Count even invisible branches against the existing hierarchy
+        // bounds. An iterative walk avoids recursive calls for hidden cuts.
+        fn account_hidden(tree:&[CompoundLayer],depth:usize,budget:&mut usize)->Option<()>{
+            let mut pending=vec![(tree,depth)];
+            while let Some((nodes,level))=pending.pop(){
+                if level>16{return None;}
+                for node in nodes{
+                    *budget=budget.checked_sub(1)?;
+                    match node{
+                        CompoundLayer::Group{parent,children}=>{
+                            if parent.source.is_some(){return None;}
+                            pending.push((children.as_slice(),level+1));
+                        }
+                        CompoundLayer::BoundaryTransition{from,to,..}=>{
+                            pending.push((from.as_slice(),level));
+                            pending.push((to.as_slice(),level));
+                        }
+                        _=>{}
+                    }
+                }
+            }
+            Some(())
+        }
+
+        struct ScopeCache {
+            entries:Vec<(FramePlan,Arc<Frame>,u64)>,
+            bytes:u64,
+        }
+        impl ScopeCache {
+            fn render(&mut self,gpu:&mut WgpuCompositor,plan:FramePlan,eligible:bool)->Option<Arc<Frame>>{
+                const BUDGET:u64=64*1024*1024;
+                const CAP:usize=4;
+                let eligible=eligible && plan.treatments.is_empty()
+                    && plan.layers.iter().all(|layer|layer.effects.is_empty());
+                if eligible {
+                    if let Some(i)=self.entries.iter().position(|(key,_,_)|
+                        key.time==plan.time && key.width==plan.width && key.height==plan.height
+                        && key.output==plan.output && key.layers.len()==plan.layers.len()
+                        && key.layers.iter().zip(&plan.layers).all(|(a,b)|same_layer(a,b))) {
+                        let entry=self.entries.remove(i);
+                        let surface=Arc::clone(&entry.1);
+                        self.entries.push(entry);
+                        return Some(surface);
+                    }
+                }
+                let surface=Arc::new(gpu.render_isolated_rgba(&plan)?);
+                if eligible {
+                    // Include retained input/mask frames, conservatively
+                    // allowing eight bytes per pixel for deep HDR sources.
+                    let mut bytes=u64::from(plan.width).saturating_mul(u64::from(plan.height)).saturating_mul(8);
+                    for frame in plan.layers.iter().flat_map(|layer|layer.source.iter().chain(layer.mask.iter())){
+                        bytes=bytes.saturating_add(u64::from(frame.width()).saturating_mul(u64::from(frame.height())).saturating_mul(8));
+                    }
+                    if bytes<=BUDGET {
+                        while self.entries.len()>=CAP || self.bytes.saturating_add(bytes)>BUDGET {
+                            let (_,_,old)=self.entries.remove(0);
+                            self.bytes-=old;
+                        }
+                        self.bytes+=bytes;
+                        self.entries.push((plan,Arc::clone(&surface),bytes));
+                    }
+                }
+                Some(surface)
+            }
+        }
+
+        fn descend(
+            gpu:&mut WgpuCompositor,base:&FramePlan,tree:&[crate::plan::CompoundLayer],
+            depth:usize,budget:&mut usize,cache:&mut ScopeCache,variant:bool,
+        )->Option<(Vec<PlannedLayer>,Vec<PlannedTreatment>)>{
+            if depth>16{return None;}
+            let mut layers=Vec::with_capacity(tree.len());
+            let mut treatments=Vec::new();
+            let mut transitions=Vec::new();
+            for node in tree{
+                *budget=budget.checked_sub(1)?;
+                match node{
+                    crate::plan::CompoundLayer::Picture(layer)=>layers.push(layer.clone()),
+                    crate::plan::CompoundLayer::Treatment(treatment)=>treatments.push(treatment.clone()),
+                    crate::plan::CompoundLayer::ScopedTransition{track,pass}=>transitions.push((*track,pass)),
+                    crate::plan::CompoundLayer::BoundaryTransition{track,from,to,pass}=>{
+                        // The planner has put the complete prefix into each
+                        // variant. Resolve the branch parents before mixing.
+                        // Transition variants do not introduce a new
+                        // compound nesting level; the shared node budget
+                        // still bounds their extra work.
+                        let (from_layers,from_treatments)=descend(gpu,base,from,depth,budget,cache,true)?;
+                        let (to_layers,to_treatments)=descend(gpu,base,to,depth,budget,cache,true)?;
+                        let mut a=FramePlan::empty(base.width,base.height);
+                        a.time=base.time;a.output=base.output;
+                        a.layers=from_layers;a.treatments=from_treatments;
+                        let mut b=FramePlan::empty(base.width,base.height);
+                        b.time=base.time;b.output=base.output;
+                        b.layers=to_layers;b.treatments=to_treatments;
+                        let surface=gpu.combine_scoped_surfaces(base,&a,&b,pass)?;
+                        let mut layer=PlannedLayer::picture(crate::plan::detached_clip(),std::sync::Arc::new(surface));
+                        layer.track=*track;
+                        layers.push(layer);
+                    },
+                    crate::plan::CompoundLayer::Group{parent,children}=>{
+                        if parent.source.is_some(){return None;}
+                        // Root packaged transitions are resolved later;
+                        // inside a scope, a same-track cut may force the
+                        // parent opacity to one. Neither case may be culled.
+                        if depth>0 && parent.weight()<=0.0 && !tree.iter().any(|node|
+                            matches!(node,CompoundLayer::ScopedTransition{track,..} if *track==parent.track)){
+                            account_hidden(children,depth+1,budget)?;
+                            continue;
+                        }
+                        let (child_layers,child_treatments)=descend(gpu,base,children,depth+1,budget,cache,variant)?;
+                        let mut sub=FramePlan::empty(base.width,base.height);
+                        sub.time=base.time;sub.output=base.output;sub.layers=child_layers;sub.treatments=child_treatments;
+                        let surface=cache.render(gpu,sub,variant)?;
+                        let mut layer=parent.clone();
+                        layer.source=Some(surface);
+                        layers.push(layer);
+                    }
+                }
+            }
+            layers.sort_by_key(|layer|layer.track);
+            transitions.sort_by_key(|(track,_)|*track);
+            for (track,pass) in transitions{
+                gpu.scoped_transition(base,&mut layers,&mut treatments,track,pass)?;
+            }
+            Some((layers,treatments))
+        }
+        let mut budget=4096usize;
+        let mut cache=ScopeCache{entries:Vec::new(),bytes:0};
+        let (layers,treatments)=descend(self,base,tree,0,&mut budget,&mut cache,false)?;
+        treatments.is_empty().then_some(layers)
+    }
+
+    /// Build a transparent scope using the same effects and placement
+    /// engines as the main compositor. Intermediate textures are converted
+    /// to straight alpha before an effect or a subsequent source draw.
+    fn prepare_isolated(&mut self,plan:&FramePlan)->(Vec<Draw>,Vec<Vertex>){
+        self.output=plan.output;
+        self.used.values_mut().for_each(|used|*used=0);
+        self.composites+=1;
+        let (w,h)=(plan.width,plan.height);
+        let seconds=plan.seconds();
+        // Borrow the evaluated plan unless non-local particles need moving
+        // to the scope canvas. Most groups require no plan or effect clones.
+        let mut scoped=std::borrow::Cow::Borrowed(plan);
+        let mut canvas_effects=Vec::new();
+        if plan.layers.iter().any(|layer| !layer.effects_are_local
+            && layer.effects.iter().any(ShaderPass::is_canvas_particle)) {
+            let mut seen=std::collections::HashSet::new();
+            for layer in &mut scoped.to_mut().layers{
+                if layer.effects_are_local{continue;}
+                let collect=layer.source.is_some()&&layer.weight()>0.0
+                    &&layer.effects.iter().any(ShaderPass::is_canvas_particle)&&seen.insert(layer.clip.clone());
+                layer.effects.retain(|pass|{if pass.is_canvas_particle(){if collect{canvas_effects.push(pass.clone());}false}else{true}});
+            }
+        }
+        let scoped=scoped.as_ref();
+        let mut treatments:Vec<_>=scoped.treatments.iter().collect();
+        treatments.sort_by_key(|t|t.track);
+        let mut ground=None;
+        let mut next=0;
+        for treatment in treatments{
+            let mut draws=Vec::new();let mut vertices=Vec::new();
+            if let Some(index)=ground{self.push_pooled(&mut draws,&mut vertices,w,h,index,1.0);}
+            while next<scoped.layers.len()&&scoped.layers[next].track<treatment.track{
+                self.push_layer(&mut draws,&mut vertices,scoped,&scoped.layers[next],true);next+=1;
+            }
+            let premult=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
+            let below=self.straighten_pooled(w,h,premult);
+            let strength=treatment.strength.clamp(0.0,1.0);
+            if strength<=0.0||treatment.effects.is_empty(){ground=Some(below);continue;}
+            let treated=self.run_passes(w,h,below,&treatment.effects,seconds,0.0);
+            if strength>=1.0{ground=Some(treated);continue;}
+            let mut draws=Vec::new();let mut vertices=Vec::new();
+            self.push_pooled(&mut draws,&mut vertices,w,h,below,1.0);
+            self.push_pooled(&mut draws,&mut vertices,w,h,treated,strength);
+            if let Some(draw)=draws.last_mut(){draw.ground=Some(self.claim(w,h));draw.treatment_mix=true;}
+            let mixed=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
+            ground=Some(self.straighten_pooled(w,h,mixed));
+        }
+        let mut draws=Vec::new();let mut vertices=Vec::new();
+        if let Some(index)=ground{self.push_pooled(&mut draws,&mut vertices,w,h,index,1.0);}
+        for layer in &scoped.layers[next..]{self.push_layer(&mut draws,&mut vertices,&scoped,layer,true);}
+        if !canvas_effects.is_empty(){
+            let premult=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
+            let below=self.straighten_pooled(w,h,premult);
+            let treated=self.run_passes(w,h,below,&canvas_effects,seconds,0.0);
+            draws.clear();vertices.clear();
+            self.push_pooled(&mut draws,&mut vertices,w,h,treated,1.0);
+        }
+        (draws,vertices)
+    }
+
+    /// Draw a subcomposition as straight RGBA with isolated effects and
+    /// alpha-aware blend/treatment operations. HDR uses a deep PQ intermediate
+    /// independent of the final display/export transfer function.
+    pub fn render_isolated_rgba(&mut self,plan:&FramePlan)->Option<Frame>{
+        if self.dead {return None;}
+        let uncaught=self.uncaught.load(std::sync::atomic::Ordering::Relaxed);
+        let memory=self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (draws,vertices)=self.prepare_isolated(plan);
+        self.write_vertices(&vertices);
+        let previous_output=self.output;
+        let previous_delivery=self.deliver_hdr;
+        if plan.output!=concat_core::frame::Signal::Sdr{
+            self.output=concat_core::frame::Signal::Pq;
+            self.deliver_hdr=true;
+        }
+        let frame=self.render_and_read(plan.width,plan.height,&draws,true);
+        self.output=previous_output;
+        self.deliver_hdr=previous_delivery;
+        let refused=pollster::block_on(validation.pop());
+        let exhausted=pollster::block_on(memory.pop());
+        if refused.is_some()||exhausted.is_some()||frame.is_none()
+            ||self.uncaught.load(std::sync::atomic::Ordering::Relaxed)!=uncaught {
+            self.dead=true;
+            return None;
+        }
+        frame
+    }
+
     /// Draws into the readback target and copies it out: one submit, one
     /// wait. `None` when the device did not deliver the pixels.
-    fn render_and_read(&mut self, width: u32, height: u32, draws: &[Draw]) -> Option<Frame> {
+    fn render_and_read(&mut self, width: u32, height: u32, draws: &[Draw], transparent:bool) -> Option<Frame> {
         let (canvas, canvas_texture, canvas_view) = self.canvas(width, height);
         self.target(width, height);
         let target = self.current_target();
         let view = target
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self.encode(&canvas_view, &canvas_texture, draws, wgpu::Color::BLACK);
-        self.resolve(&mut encoder, (width, height), canvas, &view);
+        let clear=if transparent {wgpu::Color::TRANSPARENT}else{wgpu::Color::BLACK};
+        let mut encoder = self.encode(&canvas_view, &canvas_texture, draws, clear);
+        if transparent {
+            let pipeline=if self.delivering_hdr(){&self.resolve_pq_rgba_pipeline}else{&self.resolve_rgba_pipeline};
+            Self::copy(&mut encoder,pipeline,&self.pool[&(width,height)][canvas].bind_group,&view);
+        }else{self.resolve(&mut encoder, (width, height), canvas, &view);}
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.texture,
@@ -3706,7 +4250,7 @@ impl WgpuCompositor {
         );
         self.queue.submit([encoder.finish()]);
         self.retire();
-        self.read_back()
+        self.read_back_alpha(transparent)
     }
 }
 

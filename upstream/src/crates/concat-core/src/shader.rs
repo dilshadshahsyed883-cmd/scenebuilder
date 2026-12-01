@@ -72,6 +72,13 @@ impl ShaderPass {
     /// The uniform buffer's minimum size: a struct with nothing in it still
     /// needs a binding.
     pub const MIN_PARAMS: usize = 16;
+
+    /// Particle overlays default to project-canvas coordinates. An explicit
+    /// zero keeps the original clip-local, pre-placement behaviour.
+    pub fn is_canvas_particle(&self) -> bool {
+        self.package.starts_with("concat.particles-")
+            && self.values.get("scope").copied().unwrap_or(1.0) >= 0.5
+    }
 }
 
 /// One pass of a package drawn in several, before its last: which entry

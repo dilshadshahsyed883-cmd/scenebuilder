@@ -170,9 +170,105 @@ const WRITER_OWNED: &[&str] = &[
 /// nothing to open: a value that is not an object, a document from a later
 /// build, or one with no timeline that has a lane.
 pub fn from_document(document: &Value) -> Option<Project> {
-    let document = migrate(document)?;
-    let project: Project = serde_json::from_value(Value::Object(document)).ok()?;
-    settle(project)
+    read_checked(document).ok()
+}
+
+/// Gives the reason a project could not be opened without altering its source.
+pub fn document_read_error(document: &Value) -> String {
+    read_checked(document).err().unwrap_or_else(|| "Project could not be opened".into())
+}
+
+fn read_checked(document: &Value) -> Result<Project, String> {
+    let document = migrate(document).ok_or("Unsupported or invalid project document")?;
+    let compound = document.get("timelines").and_then(Value::as_array)
+        .is_some_and(|ts| ts.iter().any(|t| t.get(crate::compound::PARENT_STYLES_KEY).is_some()));
+    let project: Project = if compound {
+        let project = serde_json::from_value(Value::Object(document.clone()))
+            .map_err(|e| format!("Invalid compound project: {e}"))?;
+        check_compound_document(&document, &project)?;
+        project
+    } else {
+        serde_json::from_value(Value::Object(document))
+            .map_err(|e| format!("Invalid project: {e}"))?
+    };
+    settle(project).ok_or_else(|| "Project has no readable timeline".into())
+}
+
+// Only opt-in compound timelines use this stricter admission check. Keep
+// legacy grouping-only documents and unresolved on-disk media paths readable.
+// Malformed appearance values remain on disk; refuse a lossy open.
+fn check_compound_document(document: &Map<String, Value>, project: &Project) -> Result<(), String> {
+    use crate::compound::{nodes, PARENT_STYLES_KEY};
+    use crate::drag_edit::{GROUP_ANCESTORS_KEY, GROUP_KEY};
+    use crate::model::ClipKind;
+
+    let Some(timelines) = document.get("timelines").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for raw in timelines.iter().filter(|t| t.get(PARENT_STYLES_KEY).is_some()) {
+        let Some(id) = raw.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+            return Err("Compound timeline has no ID".into());
+        };
+        // Reject an ambiguous timeline identity before the tolerant reader
+        // deduplicates it. It must not pick a different timeline to save.
+        if timelines.iter().filter(|t| t.get("id").and_then(Value::as_str) == Some(id)).count() != 1 {
+            return Err("Duplicate compound timeline ID".into());
+        }
+        let Some(timeline) = project.timelines.iter().find(|t| t.id == id) else {
+            return Err("Compound timeline could not be decoded".into());
+        };
+        // wire::list can omit malformed records during deserialization.
+        if raw.get("clips").and_then(Value::as_array).map(Vec::len) != Some(timeline.clips.len())
+            || raw.get("tracks").and_then(Value::as_array).map(Vec::len) != Some(timeline.tracks.len())
+            || timeline.tracks.is_empty()
+        {
+            return Err("Compound timeline contains unreadable clips or tracks".into());
+        }
+        let mut track_ids = HashSet::new();
+        if timeline.tracks.iter().any(|t| t.id.is_empty() || !track_ids.insert(t.id.as_str())) {
+            return Err("Compound timeline has missing or duplicate track IDs".into());
+        }
+        let mut clip_ids = HashSet::new();
+        for clip in &timeline.clips {
+            if clip.id.is_empty() || !clip_ids.insert(clip.id.as_str())
+                || !track_ids.contains(clip.track_id.as_str())
+            {
+                return Err("Compound clip has invalid or duplicate ID or missing track".into());
+            }
+            if matches!(clip.kind, ClipKind::Video | ClipKind::Audio | ClipKind::Image)
+                && (clip.media_id.is_empty()
+                    || project.media.iter().filter(|m| m.id == clip.media_id).count() != 1)
+            {
+                return Err("Compound clip references missing or ambiguous media".into());
+            }
+            // The hierarchy helpers intentionally filter invalid JSON values.
+            // Do not let malformed saved paths masquerade as ungrouped clips.
+            if let Some(group) = clip.extra.get(GROUP_KEY) {
+                if !group.as_str().is_some_and(|s| !s.is_empty()) {
+                    return Err("Invalid compound parent ID".into());
+                }
+            }
+            if let Some(ancestors) = clip.extra.get(GROUP_ANCESTORS_KEY) {
+                let Some(ancestors) = ancestors.as_array() else { return Err("Malformed compound ancestor list".into()); };
+                if ancestors.iter().any(|v| !v.as_str().is_some_and(|s| !s.is_empty()))
+                    || (!ancestors.is_empty() && !clip.extra.contains_key(GROUP_KEY))
+                {
+                    return Err("Invalid compound ancestor references".into());
+                }
+            }
+        }
+        // Reuse the authoritative hierarchy checks (timing, depth, cycles,
+        // and conflicting parents) rather than creating another graph.
+        if nodes(timeline).is_err() {
+            return Err("Invalid compound hierarchy (timing, cycle, depth or conflicting parents)".into());
+        }
+        // Refuse corrupt styles rather than letting a legacy flattening
+        // fallback silently remove parent appearance. The source stays intact.
+        // The shared render descriptor builder also enforces active depth.
+        // Preserve its specific diagnostic for recovery rather than masking it.
+        crate::compound::render_specs(timeline).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// Everything the derives cannot decide about a freshly parsed project;

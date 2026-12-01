@@ -170,6 +170,27 @@ pub fn catalogue() -> Vec<Tool> {
         )
         .reading(),
         method(
+            "project_recent_list",
+            "List recent project history",
+            "List exact recent paths and names, including missing folders. In live mode requires Home.",
+            "project.recentList",
+            Raw,
+        ).reading(),
+        method(
+            "project_delete",
+            "Recycle project folder",
+            "Windows only; use exact path and expectedName from project_recent_list, and confirm:true only after explicit user approval. Close projects first. Recycle Bin only; no permanent deletion or fallback.",
+            "project.delete",
+            Raw,
+        ).destroying(),
+        method(
+            "project_remove_from_recent",
+            "Remove missing project from Recent",
+            "Metadata only. Exact missing path from project_recent_list and confirm:true after user approval. Refuses restored/present projects; never deletes files.",
+            "project.removeFromRecent",
+            Raw,
+        ).destroying(),
+        method(
             "project_create",
             "Create a project",
             "Creates a project folder named `name` inside the existing directory `location`, and opens it. `video` sets the frame and rate (1920×1080 at 30 fps when absent). Returns the project summary; its folder is `location/name`, which is the `path` later tools take. Refuses a folder that already holds a project.",
@@ -209,7 +230,7 @@ pub fn catalogue() -> Vec<Tool> {
             idempotent: true,
             action: Action::TimelineRead,
         },
-        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Find native animation, canvas, transition, effect, particle, caption, adjustment, typography, font, text-position, text-motion, text-highlight and sfx presets. includeSettings:true supplies executable style/transform/keyframes for native titles. Use family, query and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
+        Tool { name: "preset_catalogue", title: "Discover native production presets", description: "Find native animation, canvas, transition, effect, particle, caption, adjustment, typography, font, text-position, text-motion, text-highlight text-hierarchy, text-decoration, text-backdrop, sfx, overlay, overlay-asset and editing-template presets. includeSettings:true supplies executable style/transform/keyframes for native titles. Use family, query and pagination; requires the active project path.", read_only: true, destructive: false, idempotent: true, action: Action::Production("preset_catalogue") },
         Tool { name: "gpu_zip_prepare", title: "Prepare offline GPU ZIP", description: "Windows desktop headless only. Save current revision and prepare a local GPU-ready ZIP named after the project folder beside that folder. Never upload, start GPU or overwrite. Requires confirm:true and expectedRevision. Poll gpu_zip_status.", read_only: false, destructive: false, idempotent: false, action: Action::Production("gpu_zip_prepare") },
         Tool { name: "gpu_zip_status", title: "Offline ZIP status", description: "Read progress, completion, verified ZIP path, bytes or error for the requested project in the current headless session.", read_only: true, destructive: false, idempotent: true, action: Action::Production("gpu_zip_status") },
         Tool { name: "gpu_zip_cancel", title: "Cancel offline ZIP", description: "Request cooperative cancellation of the active local ZIP job. Partial files are cleaned by the packer. No remote job is affected.", read_only: false, destructive: false, idempotent: false, action: Action::Production("gpu_zip_cancel") },
@@ -219,21 +240,27 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "narration_import", title: "Import narration JSON", description: "Live edit grant or desktop headless. Read raw word-level or portable local JSON for the chosen sourceClipId; auto-detect matching sidecar. confirmImport:true; applyCaptions:true creates native editable karaoke captions. No Groq call or upload.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_import") },
         Tool { name: "narration_export", title: "Export narration JSON", description: "Live edit grant or desktop headless. Export the validated transcript to a project-named local JSON file; confirmExport:true. Never overwrites or uploads.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_export") },
         Tool { name: "narration_cancel", title: "Cancel narration job", description: "Live or desktop headless. Request cancellation of the active Groq transcription, without cancelling unrelated GPU rendering or other editor jobs.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_cancel") },
-        Tool { name: "project_summary", title: "Project overview", description: "Read compact counts, duration, tracks, original versus generated Canvas objects, and existing feature counts. Start here for large projects.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_summary") },
-        Tool { name: "clips_select", title: "Select production clips", description: "Read a bounded filtered page of original picture or independent text clip IDs by kind, track and time range; generated companions excluded. Live GUI supports selectedOnly and editableOnly. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("clips_select") },
-        Tool { name: "editing_capabilities", title: "Discover universal editing contract", description: "Read-only versioned map of native editing tools and their responsibilities; not a deployed GPU compatibility report.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_capabilities") },
+        Tool { name: "project_summary", title: "Project overview", description: "Read compact project counts and paged clipGroups/overlayGroups using groupOffset/groupLimit and nextGroupOffset. Discover compound groupId, parentGroupId, recursive clipIds, parentStyle, parentCompositing, editability and absolute time bounds. Does not change GUI selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_summary") },
+        Tool { name: "clips_select", title: "Select production clips", description: "Read paged clip IDs by kind, track, absolute time or compoundGroupId (includes nested descendants). Use kind:any for compound discovery and editableOnly:true for editable tracks. Audio, shape, layer, overlay and any are inspection-only filters; bulk picture targets are unchanged. selectedOnly is Live only. Does not change selection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("clips_select") },
+        Tool { name: "editing_capabilities", title: "Discover universal editing contract", description: "Read-only versioned map of native editing tools, including compound parent/child command envelopes, named filters, masks, motion, keyframes, resets, transition limitations and revision-bound execution. Not a deployed GPU compatibility report.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_capabilities") },
         Tool { name: "editing_quality", title: "Analyze timeline quality", description: "Read-only structural findings and adjacent repeated motion and transition records. No perceptual, face, audio-content or GPU analysis.", read_only: true, destructive: false, idempotent: true, action: Action::Production("editing_quality") },
+        Tool { name: "text_placement_plan", title: "Plan protected-region title placement", description: "Read-only Live or Headless. Inspect actual frames with preview_frame first; supply normalized text bounds and protected rectangles for faces or important content across sampled frames. Ranks four corners and side positions; returns no recommendation if all overlap. No automatic face detection.", read_only: true, destructive: false, idempotent: true, action: Action::Production("text_placement_plan") },
         Tool { name: "narration_sync_plan", title: "Plan narration-synchronized animation and sound", description: "Live or headless. Read verified cue timestamps; choose intent-specific existing animation and sound presets, align SFX to cue start and animation to nearby clip edges; compile a revision-bound recipe. Prepare/import suggested sounds before replanning. Read-only.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_sync_plan") },
         Tool { name: "recipe_plan", title: "Plan versioned editing recipe", description: "Live or headless. Compile explicit native operations into a revision-bound atomic batch; headless supports replay-stable random and starred presets, native commands, text, color and pacing. Reject locked or generated targets. Schema and scope validation only; does not execute or verify GPU compatibility.", read_only: true, destructive: false, idempotent: true, action: Action::Production("recipe_plan") },
-        Tool { name: "timeline_validate", title: "Validate timeline structure", description: "Report original-picture lane gaps and overlaps, missing media references and audio versus visual endpoint difference, not perceptual sync.", read_only: true, destructive: false, idempotent: true, action: Action::Production("timeline_validate") },
-        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live or headless: up to 128 scoped operations; headless requires a revision-bound dry run. Execute as one undoable transaction. Any refused or no-change operation rolls back. requireAll also refuses unchanged targets.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
+        Tool { name: "timeline_validate", title: "Validate timeline structure", description: "Report picture lane gaps/overlaps, media references, compound hierarchy validity and audio/visual endpoints; not perceptual sync.", read_only: true, destructive: false, idempotent: true, action: Action::Production("timeline_validate") },
+        Tool { name: "batch_edit", title: "Atomic production batch", description: "Live or headless: up to 128 scoped operations. Compound parent: one setCompoundStyle/applyCompoundMotion/applyCompoundEffect per native_commands group, explicit groupId, no child scope. Child: native_commands with compoundGroupId. Both revisions required for Live parent and Headless commits after dry run. Atomic undoable transaction; refusals, required no-change operations or no net change roll back.", read_only: false, destructive: true, idempotent: false, action: Action::Production("batch_edit") },
+         Tool { name: "smart_template_library", title: "Manage portable editing templates", description: "Live and headless. Discover editing-template in preset_catalogue with includeSettings:true, then submit its recipe to recipe_plan. Save/update full native recipes, rename/delete custom templates, or set favorite. Confirm and current project revision required; library-only changes.", read_only: false, destructive: true, idempotent: false, action: Action::Production("smart_template_library") },
+        Tool { name: "caption_preset_library", title: "Manage custom caption presets", description: "Live or Headless. Discover custom captions with preset_catalogue family caption. Save/update from sourceClipId; rename/delete by custom ID; apply to explicit clipIds replaces style, position and normalized native animation keys while preserving speech timing and text. Requires confirm:true and expectedRevision. No GPU job or transcript request.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_preset_library") },
+        Tool { name: "overlay_preset_library", title: "Manage custom overlay presets", description: "Live or headless. Save/update from explicit native overlay groupId; rename/delete by custom:id; favorite sets or toggles a library item. Requires confirm:true and expectedRevision. Does not edit timeline; discover/replay using preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("overlay_preset_library") },
+        Tool { name: "overlay_gradient_edit", title: "Edit an existing overlay gradient", description: "Live or headless. Replace the PNG of the exact overlay image clip with a generated two-color gradient; preserves timing, group, transforms and animation. Confirm:true and expectedRevision required; no upload.", read_only: false, destructive: true, idempotent: false, action: Action::Production("overlay_gradient_edit") },
+        Tool { name: "overlay_asset_prepare", title: "Prepare portable overlay media", description: "Live and headless. Discover overlay-asset family, confirm:true to materialize an original PNG, saved portable video, or generate a two-color gradient inside the project. Import returned path using media_import, then add its mediaId as an image or video layer in overlay_add. No timeline change or upload.", read_only: false, destructive: false, idempotent: true, action: Action::Production("overlay_asset_prepare") },
         Tool { name: "sfx_library", title: "Prepare original local sound or favorite", description: "Live and headless. Discover family sfx in preset_catalogue, then prepare a royalty-free local WAV or set its persisted favorite flag; confirm:true. Import prepared WAV with media_import and use sfx_add in batch_edit. No upload.", read_only: false, destructive: false, idempotent: true, action: Action::Production("sfx_library") },
-        Tool { name: "bulk_animation", title: "Bulk animation", description: "Live: apply presetIndex 0–58, random, favorites, canvas_random, canvas_favorites, in_out with independent slot settings, or remove owned motion. Headless uses batch_edit. Protect manual keys.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
-        Tool { name: "bulk_transition", title: "Bulk transitions", description: "Live only. Apply catalogue transition presetId and duration, random, favorites or remove on explicit original incoming clip IDs; native cut rules apply.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_transition") },
-        Tool { name: "bulk_effects", title: "Bulk effects", description: "Live only. Apply or remove_preset by presetId, particle, random, remove, or remove_particles. Apply/particle accept validated scalar settings. Explicit edits preserve unrelated effects and authored parameter keys. Discover IDs in preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
-        Tool { name: "bulk_adjustment", title: "Bulk adjustments", description: "Live: set partial transform/opacity/flips, canvas viewport adjustment, fit or fill. Protect keyed fields.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_adjustment") },
-        Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live only. Apply native presetNumber with optional camelCase settings (layout, pictureSize, colors, blur, border, shadow, patterns), or remove owned presets. Authored conflicts and adaptive remain GUI-only.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
-        Tool { name: "caption_configure", title: "Configure GPU captions", description: "Live only. Apply a native cuda-caption presetId to identified captions and GPU caption configuration. Does not start GPU rendering.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_configure") },
+        Tool { name: "bulk_animation", title: "Bulk animation", description: "Live: apply presetIndex 0–58 with durationSeconds and typed native settings, or in_out with independent slots (presetIndex, durationSeconds, settings); random, favorites, canvas_random, canvas_favorites, remove. Headless: same operation inside revision-bound batch_edit. Protect manual keys.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_animation") },
+        Tool { name: "bulk_transition", title: "Bulk transitions", description: "Live standalone or Headless inside batch_edit. Apply catalogue transition presetId and duration with optional normalized intensity (0..1) and numeric package settings from preset_catalogue; random, favorites or remove on explicit original incoming clip IDs; native cut rules apply.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_transition") },
+        Tool { name: "bulk_effects", title: "Bulk effects", description: "Live standalone or Headless inside batch_edit. Apply or remove_preset by presetId, particle, random, remove, or remove_particles. Apply/particle accept validated scalar settings. Explicit edits preserve unrelated effects and authored parameter keys. Discover IDs in preset_catalogue.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_effects") },
+        Tool { name: "bulk_adjustment", title: "Bulk adjustments", description: "Live standalone or Headless inside batch_edit: partial transform/opacity/flips, canvas viewport adjustment, fit or fill. Protect keyed fields.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_adjustment") },
+        Tool { name: "bulk_canvas", title: "Bulk Canvas presets", description: "Live standalone or Headless inside batch_edit. Apply presetNumber with typed settings or remove owned presets. Headless adaptive uses authorized original source pixels; preserve authored conflicts.", read_only: false, destructive: true, idempotent: false, action: Action::Production("bulk_canvas") },
+        Tool { name: "caption_configure", title: "Configure GPU captions", description: "Live or headless. Apply a native cuda-caption presetId to identified captions and GPU caption configuration. Headless requires expectedRevision. Does not start GPU rendering.", read_only: false, destructive: true, idempotent: false, action: Action::Production("caption_configure") },
         Tool { name: "project_home_list", title: "List Home projects", description: "Live read-only: list Home project cards and configured creation folder; bounded page, no disk search. Requires Home.", read_only: true, destructive: false, idempotent: true, action: Action::Production("project_home_list") },
         Tool { name: "project_home_open", title: "Open Home project", description: "Live edit grant: open an exact Home card path after user approval (confirm:true). Refuses if another project is open.", read_only: false, destructive: false, idempotent: false, action: Action::Production("project_home_open") },
         Tool { name: "project_home_create", title: "Create Home project", description: "Live edit grant: create and open a new project in the configured Home folder with user approval. Default 1080p/30 fps; never overwrite.", read_only: false, destructive: false, idempotent: false, action: Action::Production("project_home_create") },
@@ -481,7 +508,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "preview_frame",
             title: "Preview a frame",
-            description: "Renders the true composited frame at `time` seconds on an open project's timeline and returns it as an image to look at - titles, effects and transforms included. Without `width` and `height` it fits within 1280 pixels; give both for another size (8192 at most). With `output` (a .png path) it is written there instead.",
+            description: "Renders the true composited frame at `time` seconds on an open project's timeline and returns it as an image to look at - titles, effects and transforms included. Live and headless. Default fits within 1280 pixels; live is inline-only and bounded to 1280 per side. Headless supports larger sizes (8192 at most) or writing a PNG with output.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -608,6 +635,36 @@ impl Toolbox {
         listed
     }
 
+    /// A read-only fingerprint of exactly what this stdio process advertises.
+    /// It diagnoses a stale client registry without claiming remote refresh.
+    pub fn discovery_report(&self) -> Value {
+        let listed = self.list();
+        let bytes = serde_json::to_vec(&listed).expect("serializable discovery");
+        // Stable FNV-1a, diagnostic only (not an authorization digest).
+        let fingerprint = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+        let names: Vec<_> = listed.iter().map(|tool| &tool["name"]).collect();
+        let schema = |name: &str| {
+            listed.iter().find(|tool| tool["name"].as_str() == Some(name))
+                .map(|tool| &tool["inputSchema"])
+        };
+        let sfx_family = schema("preset_catalogue")
+            .and_then(|s| s.pointer("/properties/family/enum"))
+            .and_then(Value::as_array)
+            .is_some_and(|values| values.contains(&json!("sfx")));
+        let sfx_add = schema("batch_edit")
+            .and_then(|s| s.pointer("/properties/operations/items/oneOf"))
+            .and_then(Value::as_array)
+            .is_some_and(|choices| choices.iter().any(|choice|
+                choice.pointer("/properties/action/const") == Some(&json!("sfx_add"))));
+        json!({"fingerprint":format!("{fingerprint:016x}"),"toolCount":listed.len(),
+            "schemaBytes":discovery_size(&listed),"toolNames":names,
+            "sfx":{"library":self.find("sfx_library").is_some(),"catalogue":sfx_family,
+                "batchAdd":sfx_add,"narrationSync":self.find("narration_sync_plan").is_some()},
+            "scope":"local stdio registry; remote client discovery must be verified separately"})
+    }
+
     /// The tool called `name`, with its schema.
     pub fn find(&self, name: &str) -> Option<&(Tool, Value)> {
         self.tools.iter().find(|(tool, _)| tool.name == name)
@@ -626,7 +683,15 @@ impl Toolbox {
             other => other,
         };
         Some(match run(tool, arguments, context) {
-            Ok(outcome) => outcome,
+            Ok(mut outcome) => {
+                if matches!(tool.action, Action::Version) {
+                    if let Some(mut value) = outcome.structured.take() {
+                        value["mcp"]["discovery"] = self.discovery_report();
+                        outcome = Outcome::json(value);
+                    }
+                }
+                outcome
+            }
             Err(error) => Outcome::error(&error),
         })
     }
@@ -1032,6 +1097,9 @@ mod tests {
         vec![
             ("concat_version", json!({})),
             ("project_list", json!({})),
+            ("project_recent_list", json!({})),
+            ("project_delete", json!({"path":"/tmp/Disposable","expectedName":"Disposable","confirm":true})),
+            ("project_remove_from_recent", json!({"path":"/tmp/Missing","confirm":true})),
             (
                 "project_create",
                 json!({ "location": "/tmp", "name": "Cut", "video": { "width": 1080, "height": 1920, "rateNum": 30, "rateDen": 1 } }),
@@ -1055,6 +1123,12 @@ mod tests {
             ("timeline_validate", json!({"path":"/tmp/Cut"})),
             ("editing_capabilities", json!({"path":"/tmp/Cut"})),
             ("editing_quality", json!({"path":"/tmp/Cut"})),
+            ("smart_template_library", json!({"path":"/tmp/Cut","mode":"favorite","id":"Documentary","favorite":true,"confirm":true,"expectedRevision":"abc"})),
+            ("caption_preset_library", json!({"path":"/tmp/Cut","mode":"save","sourceClipId":"c1","name":"Editorial","confirm":true,"expectedRevision":"abc"})),
+            ("overlay_preset_library", json!({"path":"/tmp/Cut","mode":"save","groupId":"g1","name":"Editorial overlay","confirm":true,"expectedRevision":"abc"})),
+            ("overlay_gradient_edit", json!({"path":"/tmp/Cut","clipId":"c1","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true,"expectedRevision":"abc"})),
+            ("overlay_asset_prepare", json!({"path":"/tmp/Cut","gradient":{"from":"#112233","to":"#445566","angle":45},"confirm":true})),
+            ("text_placement_plan", json!({"path":"/tmp/Cut","width":0.3,"height":0.2,"protectedFrames":[{"time":0,"regions":[]}]})),
             ("narration_sync_plan", json!({"path":"/tmp/Cut","sourceClipId":"voice","visualTrackId":"T1","moments":[{"cueIndex":0,"intent":"opening"}]})),
             ("sfx_library", json!({"path":"/tmp/Cut","mode":"prepare","id":"sfx.whoosh","confirm":true})),
             ("recipe_plan", json!({"path":"/tmp/Cut","recipe":{"version":1,"name":"Test","seed":"fixed","operations":[{"action":"bulk_adjustment","clipIds":["c1"],"mode":"set","settings":{"scale":1.2}}]}})),
@@ -1244,6 +1318,27 @@ mod tests {
                 strip_schema_descriptions(&mut actual);
                 assert_eq!(actual, expected, "{name}: validation rules changed");
             }
+        }
+    }
+
+    #[test]
+    fn sfx_discovery_contract_is_complete_and_stable() {
+        let toolbox = Toolbox::new();
+        let report = toolbox.discovery_report();
+        assert_eq!(report, Toolbox::new().discovery_report());
+        assert_eq!(report["toolCount"], json!(toolbox.list().len()));
+        for feature in ["library", "catalogue", "batchAdd", "narrationSync"] {
+            assert_eq!(report["sfx"][feature], true, "{feature}");
+        }
+        for (name, sample) in [
+            ("preset_catalogue", json!({"path":"/tmp/Cut","family":"sfx"})),
+            ("sfx_library", json!({"path":"/tmp/Cut","mode":"favorite","id":"sfx.whoosh","favorite":true,"confirm":true})),
+            ("batch_edit", json!({"path":"/tmp/Cut","operations":[{"action":"sfx_add","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}]})),
+        ] {
+            let listed = toolbox.list();
+            let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            check(schema, &sample, schema, name).unwrap();
         }
     }
 

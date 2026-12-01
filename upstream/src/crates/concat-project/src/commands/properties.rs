@@ -37,6 +37,22 @@ pub(super) fn apply(
                 return Ok(Outcome::default());
             };
             let mut applied = false;
+            if let Some(member) = patch.overlay_member {
+                if member && (!matches!(clip.kind, crate::model::ClipKind::Image | crate::model::ClipKind::Video | crate::model::ClipKind::Shape | crate::model::ClipKind::Text | crate::model::ClipKind::Layer)
+                    || clip.extra.contains_key("canvasOwner") || clip.extra.contains_key("gpuCaptionSource") || clip.extra.contains_key("captionWords")) {
+                    return Err(CommandError::UnsafeEdit { reason:"Protected clip cannot become an overlay member".into() });
+                }
+                let old=clip.extra.remove("concatOverlayMember");
+                if member {clip.extra.insert("concatOverlayMember".into(),serde_json::Value::Bool(true));}
+                applied |= old.as_ref()!=clip.extra.get("concatOverlayMember");
+            }
+            if let Some(g)=patch.overlay_gradient{
+                let color=|key:&str|g[key].as_str().is_some_and(|s|matches!(s.len(),7|9)&&s.starts_with('#')&&s.as_bytes()[1..].iter().all(|b|b.is_ascii_hexdigit()));
+                if clip.kind!=crate::model::ClipKind::Image||clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)
+                    ||!color("from")||!color("to")||!g["angle"].as_f64().is_some_and(|n|n.is_finite()&&(-360.0..=360.0).contains(&n))
+                    ||!g.as_object().is_some_and(|o|o.len()==3){return Err(CommandError::UnsafeEdit{reason:"Invalid editable overlay gradient".into()});}
+                applied|=clip.extra.insert("concatOverlayGradient".into(),g.clone()).as_ref()!=Some(&g);
+            }
             if let Some(name) = patch.name {
                 applied |= assign(&mut clip.name, name);
             }

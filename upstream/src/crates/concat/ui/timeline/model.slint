@@ -101,6 +101,8 @@ export struct ClipData {
     /// The transition on the cut into this clip is the one selected:
     /// picked on its own, with the clip itself unselected.
     transition-selected: bool,
+    /// A collapsed group displayed as one bar.
+    compound: bool,
     /// at least one video effect is live: draws the `fx` chip in the header
     fx: bool,
     /// Seconds of transition on the cut into this clip; zero for none. The
@@ -176,6 +178,7 @@ export enum ClipField {
     /// the air between the words and the background's edges, fractions of
     /// frame height on each axis
     background-padding-x, background-padding-y,
+    decoration-kind, decoration-width, decoration-height, decoration-spacing, decoration-offset-x, decoration-offset-y, decoration-opacity, decoration-feather, backdrop-kind, backdrop-width, backdrop-height, backdrop-spacing, backdrop-offset-x, backdrop-offset-y, backdrop-opacity, backdrop-feather,
     cutout-feather,
     /// stabilization: on (1) or off (0), how smooth, the most it may zoom,
     /// and tripod (1) or following the camera's move (0)
@@ -345,6 +348,13 @@ export global Keyframes {
     // 30..44 = Group 06 Basic/Physics; 45..58 = 14 new Canvas trajectories.
     // None is never persisted as a preset ID or included in Favorites.
     in-out property <int> animation-selected: 0;
+    // Shared library/Inspector phase selection. Keep Full Clip selection independent.
+    in-out property <int> animation-phase: 0;
+    in-out property <int> animation-full-index: 0;
+    in-out property <int> animation-in-index: -1;
+    in-out property <int> animation-out-index: -1;
+    in-out property <float> animation-in-seconds: 0.6;
+    in-out property <float> animation-out-seconds: 0.6;
     in-out property <bool> animation-images: true;
     in-out property <bool> animation-videos: true;
     in-out property <int> animation-scope: 0;
@@ -472,7 +482,7 @@ export global Backdrop {
 
 /// The same again for the properties that are text rather than numbers.
 export enum ClipTextField {
-    content, font-family, color, stroke-color, background,
+    content, font-family, color, stroke-color, background, decoration-color, backdrop-color,
 }
 
 /// The selected clip, flattened for the inspector.
@@ -667,6 +677,24 @@ export struct SelectedClipData {
     /// fractions of frame height
     plate-padding-x: float,
     plate-padding-y: float,
+    decoration-kind: int,
+    decoration-width: float,
+    decoration-height: float,
+    decoration-spacing: float,
+    decoration-offset-x: float,
+    decoration-offset-y: float,
+    decoration-opacity: float,
+    decoration-feather: float,
+    decoration-color: color,
+    backdrop-kind: int,
+    backdrop-width: float,
+    backdrop-height: float,
+    backdrop-spacing: float,
+    backdrop-offset-x: float,
+    backdrop-offset-y: float,
+    backdrop-opacity: float,
+    backdrop-feather: float,
+    backdrop-color: color,
     line-height: float,
     tracking: float,
     /// the widest a line runs before wrapping, as a fraction of the frame;

@@ -455,7 +455,28 @@ pub fn read_document(path: &str) -> Result<Option<serde_json::Value>, String> {
     let manifest = manifest_path(Path::new(path));
     let bytes = match std::fs::read(&manifest) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A crash before the first manifest rename can leave a complete
+            // or partial temporary document. Do not open as a blank edit and
+            // overwrite the user's only recoverable snapshot.
+            let root = Path::new(path);
+            let entries = match std::fs::read_dir(root) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(format!("could not inspect {} for interrupted saves: {error}", root.display())),
+            };
+            let prefix = format!("{MANIFEST}.saving.");
+            for entry in entries {
+                let entry = entry.map_err(|error| format!("could not inspect interrupted save: {error}"))?;
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    return Err(format!(
+                        "Project manifest missing after an interrupted save. Recovery file retained at {}. Back up and inspect this file before reopening.",
+                        entry.path().display()
+                    ));
+                }
+            }
+            return Ok(None);
+        }
         Err(error) => return Err(format!("could not read {}: {error}", manifest.display())),
     };
     serde_json::from_slice(&bytes)
@@ -549,6 +570,17 @@ pub fn recents(config: &Path) -> Vec<Recent> {
         .collect()
 }
 
+/// Current persisted history, including missing entries, for GUI and MCP.
+pub fn recent_history(config: &Path) -> serde_json::Value {
+    let rows: Vec<_> = recents(config).into_iter().map(|r| serde_json::json!({
+        "path": r.info.path, "name": r.info.name, "present": r.present,
+        "width": r.info.width, "height": r.info.height,
+        "rateNum": r.info.rate_num, "rateDen": r.info.rate_den,
+        "openedAt": r.info.opened_at, "editedAt": r.edited_at,
+    })).collect();
+    serde_json::json!({"total": rows.len(), "projects": rows})
+}
+
 /// Adds valid projects found immediately inside the configured project folders.
 /// Discovery never opens an editing session or changes project files. Newly
 /// found projects join the registry so the existing card actions also work.
@@ -592,6 +624,18 @@ pub fn recents_in_folders(config: &Path, folders: &[PathBuf]) -> Vec<Recent> {
 pub fn forget(config: &Path, path: &str) -> Result<(), String> {
     let mut entries = read_recents(config);
     entries.retain(|entry| !same_path(&entry.path, path));
+    write_recents(config, &entries)
+}
+
+/// Removes only an exact missing history entry; a restored project is refused.
+pub fn forget_missing(config: &Path, path: &str) -> Result<(), String> {
+    let mut entries = read_recents(config);
+    let index = entries.iter().position(|entry| entry.path == path)
+        .ok_or("Project is no longer in Recent Projects")?;
+    if is_project(Path::new(&entries[index].path)) {
+        return Err("Project is available again; refresh Recent Projects".into());
+    }
+    entries.remove(index);
     write_recents(config, &entries)
 }
 

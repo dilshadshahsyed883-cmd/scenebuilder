@@ -340,6 +340,13 @@ pub(super) fn apply(
                 ));
             }
             let delta = new_duration - before.duration;
+            let group_before = (delta != 0.0
+                && staged
+                    .active()
+                    .clips
+                    .iter()
+                    .any(|c| crate::drag_edit::group_of(c).is_some()))
+            .then(|| staged.clone());
             if delta != 0.0 {
                 links(&staged, &tracks, before.start)?;
             }
@@ -366,6 +373,18 @@ pub(super) fn apply(
                     before.start,
                 )
             };
+            // Membership is structural, not an optional visual edit. Resetting
+            // child edits must never detach the child from its compound.
+            for key in [
+                crate::drag_edit::GROUP_KEY,
+                crate::drag_edit::GROUP_ANCESTORS_KEY,
+                crate::drag_edit::COLLAPSED_GROUP_KEY,
+                crate::drag_edit::COLLAPSED_GROUPS_KEY,
+            ] {
+                if let Some(value) = before.extra.get(key) {
+                    after.extra.insert(key.into(), value.clone());
+                }
+            }
             after.media_id = media_id;
             after.kind = if media.kind == MediaKind::Image {
                 ClipKind::Image
@@ -388,6 +407,9 @@ pub(super) fn apply(
                 } else if tracks.contains(&c.track_id) && c.start >= before.end() {
                     Arc::make_mut(c).start += delta;
                 }
+            }
+            if let Some(previous) = group_before {
+                crate::drag_edit::validate_group_motion(&previous, &staged)?;
             }
             Outcome {
                 created_id: Some(clip_id),
@@ -545,20 +567,180 @@ pub(super) fn apply(
                 return Ok(Outcome::default());
             }
             scope(&staged, &tracks, &locked_tracks)?;
+            if grouped {
+                let members: Vec<_> = staged
+                    .active()
+                    .clips
+                    .iter()
+                    .filter(|c| ids.contains(&c.id))
+                    .collect();
+                let first = members.first().and_then(|c| crate::drag_edit::group_of(c));
+                // Re-grouping exactly one existing group is a no-op.
+                if first.is_some()
+                    && members
+                        .iter()
+                        .all(|c| crate::drag_edit::group_of(c) == first)
+                {
+                    return Ok(Outcome::default());
+                }
+                if members
+                    .iter()
+                    .any(|c| crate::drag_edit::group_ancestors(c).len() >= 16)
+                {
+                    return Err(refused("Clip group nesting limit is 16"));
+                }
+            }
             let group = grouped.then(|| mint.next("g"));
             let mut applied = false;
             for clip in &mut staged.active_mut().clips {
                 if ids.contains(&clip.id) {
                     let clip = std::sync::Arc::make_mut(clip);
+                    let mut ancestors: Vec<String> = crate::drag_edit::group_ancestors(clip)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    let mut collapsed = crate::drag_edit::collapsed_group_ids(clip);
                     let old = clip.extra.remove(crate::drag_edit::GROUP_KEY);
-                    if let Some(group) = &group {
+                    if !grouped {
+                        if let Some(g) = old.as_ref().and_then(serde_json::Value::as_str) {
+                            collapsed.retain(|v| v != g);
+                        }
+                    }
+                    let next = if let Some(group) = &group {
+                        if let Some(previous) = old.as_ref().and_then(serde_json::Value::as_str) {
+                            ancestors.push(previous.to_owned());
+                        }
+                        Some(group.clone())
+                    } else if old.is_some() {
+                        ancestors.pop()
+                    } else {
+                        None
+                    };
+                    if let Some(next) = next {
                         clip.extra.insert(
                             crate::drag_edit::GROUP_KEY.into(),
-                            serde_json::Value::String(group.clone()),
+                            serde_json::Value::String(next),
                         );
                     }
+                    crate::drag_edit::set_group_ancestors(clip, ancestors);
+                    crate::drag_edit::set_collapsed_group_ids(clip, collapsed);
                     applied |= old.as_ref() != clip.extra.get(crate::drag_edit::GROUP_KEY);
                 }
+            }
+            Outcome {
+                created_id: None,
+                applied,
+            }
+        }
+        Command::SetClipGroupCollapsed {
+            clip_ids,
+            locked_tracks,
+            collapsed,
+        } => {
+            use crate::drag_edit::{
+                collapsed_group_ids, compound_anchor, expand_groups, group_of,
+                set_collapsed_group_ids,
+            };
+            let ids = expand_groups(staged.active(), &clip_ids);
+            let mut groups = std::collections::HashSet::new();
+            let mut tracks = Vec::new();
+            for id in &ids {
+                let clip = staged
+                    .active()
+                    .clip(id)
+                    .ok_or_else(|| refused("Compound member missing"))?;
+                let group =
+                    group_of(clip).ok_or_else(|| refused("Group clips before collapsing"))?;
+                groups.insert(group.to_owned());
+                tracks.push(clip.track_id.clone());
+            }
+            if groups.is_empty() {
+                return Err(refused("Select a clip group"));
+            }
+            scope(&staged, &tracks, &locked_tracks)?;
+            if collapsed
+                && groups
+                    .iter()
+                    .any(|g| compound_anchor(staged.active(), g).is_none())
+            {
+                return Err(refused(
+                    "Compound needs an unobstructed member lane across its span",
+                ));
+            }
+            let ids: std::collections::HashSet<_> = ids.into_iter().collect();
+            let mut applied = false;
+            for clip in &mut staged.active_mut().clips {
+                if ids.contains(&clip.id) {
+                    let clip = Arc::make_mut(clip);
+                    let old = collapsed_group_ids(clip);
+                    let mut next = old.clone();
+                    if let Some(g) = group_of(clip) {
+                        next.retain(|v| v != g);
+                        if collapsed {
+                            next.push(g.to_owned());
+                        }
+                    }
+                    applied |= next != old;
+                    set_collapsed_group_ids(clip, next);
+                }
+            }
+            Outcome {
+                created_id: None,
+                applied,
+            }
+        }
+        Command::SetNestedClipGroupCollapsed {
+            group_id,
+            locked_tracks,
+            collapsed,
+        } => {
+            use crate::drag_edit::{
+                clip_in_group, collapsed_group_ids, compound_anchor, set_collapsed_group_ids,
+            };
+            let members = staged
+                .active()
+                .clips
+                .iter()
+                .filter(|c| clip_in_group(c, &group_id))
+                .collect::<Vec<_>>();
+            if members.len() < 2 || members.len() > 512 {
+                return Err(refused("Nested compound requires 2 to 512 members"));
+            }
+            let tracks = members
+                .iter()
+                .map(|c| c.track_id.clone())
+                .collect::<Vec<_>>();
+            scope(&staged, &tracks, &locked_tracks)?;
+            if members.iter().any(|c| {
+                !staged
+                    .active()
+                    .track(&c.track_id)
+                    .is_some_and(|t| t.visible)
+                    || ["canvasOwner", "gpuCaptionSource", "captionWords"]
+                        .iter()
+                        .any(|k| c.extra.contains_key(*k))
+            }) {
+                return Err(refused("Compound contains hidden or protected clips"));
+            }
+            if collapsed && compound_anchor(staged.active(), &group_id).is_none() {
+                return Err(refused(
+                    "Compound needs an unobstructed member lane across its span",
+                ));
+            }
+            let mut applied = false;
+            for c in &mut staged.active_mut().clips {
+                if !clip_in_group(c, &group_id) {
+                    continue;
+                }
+                let c = Arc::make_mut(c);
+                let old = collapsed_group_ids(c);
+                let mut next = old.clone();
+                next.retain(|v| v != &group_id);
+                if collapsed {
+                    next.push(group_id.clone());
+                }
+                applied |= next != old;
+                set_collapsed_group_ids(c, next);
             }
             Outcome {
                 created_id: None,
@@ -658,6 +840,11 @@ pub(super) fn apply(
                 if !matches!(source.kind, ClipKind::Audio | ClipKind::Video) {
                     return Err(refused("GPU captions need audio or video"));
                 }
+                if crate::drag_edit::visible_compound_group(source).is_some() {
+                    return Err(refused(
+                        "Expand the compound before requesting captions for its narration child",
+                    ));
+                }
             }
             let previous = match request.clone() {
                 Some(value) => staged.extra.insert("gpuCaptionRequest".into(), value),
@@ -675,6 +862,22 @@ pub(super) fn apply(
                 .active()
                 .clip(&artifact.source_clip_id)
                 .ok_or(CommandError::MediaGone)?;
+            if crate::drag_edit::visible_compound_group(source).is_some() {
+                return Err(refused(
+                    "Expand the compound before importing captions for its narration child",
+                ));
+            }
+            if staged.active().clips.iter().any(|c| {
+                c.extra
+                    .get("gpuCaptionSource")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(artifact.source_clip_id.as_str())
+                    && crate::drag_edit::group_of(c).is_some()
+            }) {
+                return Err(refused(
+                    "Existing generated captions belong to a compound; ungroup before replacing them",
+                ));
+            }
             if (source.start * 1000. - artifact.timeline_start_ms as f64).abs() > 1.
                 || artifact
                     .cues
@@ -1549,6 +1752,53 @@ mod safety_tests {
             assert_eq!(c.start, 2.0 * i as f64);
             assert_eq!(c.duration, 2.0);
         }
+    }
+    #[test]
+    fn nested_groups_restore_inner_group_after_ungroup() {
+        let mut p = Project::new();
+        for i in 0..3 {
+            p.active_mut().clips.push(Arc::new(Clip::blank(
+                format!("c{i}"),
+                "T1",
+                ClipKind::Image,
+                "still",
+                i as f64 * 2.0,
+                2.0,
+            )));
+        }
+        let mut mint = IdMint::default();
+        mint.adopt_project(&p);
+        let set = |ids: Vec<String>, grouped| Command::SetClipGroup {
+            clip_ids: ids,
+            locked_tracks: vec![],
+            grouped,
+        };
+        apply(&mut p, &mut mint, set(vec!["c0".into(), "c1".into()], true)).unwrap();
+        let inner = crate::drag_edit::group_of(p.active().clip("c0").unwrap())
+            .unwrap()
+            .to_owned();
+        apply(&mut p, &mut mint, set(vec!["c0".into(), "c2".into()], true)).unwrap();
+        assert_eq!(
+            crate::drag_edit::expand_groups(p.active(), &["c2".into()]).len(),
+            3
+        );
+        assert_ne!(
+            crate::drag_edit::group_of(p.active().clip("c0").unwrap()),
+            Some(inner.as_str())
+        );
+        apply(&mut p, &mut mint, set(vec!["c2".into()], false)).unwrap();
+        assert_eq!(
+            crate::drag_edit::group_of(p.active().clip("c0").unwrap()),
+            Some(inner.as_str())
+        );
+        assert_eq!(
+            crate::drag_edit::group_of(p.active().clip("c1").unwrap()),
+            Some(inner.as_str())
+        );
+        assert_eq!(
+            crate::drag_edit::group_of(p.active().clip("c2").unwrap()),
+            None
+        );
     }
     #[test]
     fn selected_gap_and_many_clips_are_non_destructive() {

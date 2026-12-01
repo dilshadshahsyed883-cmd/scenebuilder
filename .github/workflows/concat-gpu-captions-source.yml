@@ -1,14 +1,7 @@
 name: Concat GPU captions source-only regression tests
 on:
-  push:
-    branches: ['feat/gpu-captions-final']
-    paths:
-      - 'cloud_render/scenebuilder/gpu/caption_jobs.py'
-      - 'cloud_render/scenebuilder/gpu/worker.py'
-      - 'cloud_render/scenebuilder/gpu/Dockerfile'
-      - 'cloud_render/scenebuilder/tests/test_gpu_caption_jobs.py'
-      - '.github/workflows/concat-gpu-captions-source.yml'
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

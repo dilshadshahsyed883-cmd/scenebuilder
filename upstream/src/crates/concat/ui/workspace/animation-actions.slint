@@ -19,6 +19,31 @@ export component AnimationApplyBar inherits VerticalLayout {
         }
     }
     padding: 8px; spacing: 6px;
+    if Keyframes.animation-phase != 0: VerticalLayout {
+        spacing: 6px;
+        if Keyframes.animation-selected >= 0: Button {
+            label: "Apply IN + OUT";
+            enabled: root.targets;
+            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-in-index, Keyframes.animation-in-seconds, Keyframes.animation-out-index, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, Keyframes.animation-scope == 1, false); }
+        }
+        if Keyframes.animation-selected >= 0: Button {
+            label: "Apply & Play Combined";
+            enabled: root.targets;
+            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-in-index, Keyframes.animation-in-seconds, Keyframes.animation-out-index, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, Keyframes.animation-scope == 1, true); }
+        }
+        if Keyframes.animation-selected == -1: Button {
+            label: "Clear Selected Animation";
+            enabled: root.targets;
+            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-phase == 1 ? -1 : -2, Keyframes.animation-in-seconds, Keyframes.animation-phase == 2 ? -1 : -2, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, true, false); }
+        }
+        if Keyframes.animation-selected == -1: Button {
+            label: "Clear All Eligible Animations";
+            enabled: root.targets;
+            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-phase == 1 ? -1 : -2, Keyframes.animation-in-seconds, Keyframes.animation-phase == 2 ? -1 : -2, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, false, false); }
+        }
+    }
+    if Keyframes.animation-phase == 0: VerticalLayout {
+    spacing: 6px;
     if Keyframes.animation-favourites-browser && Keyframes.animation-selected >= 0: Text {
         text: "Check favorite cards to choose the pool. Each target receives one chosen animation.";
         color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
@@ -32,5 +57,6 @@ export component AnimationApplyBar inherits VerticalLayout {
     if !Keyframes.animation-favourites-browser && Keyframes.animation-selected >= 0: Button {
         label: (Keyframes.animation-selected < 9 || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 45)) ? "Favorite Basic / Physics Randomly" : "Favorite Canvas Motion Randomly";
         enabled: root.targets; clicked => {root.apply(Keyframes.animation-scope == 1,3);}
+    }
     }
 }

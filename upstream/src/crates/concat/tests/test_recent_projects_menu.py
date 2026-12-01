@@ -329,8 +329,8 @@ class TestRecentProjectsMenu(unittest.TestCase):
         # Task 3: Popup menu options Open, Rename, Delete
         self.assertIn('label: I18n.t("start.open")', start_content)
         self.assertIn('label: I18n.t("start.rename")', start_content)
-        self.assertIn('label: "Delete Project"', start_content)
-        self.assertIn("danger: true", start_content)
+        self.assertIn('label: root.project.missing ? "Remove from Recent" : "Delete Project";', start_content)
+        self.assertIn("danger: !root.project.missing", start_content)
 
         # Task 3: Rename dialog modal
         self.assertIn("component RenameDialog inherits Modal", start_content)

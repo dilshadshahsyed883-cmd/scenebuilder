@@ -4,7 +4,7 @@ import { Theme } from "../theme/theme.slint";
 import { Fmt } from "../util.slint";
 import { Select } from "../primitives/select.slint";
 import { ColourField } from "../inspector/controls.slint";
-import { Button } from "../primitives/modal.slint";
+import { Button, Field } from "../primitives/modal.slint";
 import { IconButton } from "../primitives/panel.slint";
 import { Glyph } from "../icons.slint";
 
@@ -35,6 +35,10 @@ export global CaptionPresetPreview {
     callback scope(active: bool);
     callback style-font(index: int);
     callback style-color(field: string, hex: string);
+    in property <bool> custom-selected;
+    in property <bool> can-capture;
+    in-out property <string> custom-name;
+    callback custom-action(mode: string, name: string);
 }
 
 export component CaptionPresetPreviewPanel inherits VerticalLayout {
@@ -65,7 +69,7 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             changed(c) => { CaptionPresetPreview.style-color("background", Fmt.hex-of(c, false)); }
         }
         Text {
-            text: "Apply All sets the project preset and requests GPU captions.";
+            text: CaptionPresetPreview.custom-selected ? "Custom look applies to existing captions, replacing their style, position and animation keys." : "Apply All sets the project preset and requests GPU captions.";
             color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap;
         }
         if !CaptionPresetPreview.can-apply-selected: Text {
@@ -79,6 +83,28 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
         if CaptionPresetPreview.previewing: Button {
             label: "Cancel Preview"; clicked => { CaptionPresetPreview.cancel(); }
         }
+    }
+    if !root.inspector-only: VerticalLayout {
+        spacing: 5px;
+        Text { text: "Custom Caption Presets"; color: Theme.fg; font-size: Theme.fs-sm; }
+        Field { value: CaptionPresetPreview.custom-name; placeholder: "Preset name";
+            edited(value) => { CaptionPresetPreview.custom-name=value; } }
+        HorizontalLayout {
+            spacing: 5px;
+            Button { label: "Save"; enabled: CaptionPresetPreview.can-capture && CaptionPresetPreview.custom-name != "";
+                clicked => { CaptionPresetPreview.custom-action("save",CaptionPresetPreview.custom-name); } }
+            Button { label: "Rename"; enabled: CaptionPresetPreview.custom-selected && CaptionPresetPreview.custom-name != "";
+                clicked => { CaptionPresetPreview.custom-action("rename",CaptionPresetPreview.custom-name); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            Button { label: "Update"; enabled: CaptionPresetPreview.custom-selected && CaptionPresetPreview.can-capture;
+                clicked => { CaptionPresetPreview.custom-action("update",CaptionPresetPreview.custom-name); } }
+            Button { label: "Delete"; enabled: CaptionPresetPreview.custom-selected;
+                clicked => { CaptionPresetPreview.custom-action("delete",CaptionPresetPreview.custom-name); } }
+        }
+        Text { text: "Select a styled caption to save or update its full look. Motion keys are saved with the style.";
+            color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap; }
     }
     if !root.inspector-only: Button {
         label: CaptionPresetPreview.favourites-only ? "★ Favorites" : "☆ Favorites";

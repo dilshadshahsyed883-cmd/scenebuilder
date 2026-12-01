@@ -407,6 +407,13 @@ impl ExportPane {
         if studio.session.is_none() {
             return;
         }
+        // Refuse before starting an export job rather than silently rendering
+        // malformed compound parents as independent leaves.
+        if let Err(error) = concat_project::compound::render_specs(studio.timeline()) {
+            self.phase = ExportPhase::Failed;
+            self.message = format!("Invalid compound rendering: {error}");
+            return;
+        }
         if studio.timeline().clips.is_empty() {
             self.phase = ExportPhase::Failed;
             self.message = t("export.nothingTimelineExport");

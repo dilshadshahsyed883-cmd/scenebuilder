@@ -271,11 +271,49 @@ impl Editor {
             return apply(&mut self.project, &mut self.mint, command);
         }
         let before = self.project.clone();
-        let outcome = apply(&mut self.project, &mut self.mint, command)?;
+        let before_mint = self.mint.clone();
+        let outcome = match apply(&mut self.project, &mut self.mint, command) {
+            Ok(outcome) => outcome,
+            Err(error) => { self.project = before; self.mint = before_mint; return Err(error); }
+        };
         if !outcome.applied {
             return Ok(outcome);
         }
         self.tidy_touched(&before);
+        // A styled parent needs at least two members to remain selectable.
+        // Do not silently strand its appearance on an inaccessible singleton.
+        // Full deletion and explicit ungrouping remain valid (zero members).
+        let stranded = self.project.timelines.iter().any(|timeline| {
+            let Some(old) = before.timelines.iter().find(|t| t.id == timeline.id) else { return false; };
+            let Ok(styles) = crate::compound::parent_styles(timeline) else { return false; };
+            styles.keys().any(|id| {
+                old.clips.iter().filter(|c| crate::compound::contains(c,id)).take(2).count() == 2
+                    && timeline.clips.iter().filter(|c| crate::compound::contains(c,id)).take(2).count() == 1
+            })
+        });
+        if stranded {
+            self.project = before;
+            self.mint = before_mint;
+            return Err(CommandError::UnsafeEdit { reason: "Keep at least two members in a styled compound; ungroup it first".into() });
+        }
+        // Validate the final hierarchy after structural changes, including
+        // scoped paste/duplication and reparenting. Never publish a timeline
+        // the shared desktop/CUDA render contract would refuse.
+        let compound_error = self.project.timelines.iter().filter(|timeline| {
+            timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY)
+                && !before.timelines.iter().find(|old| old.id == timeline.id)
+                    .is_some_and(|old| std::sync::Arc::ptr_eq(old, timeline))
+        }).find_map(|timeline| crate::compound::render_specs(timeline).err());
+        if let Some(error) = compound_error {
+            self.project = before;
+            self.mint = before_mint;
+            return Err(error);
+        }
+        for timeline in &mut self.project.timelines {
+            if timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY) {
+                crate::compound::prune_orphan_styles(std::sync::Arc::make_mut(timeline));
+            }
+        }
         self.follow_first_hdr(&before);
         let continues = match (gesture, self.undo.back()) {
             (Some(gesture), Some(last)) => last.gesture.as_deref() == Some(gesture),
@@ -292,6 +330,38 @@ impl Editor {
         }
         self.redo.clear();
         Ok(outcome)
+    }
+
+    /// Completes a staged host detach using an actual, already-probed audio
+    /// file. The host commits the whole staged editor as one undo step.
+    pub fn materialize_detached_audio(
+        &mut self,
+        clip_id: &str,
+        item: crate::commands::NewMedia,
+    ) -> Result<(), CommandError> {
+        let refuse = || CommandError::UnsafeEdit {
+            reason: "Detached audio must have a new independent audio file".into(),
+        };
+        let source = self.project.active().clip(clip_id)
+            .filter(|clip| clip.kind == crate::model::ClipKind::Audio)
+            .and_then(|clip| clip.detached_from.clone().or_else(||
+                clip.extra.get("detachedAudioSource").and_then(serde_json::Value::as_str).map(str::to_owned)))
+            .ok_or_else(refuse)?;
+        if item.kind != crate::model::MediaKind::Audio || !item.has_audio
+            || self.project.media.iter().any(|media| media.path == item.path) {
+            return Err(refuse());
+        }
+        let media_id = apply(&mut self.project, &mut self.mint, Command::AddMedia { item })?
+            .created_id.ok_or_else(refuse)?;
+        let clip = self.project.active_mut().clip_mut(clip_id).ok_or_else(refuse)?;
+        clip.media_id = media_id;
+        // Each extracted file contains just one audio stream. Retain all
+        // timeline/source timing, level, filters, fades and speed settings.
+        clip.audio_stream = None;
+        clip.detached_from = None;
+        // Informational provenance only; never a ripple or deletion link.
+        clip.extra.insert("detachedAudioSource".into(), serde_json::Value::String(source));
+        Ok(())
     }
 
     /// Runs [`Clip::tidy`] over every clip the command wrote, so the clamps

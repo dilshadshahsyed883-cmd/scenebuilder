@@ -13,7 +13,18 @@
     "concat.particles-ash",
     "concat.particles-light-leaks",
     "concat.particles-shooting-stars",
-    "concat.particles-confetti"
+    "concat.particles-confetti",
+    "concat.particles-black-dust",
+    "concat.particles-dark-ash",
+    "concat.particles-black-smoke",
+    "concat.particles-dark-debris",
+    "concat.particles-black-confetti",
+    "concat.particles-dark-grunge",
+    "concat.particles-dark-film-grain",
+    "concat.particles-dark-ink",
+    "concat.motion-blur",
+    "concat.animation-motion-blur",
+    "concat.gaussian-blur"
   ],
   "transitions": [
     "concat.fade-black",
@@ -46,7 +57,12 @@
     "concat.paper-unfold",
     "concat.brush-stroke",
     "concat.page-curl",
-    "concat.clock-wipe"
+    "concat.clock-wipe",
+    "concat.cross-dissolve",
+    "concat.dip-to-color",
+    "concat.smooth-zoom",
+    "concat.motion-blur-slide",
+    "concat.blur-dissolve"
   ],
   "filters": [
     "concat.look.crystal-honey",

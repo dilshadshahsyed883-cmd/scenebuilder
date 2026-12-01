@@ -68,7 +68,7 @@ pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], 
     use std::collections::{HashMap, HashSet};
     let eligible = |clip: &model::Clip| {
         matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video)
-            && !clip.extra.contains_key("canvasOwner") && editable.contains(clip.track_id.as_str())
+            && !clip.extra.contains_key("canvasOwner") && !clip.extra.contains_key("concatOverlayMember") && editable.contains(clip.track_id.as_str())
     };
     match (spec.get("clipIds"), spec.get("target")) {
         (Some(ids), None) => {
@@ -104,7 +104,8 @@ pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], 
             let mut seen = HashSet::with_capacity(timeline.clips.len());
             for clip in &timeline.clips {
                 if !seen.insert(clip.id.as_str()) { return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing")); }
-                if eligible(clip)
+                // An inferred bulk filter is not an explicit child scope.
+                if eligible(clip) && concat_project::drag_edit::visible_compound_group(clip).is_none()
                     && (kind == "both" || (kind == "image" && clip.kind == model::ClipKind::Image)
                         || (kind == "video" && clip.kind == model::ClipKind::Video))
                     && track.is_none_or(|id| clip.track_id == id)
@@ -129,13 +130,19 @@ fn reported_view(before:&Value,result:Value,ids:&[String],_transaction:bool)->Re
 fn native_ids(commands:&Value)->Result<Vec<String>,ApiError>{
     let mut ids=std::collections::BTreeSet::new();
     for command in commands.as_array().ok_or_else(||invalid("Missing commands"))? {
-        if command["op"]=="moveClips"{
-            for row in command["moves"].as_array().ok_or_else(||invalid("Missing moves"))?{
+        if command["op"]=="insertMedia"{continue;}
+        if matches!(command["op"].as_str(),Some("moveClips"|"dragClips")){
+            let moves=if command["op"]=="dragClips"{&command["request"]["moves"]}else{&command["moves"]};
+            for row in moves.as_array().ok_or_else(||invalid("Missing moves"))?{
                 ids.insert(row["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?.to_owned());
             }
+        }else if matches!(command["op"].as_str(),Some("splitClips"|"removeClips")){
+            let list=command["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=512).ok_or_else(||invalid("Expected 1–512 compound child IDs"))?;
+            let mut seen=std::collections::HashSet::new();
+            for value in list{let id=value.as_str().ok_or_else(||invalid("Missing clip ID"))?;if !seen.insert(id){return Err(invalid("Duplicate clip ID"));}ids.insert(id.to_owned());}
         }else{ids.insert(command["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?.to_owned());}
     }
-    if ids.is_empty()||ids.len()>1024{return Err(invalid("Invalid native target count"));}
+    if ids.len()>1024{return Err(invalid("Invalid native target count"));}
     Ok(ids.into_iter().collect())
 }
 fn number(v:&Value,min:f64,max:f64)->Result<f64,ApiError>{
@@ -152,6 +159,22 @@ fn title_style(base:&TextStyle,patch:&Value)->Result<TextStyle,ApiError>{
                 !(matches!(color.len(),7|9)&&color.starts_with('#')&&color[1..].bytes().all(|b|b.is_ascii_hexdigit())){
                 return Err(invalid("Use #RRGGBB or #RRGGBBAA"));
             }
+        }
+        if matches!(key.as_str(),"decoration"|"backdrop") && !entry.is_null(){
+            let existing=if key=="decoration"{base.decoration.clone().unwrap_or_default()}
+                else{base.backdrop.clone().unwrap_or_else(concat_project::model::TextAccent::backdrop)};
+            let mut merged=serde_json::to_value(existing).map_err(|e|ApiError::failed(e.to_string()))?;
+            for (field,setting) in entry.as_object().ok_or_else(||invalid("Expected title accent object"))?{
+                if merged.get(field).is_none(){return Err(invalid("Unknown title accent control"));}
+                merged[field]=setting.clone();
+            }
+            let accent:concat_project::model::TextAccent=serde_json::from_value(merged.clone()).map_err(|_|invalid("Invalid title accent"))?;
+            let color=&accent.color;
+            if !(matches!(color.len(),7|9)&&color.starts_with('#')&&color[1..].bytes().all(|b|b.is_ascii_hexdigit())){
+                return Err(invalid("Use #RRGGBB or #RRGGBBAA for title accent"));
+            }
+            value[key]=merged;
+            continue;
         }
         if key=="content" && entry.as_str().is_none_or(|s|s.trim().is_empty()){
             return Err(invalid("Text cannot be blank"));
@@ -424,6 +447,39 @@ pub fn motion_id(preset: MotionKind) -> &'static str {
 }
 
 
+/// Validate transition parameters against the same package catalogue used by the GUI.
+pub fn transition_overrides(id: &str, settings: Option<&Value>, intensity: Option<&Value>)
+    -> Result<(Option<f64>, std::collections::BTreeMap<String,f64>), ApiError> {
+    let package = concat_effects::Catalogue::builtin().get(id)
+        .filter(|p| p.id()==id && p.kind()==concat_effects::manifest::Kind::Transition && gpu_catalogue_has("transitions",id))
+        .ok_or_else(|| invalid("Unknown or unsupported GPU transition preset"))?;
+    if id=="concat.cross-dissolve" && intensity.is_some() {return Err(invalid("Pure Cross Dissolve has no intensity control"));}
+    if id=="concat.blur-dissolve" && intensity.is_some() {return Err(invalid("Blur Dissolve uses its existing settings.strength control (0..100)"));}
+    let intensity = intensity.map(|v| v.as_f64().filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+        .ok_or_else(|| invalid("Transition intensity must be 0..1"))).transpose()?;
+    let mut params = std::collections::BTreeMap::new();
+    if let Some(settings) = settings {
+        let fields = settings.as_object().filter(|m| !m.is_empty())
+            .ok_or_else(|| invalid("Transition settings must be a nonempty object"))?;
+        for (key,value) in fields {
+            let param = package.manifest.params.iter().find(|p| p.key==*key && key!="intensity")
+                .ok_or_else(|| invalid("Unknown transition parameter; use top-level intensity for strength"))?;
+            let v = value.as_f64().filter(|n| n.is_finite() && *n>=param.min && *n<=param.max)
+                .ok_or_else(|| invalid("Transition parameter outside native bounds"))?;
+            let valid = match param.kind {
+                ParamType::Float => !matches!(key.as_str(),"direction"|"reverse"|"easing") || v.fract()==0.0,
+                ParamType::Int => v.fract()==0.0,
+                ParamType::Bool => v==0.0 || v==1.0,
+                ParamType::Enum => param.values.contains(&v),
+                _ => false,
+            };
+            if !valid { return Err(invalid("Invalid discrete or unsupported transition parameter")); }
+            params.insert(key.clone(),v);
+        }
+    }
+    Ok((intensity,params))
+}
+
 pub fn effect_overrides(id: &str, settings: Option<&Value>) -> Result<std::collections::BTreeMap<String,f64>, ApiError> {
     let package = concat_effects::Catalogue::builtin().get(id).filter(|p| p.id()==id && p.kind()==concat_effects::manifest::Kind::Effect && gpu_catalogue_has("video_effects",id))
         .ok_or_else(|| invalid("Unknown or unsupported GPU effect preset"))?;
@@ -431,6 +487,7 @@ pub fn effect_overrides(id: &str, settings: Option<&Value>) -> Result<std::colle
     if let Some(settings) = settings {
         let fields = settings.as_object().filter(|o| !o.is_empty()).ok_or_else(|| invalid("Effect settings must be a nonempty object"))?;
         for (key, value) in fields {
+            if id=="concat.animation-motion-blur" && key!="strength" {return Err(invalid("Animation blur motion is derived automatically"));}
             let param = package.manifest.params.iter().find(|p| p.key==*key)
                 .ok_or_else(|| invalid("Unknown effect parameter"))?;
             let v = value.as_f64().filter(|v| v.is_finite() && *v>=param.min && *v<=param.max)
@@ -588,12 +645,12 @@ pub fn gpu_catalogue_has(category: &str, id: &str) -> bool {
 pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
     let mut rows=Vec::new();
     match family{
-        "typography"|"font"|"text-position"|"text-motion"|"text-highlight"=>return crate::typography::catalogue(family,settings),
+        "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"|"text-decoration"|"text-backdrop"=>return crate::typography::catalogue(family,settings),
         "adjustment"=>return adjustment_catalogue(),
         "animation"=>for i in 0..=58{
             if let Some(id)=animation_favourite_id(i){
                 let canvas=canvas_preset_index(i).is_some();
-                let mut row=json!({"id":id,"presetIndex":i,"tool":"bulk_animation","mode":"apply","family":if canvas{"canvas-motion"}else{"basic/physics"}});
+                let mut row=json!({"id":id,"presetIndex":i,"tool":"bulk_animation","mode":"apply","family":if canvas{"canvas-motion"}else if id.starts_with("motion."){"basic"}else{"physics"},"durationUnit":"seconds","durationField":"durationSeconds","legacyDurationUnit":if canvas{"seconds"}else{"clip fraction"},"supportedModes":["apply","in_out"],"slotDurationField":"durationSeconds"});
                 if settings{
                     let native=concat_project::animation_settings::Settings::default();
                     let mut controls=if canvas{serde_json::to_value(native.canvas)}else{serde_json::to_value(native.physics)}.map_err(|e|ApiError::failed(e.to_string()))?;
@@ -628,7 +685,8 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                 let id=p.id();let particle=id.starts_with("concat.particles-");
                 if !gpu_catalogue_has(if transition{"transitions"}else{"video_effects"},id)||(family=="particle"&&!particle)||(family=="effect"&&particle){continue;}
                 let mut row=json!({"id":id,"name":p.manifest.effect.name,"tool":if transition{"bulk_transition"}else{"bulk_effects"},"mode":if particle{"particle"}else{"apply"}});
-                if settings{row["parameters"]=json!(p.manifest.params.iter().map(|p|json!({"key":p.key,"min":p.min,"max":p.max,"default":p.default,"label":p.label})).collect::<Vec<_>>());}
+                if transition { row["customSettingsSupported"]=json!(true); if !matches!(id,"concat.cross-dissolve"|"concat.blur-dissolve"){row["intensityRange"]=json!([0.0,1.0]);} }
+                if settings{row["parameters"]=json!(p.manifest.params.iter().filter(|param|id!="concat.animation-motion-blur"||param.key=="strength").map(|p|json!({"key":p.key,"min":p.min,"max":p.max,"default":p.default,"label":p.label,"values":p.values,"scalarOverrideSupported":!p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity")})).collect::<Vec<_>>());}
                 rows.push(row);
             }
         },
@@ -675,7 +733,12 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
     let preset=slot_preset(slot.preset_index).ok_or_else(||invalid("Unknown IN/OUT animation preset"))?;
     if !animation_allowed(base,preset){return Err(refused("Canvas Motion conflicts with an existing Canvas preset"));}
     let mut settings=concat_project::animation_settings::Settings::default();
-    if let Some(value)=&slot.settings{settings=animation_override(settings,value,matches!(preset,MotionKind::Canvas(_)))?;}
+    if let Some(value)=&slot.settings{
+        if ["duration","duration_seconds","auto_fit","blur","corners"].iter().any(|key|value.get(*key).is_some()){
+            return Err(invalid("IN/OUT uses slot durationSeconds; blur and corners are single-apply Canvas styling controls"));
+        }
+        settings=animation_override(settings,value,matches!(preset,MotionKind::Canvas(_)))?;
+    }
     let mut local=base.clone();
     local.duration=(frames+1.0)*frame;
     local.keys.clear();
@@ -684,7 +747,19 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
     let generated=match preset{
         MotionKind::Basic(p)=>p.keys_with(&local,frame,settings.physics.strength,1.0,settings.physics.speed).map(|v|v.0),
         MotionKind::Physics(p)=>{let mut a=settings.physics;a.duration=1.0;p.keys_with(&local,frame,a).map(|v|v.0)},
-        MotionKind::Canvas(p)=>{let mut a=settings.canvas;a.auto_fit=true;p.keys(&local,frame,a)},
+        MotionKind::Canvas(p)=>{
+            let mut a=settings.canvas;
+            a.auto_fit=false;
+            a.duration_seconds=frames*frame;
+            // Keep explicit inner timing controls within the phase window.
+            if a.delay_seconds>0.0 {
+                if a.delay_seconds>=a.duration_seconds-2.0*frame{return Err(invalid("Canvas delay leaves fewer than three motion frames"));}
+                a.duration_seconds-=a.delay_seconds;
+            }
+            if slot.settings.as_ref().is_none_or(|v|v.get("entry_seconds").is_none()){a.entry_seconds=(a.duration_seconds*0.25).max(frame);}
+            if slot.settings.as_ref().is_none_or(|v|v.get("exit_seconds").is_none()){a.exit_seconds=(a.duration_seconds*0.25).max(frame);}
+            p.keys(&local,frame,a)
+        },
     }.map_err(|_|refused("IN/OUT preset cannot generate keys for this clip"))?;
     let mut result=Vec::new();
     for property in [KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity]{
@@ -717,7 +792,21 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
         // return to the original transform at the edge toward the middle.
         if entrance{keys.last_mut().expect("nonempty").value=neutral;}
         else{keys[0].value=neutral;}
-        for k in &mut keys{k.at=(first+k.at*frames)*frame/base.duration;}
+        // Native Basic speed can shorten the active interval. Do not stretch
+        // it back to the entire phase: hold neutral for the remaining time.
+        let active=if matches!(preset,MotionKind::Basic(_)){
+            (span*local.duration/frame).round().clamp(1.0,frames)
+        }else{frames};
+        let offset=if entrance{0.0}else{frames-active};
+        if active<frames {
+            let mut anchor=if entrance{*keys.last().expect("nonempty")}else{keys[0]};
+            anchor.value=neutral;
+            anchor.ease=model::KeyEase::LINEAR;
+            if entrance{anchor.at=1.0; }else{anchor.at=0.0;}
+            for k in &mut keys{k.at=(first+offset+k.at*active)*frame/base.duration;}
+            anchor.at=(first+anchor.at*frames)*frame/base.duration;
+            if entrance{keys.push(anchor);}else{keys.insert(0,anchor);}
+        }else{for k in &mut keys{k.at=(first+k.at*frames)*frame/base.duration;}}
         result.extend(keys);
     }
     if result.is_empty(){return Err(refused("No supported native IN/OUT keys"));}
@@ -752,6 +841,696 @@ fn motion_pair_keys(base:&Clip,pair:&MotionPair,frame:f64)->Result<Vec<model::Cl
     Ok(keys)
 }
 
+/// Parent animation uses the same native generators, slots and ownership as
+/// ordinary clips, but writes only the persisted compound appearance.
+pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,duration:f64,frame:f64,size:(u32,u32),raw:&Value)->Result<concat_project::compound::CompoundStyle,ApiError>{
+    let mut target=style.motion_target(duration).map_err(|e|refused(&e.to_string()))?;
+    let expected=target.keys.clone();
+    let mode=raw["mode"].as_str().ok_or_else(||invalid("Missing parent motion mode"))?;
+    if !frame.is_finite()||frame<=0.0{return Err(invalid("Invalid parent frame interval"));}
+    if mode!="preset"&&(raw.get("presetId").is_some()||raw.get("presetIndex").is_some())||mode=="clear"&&raw.get("settings").is_some(){return Err(invalid("Unexpected settings for parent motion mode"));}
+    if mode=="clear"{
+        if concat_project::motion_preset::generated_ownership(&target).is_none(){return Err(refused("No intact generated parent motion; authored keys are protected"));}
+        concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;
+    }else{
+        let base=concat_project::motion_preset::preset_base(&target,std::iter::empty()).ok_or_else(||refused("Authored parent keys are protected"))?.into_owned();
+        if mode=="slots"{
+            let previous=concat_project::motion_preset::generated_ownership(&target).and_then(|o|o.recipe).and_then(|r|r.get("slotSettings").cloned());
+            let merged=merged_motion_slots(previous.as_ref(),raw.get("settings").ok_or_else(||invalid("Supply IN/OUT settings"))?)?;
+            let pair:MotionPair=serde_json::from_value(merged.clone()).map_err(|e|invalid(&e.to_string()))?;
+            if pair.entrance.is_none()&&pair.exit.is_none(){
+                if previous.is_some(){concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;}
+                else{return Err(refused("No parent animation slots to clear"));}
+            }else{
+                let keys=motion_pair_keys(&base,&pair,frame)?;
+                concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,"motion.in-out".into(),None,Some(json!({"version":1,"slotSettings":merged}))).map_err(|e|refused(&e.to_string()))?;
+            }
+        }else if mode=="preset"{
+            let index=match (raw.get("presetId"),raw.get("presetIndex")){
+                (Some(id),None)=>(0..59).find(|i|animation_favourite_id(*i)==id.as_str()).ok_or_else(||invalid("Unknown parent animation preset ID"))?,
+                (None,Some(index))=>index.as_i64().and_then(|i|i32::try_from(i).ok()).ok_or_else(||invalid("Invalid parent preset index"))?,
+                _=>return Err(invalid("Specify exactly one presetId or presetIndex")),
+            };
+            let preset=slot_preset(index).ok_or_else(||invalid("Unknown parent animation preset"))?;
+            let canvas=matches!(preset,MotionKind::Canvas(_));
+            let mut settings=concat_project::animation_settings::Settings::default();
+            // A parent is a transparent surface, not an independent canvas
+            // background. Do not manufacture opaque background fill.
+            settings.canvas.blur=0.0;
+            if let Some(value)=raw.get("settings"){settings=animation_override(settings,value,canvas)?;}
+            if canvas&&settings.canvas.blur!=0.0{return Err(refused("Canvas background blur is child-only; use a parent Gaussian Blur effect instead"));}
+            let keys=match preset{
+                MotionKind::Basic(p)=>{let mut c=settings.physics;if settings.canvas.auto_fit{c.duration=1.0;c.speed=1.0;}p.keys_with(&base,frame,c.strength,c.duration,c.speed).map(|r|r.0)},
+                MotionKind::Physics(p)=>{let mut c=settings.physics;if settings.canvas.auto_fit{c.duration=1.0;}p.keys_with(&base,frame,c).map(|r|r.0)},
+                MotionKind::Canvas(p)=>p.keys(&base,frame,settings.canvas),
+            }.map_err(|_|refused("Native preset cannot generate compound motion"))?;
+            let mask=if canvas&&settings.corners>0.0{concat_project::canvas_motion::rounded_mask(size.0,size.1,settings.corners)}else{None};
+            let canvas_style=canvas.then_some((0.0,mask));
+            concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,motion_id(preset).into(),canvas_style,Some(json!({"version":1,"presetIndex":index,"settings":settings}))).map_err(|e|refused(&e.to_string()))?;
+        }else{return Err(invalid("Unknown parent motion mode"));}
+    }
+    let mut next=style.clone();next.update_from_target(target);
+    next.validate().map_err(|e|refused(&e.to_string()))?;
+    Ok(next)
+}
+
+/// Explicit single-preset seconds use the existing native generators on a
+/// frame-aligned sub-window. The rest of the clip holds the resulting pose.
+fn timed_animation_keys(base:&Clip,preset:MotionKind,frame:f64,seconds:f64,
+    settings:concat_project::animation_settings::Settings)->Result<Vec<model::ClipKey>,ApiError>{
+    let last=(base.duration/frame-1e-9).ceil()-1.0;
+    let frames=(seconds/frame).round().max(2.0);
+    if !last.is_finite()||frames>last{return Err(refused("Animation duration exceeds available visible frames"));}
+    let mut local=base.clone();
+    local.duration=(frames+1.0)*frame;
+    local.keys.clear();
+    let keys=match preset {
+        MotionKind::Basic(p)=>p.keys_with(&local,frame,settings.physics.strength,1.0,settings.physics.speed).map(|v|v.0),
+        MotionKind::Physics(p)=>{let mut a=settings.physics;a.duration=1.0;p.keys_with(&local,frame,a).map(|v|v.0)},
+        MotionKind::Canvas(p)=>{let mut a=settings.canvas;a.auto_fit=false;a.duration_seconds=frames*frame;
+            if a.delay_seconds>=a.duration_seconds-2.0*frame && a.delay_seconds>0.0{return Err(invalid("Canvas delay leaves fewer than three motion frames"));}
+            a.duration_seconds-=a.delay_seconds;
+            p.keys(&local,frame,a)}
+    }.map_err(|_|refused("Native animation preset cannot generate timed keys"))?;
+    Ok(keys.into_iter().map(|mut k|{k.at*=local.duration/base.duration;k}).collect())
+}
+
+
+// An overlay is ordinary native shape and text clips, not a new renderer.
+// All additions run in the caller's existing exclusive production checkpoint.
+pub fn overlay_catalogue(settings: bool) -> Value {
+    let defs = [("newspaper", "Newspaper Quote"), ("lower-third", "Lower Third"),
+        ("minimal-quote", "Minimal Quote"), ("news-headline", "News Headline"),
+        ("shape-highlight", "Marker Highlight"), ("shape-circle", "Circle Highlight"), ("shape-arrow", "Pointer Arrow"), ("shape-line", "Underline"), ("shape-callout", "Callout")];
+    json!(defs.iter().map(|(id,name)| {
+        let mut row=json!({"id":id,"name":name,"family":"overlay","category":if id.starts_with("shape-") {"Shapes"} else {"Editorial"},
+            "tool":"batch_edit","action":"overlay_add","editable":true});
+        if settings { row["layers"] = serde_json::Value::Array(overlay_preset_layers(id).unwrap_or_default()); }
+        row
+    }).collect::<Vec<_>>())
+}
+
+fn overlay_preset_layers(id: &str) -> Option<Vec<Value>> {
+    let rect=|name:&str,w:f64,h:f64,fill:&str,y:f64|json!({"kind":"shape","name":name,
+        "shape":"square","width":w,"height":h,"fill":fill,"offsetY":y});
+    let text=|content:&str,size:f64,color:&str,y:f64|json!({"kind":"text","content":content,
+        "fontSize":size,"color":color,"offsetY":y,"fontWeight":700.0});
+    Some(match id {
+        "newspaper"=>vec![
+            rect("Newspaper paper",0.80,0.57,"#ece5d2",0.0),
+            text("NEWS SOURCE",0.06,"#171717",-0.19),
+            rect("Rule",0.72,0.004,"#222222",-0.125),
+            text("SPEAKER / DATE",0.03,"#625d53",-0.085),
+            rect("Rule",0.72,0.003,"#222222",-0.04),
+            text("Replace with verified quotation.",0.05,"#171717",0.06),
+            rect("Highlight",0.32,0.008,"#e8af22",0.17)],
+        "lower-third"=>vec![
+            rect("Lower third background",0.72,0.15,"#171717e8",0.34),
+            text("NAME  |  ROLE",0.045,"#ffffff",0.34)],
+        "minimal-quote"=>vec![
+            rect("Quote panel",0.80,0.38,"#111111e8",0.0),
+            text("Replace with verified quotation.",0.06,"#ffffff",-0.02),
+            text("SOURCE / SPEAKER",0.028,"#e9bd51",0.11)],
+        "news-headline"=>vec![
+            rect("Headline panel",0.90,0.20,"#171717",0.32),
+            rect("Headline stripe",0.90,0.012,"#c93232",0.225),
+            text("NEWS HEADLINE",0.05,"#ffffff",0.32)],
+        "shape-highlight"=>vec![rect("Marker highlight",0.4,0.055,"#ffdc0066",0.0)],
+        "shape-circle"=>vec![json!({"kind":"shape","name":"Circle highlight","shape":"circle",
+            "width":0.0,"height":0.0,"fill":"","stroke":"#ffda22","strokeWidth":0.008,"size":0.35})],
+        "shape-arrow"=>vec![json!({"kind":"shape","name":"Pointer arrow","shape":"arrow",
+            "width":0.0,"height":0.0,"fill":"#ffda22","strokeWidth":0.012,"size":0.35})],
+        "shape-line"=>vec![json!({"kind":"shape","name":"Underline","shape":"line",
+            "width":0.0,"height":0.0,"fill":"#ffda22","strokeWidth":0.006,"size":0.5})],
+        "shape-callout"=>vec![
+            json!({"kind":"shape","name":"Callout panel","shape":"square","width":0.44,"height":0.13,
+                "fill":"#171717ee","stroke":"#ffda22","strokeWidth":0.003,"cornerRadius":0.018}),
+            text("CALLOUT",0.045,"#ffffff",0.0)],
+        _=>return None,
+    })
+}
+
+fn overlay_hex(value:&Value)->Result<String,ApiError>{
+    let s=value.as_str().ok_or_else(||invalid("Overlay color must be hex"))?;
+    if !matches!(s.len(),7|9)||!s.starts_with('#')||!s[1..].bytes().all(|b|b.is_ascii_hexdigit()){
+        return Err(invalid("Use #RRGGBB or #RRGGBBAA"));
+    }
+    Ok(s.to_owned())
+}
+fn overlay_num(layer:&Value,key:&str,min:f64,max:f64,default:f64)->Result<f64,ApiError>{
+    layer.get(key).map(|v|number(v,min,max)).transpose().map(|v|v.unwrap_or(default))
+}
+
+pub fn overlay_gradient_schema()->Value{
+    json!({"type":"object","properties":{"from":{"type":"string","minLength":7,"maxLength":9},"to":{"type":"string","minLength":7,"maxLength":9},"angle":{"type":"number","minimum":-360,"maximum":360}},"required":["from","to","angle"],"additionalProperties":false})
+}
+pub fn validate_overlay_gradient(g:&Value)->Result<Value,ApiError>{
+    if !g.as_object().is_some_and(|o|o.len()==3){return Err(invalid("Specify start color, end color and gradient angle"));}
+    Ok(json!({"from":overlay_hex(&g["from"])?,"to":overlay_hex(&g["to"])?,"angle":number(&g["angle"],-360.0,360.0)?}))
+}
+pub fn overlay_operation_schema()->Value{
+    let num=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
+    let color=json!({"type":"string","minLength":7,"maxLength":9});
+    let keys=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{
+        "property":{"enum":["scale","offsetX","offsetY","rotation","opacity"]},"at":num(0.0,1.0),
+        "value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":num(-10.0,10.0)}},
+        "required":["property","at","value"],"additionalProperties":false}});
+    let common=json!({"offsetX":num(-3.0,3.0),"offsetY":num(-3.0,3.0),"rotation":num(-180.0,180.0),
+        "scale":num(0.05,8.0),"opacity":num(0.0,1.0),"keys":keys,
+        "startFraction":num(0.0,1.0),"endFraction":num(0.0,1.0)});
+    let mut shape=common.clone();
+    shape["kind"]=json!({"const":"shape"});shape["name"]=json!({"type":"string","minLength":1,"maxLength":128});
+    shape["shape"]=json!({"enum":["square","circle","triangle","parallelogram","trapezoid","line","arrow"]});
+    shape["size"]=num(0.01,2.0);shape["width"]=num(0.0,2.0);shape["height"]=num(0.0,2.0);
+    let optional_color=json!({"anyOf":[{"const":""},color.clone()]});
+    shape["fill"]=optional_color.clone();shape["stroke"]=optional_color.clone();
+    shape["strokeWidth"]=num(0.0,0.5);shape["cornerRadius"]=num(0.0,0.5);
+    let mut media_common=common.clone();
+    media_common["stretchX"]=num(model::ranges::MIN_STRETCH,model::ranges::MAX_STRETCH);
+    media_common["stretchY"]=media_common["stretchX"].clone();
+    media_common["flipH"]=json!({"type":"boolean"});media_common["flipV"]=json!({"type":"boolean"});
+    media_common["blend"]=json!({"enum":["normal","multiply","screen","add","lighten","darken"]});
+    media_common["crop"]=json!({"type":"object","properties":{"left":num(0.0,0.9),"top":num(0.0,0.9),"right":num(0.0,0.9),"bottom":num(0.0,0.9)},"required":["left","top","right","bottom"],"additionalProperties":false});
+    media_common["mask"]=json!({"type":"object","properties":{"shape":{"enum":["linear","mirror","circle","rectangle","heart","star"]},"x":num(-2.0,2.0),"y":num(-2.0,2.0),"width":num(0.01,4.0),"height":num(0.01,4.0),"rotation":{"type":"number"},"roundness":num(0.0,1.0),"feather":num(0.0,1.0),"invert":{"type":"boolean"}},"required":["shape"],"additionalProperties":false});
+    let param_key=json!({"type":"object","properties":{"at":num(0.0,1.0),"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":num(-10.0,10.0)}},"required":["at","value"],"additionalProperties":false});
+    media_common["videoEffects"]=json!({"type":"array","maxItems":32,"items":{"type":"object","properties":{
+        "id":{"type":"string","minLength":1,"maxLength":128},"enabled":{"type":"boolean"},
+        "params":{"type":"object","maxProperties":128,"additionalProperties":{"type":"number"}},
+        "keys":{"type":"object","maxProperties":128,"additionalProperties":{"type":"array","maxItems":128,"items":param_key}}},
+        "required":["id"],"additionalProperties":false}});
+    media_common["keys"]["items"]["properties"]["property"]["enum"]=json!(["scale","offsetX","offsetY","rotation","opacity","maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather"]);
+    let mut image=media_common.clone();
+    image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    image["gradient"]=overlay_gradient_schema();
+    let mut video=media_common;video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});video["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone(),
+        "startFraction":num(0.0,1.0),"endFraction":num(0.0,1.0)});
+    let mut title=common;
+    title["kind"]=json!({"const":"text"});title["content"]=json!({"type":"string","minLength":1,"maxLength":2048});
+    title["fontFamily"]=json!({"type":"string","minLength":1,"maxLength":128});
+    title["fontSize"]=num(0.01,0.5);title["fontWeight"]=num(100.0,900.0);title["color"]=color.clone();
+    title["background"]=optional_color;title["maxWidth"]=num(0.0,1.0);title["maxHeight"]=num(0.0,1.0);
+    title["fontSize"]=num(0.01,1.0);
+    title["italic"]=json!({"type":"boolean"});title["align"]=json!({"enum":["left","center","right"]});
+    title["textOpacity"]=num(0.0,1.0);title["strokeWidth"]=num(0.0,1.0);title["strokeColor"]=color.clone();
+    title["shadow"]=json!({"type":"boolean"});title["backgroundFit"]=json!({"type":"boolean"});
+    title["backgroundRadius"]=num(0.0,1.0);title["backgroundPaddingX"]=num(0.0,1.0);title["backgroundPaddingY"]=num(0.0,1.0);
+    title["lineHeight"]=num(0.5,10.0);title["tracking"]=num(-1.0,1.0);
+    let accent=json!({"type":"object","properties":{"kind":{"type":"integer","minimum":0,"maximum":3},"color":color.clone(),
+        "width":num(0.01,1.0),"height":num(0.002,1.0),"spacing":num(0.0,0.2),"offsetX":num(-0.5,0.5),
+        "offsetY":num(-0.5,0.5),"opacity":num(0.0,1.0),"feather":num(0.0,1.0)},"additionalProperties":false});
+    title["decoration"]=accent.clone();title["backdrop"]=accent;
+    json!({"type":"object","properties":{
+        "action":{"const":"overlay_add"},"start":num(0.0,14400.0),"duration":num(0.034,14400.0),
+        "presetId":{"type":"string","minLength":1,"maxLength":128,"description":"Native overlay ID or custom:<name> from the overlay catalogue; prepare/import portable PNG assets before the batch."},
+        "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
+            {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
+            {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},
+            {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
+            {"type":"object","properties":video,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
+            {"type":"object","properties":blur,"required":["kind","radius"],"additionalProperties":false}]}},
+        "background":{"enum":["original","darkened","solid","image","blurred","video"]},"backgroundColor":color,
+        "backgroundBlurRadius":num(1.0,50.0),"backgroundGradient":overlay_gradient_schema(),
+        "backgroundMediaId":{"type":"string","minLength":1,"maxLength":128},
+        "backgroundOpacity":num(0.0,1.0),"fadeIn":num(0.0,10.0),"fadeOut":num(0.0,10.0),
+        "motionIn":{"enum":["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"]},
+        "motionOut":{"enum":["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"]},
+        "motionInSeconds":num(0.0,10.0),"motionOutSeconds":num(0.0,10.0),"motionStrength":num(0.05,1.0)},
+        "required":["action","start","duration"],"additionalProperties":false,
+        "oneOf":[{"required":["presetId"]},{"required":["layers"]}]})
+}
+
+/// A portable, editable shape/text snapshot. Refuse project-specific media
+/// and unsupported native properties instead of silently losing them.
+pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Result<Value,ApiError>{
+    let t=project.active();
+    let mut members=t.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
+    if !(2..=24).contains(&members.len()) {return Err(invalid("Select a native overlay group of 2–24 layers"));}
+    let styles=concat_project::compound::parent_styles(t).map_err(|e|refused(&e.to_string()))?;
+    if members.iter().any(|c|concat_project::drag_edit::group_ancestors(c).into_iter()
+        .chain(concat_project::drag_edit::group_of(c)).any(|id|styles.contains_key(id))) {
+        return Err(refused("Portable overlay presets cannot represent compound parent appearance; preserve the original project or reset the parent style first"));
+    }
+    members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));
+    let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
+    let end=members.iter().map(|c|c.start+c.duration).fold(f64::NEG_INFINITY,f64::max);
+    let duration=end-start;
+    if !duration.is_finite()||duration<=0.0{return Err(invalid("Invalid overlay group span"));}
+    let mut layers=Vec::new();
+    for c in members{
+        if c.extra.get("concatOverlayMember").and_then(Value::as_bool)!=Some(true)
+            ||(!matches!(c.kind,ClipKind::Image|ClipKind::Video)&&(
+                c.flip_h||c.flip_v||c.stretch_x!=1.0||c.stretch_y!=1.0
+                ||!c.blend.is_empty()&&c.blend!="normal"||c.crop.is_some()||c.mask.is_some()
+                ||(c.kind!=ClipKind::Layer&&!c.video_effects.is_empty())))
+            ||c.transition_in.is_some(){
+            return Err(refused("Overlay has unsupported layer properties; preserve it in the project"));
+        }
+        let mut layer=match c.kind{
+            ClipKind::Shape=>{
+                let shape=c.shape.as_ref().ok_or_else(||invalid("Missing shape style"))?;
+                json!({"kind":"shape","name":c.name,"shape":shape.kind.id(),"size":shape.size,"width":shape.width,
+                    "height":shape.height,"fill":shape.fill,"stroke":shape.stroke,"strokeWidth":shape.stroke_width,"cornerRadius":shape.corner_radius})
+            },
+            ClipKind::Text if is_title(c)=>{
+                let style=serde_json::to_value(c.text.as_ref().expect("title")).map_err(|e|ApiError::failed(e.to_string()))?;
+                let mut out=json!({"kind":"text"});
+                for key in ["content","fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow",
+                    "background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking",
+                    "maxWidth","maxHeight","decoration","backdrop"]{
+                    if let Some(v)=style.get(key){if !v.is_null(){out[key]=v.clone();}}
+                }
+                out["textOpacity"]=style["opacity"].clone();out
+            },
+            ClipKind::Layer=>{
+                let effects=&c.video_effects;
+                if effects.len()!=1||effects[0].id!="concat.gaussian-blur"||!effects[0].keys.is_empty()
+                    ||effects[0].params.keys().any(|k|k!="radius")||c.keys.iter().any(|k|k.property!=KeyProperty::Opacity){
+                    return Err(refused("Only native Gaussian blur overlay backgrounds can be saved"));
+                }
+                json!({"kind":"blur","radius":effects[0].params.get("radius").copied().unwrap_or(10.0),"opacity":c.opacity})
+            },
+            ClipKind::Image=>{
+                let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder)
+                    .ok_or_else(||refused("Overlay image source is missing"))?;
+                let asset=save_portable_overlay_asset(config,std::path::Path::new(&media.path))?;
+                json!({"kind":"image","assetId":asset})
+            },
+            ClipKind::Video=>{
+                if c.source_start.abs()>1e-6||(c.speed-1.0).abs()>1e-6||c.speed_curve.is_some()||c.muted!=Some(true)||!c.filters.is_empty(){return Err(refused("Portable video overlays require a muted, unretimed clip starting at source zero"));}
+                let media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Video&&!m.placeholder)
+                    .ok_or_else(||refused("Overlay video source is missing"))?;
+                let asset=save_portable_overlay_video(config,std::path::Path::new(&media.path))?;
+                json!({"kind":"video","assetId":asset})
+            },
+            _=>return Err(refused("Unsupported overlay layer kind")),
+        };
+        if (c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6{
+            layer["startFraction"]=json!(((c.start-start)/duration).clamp(0.0,1.0));
+            layer["endFraction"]=json!(((c.start+c.duration-start)/duration).clamp(0.0,1.0));
+        }
+        if let Some(g)=c.extra.get("concatOverlayGradient"){if c.kind==ClipKind::Image{layer["gradient"]=validate_overlay_gradient(g)?;}}
+        if c.kind!=ClipKind::Layer{
+            layer["scale"]=json!(c.scale);layer["offsetX"]=json!(c.offset_x);layer["offsetY"]=json!(c.offset_y);
+            layer["rotation"]=json!(c.rotation);layer["opacity"]=json!(c.opacity);
+        }
+        if matches!(c.kind,ClipKind::Image|ClipKind::Video){
+            if c.stretch_x!=1.0{layer["stretchX"]=json!(c.stretch_x);}
+            if c.stretch_y!=1.0{layer["stretchY"]=json!(c.stretch_y);}
+            if c.flip_h{layer["flipH"]=json!(true);}
+            if c.flip_v{layer["flipV"]=json!(true);}
+            if !c.blend.is_empty()&&c.blend!="normal"{layer["blend"]=json!(c.blend);}
+            if let Some(crop)=&c.crop{layer["crop"]=json!(crop);}
+            if let Some(mask)=&c.mask{layer["mask"]=json!(mask);}
+            if !c.video_effects.is_empty(){
+                layer["videoEffects"]=json!(c.video_effects);
+                overlay_media_effects(&layer["videoEffects"])?;
+            }
+        }
+        if !c.keys.is_empty(){
+            if c.keys.len()>128||c.keys.iter().any(|k|!(matches!(k.property,KeyProperty::Scale|KeyProperty::OffsetX|KeyProperty::OffsetY|KeyProperty::Rotation|KeyProperty::Opacity)
+                ||matches!(c.kind,ClipKind::Image|ClipKind::Video)&&KeyProperty::MASK.contains(&k.property))){
+                return Err(refused("Unsupported overlay keyframe property"));
+            }
+            layer["keys"]=serde_json::to_value(&c.keys).map_err(|e|ApiError::failed(e.to_string()))?;
+        }
+        layers.push(layer);
+    }
+    Ok(json!({"action":"overlay_add","start":0.0,"duration":duration,"layers":layers}))
+}
+
+/// Preserve authored native effect links without flattening or silently dropping keys.
+fn overlay_media_effects(raw:&Value)->Result<Vec<AppliedFilter>,ApiError>{
+    let chain:Vec<AppliedFilter>=serde_json::from_value(raw.clone()).map_err(|e|invalid(&format!("Invalid overlay effect chain: {e}")))?;
+    if chain.len()>32{return Err(invalid("Overlay effect chain exceeds 32 links"));}
+    let mut key_count=0usize;
+    for effect in &chain{
+        concat_effects::Catalogue::builtin().get(&effect.id)
+            .filter(|p|p.id()==effect.id&&p.kind()==concat_effects::manifest::Kind::Effect)
+            .ok_or_else(||invalid("Unknown native overlay effect"))?;
+        if !gpu_catalogue_has("video_effects",&effect.id)&&!matches!(effect.id.as_str(),"concat.adjust"|"concat.box-blur"){
+            return Err(refused("Overlay effect is not supported by the GPU renderer"));
+        }
+        if effect.params.len()>128||effect.keys.len()>128||effect.params.values().any(|n|!n.is_finite()){
+            return Err(invalid("Invalid or oversized native overlay effect parameters"));
+        }
+        if effect.id!="concat.adjust"&&effect.id!="concat.box-blur"{
+            let settings=json!(effect.params);
+            effect_overrides(&effect.id,(!effect.params.is_empty()).then_some(&settings))?;
+        }
+        for run in effect.keys.values(){
+            key_count=key_count.saturating_add(run.len());
+            if key_count>512||run.len()>128{return Err(invalid("Overlay effect keyframe workload exceeds limits"));}
+            if run.iter().any(|k|!k.at.is_finite()||!(0.0..=1.0).contains(&k.at)
+                ||!k.value.is_finite()||k.ease.0.iter().any(|n|!n.is_finite())){
+                return Err(invalid("Invalid overlay effect keyframe"));
+            }
+        }
+        if !concat_project::particle_validation::valid(effect){return Err(invalid("Invalid particle overlay effect"));}
+    }
+    Ok(chain)
+}
+
+/// Discover saved recipes without requiring a separate rendering or edit path.
+/// Discover built-in PNGs separately from composition recipes.
+pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
+    let assets=concat_project::overlay_assets::builtin_catalog().map_err(|e|ApiError::failed(e.to_string()))?;
+    Ok(json!(assets.into_iter().map(|a|json!({"id":a.id,"name":a.name,"category":a.category,"family":"overlay-asset",
+        "width":a.width,"height":a.height,"license":a.license,"prepareTool":"overlay_asset_prepare",
+        "placementAction":"overlay_add","layerKind":"image"})).collect::<Vec<_>>()))
+}
+
+/// Asset preparation does not edit the timeline or import media. It must run
+/// outside dry runs so the user can explicitly import a known path afterward.
+const OVERLAY_ASSET_LIMIT: usize=16*1024*1024;
+fn overlay_png_bytes(path:&std::path::Path)->Result<Vec<u8>,ApiError>{
+    use std::io::Read;
+    let meta=std::fs::symlink_metadata(path).map_err(|e|ApiError::failed(e.to_string()))?;
+    if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>OVERLAY_ASSET_LIMIT as u64{
+        return Err(refused("Overlay source must be a regular PNG up to 16 MiB"));
+    }
+    let mut bytes=Vec::new();
+    std::fs::File::open(path).map_err(|e|ApiError::failed(e.to_string()))?
+        .take(OVERLAY_ASSET_LIMIT as u64+1).read_to_end(&mut bytes).map_err(|e|ApiError::failed(e.to_string()))?;
+    if bytes.len()>OVERLAY_ASSET_LIMIT{return Err(refused("Overlay PNG exceeds size limit"));}
+    overlay_png_dimensions(&bytes)?;
+    Ok(bytes)
+}
+pub fn overlay_png_dimensions(bytes:&[u8])->Result<(u32,u32),ApiError>{
+    if bytes.len()>OVERLAY_ASSET_LIMIT{return Err(invalid("Overlay PNG exceeds size limit"));}
+    let decoder=png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader=decoder.read_info().map_err(|e|invalid(&format!("Invalid overlay PNG: {e}")))?;
+    let (w,h)=(reader.info().width,reader.info().height);
+    if w==0||h==0||w>4096||h>4096||reader.info().animation_control.is_some(){
+        return Err(invalid("Use a still PNG no larger than 4096 × 4096"));
+    }
+    let size=reader.output_buffer_size();
+    if size>64*1024*1024{return Err(invalid("Decoded overlay PNG exceeds limit"));}
+    let mut buf=vec![0;size];
+    reader.next_frame(&mut buf).map_err(|e|invalid(&format!("Invalid overlay PNG: {e}")))?;
+    Ok((w,h))
+}
+fn overlay_hash(bytes:&[u8])->String{
+    use sha2::{Digest,Sha256};
+    format!("custom-{:x}",Sha256::digest(bytes))
+}
+fn save_portable_overlay_asset(config:&std::path::Path,path:&std::path::Path)->Result<String,ApiError>{
+    let bytes=overlay_png_bytes(path)?;
+    if let Ok(catalog)=concat_project::overlay_assets::builtin_catalog(){
+        if let Some(asset)=catalog.iter().find(|a|concat_project::overlay_assets::builtin_png(&a.id)==Some(bytes.as_slice())){
+            return Ok(asset.id.clone());
+        }
+    }
+    store_portable_overlay_bytes(config,&bytes)
+}
+fn store_portable_overlay_bytes(config:&std::path::Path,bytes:&[u8])->Result<String,ApiError>{
+    let id=overlay_hash(bytes);
+    let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    let folder=config.join("overlay-assets");
+    std::fs::create_dir_all(&folder).map_err(|e|ApiError::failed(e.to_string()))?;
+    if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder{
+        return Err(refused("Unsafe overlay library directory"));
+    }
+    let mut total=0u64;let mut count=0usize;
+    for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let entry=entry.map_err(|e|ApiError::failed(e.to_string()))?;
+        if entry.file_name().to_string_lossy().starts_with("custom-"){
+            let meta=std::fs::symlink_metadata(entry.path()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe overlay library entry"));}
+            count+=1;total=total.saturating_add(meta.len());
+        }
+    }
+    if !folder.join(format!("{id}.png")).exists()&&(count>=256||total.saturating_add(bytes.len() as u64)>256*1024*1024){
+        return Err(refused("Portable overlay asset library is full"));
+    }
+    concat_project::overlay_assets::materialize_bytes(&config,&id,&bytes).map_err(ApiError::failed)?;
+    Ok(id)
+}
+pub fn materialize_portable_overlay_asset(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<(std::path::PathBuf,u32,u32),ApiError>{
+    use concat_project::overlay_assets::{builtin_png,materialize_bytes,valid_asset_id};
+    if !valid_asset_id(id){return Err(invalid("Unknown overlay asset ID"));}
+    let bytes=if let Some(bytes)=builtin_png(id){bytes.to_vec()}else{
+        let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+        let folder=config.join("overlay-assets");
+        if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder{
+            return Err(refused("Unsafe overlay library directory"));
+        }
+        let path=folder.join(format!("{id}.png"));
+        if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path{return Err(refused("Unsafe overlay asset path"));}
+        let bytes=overlay_png_bytes(&path)?;
+        if overlay_hash(&bytes)!=id{return Err(refused("Portable PNG content hash mismatch"));}
+        bytes
+    };
+    let (w,h)=overlay_png_dimensions(&bytes)?;
+    let path=materialize_bytes(project,id,&bytes).map_err(ApiError::failed)?;
+    Ok((path,w,h))
+}
+
+// Portable video overlays follow the existing immutable project-asset workflow.
+// The preset stores a content ID, never a machine-specific path or bin ID.
+const OVERLAY_VIDEO_LIMIT:u64=128*1024*1024;
+fn video_asset_filename(id:&str)->Result<String,ApiError>{
+    let (hash,ext)=id.strip_prefix("video-").and_then(|s|s.rsplit_once('-')).ok_or_else(||invalid("Invalid portable video asset ID"))?;
+    if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||!matches!(ext,"mp4"|"mov"|"mkv"|"webm"){
+        return Err(invalid("Invalid portable video asset ID"));
+    }
+    Ok(format!("{id}.{ext}"))
+}
+fn video_asset_bytes(path:&std::path::Path)->Result<Vec<u8>,ApiError>{
+    use std::io::Read;
+    let meta=std::fs::symlink_metadata(path).map_err(|e|ApiError::failed(e.to_string()))?;
+    if !meta.is_file()||meta.file_type().is_symlink()||meta.len()==0||meta.len()>OVERLAY_VIDEO_LIMIT{
+        return Err(refused("Portable overlay video must be a regular file up to 128 MiB"));
+    }
+    let mut bytes=Vec::new();
+    std::fs::File::open(path).map_err(|e|ApiError::failed(e.to_string()))?.take(OVERLAY_VIDEO_LIMIT+1)
+        .read_to_end(&mut bytes).map_err(|e|ApiError::failed(e.to_string()))?;
+    if bytes.is_empty()||bytes.len() as u64>OVERLAY_VIDEO_LIMIT{return Err(refused("Overlay video exceeds size limit"));}
+    Ok(bytes)
+}
+fn video_asset_id(bytes:&[u8],ext:&str)->String{
+    use sha2::{Digest,Sha256};
+    format!("video-{:x}-{ext}",Sha256::digest(bytes))
+}
+fn video_asset_folder(root:&std::path::Path,create:bool)->Result<std::path::PathBuf,ApiError>{
+    let root=root.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    let folder=root.join("overlay-assets");
+    if create{std::fs::create_dir_all(&folder).map_err(|e|ApiError::failed(e.to_string()))?;}
+    if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder||
+        std::fs::symlink_metadata(&folder).map_err(|e|ApiError::failed(e.to_string()))?.file_type().is_symlink(){
+        return Err(refused("Unsafe overlay asset directory"));
+    }
+    Ok(folder)
+}
+fn write_video_asset(folder:&std::path::Path,id:&str,bytes:&[u8])->Result<std::path::PathBuf,ApiError>{
+    use std::io::Write;
+    let path=folder.join(video_asset_filename(id)?);
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path){
+        Ok(mut file)=>{
+            if let Err(e)=file.write_all(bytes).and_then(|_|file.sync_all()){
+                drop(file);let _=std::fs::remove_file(&path);return Err(ApiError::failed(e.to_string()));
+            }
+        },
+        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{
+            if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path||video_asset_bytes(&path)?!=bytes{
+                return Err(refused("Existing overlay video differs; refusing overwrite"));
+            }
+        },
+        Err(e)=>return Err(ApiError::failed(e.to_string())),
+    }
+    Ok(path)
+}
+fn save_portable_overlay_video(config:&std::path::Path,path:&std::path::Path)->Result<String,ApiError>{
+    let ext=path.extension().and_then(|s|s.to_str()).map(|s|s.to_ascii_lowercase())
+        .filter(|s|matches!(s.as_str(),"mp4"|"mov"|"mkv"|"webm")).ok_or_else(||invalid("Use MP4, MOV, MKV or WebM for portable overlays"))?;
+    let bytes=video_asset_bytes(path)?;
+    let id=video_asset_id(&bytes,&ext);
+    let folder=video_asset_folder(config,true)?;
+    let filename=video_asset_filename(&id)?;
+    let mut count=0usize;let mut total=0u64;
+    for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let entry=entry.map_err(|e|ApiError::failed(e.to_string()))?;
+        if entry.file_name().to_string_lossy().starts_with("video-"){
+            let meta=std::fs::symlink_metadata(entry.path()).map_err(|e|ApiError::failed(e.to_string()))?;
+            if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe overlay video entry"));}
+            count+=1;total=total.saturating_add(meta.len());
+        }
+    }
+    if !folder.join(filename).exists()&&(count>=128||total.saturating_add(bytes.len() as u64)>2*1024*1024*1024){
+        return Err(refused("Portable video overlay library is full"));
+    }
+    write_video_asset(&folder,&id,&bytes)?;
+    Ok(id)
+}
+pub fn materialize_portable_overlay_video(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<concat_project::commands::NewMedia,ApiError>{
+    let filename=video_asset_filename(id)?;
+    let source=video_asset_folder(config,false)?.join(filename);
+    if source.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=source{return Err(refused("Unsafe portable video path"));}
+    let bytes=video_asset_bytes(&source)?;
+    let ext=source.extension().and_then(|s|s.to_str()).ok_or_else(||invalid("Missing video extension"))?;
+    if video_asset_id(&bytes,ext)!=id{return Err(refused("Portable video content hash mismatch"));}
+    let path=write_video_asset(&video_asset_folder(project,true)?,id,&bytes)?;
+    drop(bytes);
+    let mut item=crate::media::probe(path.to_str().ok_or_else(||invalid("Invalid overlay video path"))?)
+        .map_err(ApiError::failed)?.to_new_media();
+    if item.kind!=model::MediaKind::Video||!item.duration.is_some_and(|d|d.is_finite()&&d>0.0){
+        return Err(refused("Portable asset must contain valid video"));
+    }
+    item.name="Custom overlay video".into();
+    Ok(item)
+}
+
+/// Generate a smooth, resolution-independent two-color gradient as native
+/// PNG media; its stable content ID can be persisted in custom recipes.
+/// Generation is deliberately outside timeline dry runs.
+pub fn prepare_overlay_gradient(config:&std::path::Path,from:&str,to:&str,angle:f64)->Result<String,ApiError>{
+    let rgba=|color:&str|->Result<[u8;4],ApiError>{
+        let text=overlay_hex(&json!(color))?;
+        let mut value=[0,0,0,255];
+        for (i,ch) in value.iter_mut().take((text.len()-1)/2).enumerate(){
+            *ch=u8::from_str_radix(&text[1+i*2..3+i*2],16).map_err(|_|invalid("Invalid gradient color"))?;
+        }
+        Ok(value)
+    };
+    if !angle.is_finite()||!(-360.0..=360.0).contains(&angle){return Err(invalid("Gradient angle must be -360 to 360 degrees"));}
+    let a=rgba(from)?;let b=rgba(to)?;let (dy,dx)=angle.to_radians().sin_cos();
+    let extent=dx.abs()+dy.abs();let (w,h)=(1024u32,576u32);
+    let mut pixels=Vec::with_capacity((w*h*4) as usize);
+    for y in 0..h{for x in 0..w{
+        let x=2.0*f64::from(x)/f64::from(w-1)-1.0;
+        let y=2.0*f64::from(y)/f64::from(h-1)-1.0;
+        let t=((x*dx+y*dy)/extent*0.5+0.5).clamp(0.0,1.0);
+        for i in 0..4{pixels.push((f64::from(a[i])*(1.0-t)+f64::from(b[i])*t).round() as u8);}
+    }}
+    let mut bytes=Vec::new();
+    {
+        let mut encoder=png::Encoder::new(&mut bytes,w,h);
+        encoder.set_color(png::ColorType::Rgba);encoder.set_depth(png::BitDepth::Eight);
+        let mut writer=encoder.write_header().map_err(|e|ApiError::failed(e.to_string()))?;
+        writer.write_image_data(&pixels).map_err(|e|ApiError::failed(e.to_string()))?;
+    }
+    store_portable_overlay_bytes(config,&bytes)
+}
+
+/// Repoint only the selected overlay PNG; immutable assets retain undo and other clips.
+pub fn overlay_gradient_edit_command(project:&Project,config:&std::path::Path,project_dir:&std::path::Path,clip_id:&str,gradient:&Value)->Result<Command,ApiError>{
+    let c=project.active().clip(clip_id).filter(|c|c.kind==ClipKind::Image&&c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)
+        &&!c.extra.contains_key("canvasOwner")&&!c.extra.contains_key("gpuCaptionSource")).ok_or_else(||refused("Select an editable overlay PNG layer"))?;
+    let _media=project.media_by_id(&c.media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder
+        &&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
+        .ok_or_else(||refused("Overlay PNG source missing"))?;
+    let g=validate_overlay_gradient(gradient)?;
+    let asset=prepare_overlay_gradient(config,g["from"].as_str().unwrap_or(""),g["to"].as_str().unwrap_or(""),g["angle"].as_f64().unwrap_or(0.0))?;
+    let (path,w,h)=materialize_portable_overlay_asset(config,project_dir,&asset)?;
+    let item=concat_project::commands::NewMedia{
+        path:path.to_string_lossy().into_owned(),name:"Overlay gradient".into(),duration:None,kind:model::MediaKind::Image,
+        width:Some(w),height:Some(h),frame_rate:None,frame_rate_fraction:None,video_codec:Some("png".into()),
+        audio_codec:None,has_audio:false,audio_tracks:Vec::new(),origin:None,color_space:Default::default(),
+    };
+    Ok(Command::Batch{commands:vec![
+        Command::ReplaceClipMedia{clip_id:clip_id.to_owned(),item,source_start:None,enhanced:false},
+        Command::UpdateClip{clip_id:clip_id.to_owned(),patch:ClipPatch{overlay_gradient:Some(g),..Default::default()}}
+    ]})
+}
+pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,spec:&Value)->Result<Value,ApiError>{
+    if spec["confirm"]!=true{return Err(invalid("Confirm local PNG preparation"));}
+    let id=match (spec["id"].as_str(),spec["gradient"].as_object()){
+        (Some(id),None)=>id.to_owned(),
+        (None,Some(g))=>{
+            if g.keys().any(|k|!matches!(k.as_str(),"from"|"to"|"angle")){return Err(invalid("Unknown gradient field"));}
+            let from=spec["gradient"]["from"].as_str().ok_or_else(||invalid("Missing start color"))?;
+            let to=spec["gradient"]["to"].as_str().ok_or_else(||invalid("Missing end color"))?;
+            let angle=overlay_num(&spec["gradient"],"angle",-360.0,360.0,0.0)?;
+            prepare_overlay_gradient(config,from,to,angle)?
+        },
+        _=>return Err(invalid("Specify one asset ID or a gradient")),
+    };
+    if id.starts_with("video-"){
+        let item=materialize_portable_overlay_video(config,project,&id)?;
+        return Ok(json!({"id":id,"path":item.path,"width":item.width,"height":item.height,"duration":item.duration,"kind":"video","prepared":true,"timelineChanged":false,"next":"Import this video as media, then apply the custom preset or use its mediaId in overlay_add."}));
+    }
+    let (path,width,height)=materialize_portable_overlay_asset(config,project,&id)?;
+    Ok(json!({"id":id,"path":path,"width":width,"height":height,"prepared":true,"timelineChanged":false,
+        "next":"Import this PNG as media, then use its mediaId in an overlay_add image layer."}))
+}
+
+pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
+    recipes.as_object().into_iter().flatten().map(|(name,recipe)|{
+        let mut row=json!({"id":format!("custom:{name}"),"name":name,"family":"overlay","category":"Custom",
+            "tool":"batch_edit","action":"overlay_add","editable":true,"duration":recipe["duration"]});
+        if settings{row["layers"]=recipe["layers"].clone();}
+        row
+    }).collect()
+}
+
+pub fn clip_group_schema()->Value{
+    json!({"type":"object","properties":{"action":{"const":"clip_group"},
+        "mode":{"enum":["group","ungroup","collapse","expand"]},"groupId":{"type":"string","minLength":1,"maxLength":128},"clipIds":{"type":"array","minItems":1,"maxItems":512,
+            "items":{"type":"string","minLength":1,"maxLength":128}}},
+        "required":["action","mode","clipIds"],"additionalProperties":false})
+}
+pub fn adjustment_layer_schema()->Value{
+    json!({"type":"object","properties":{"action":{"const":"adjustment_layer_add"},
+        "start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.034,"maximum":14400},
+        "strength":{"type":"number","minimum":0,"maximum":1},"name":{"type":"string","minLength":1,"maxLength":128},
+        "settings":{"type":"object","minProperties":1,"maxProperties":20}},
+        "required":["action","start","duration"],"additionalProperties":false})
+}
+/// Shared transform envelope for native overlay children. Translation is
+/// in frame fractions, zoom is around the frame center, not each child.
+fn overlay_motion_pose(mode:&str,strength:f64,x:f64,y:f64,scale:f64)->Result<[f64;3],ApiError>{
+    let (dx,dy,factor)=match mode{
+        "none"=>(0.0,0.0,1.0),
+        "slide-left"=>(-strength,0.0,1.0),
+        "slide-right"=>(strength,0.0,1.0),
+        "slide-up"=>(0.0,-strength,1.0),
+        "slide-down"=>(0.0,strength,1.0),
+        "zoom-in"=>(0.0,0.0,1.0-0.75*strength),
+        "zoom-out"=>(0.0,0.0,1.0+strength),
+        _=>return Err(invalid("Unknown overlay motion")),
+    };
+    let pose=[x*factor+dx,y*factor+dy,scale*factor];
+    if !(-3.0..=3.0).contains(&pose[0])||!(-3.0..=3.0).contains(&pose[1])||!(0.05..=8.0).contains(&pose[2]){
+        return Err(refused("Overlay motion exceeds native transform bounds"));
+    }
+    Ok(pose)
+}
+fn overlay_motion_keys(op:&Value,duration:f64,frame:f64,x:f64,y:f64,scale:f64)->Result<Vec<Value>,ApiError>{
+    let incoming=op["motionIn"].as_str().unwrap_or("none");let outgoing=op["motionOut"].as_str().unwrap_or("none");
+    let a=overlay_num(op,"motionInSeconds",0.0,10.0,if incoming=="none"{0.0}else{0.35})?;
+    let b=overlay_num(op,"motionOutSeconds",0.0,10.0,if outgoing=="none"{0.0}else{0.35})?;
+    let strength=overlay_num(op,"motionStrength",0.05,1.0,0.25)?;
+    if (incoming=="none")!=(a==0.0)||(outgoing=="none")!=(b==0.0){
+        return Err(invalid("Motion duration must match the chosen IN/OUT mode"));
+    }
+    if a==0.0&&b==0.0{return Ok(Vec::new());}
+    if a+b>duration-frame || [a,b].into_iter().any(|d|d>0.0&&(d<frame||d/duration<=model::KEY_EPSILON))
+        || (a>0.0&&b>0.0&&(duration-a-b)/duration<=model::KEY_EPSILON){
+        return Err(invalid("Overlay motion intervals overlap or exceed keyframe resolution"));
+    }
+    let rest=[x,y,scale];let mut samples=Vec::new();
+    if a>0.0{samples.push((0.0,overlay_motion_pose(incoming,strength,x,y,scale)?));samples.push((a/duration,rest));}
+    if b>0.0{samples.push((1.0-b/duration,rest));samples.push((1.0,overlay_motion_pose(outgoing,strength,x,y,scale)?));}
+    let mut keys=Vec::new();
+    for (at,pose) in samples{
+        for (i,property) in ["offsetX","offsetY","scale"].into_iter().enumerate(){
+            keys.push(json!({"property":property,"at":at,"value":pose[i],"ease":[0.42,0.0,0.58,1.0]}));
+        }
+    }
+    Ok(keys)
+}
+
+pub fn overlay_group_schema()->Value{
+    let n=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
+    json!({"type":"object","properties":{
+        "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128},
+        "mode":{"enum":["transform","remove","ungroup"]},
+        "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
+        "rotation":n(-180.0,180.0),"opacityFactor":n(0.0,1.0)},
+        "required":["action","groupId","mode"],"additionalProperties":false})
+}
+
 pub trait NativeEditor {
     /// Deterministic scoped transform/Canvas commands for saved sessions.
     fn saved_preset_operation(&mut self,op:&Value,prefs:&Value,project_dir:&std::path::Path,roots:&[std::path::PathBuf])->Result<Reply,ApiError>{
@@ -764,6 +1543,10 @@ pub trait NativeEditor {
         let action=op["action"].as_str().ok_or_else(||invalid("Missing action"))?;
         let mode=op["mode"].as_str().ok_or_else(||invalid("Missing mode"))?;
         let mut commands=Vec::new();
+        let explicit_seconds=if action=="bulk_animation" {
+            if op.get("durationSeconds").is_some() && mode!="apply" {return Err(invalid("durationSeconds is for apply; IN/OUT duration belongs in each slot"));}
+            op.get("durationSeconds").map(|v|number(v,0.1,3600.0)).transpose()?
+        } else {None};
         match (action,mode){
             ("bulk_adjustment","set"|"canvas")=>{
                 let settings=op.get("settings").filter(|v|v.as_object().is_some_and(|o|!o.is_empty()&&o.values().all(|v|!v.is_null()))).ok_or_else(||invalid("Supply adjustment settings"))?;
@@ -815,6 +1598,7 @@ pub trait NativeEditor {
                 commands.push(Command::ClearCanvasPresets{targets,locked_tracks});
             }
             ("bulk_animation","remove")=>{
+                if op.get("settings").is_some()||op.get("presetIndex").is_some(){return Err(invalid("Remove does not accept animation settings"));}
                 for id in &ids{let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
                     if concat_project::motion_preset::generated_ownership(c).is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone()});}}
             }
@@ -857,7 +1641,12 @@ pub trait NativeEditor {
                 if pool.is_empty(){return Err(refused("No compatible animation presets; star native presets in Concat first"));}
                 let canvas_family=canvas_preset_index(pool[0]).is_some();
                 let mut settings=concat_project::animation_settings::Settings::default();
-                if let Some(v)=op.get("settings"){settings=animation_override(settings,v,canvas_family)?;}
+                if let Some(v)=op.get("settings"){
+                    if explicit_seconds.is_some() && ["duration","duration_seconds","auto_fit"].iter().any(|key|v.get(*key).is_some()){
+                        return Err(invalid("durationSeconds replaces duration, duration_seconds and auto_fit"));
+                    }
+                    settings=animation_override(settings,v,canvas_family)?;
+                }
                 let frame=1.0/self.timeline().video.rate();
                 let mut previous=None;
                 let salt=format!("{mode}:{}",stable_project_seed(&before)?);
@@ -870,6 +1659,18 @@ pub trait NativeEditor {
                     let Some(index)=deterministic_pick(&eligible,&salt,id,previous) else{continue;};
                     let preset=if let Some(n)=canvas_preset_index(index){CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)}else{animation_from_index(index)}.ok_or_else(||invalid("Unknown animation"))?;
                     let Some(base)=concat_project::motion_preset::preset_base(c,std::iter::empty()) else{continue;};
+                    if let Some(seconds)=explicit_seconds{
+                        let mut configured=settings.clone();
+                        let style=if matches!(preset,MotionKind::Canvas(_)){
+                            configured.canvas.seed=c.id.bytes().fold(configured.canvas.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+                            let mask=if configured.corners>0.0{self.project().media_by_id(&c.media_id).and_then(|m|Some((m.width?,m.height?))).and_then(|(w,h)|concat_project::canvas_motion::rounded_mask(w,h,configured.corners))}else{None};
+                            Some((configured.canvas.blur,mask))
+                        }else{None};
+                        let keys=timed_animation_keys(&base,preset,frame,seconds,configured)?;
+                        commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:motion_id(preset).into(),canvas_style:style,recipe:Some(json!({"version":1,"durationSeconds":seconds,"settings":op["settings"],"frame":frame}))});
+                        previous=Some(index);
+                        continue;
+                    }
                     let generated=match preset{
                         MotionKind::Basic(p)=>{let mut a=settings.physics;if settings.canvas.auto_fit{a.duration=1.0;a.speed=1.0;}
                             p.keys_with(&base,frame,a.strength,a.duration,a.speed).ok().map(|v|(v.0,recipe(frame,a),None))},
@@ -922,6 +1723,7 @@ pub trait NativeEditor {
                 }
             }
             ("bulk_transition","remove")=>{
+                if ["presetId","duration","settings","intensity"].iter().any(|key|op.get(*key).is_some()) {return Err(invalid("Remove does not accept transition settings"));}
                 for id in &ids{if self.clip(id).is_some_and(|c|c.transition_in.is_some()){
                     commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{transition_in:Some(None),random_transition_signature:Some(None),..Default::default()}});
                 }}
@@ -936,6 +1738,8 @@ pub trait NativeEditor {
                         .filter(|id|mode!="favorites"||starred(prefs,"favourites",id)).collect()
                 };
                 if pool.is_empty(){return Err(refused("No compatible starred transitions"));}
+                let (intensity,params)=if mode=="apply" {transition_overrides(pool[0],op.get("settings"),op.get("intensity"))?}
+                    else {if op.get("settings").is_some()||op.get("intensity").is_some(){return Err(invalid("Custom transition controls require apply mode"));}(None,Default::default())};
                 let requested=op["duration"].as_f64().unwrap_or(0.9);
                 if !(0.1..=10.0).contains(&requested){return Err(invalid("Invalid transition duration"));}
                 let mut occupied=Vec::new();
@@ -960,7 +1764,7 @@ pub trait NativeEditor {
                     if span.end-span.start<3||occupied.iter().any(|(other,s)|*other!=b.id.as_str()&&span.overlaps(*s))||pending.iter().any(|s|span.overlaps(*s)){continue;}
                     pending.push(span);
                     previous=Some(id);
-                    commands.push(Command::UpdateClip{clip_id:b.id.clone(),patch:ClipPatch{transition_in:Some(Some(model::Transition{id:id.into(),duration,intensity:None,params:Default::default()})),random_transition_signature:Some(None),..Default::default()}});
+                    commands.push(Command::UpdateClip{clip_id:b.id.clone(),patch:ClipPatch{transition_in:Some(Some(model::Transition{id:id.into(),duration,intensity,params:params.clone()})),random_transition_signature:Some(None),..Default::default()}});
                 }
             }
             _=>return Err(refused("Unsupported native preset mode")),
@@ -1108,16 +1912,70 @@ pub trait NativeEditor {
     }
 
     fn live_native_commands(&mut self, spec:&Value) -> Result<Reply,ApiError> {
-        if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"))) {
+        if !spec.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"commands"|"compoundGroupId"))) {
             return Err(invalid("Unknown native command group field"));
         }
+        let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
+        // Parent appearance is an explicit group target, never a child edit.
+        if raw_commands.iter().any(|c|matches!(c["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"))) {
+            if raw_commands.len()!=1 || spec.get("compoundGroupId").is_some() {
+                return Err(invalid("Use one parent style command per native group, without child scope"));
+            }
+            let raw=&raw_commands[0];
+            if !raw.is_object(){return Err(invalid("Expected compound parent command"));}
+            let group_id=raw["groupId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid compound parent ID"))?.to_owned();
+            let current=concat_project::compound::parent_styles(self.timeline()).map_err(|e|refused(&e.to_string()))?.get(&group_id).cloned();
+            let style:Option<concat_project::compound::CompoundStyle>=match raw["op"].as_str(){
+                Some("setCompoundStyle")=>{
+                    if !raw.as_object().is_some_and(|o|o.len()==3&&o.contains_key("style")){return Err(invalid("Expected groupId and style; null disables parent compositing"));}
+                    serde_json::from_value(raw["style"].clone()).map_err(|e|invalid(&format!("Invalid parent style: {e}")))?
+                },
+                Some("applyCompoundMotion")=>{
+                    let node=concat_project::compound::nodes(self.timeline()).map_err(|e|refused(&e.to_string()))?.remove(&group_id).ok_or_else(||refused("Compound parent not found"))?;
+                    let video=&self.timeline().video;
+                    Some(compound_motion_style(&current.clone().unwrap_or_default(),node.duration,1.0/video.rate(),(video.width,video.height),raw)?)
+                },
+                Some("applyCompoundEffect")=>{
+                    let mut style=current.clone().unwrap_or_default();
+                    let id=raw["presetId"].as_str().ok_or_else(||invalid("Missing effect preset ID"))?;
+                    if raw["mode"]=="remove"{style.effects.retain(|e|e.id!=id);}
+                    else if raw["mode"]=="apply"{
+                        let settings=if gpu_catalogue_has("filters",id){
+                            // Native look presets carry their packaged settings.
+                            if raw.get("settings").is_some(){return Err(invalid("Named filter looks use their native preset defaults"));}
+                            if concat_effects::Catalogue::builtin().get(id).is_none(){return Err(invalid("Unknown filter preset"));}
+                            Default::default()
+                        }else{effect_overrides(id,raw.get("settings"))?};
+                        let mut entry=AppliedFilter::new(id);entry.params=settings;
+                        model::upsert_effect(&mut style.effects,entry);
+                    }else{return Err(invalid("Unknown parent effect mode"));}
+                    Some(style)
+                },
+                _=>return Err(invalid("Unsupported compound parent command")),
+            };
+            if let Some(style)=&style {style.validate().map_err(|e|ApiError::failed(e.to_string()))?;}
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            let before=concat_project::compound::parent_styles(self.timeline()).map_err(|e|ApiError::failed(e.to_string()))?.get(&group_id).cloned();
+            self.apply_result(Command::SetCompoundStyle{group_id:group_id.clone(),style:style.clone(),locked_tracks}).map_err(ApiError::failed)?;
+            let after=concat_project::compound::parent_styles(self.timeline()).map_err(|e|ApiError::failed(e.to_string()))?.get(&group_id).cloned();
+            if after!=style {return Err(refused("Parent style was not accepted"));}
+            let changed=usize::from(before!=after);
+            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":changed,"unchanged":1-changed,"groupId":group_id,"style":after}})));
+        }
+        let creation=raw_commands.iter().any(|c|c["op"]=="insertMedia"||c["op"]=="dragClips");
         let ids=native_ids(&spec["commands"])?;
+        let compound=spec["compoundGroupId"].as_str();
+        if creation&&(compound.is_none()||raw_commands.len()!=1){return Err(invalid("Compound insertion or duplication must be a separate scoped native command"));}
+        if ids.is_empty()&&!creation{return Err(invalid("Missing native targets"));}
+        if spec.get("compoundGroupId").is_some()&&compound.is_none_or(|id|id.is_empty()||id.len()>128){return Err(invalid("Invalid compound scope"));}
         let mut destinations=std::collections::BTreeMap::<String,(String,f64)>::new();
         let mut commands=Vec::new();
         {
             let timeline=self.timeline();
             let editable=timeline.tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
-            resolve_native_targets(timeline,self.selection(),&editable,&json!({"clipIds":ids}))?;
+            if let Some(group)=compound{
+                for id in &ids{if !timeline.clip(id).is_some_and(|c|concat_project::compound::contains(c,group)&&editable.contains(c.track_id.as_str())){return Err(refused("Compound child missing, hidden or locked"));}}
+            }else{resolve_native_targets(timeline,self.selection(),&editable,&json!({"clipIds":ids}))?;}
             for raw in spec["commands"].as_array().ok_or_else(||invalid("Expected native commands"))? {
                 if raw["op"]=="moveClips" {
                     for movement in raw["moves"].as_array().ok_or_else(||invalid("Expected moves"))? {
@@ -1131,14 +1989,33 @@ pub trait NativeEditor {
                     }
                 }
                 let command:Command=serde_json::from_value(raw.clone()).map_err(|e|invalid(&format!("Invalid native command: {e}")))?;
-                if !matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}) {
+                if matches!(&command,Command::ExtractAudio{..}) {
+                    return Err(refused("Persistent audio extraction writes a physical asset; use edit_apply with op extractAudio outside revision-bound production batches"));
+                }
+                if let Command::DragClips{request}=&command{
+                    if !request.duplicate||request.magnetic||request.moves.is_empty()||request.moves.iter().any(|m|!editable.contains(m.track_id.as_str())){return Err(refused("Compound duplication requires editable destination lanes and explicit copy mode"));}
+                }
+                if let Command::InsertMedia{track_id,tracks,linked_audio,..}=&command{
+                    if *linked_audio||!editable.contains(track_id.as_str())||tracks.iter().any(|t|!editable.contains(t.as_str())){return Err(refused("Compound insert requires visible unlocked lanes"));}
+                }
+                if let Command::SetEffectKey{clip_id,entry,key,value,..}=&command{
+                    let link=timeline.clip(clip_id).and_then(|c|c.video_effects.get(*entry)).ok_or_else(||invalid("Effect entry not found"))?;
+                    let mut settings=json!({});
+                    settings[key.as_str()]=json!(*value);
+                    effect_overrides(&link.id,Some(&settings))?;
+                }
+                let scoped_only=matches!(&command,Command::InsertMedia{..}|Command::DragClips{..}|Command::SplitClips{..}|Command::RemoveClips{..}|Command::TrimClip{ripple:true,..}|Command::SetClipTransform{..}|Command::SetClipSpeed{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..});
+                if scoped_only&&compound.is_none(){return Err(refused("This native command requires an explicit compound scope"));}
+                if !scoped_only&&!matches!(&command,Command::SetClipKey{..}|Command::ClearClipKey{..}|Command::MoveClips{..}|Command::TrimClip{ripple:false,..}|Command::ExtractAudio{..}) {
                     return Err(invalid("Unsupported native command"));
                 }
                 commands.push(command);
             }
         }
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        let batch=Command::Batch{commands};
+        let command=if let Some(group)=compound{Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks:self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect(),command:Box::new(batch)}}else{batch};
+        let view=self.apply_result(command).map_err(ApiError::failed)?;
         // The legacy mover can snap to a nearby gap. Refuse a silent
         // relocation; the outer transaction restores every staged edit.
         for (id,(track,start)) in &destinations {
@@ -1146,6 +2023,12 @@ pub trait NativeEditor {
             if clip.track_id!=*track || (clip.start-*start).abs()>0.000_001 {
                 return Err(refused("Requested exact move was not accepted; split the plan or choose an available gap"));
             }
+        }
+        if creation{
+            let created=view.created_id.as_ref().ok_or_else(||refused("Compound creation returned no clip"))?;
+            let group=compound.ok_or_else(||invalid("Missing compound scope"))?;
+            if !self.clip(created).is_some_and(|c|concat_project::compound::contains(c,group)){return Err(refused("Created clip is outside compound"));}
+            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":1,"unchanged":0,"createdId":created,"note":"One scoped creation operation completed"}})));
         }
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
@@ -1172,6 +2055,74 @@ pub trait NativeEditor {
         let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
+    }
+
+    /// Group arbitrary editable native clips without flattening or changing timing.
+    fn native_clip_group(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let mode=op["mode"].as_str().ok_or_else(||invalid("Invalid group mode"))?;
+        if !matches!(mode,"group"|"ungroup"|"collapse"|"expand"){return Err(invalid("Invalid group mode"));}
+        let grouped=mode=="group";
+        let raw=op["clipIds"].as_array().filter(|a|(1..=512).contains(&a.len())).ok_or_else(||invalid("Supply clip IDs"))?;
+        let mut ids=Vec::new();
+        for row in raw {
+            let id=row.as_str().ok_or_else(||invalid("Invalid clip ID"))?;
+            if ids.iter().any(|s:&String|s==id)||self.clip(id).is_none(){return Err(invalid("Duplicate or missing clip ID"));}
+            ids.push(id.to_owned());
+        }
+        let node=op["groupId"].as_str();
+        if node.is_some()&&!matches!(mode,"collapse"|"expand"){return Err(invalid("groupId is for collapse/expand only"));}
+        let ids=if let Some(g)=node{
+            if ids.iter().any(|id|!self.clip(id).is_some_and(|c|concat_project::drag_edit::clip_in_group(c,g))){return Err(invalid("Clip does not belong to compound node"));}
+            self.timeline().clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,g)).map(|c|c.id.clone()).collect()
+        }else{concat_project::drag_edit::expand_groups(self.timeline(),&ids)};
+        if ids.len()>512 || grouped&&ids.len()<2{return Err(invalid("Group requires 2 to 512 clips"));}
+        for id in &ids {
+            let c=self.clip(id).ok_or_else(||refused("Group member missing"))?;
+            if self.locked(&c.track_id)||!self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible)
+                ||["canvasOwner","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))
+                ||matches!(mode,"group"|"ungroup")&&c.extra.contains_key("concatOverlayMember"){
+                return Err(refused("Group contains protected or noneditable clips"));
+            }
+            if !grouped&&concat_project::drag_edit::group_of(c).is_none(){return Err(refused("Select grouped clips to ungroup"));}
+        }
+        let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+        let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+        let command=if let Some(g)=node{
+            Command::SetNestedClipGroupCollapsed{group_id:g.to_owned(),locked_tracks,collapsed:mode=="collapse"}
+        }else if matches!(mode,"collapse"|"expand"){
+            Command::SetClipGroupCollapsed{clip_ids:ids.clone(),locked_tracks,collapsed:mode=="collapse"}
+        }else{Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped}};
+        let view=self.apply_result(command).map_err(ApiError::failed)?;
+        let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
+        reported_view(&before,result,&ids,true)
+    }
+
+    /// Reuse the native adjustment layer, with an explicitly bounded span and strength.
+    fn native_adjustment_layer_add(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let start=number(&op["start"],0.0,14400.0)?;
+        let duration=number(&op["duration"],0.034,14400.0)?;
+        let strength=overlay_num(op,"strength",0.0,1.0,1.0)?;
+        let end=start+duration;
+        let picture_end=self.timeline().clips.iter().filter(|c|matches!(c.kind,ClipKind::Image|ClipKind::Video)&&!c.extra.contains_key("canvasOwner"))
+            .map(|c|c.start+c.duration).fold(0.0_f64,f64::max);
+        if end>picture_end+1e-6{return Err(refused("Adjustment layer must fit within the visual timeline"));}
+        let name=op.get("name").map(|v|v.as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=128)
+            .ok_or_else(||invalid("Invalid layer name"))).transpose()?.unwrap_or("Adjustment Layer");
+        let chain=vec![AppliedFilter::new("concat.adjust")];
+        let effects=if let Some(settings)=op.get("settings"){adjustment_chain(&chain,settings)?}else{chain};
+        let view=self.apply_result(Command::AddLayerClip{track_id:None,start,duration:Some(duration),
+            effect_id:"concat.adjust".into(),name:name.into()}).map_err(ApiError::failed)?;
+        let id=view.created_id.ok_or_else(||refused("Adjustment layer was not created"))?;
+        let c=self.clip(&id).ok_or_else(||refused("Adjustment layer missing"))?;
+        if c.kind!=ClipKind::Layer||(c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6||self.locked(&c.track_id){
+            return Err(refused("Native adjustment layer did not preserve requested span"));
+        }
+        if c.video_effects!=effects||(c.opacity-strength).abs()>1e-6 {
+            self.apply_result(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{video_effects:Some(effects),
+                opacity:Some(strength),..Default::default()}}).map_err(ApiError::failed)?;
+        }
+        Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":1,"createdClipId":id,
+            "start":start,"duration":duration,"strength":strength}})))
     }
 
     /// Place an already-imported sound as an ordinary editable audio clip.
@@ -1207,6 +2158,352 @@ pub trait NativeEditor {
         self.apply_result(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{volume:Some(gain),muted:Some(false),..Default::default()}})
             .map_err(ApiError::failed)?;
         Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":1,"createdClipId":id,"start":start,"duration":duration,"volume":gain}})))
+    }
+
+
+    /// Create editable native overlay children and group them in one production
+    /// transaction. A shared opacity envelope is applied to each child.
+    fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let start=number(&op["start"],0.0,14400.0)?;
+        let duration=number(&op["duration"],0.034,14400.0)?;
+        let frame=1.0/self.timeline().video.rate();
+        if duration<frame || start+duration>14400.0 {return Err(invalid("Overlay exceeds timeline bounds"));}
+        let fade_in=overlay_num(op,"fadeIn",0.0,10.0,0.0)?;
+        let fade_out=overlay_num(op,"fadeOut",0.0,10.0,0.0)?;
+        if fade_in+fade_out>duration-frame {return Err(invalid("Overlay fade intervals overlap"));}
+        for fade in [fade_in,fade_out] {
+            if fade>0.0 && (fade<frame || fade/duration<=model::KEY_EPSILON) {
+                return Err(invalid("Overlay fade too short for native frame/key resolution"));
+            }
+        }
+        if fade_in>0.0 && fade_out>0.0 && (duration-fade_in-fade_out)/duration<=model::KEY_EPSILON {
+            return Err(invalid("Overlay hold too short for native key resolution"));
+        }
+        let mut layers=match (op["presetId"].as_str(),op["layers"].as_array()){
+            (Some(id),None)=>overlay_preset_layers(id).ok_or_else(||invalid("Unknown overlay preset"))?,
+            (None,Some(layers)) if (1..=24).contains(&layers.len())=>layers.clone(),
+            _=>return Err(invalid("Supply exactly one preset or a custom layer list")),
+        };
+        let background=op["background"].as_str().unwrap_or("original");
+        if background!="blurred"&&op.get("backgroundBlurRadius").is_some(){return Err(invalid("Blur radius requires blurred background"));}
+        if background!="image"&&op.get("backgroundGradient").is_some(){return Err(invalid("Gradient metadata requires an image background"));}
+        match background {
+            "blurred"=>{
+                if op.get("backgroundColor").is_some()||op.get("backgroundMediaId").is_some(){return Err(invalid("Blur background accepts radius and opacity only"));}
+                let radius=overlay_num(op,"backgroundBlurRadius",1.0,50.0,20.0)?;
+                let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,1.0)?;
+                layers.insert(0,json!({"kind":"blur","radius":radius,"opacity":opacity}));
+            },
+            "original"=>{if op.get("backgroundColor").is_some()||op.get("backgroundOpacity").is_some()||op.get("backgroundMediaId").is_some(){
+                return Err(invalid("Original background accepts no background override"));}},
+            "darkened"|"solid"=>{
+                if op.get("backgroundMediaId").is_some(){return Err(invalid("Solid background does not use an image")); }
+                let fill=op.get("backgroundColor").map(overlay_hex).transpose()?.unwrap_or_else(||"#000000".into());
+                let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,if background=="darkened"{0.55}else{1.0})?;
+                layers.insert(0,json!({"kind":"shape","name":"Overlay background","shape":"square",
+                    "width":1.0,"height":1.0,"fill":fill,"opacity":opacity}));
+            },
+            "image"|"video"=>{
+                if op.get("backgroundColor").is_some(){return Err(invalid("Media background does not accept a solid color"));}
+                let id=op["backgroundMediaId"].as_str().ok_or_else(||invalid("Choose imported background media"))?;
+                let kind=if background=="video"{model::MediaKind::Video}else{model::MediaKind::Image};
+                let media=self.project().media_by_id(id).filter(|m|m.kind==kind&&!m.placeholder)
+                    .ok_or_else(||refused("Background media is not imported or has the wrong type"))?;
+                let w=media.width.filter(|v|*v>0).ok_or_else(||invalid("Background image width unknown"))?;
+                let h=media.height.filter(|v|*v>0).ok_or_else(||invalid("Background image height unknown"))?;
+                let video=&self.timeline().video;
+                if video.width==0||video.height==0{return Err(invalid("Invalid project dimensions"));}
+                let aspect=f64::from(w)/f64::from(h);
+                let target=f64::from(video.width)/f64::from(video.height);
+                let scale=(aspect/target).max(target/aspect);
+                if scale>8.0{return Err(invalid("Background image aspect is too extreme"));}
+                let opacity=overlay_num(op,"backgroundOpacity",0.0,1.0,1.0)?;
+                let mut layer=json!({"kind":background,"mediaId":id,"scale":scale,"opacity":opacity});
+                if let Some(g)=op.get("backgroundGradient"){layer["gradient"]=validate_overlay_gradient(g)?;}
+                layers.insert(0,layer);
+            },
+            _=>return Err(invalid("Unknown overlay background")),
+        }
+        let mut ids=Vec::with_capacity(layers.len());
+        for layer in &layers{
+            let first=overlay_num(layer,"startFraction",0.0,1.0,0.0)?;
+            let last=overlay_num(layer,"endFraction",0.0,1.0,1.0)?;
+            if last<=first{return Err(invalid("Overlay layer end must follow its start"));}
+            let staggered=first!=0.0||last!=1.0;
+            if staggered&&(fade_in>0.0||fade_out>0.0||
+                ["motionIn","motionOut"].iter().any(|key|op[*key].as_str().is_some_and(|m|m!="none"))){
+                return Err(invalid("Use authored layer keys for staggered overlays rather than shared fades or motion"));
+            }
+            let (start,duration)=if staggered{
+                let a=((start+duration*first)/frame).round()*frame;
+                let b=((start+duration*last)/frame).round()*frame;
+                if b-a<frame-1e-6{return Err(invalid("Staggered overlay layer is shorter than one frame"));}
+                (a,b-a)
+            }else{(start,duration)};
+            let x=overlay_num(layer,"offsetX",-3.0,3.0,0.0)?;
+            let y=overlay_num(layer,"offsetY",-3.0,3.0,0.0)?;
+            let rotation=overlay_num(layer,"rotation",-180.0,180.0,0.0)?;
+            let scale=overlay_num(layer,"scale",0.05,8.0,1.0)?;
+            let opacity=overlay_num(layer,"opacity",0.0,1.0,1.0)?;
+            let command=match layer["kind"].as_str(){
+                Some("blur")=>{
+                    let _=number(&layer["radius"],1.0,50.0)?;
+                    if ids.len()!=0{return Err(invalid("Blur must be the bottommost overlay layer"));}
+                    Command::AddLayerClip{track_id:None,start,duration:Some(duration),effect_id:"concat.gaussian-blur".into(),name:"Overlay Background Blur".into()}
+                },
+                Some("video")=>{
+                    let resolved;
+                    let media_id=match (layer["mediaId"].as_str(),layer["assetId"].as_str()){
+                        (Some(id),None)=>id,
+                        (None,Some(asset))=>{
+                            let filename=video_asset_filename(asset)?;
+                            let matches=self.project().media.iter().filter(|m|{
+                                let path=std::path::Path::new(&m.path);
+                                path.file_name().and_then(|s|s.to_str())==Some(filename.as_str())&&
+                                    path.parent().and_then(|p|p.file_name()).and_then(|s|s.to_str())==Some("overlay-assets")
+                            }).collect::<Vec<_>>();
+                            if matches.len()!=1{return Err(refused("Prepare and import the portable video before applying the preset"));}
+                            resolved=matches[0].id.clone();resolved.as_str()
+                        },
+                        _=>return Err(invalid("Supply either video mediaId or assetId")),
+                    };
+                    let media=self.project().media_by_id(media_id).filter(|m|m.kind==model::MediaKind::Video&&!m.placeholder)
+                        .ok_or_else(||refused("Import the overlay video into the project first"))?;
+                    if !media.duration.is_some_and(|d|d.is_finite()&&d+1e-6>=duration){
+                        return Err(refused("Overlay video must be at least as long as the overlay; looping is not automatic"));
+                    }
+                    let media_id=media.id.clone();
+                    let track_id=self.apply_result(Command::AddTrack{bottom:false}).map_err(ApiError::failed)?
+                        .created_id.ok_or_else(||refused("Overlay video track was not created"))?;
+                    Command::AddClip{media_id,track_id,start,ripple:false}
+                },
+                Some("image")=>{
+                    let resolved;
+                    let media_id=match (layer["mediaId"].as_str(),layer["assetId"].as_str()){
+                        (Some(id),None)=>id,
+                        (None,Some(asset))=>{
+                            if !concat_project::overlay_assets::valid_asset_id(asset){return Err(invalid("Unknown overlay asset ID"));}
+                            let filename=format!("{asset}.png");
+                            let matches=self.project().media.iter().filter(|m|{
+                                let path=std::path::Path::new(&m.path);
+                                path.file_name().and_then(|v|v.to_str())==Some(filename.as_str())
+                                    &&path.parent().and_then(|p|p.file_name()).and_then(|v|v.to_str())==Some("overlay-assets")
+                            }).collect::<Vec<_>>();
+                            if matches.len()!=1{return Err(refused("Prepare and import the portable PNG asset before applying this recipe"));}
+                            resolved=matches[0].id.clone();resolved.as_str()
+                        },
+                        _=>return Err(invalid("Supply either mediaId or assetId")),
+                    };
+                    let media=self.project().media_by_id(media_id).filter(|m|m.kind==model::MediaKind::Image&&!m.placeholder
+                        &&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
+                        .ok_or_else(||refused("Import the transparent PNG into the project first"))?;
+                    let media_id=media.id.clone();
+                    let track_id=self.apply_result(Command::AddTrack{bottom:false}).map_err(ApiError::failed)?
+                        .created_id.ok_or_else(||refused("Overlay image track was not created"))?;
+                    Command::AddClip{media_id,track_id,start,ripple:false}
+                },
+                Some("shape")=>{
+                    let kind=layer["shape"].as_str().and_then(model::ShapeKind::parse).ok_or_else(||invalid("Unknown overlay shape"))?;
+                    let optional_hex=|v:&Value|if v.as_str()==Some(""){Ok(String::new())}else{overlay_hex(v)};
+                    let style=model::ShapeStyle{kind,size:overlay_num(layer,"size",0.01,2.0,0.35)?,
+                        width:number(&layer["width"],0.0,2.0)?,
+                        height:number(&layer["height"],0.0,2.0)?,fill:optional_hex(&layer["fill"])?,
+                        stroke:layer.get("stroke").map(optional_hex).transpose()?.unwrap_or_default(),
+                        stroke_width:overlay_num(layer,"strokeWidth",0.0,0.5,0.0)?,
+                        corner_radius:overlay_num(layer,"cornerRadius",0.0,0.5,0.0)?,..Default::default()};
+                    let name=layer["name"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=128)
+                        .ok_or_else(||invalid("Invalid overlay shape name"))?;
+                    Command::AddShapeClip{track_id:None,above:true,start,duration:Some(duration),style:Some(style),name:name.into()}
+                },
+                Some("text")=>{
+                    let content=layer["content"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=2048)
+                        .ok_or_else(||invalid("Invalid overlay text"))?;
+                    let mut style=TextStyle::default();
+                    style.content=content.into();style.shadow=false;
+                    style.font_size=overlay_num(layer,"fontSize",0.01,1.0,0.05)?;
+                    let mut patch=json!({"fontSize":style.font_size,"content":content,"shadow":false});
+                    for key in ["fontFamily","fontWeight","color","background","maxWidth","maxHeight","italic","align","strokeWidth",
+                        "strokeColor","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY",
+                        "lineHeight","tracking","decoration","backdrop"] {
+                        if let Some(value)=layer.get(key){patch[key]=value.clone();}
+                    }
+                    if let Some(value)=layer.get("textOpacity"){patch["opacity"]=value.clone();}
+                    let style=title_style(&style,&patch)?;
+                    Command::AddTextClip{track_id:None,above:true,start,duration:Some(duration),style:Some(style),offset_y:None}
+                },
+                _=>return Err(invalid("Unsupported overlay layer")),
+            };
+            let id=self.apply_result(command).map_err(ApiError::failed)?.created_id
+                .ok_or_else(||refused("Overlay layer creation returned no clip ID"))?;
+            if matches!(layer["kind"].as_str(),Some("image"|"video")) {
+                let actual=self.clip(&id).ok_or_else(||refused("Overlay media missing"))?.duration;
+                if (actual-duration).abs()>1e-6 {
+                    self.apply_result(Command::TrimClip{clip_id:id.clone(),edge:TrimEdge::End,delta:duration-actual,ripple:false})
+                        .map_err(ApiError::failed)?;
+                }
+            }
+            let c=self.clip(&id).ok_or_else(||refused("Overlay child missing"))?;
+            if (c.start-start).abs()>1e-6||(c.duration-duration).abs()>1e-6||
+                !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
+                return Err(refused("Overlay child placement was not exact and editable"));
+            }
+            let is_blur=layer["kind"]=="blur";
+            let mut commands=Vec::new();
+            let mut patch=ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()};
+            if layer["kind"]=="video"{patch.muted=Some(true);}
+            if matches!(layer["kind"].as_str(),Some("image"|"video")){
+                patch.flip_h=layer["flipH"].as_bool();patch.flip_v=layer["flipV"].as_bool();
+                patch.blend=layer["blend"].as_str().map(str::to_owned);
+                if let Some(v)=layer.get("crop"){
+                    let crop:model::Crop=serde_json::from_value(v.clone()).map_err(|e|invalid(&format!("Invalid overlay crop: {e}")))?;
+                    if crop.tidy()!=crop{return Err(invalid("Overlay crop exceeds native bounds"));}
+                    patch.crop=Some(Some(crop));
+                }
+                if let Some(v)=layer.get("mask"){
+                    let mask:model::ClipMask=serde_json::from_value(v.clone()).map_err(|e|invalid(&format!("Invalid overlay mask: {e}")))?;
+                    if mask.tidy()!=mask{return Err(invalid("Overlay mask exceeds native bounds"));}
+                    patch.mask=Some(Some(mask));
+                }
+                if let Some(v)=layer.get("videoEffects"){patch.video_effects=Some(overlay_media_effects(v)?);}
+            }
+            if let Some(g)=layer.get("gradient"){if layer["kind"]!="image"{return Err(invalid("Only an image layer can carry gradient metadata"));}patch.overlay_gradient=Some(validate_overlay_gradient(g)?); }
+            if is_blur{
+                let mut effect=AppliedFilter::new("concat.gaussian-blur");
+                effect.params.insert("radius".into(),number(&layer["radius"],1.0,50.0)?);
+                patch.video_effects=Some(vec![effect]);
+            }else{
+                commands.push(Command::SetClipTransform{clip_id:id.clone(),scale:Some(scale),offset_x:Some(x),
+                    offset_y:Some(y),rotation:Some(rotation),
+                    stretch_x:layer.get("stretchX").map(|v|number(v,model::ranges::MIN_STRETCH,model::ranges::MAX_STRETCH)).transpose()?,
+                    stretch_y:layer.get("stretchY").map(|v|number(v,model::ranges::MIN_STRETCH,model::ranges::MAX_STRETCH)).transpose()?});
+            }
+            commands.push(Command::UpdateClip{clip_id:id.clone(),patch});
+            let motion=if is_blur{Vec::new()}else{overlay_motion_keys(op,duration,frame,x,y,scale)?};
+            if let Some(keys)=layer["keys"].as_array(){
+                if is_blur&&keys.iter().any(|k|k["property"]!="opacity"){return Err(invalid("Blur background supports opacity keys only"));}
+                if !motion.is_empty()&&keys.iter().any(|k|matches!(k["property"].as_str(),Some("offsetX"|"offsetY"|"scale"))){
+                    return Err(invalid("Shared motion cannot overwrite authored spatial keys"));
+                }
+                if keys.iter().any(|k|k["property"]=="opacity") && (fade_in>0.0||fade_out>0.0){
+                    return Err(invalid("Custom opacity keys cannot be combined with a global fade"));
+                }
+                let mut regular=Vec::new();
+                for key in keys{
+                    let property=key["property"].as_str().and_then(KeyProperty::from_name).ok_or_else(||invalid("Unknown overlay key property"))?;
+                    if KeyProperty::MASK.contains(&property){
+                        if !matches!(layer["kind"].as_str(),Some("image"|"video")){return Err(invalid("Mask keys require a media overlay"));}
+                        let value=key["value"].as_f64().filter(|v|v.is_finite()).ok_or_else(||invalid("Invalid overlay mask key"))?;
+                        if model::ClipMask::clamp(property,value)!=value{return Err(invalid("Overlay mask key exceeds native bounds"));}
+                        let mut raw=key.clone();raw["op"]=json!("setClipKey");raw["clipId"]=json!(id);
+                        commands.push(serde_json::from_value(raw).map_err(|e|invalid(&format!("Invalid overlay mask key: {e}")))?);
+                    }else{regular.push(key.clone());}
+                }
+                commands.extend(title_commands(&id,&json!({"keys":regular}))?);
+            }
+            if !motion.is_empty(){commands.extend(title_commands(&id,&json!({"keys":motion}))?);}
+            if fade_in>0.0 || fade_out>0.0 {
+                let mut keys=vec![];
+                if fade_in>0.0 {keys.push(json!({"property":"opacity","at":0.0,"value":0.0}));
+                    keys.push(json!({"property":"opacity","at":fade_in/duration,"value":opacity}));}
+                if fade_out>0.0 {keys.push(json!({"property":"opacity","at":1.0-fade_out/duration,"value":opacity}));
+                    keys.push(json!({"property":"opacity","at":1.0,"value":0.0}));}
+                commands.extend(title_commands(&id,&json!({"keys":keys}))?);
+            }
+            self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+            ids.push(id);
+        }
+        if ids.len()>1{
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id))
+                .map(|t|t.id.clone()).collect();
+            self.apply_result(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped:true})
+                .map_err(ApiError::failed)?;
+        }
+        let group=ids.first().and_then(|id|self.clip(id)).and_then(concat_project::drag_edit::group_of);
+        if ids.len()>1 && (group.is_none()||ids.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=group)){
+            return Err(refused("Overlay group was not formed"));
+        }
+        Ok(Reply::Document(json!({"productionReport":{"requested":ids.len(),"changed":ids.len(),
+            "createdClipIds":ids,"groupId":group,"start":start,"duration":duration}})))
+    }
+
+
+    /// Edit the complete explicitly named native overlay group. A group
+    /// transform uses the frame center as pivot, with pixel-correct aspect
+    /// compensation. Individual layer opacity multiplies existing fade keys.
+    fn native_overlay_group(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let group=op["groupId"].as_str().filter(|s|!s.is_empty()&&s.chars().count()<=128)
+            .ok_or_else(||invalid("Supply an exact overlay group ID"))?;
+        let mode=op["mode"].as_str().ok_or_else(||invalid("Missing overlay group mode"))?;
+        let members:Vec<Clip>=self.timeline().clips.iter()
+            .filter(|c|concat_project::drag_edit::group_of(c)==Some(group))
+            .map(|c|c.as_ref().clone()).collect();
+        if !(2..=25).contains(&members.len())||!members.iter().all(|c|c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)){
+            return Err(refused("Expected a native shape/text overlay group"));
+        }
+        for c in &members {
+            if !(matches!(c.kind,ClipKind::Shape|ClipKind::Image|ClipKind::Video) && !c.extra.contains_key("canvasOwner") || is_title(c)
+                ||c.kind==ClipKind::Layer&&c.video_effects.len()==1&&c.video_effects[0].id=="concat.gaussian-blur")
+                || !self.timeline().tracks.iter().any(|t|t.id==c.track_id&&t.visible&&!self.locked(&t.id)){
+                return Err(refused("Overlay group contains protected, locked or unrelated clips"));
+            }
+        }
+        if mode=="transform" && members.iter().any(|c|concat_project::drag_edit::visible_compound_group(c).is_some()) {
+            return Err(refused("Use compound parent transform for a collapsed overlay group, or expand it to edit individual layers"));
+        }
+        let ids=members.iter().map(|c|c.id.clone()).collect::<Vec<_>>();
+        let fields=["offsetX","offsetY","scaleFactor","rotation","opacityFactor"];
+        let mut commands=Vec::new();
+        match mode{
+            "remove"|"ungroup"=>{
+                if fields.iter().any(|k|op.get(*k).is_some()){return Err(invalid("Remove and ungroup do not accept transforms"));}
+                let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id))
+                    .map(|t|t.id.clone()).collect();
+                commands.push(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped:false});
+                if mode=="remove"{commands.push(Command::RemoveClips{clip_ids:ids.clone(),ripple:false});}
+            },
+            "transform"=>{
+                if !fields.iter().any(|k|op.get(*k).is_some()){return Err(invalid("Supply a group transform"));}
+                let dx=overlay_num(op,"offsetX",-1.0,1.0,0.0)?;
+                let dy=overlay_num(op,"offsetY",-1.0,1.0,0.0)?;
+                let scale=overlay_num(op,"scaleFactor",0.05,8.0,1.0)?;
+                let rotation=overlay_num(op,"rotation",-180.0,180.0,0.0)?;
+                let opacity=overlay_num(op,"opacityFactor",0.0,1.0,1.0)?;
+                let spatial=dx!=0.0||dy!=0.0||scale!=1.0||rotation!=0.0;
+                let video=&self.timeline().video;
+                if video.width==0||video.height==0{return Err(refused("Invalid frame dimensions"));}
+                let ratio=f64::from(video.width)/f64::from(video.height);
+                let (sin,cos)=rotation.to_radians().sin_cos();
+                for c in &members{
+                    if spatial&&c.kind!=ClipKind::Layer{
+                        if c.keys.iter().any(|k|matches!(k.property,KeyProperty::Scale|KeyProperty::OffsetX|KeyProperty::OffsetY|KeyProperty::Rotation)){
+                            return Err(refused("Spatial group transform would change authored motion; edit those keys explicitly"));
+                        }
+                        let x=(c.offset_x*ratio*cos-c.offset_y*sin)*scale/ratio+dx;
+                        let y=(c.offset_x*ratio*sin+c.offset_y*cos)*scale+dy;
+                        let s=c.scale*scale;
+                        if !(-3.0..=3.0).contains(&x)||!(-3.0..=3.0).contains(&y)||!(0.05..=8.0).contains(&s){
+                            return Err(refused("Group transform exceeds native bounds"));
+                        }
+                        commands.push(Command::SetClipTransform{clip_id:c.id.clone(),scale:Some(s),
+                            offset_x:Some(x),offset_y:Some(y),rotation:Some((c.rotation+rotation+180.0).rem_euclid(360.0)-180.0),
+                            stretch_x:None,stretch_y:None});
+                    }
+                    if opacity!=1.0{
+                        commands.push(Command::UpdateClip{clip_id:c.id.clone(),patch:ClipPatch{opacity:Some(c.opacity*opacity),..Default::default()}});
+                        for k in c.keys.iter().filter(|k|k.property==KeyProperty::Opacity){
+                            commands.push(Command::SetClipKey{clip_id:c.id.clone(),property:KeyProperty::Opacity,at:k.at,
+                                value:k.value*opacity,ease:k.ease.clone()});
+                        }
+                    }
+                }
+            },
+            _=>return Err(invalid("Unknown overlay group mode")),
+        }
+        if commands.is_empty()||commands.len()>512{return Err(invalid("No changes or overlay workload too large"));}
+        let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
+        reported_view(&before,result,&ids,true)
     }
 
     fn live_text_operation(&mut self,op:&Value)->Result<Reply,ApiError>{
@@ -1282,6 +2579,15 @@ pub trait NativeEditor {
                 commands.extend(title_commands(id,op)?);
             }
         }
+        if action=="text_group"{
+            if ids.len()<2{return Err(invalid("Select at least two title clips"));}
+            // Never expand into pre-existing groups or alter other media.
+            if ids.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())){
+                return Err(refused("Ungroup the existing titles in the editor first"));
+            }
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            commands.push(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped:true});
+        }
         if action=="text_remove"{commands.push(Command::RemoveClips{clip_ids:ids.clone(),ripple:false});}
         if commands.is_empty(){return Err(invalid("No title changes requested"));}
         let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
@@ -1309,7 +2615,14 @@ impl NativeEditor for SavedEditor<'_>{
         let timeline=self.session.project().active();
         let locked_tracks=timeline.tracks.iter().filter(|t|!self.editable.contains(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
         let command=if locked_tracks.is_empty(){command}else{Command::ProtectTrackLocks{timeline_id:timeline.id.clone(),locked_tracks,command:Box::new(command)}};
-        self.session.apply(command)
+        let before=timeline.tracks.iter().map(|t|t.id.clone()).collect::<std::collections::HashSet<_>>();
+        let result=self.session.apply(command)?;
+        // Fresh tracks minted inside this authorized transaction are editable;
+        // existing hidden/locked tracks retain the original scope.
+        for track in &self.session.project().active().tracks {
+            if track.visible && !before.contains(&track.id){self.editable.insert(track.id.clone());}
+        }
+        Ok(result)
     }
 }
 #[cfg(test)]
@@ -1339,6 +2652,40 @@ mod tests{
     }
 
     use super::*;
+    #[test]
+    fn explicit_seconds_and_slot_speed_preserve_native_frame_timing(){
+        let frame=1.0/30.0;
+        let clip=Clip::blank("c","t",ClipKind::Image,"image",0.0,10.0);
+        let preset=slot_preset(6).unwrap();
+        let keys=timed_animation_keys(&clip,preset,frame,1.0,Default::default()).unwrap();
+        assert!((keys.last().unwrap().at*clip.duration-1.0).abs()<1e-9);
+        let pair:MotionPair=serde_json::from_value(json!({"in":{"presetIndex":8,"durationSeconds":1.0,"settings":{"speed":2.0}},"out":{"presetIndex":43,"durationSeconds":0.5}})).unwrap();
+        let keys=motion_pair_keys(&clip,&pair,frame).unwrap();
+        assert!(keys.iter().any(|k|k.property==KeyProperty::Opacity&&(k.at*clip.duration-0.5).abs()<1e-9));
+        assert!(keys.iter().any(|k|k.property==KeyProperty::Opacity&&(k.at*clip.duration-1.0).abs()<1e-9));
+        for index in [0,2,3,6,7,42] {
+            let pair:MotionPair=serde_json::from_value(json!({"in":{"presetIndex":index,"durationSeconds":0.8},"out":{"presetIndex":index,"durationSeconds":0.6}})).unwrap();
+            assert!(motion_pair_keys(&clip,&pair,frame).is_ok(),"native preset {index}");
+        }
+        assert!(timed_animation_keys(&clip,preset,frame,20.0,Default::default()).is_err());
+    }
+    #[test]
+    fn transition_overrides_validate_native_controls(){
+        let settings=json!({"direction":2,"softness":1.5,"speed":1.2});
+        let (strength,params)=transition_overrides("concat.diagonal-wipe",Some(&settings),Some(&json!(0.6))).unwrap();
+        assert_eq!(strength,Some(0.6));
+        assert_eq!(params["direction"],2.0);
+        assert_eq!(params["softness"],1.5);
+        for bad in [json!({"direction":1.5}),json!({"speed":5}),json!({"unknown":1}),json!({"intensity":50})] {
+            assert!(transition_overrides("concat.diagonal-wipe",Some(&bad),None).is_err());
+        }
+        assert!(transition_overrides("concat.image-blend",Some(&settings),None).is_err());
+        assert!(transition_overrides("concat.diagonal-wipe",None,Some(&json!(1.1))).is_err());
+        assert!(transition_overrides("concat.cross-dissolve",Some(&json!({"speed":1.2})),None).is_ok());
+        assert!(transition_overrides("concat.cross-dissolve",None,Some(&json!(0.5))).is_err());
+        assert!(transition_overrides("concat.dip-to-color",Some(&json!({"dip_green":0.8})),None).is_ok());
+        assert!(transition_overrides("concat.blur-dissolve",Some(&json!({"strength":60,"softness":1.2})),None).is_ok());
+    }
     #[test]
     fn headless_adaptive_config_requires_real_palette_before_apply(){
         let number=concat_project::canvas_preset::ACTIVE_PRESETS[0];

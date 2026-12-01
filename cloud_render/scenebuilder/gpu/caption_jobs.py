@@ -35,7 +35,7 @@ STYLE_FIELDS = {
     "fontFamily", "fontSize", "fontWeight", "color", "strokeColor", "strokeWidth",
     "shadow", "opacity", "background", "backgroundRadius", "backgroundPaddingX",
     "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground",
-    "maxWidth", "maxHeight",
+    "maxWidth", "maxHeight", "backgroundFit", "decoration", "backdrop",
 }
 ENGINE_VERSION = 2
 

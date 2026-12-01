@@ -925,6 +925,7 @@ pub struct Studio {
     /// about a track that the document does not.
     pub lanes: crate::panes::timeline::TimelinePane,
     pub selection: Vec<String>,
+    compound_edit_scope: Option<String>,
     pub playhead: f32,
     pub playing: bool,
     transport: slint::Timer,
@@ -1781,7 +1782,7 @@ fn adjust_rows(chain: &[AppliedFilter], at: Option<f64>) -> Vec<AppliedParamData
         .params
         .iter()
         // The wheels and curves are drawn by widgets of their own.
-        .filter(|param| !param.kind.is_compound())
+        .filter(|param| !param.kind.is_compound() && (package.id()!="concat.animation-motion-blur" || param.key=="strength"))
         .map(|param| {
             let keyed = held.is_some_and(|entry| entry.is_keyed(&param.key));
             let (here, prev, next) = match (held, at) {
@@ -1847,7 +1848,7 @@ fn unpacked(value: f64) -> slint::Color {
 // renderer parameters, including hidden authored values and random seeds.
 fn particle_browser_param_visible(id: &str, key: &str) -> bool {
     match key {
-        "density" | "size" | "speed" | "opacity" => true,
+        "density" | "size" | "speed" | "opacity" | "scope" | "blend_mode" => true,
         "twinkle" => id == "concat.particles-stars",
         "glow" => matches!(id,
             "concat.particles-gold-sparkles" | "concat.particles-embers" |
@@ -1957,7 +1958,8 @@ fn chain_rows(chain: &[AppliedFilter]) -> (Vec<AppliedEntryData>, Vec<AppliedPar
             .manifest
             .params
             .iter()
-            .filter(|param| !param.kind.is_compound() && param.kind != ParamType::Color)
+            .filter(|param| !param.kind.is_compound() && param.kind != ParamType::Color
+                && (package.id()!="concat.animation-motion-blur" || param.key=="strength"))
         {
             let step = if param.step > 0.0 {
                 param.step
@@ -2460,6 +2462,7 @@ impl Studio {
             waves: RefCell::new(HashMap::new()),
             lanes: crate::panes::timeline::TimelinePane::default(),
             selection: Vec::new(),
+            compound_edit_scope:None,
             playhead: 0.0,
             // ~20px a second: a ten-second cut fits a pane at its default width.
             playing: false,
@@ -2794,6 +2797,19 @@ impl Studio {
         row_at(&self.lane_heights(), y)
     }
 
+    /// The open compound's absolute bounds. View coordinates are local;
+    /// the editing engine and source decoding remain in project seconds.
+    pub(crate) fn compound_view_bounds(&self)->Option<(f32,f32)>{
+        let group=self.compound_edit_scope.as_ref()?;
+        let mut start=f64::INFINITY;
+        let mut end=f64::NEG_INFINITY;
+        for c in &self.timeline().clips{
+            if concat_project::compound::contains(c,group){
+                start=start.min(c.start);end=end.max(c.start+c.duration);
+            }
+        }
+        (start.is_finite()&&end.is_finite()&&end>start).then_some((start as f32,end as f32))
+    }
     /// Seconds the project runs to, for Fit and for the scroll floor.
     pub fn duration(&self) -> f32 {
         self.timeline().clips.iter().fold(0.0_f64, |longest, clip| {
@@ -2814,9 +2830,9 @@ impl Studio {
             return 0.0;
         }
         let moving:std::collections::HashSet<_>=moving.iter().copied().collect();
-        let mut targets=vec![0.0,f64::from(self.playhead)];
+        let mut targets=vec![f64::from(self.compound_view_bounds().map_or(0.0,|b|b.0)),f64::from(self.playhead)];
         for clip in &self.timeline().clips {
-            if !moving.contains(clip.id.as_str()){targets.extend([clip.start,clip.start+clip.duration]);}
+            if self.scoped_clip(clip)&&!moving.contains(clip.id.as_str()){targets.extend([clip.start,clip.start+clip.duration]);}
         }
         targets.sort_by(f64::total_cmp);
         let mut best=0.0;let mut best_distance=threshold;
@@ -2905,6 +2921,11 @@ impl Studio {
             return command;
         }
         let locked_tracks: Vec<_> = self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
+        let command=if !self.production_transaction && !matches!(&command,Command::SetCompoundStyle{..}){
+            if let Some(group)=&self.compound_edit_scope{
+                Command::EditCompoundChildren{group_id:group.clone(),locked_tracks:locked_tracks.clone(),command:Box::new(command)}
+            }else{command}
+        }else{command};
         if locked_tracks.is_empty() { command } else {
             Command::ProtectTrackLocks {timeline_id:self.timeline().id.clone(),locked_tracks,command:Box::new(command)}
         }
@@ -2970,6 +2991,14 @@ impl Studio {
                 rate_num: settings.rate_num, rate_den: settings.rate_den, opened_at,
             }]));
         }
+        // Recent management is scoped to idle Home and uses the same host
+        // engine as the GUI. Never route deletion through a timeline edit.
+        match &request {
+            Request::ProjectRecentList => return self.live_recent_list(),
+            Request::ProjectDelete { .. } | Request::ProjectRemoveFromRecent { .. } =>
+                return self.live_recent_mutate(&request),
+            _ => {}
+        }
         // Home navigation is distinct from legacy project_open (attach-only).
         match &request {
             Request::LiveInspect { path, action, args } if path == "project-home" && action == "project_home_list" => {
@@ -2997,9 +3026,9 @@ impl Studio {
             Request::ProjectOpen { path } | Request::ProjectGet { path } | Request::LiveInspect { path, .. } |
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
-            Request::EditUndo { path } | Request::EditRedo { path } => path,
+            Request::EditUndo { path } | Request::EditRedo { path } | Request::PreviewFrame { path, .. } => path,
             _ => return Err(ApiError::new(ErrorCode::Refused,
-                "Live mode only edits the open GUI project. Use the GUI for project creation, closing, preview rendering and export.")),
+                "Live mode only edits the open GUI project. Use the GUI for project creation, closing and export.")),
         };
         let session = self.session.as_ref().ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Open a project in Concat first"))?;
         // Use the exact path from project_list; do not resolve a remote path.
@@ -3021,6 +3050,13 @@ impl Studio {
             || self.gesture.blocks_live_edit() || self.confirm.is_some() || self.cb_home || self.export.open
         {
             return Err(ApiError::new(ErrorCode::Busy, "Finish the current GUI gesture, playback, recording or dialog before live editing"));
+        }
+        if let Request::PreviewFrame {time,output,width,height,..} = &request {
+            if output.is_some() { return Err(ApiError::new(ErrorCode::Refused,"Live preview is inline only")); }
+            if width.is_some()!=height.is_some(){return Err(ApiError::invalid("Supply both preview dimensions"));}
+            let session=self.session.as_ref().ok_or_else(||ApiError::new(ErrorCode::NotOpen,"Project closed"))?;
+            return concat_api::live_session_picture(session,&self.host.titles,&self.host.monitor,*time,
+                (*width).zip(*height)).map(Reply::Picture);
         }
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
         match request {
@@ -3126,6 +3162,7 @@ impl Studio {
             .map(|clip| clip.id.clone())
             .collect();
         self.selection.retain(|id| survivors.contains(id));
+        if let Some(group)=&self.compound_edit_scope{if !self.timeline().clips.iter().any(|c|concat_project::compound::contains(c,group)){self.compound_edit_scope=None;}}
         self.schedule_autosave();
         self.sync_audio();
         self.request_media_art();
@@ -3138,6 +3175,8 @@ impl Studio {
     pub fn undo(&mut self) {
         self.caption_preview.clear();
         self.flush_commit();
+        self.last_commit=None;
+        if let Some(session)=self.session.as_mut(){session.end_gesture();}
         self.echo = None;
         if let Some(session) = self.session.as_mut()
             && session.can_undo()
@@ -3150,6 +3189,8 @@ impl Studio {
     pub fn redo(&mut self) {
         self.caption_preview.clear();
         self.flush_commit();
+        self.last_commit=None;
+        if let Some(session)=self.session.as_mut(){session.end_gesture();}
         self.echo = None;
         if let Some(session) = self.session.as_mut()
             && session.can_redo()
@@ -3297,6 +3338,13 @@ impl Studio {
         let clips = if cached {
             std::sync::Arc::clone(&self.flat.as_ref().expect("checked").3)
         } else {
+            // Do not cache a flattened, visually incorrect preview when the
+            // saved compound appearance is malformed. Preserve the document.
+            if let Err(error) = concat_project::compound::render_specs(self.timeline()) {
+                log::warn!("Preview refused invalid compound: {error}");
+                self.notify(&format!("Preview refused: {error}"), true);
+                return None;
+            }
             let mut clips = concat_export::flatten::flatten_timeline_in(
                 self.project(),
                 None,
@@ -3544,6 +3592,7 @@ impl Studio {
         // The timeline was clicked: it has the monitor back.
         self.close_source();
         self.playhead = seconds.max(0.0);
+        if let Some((start,end))=self.compound_view_bounds(){self.playhead=self.playhead.clamp(start,end);}
         if self.prefs.playhead_stops_at_end {
             self.playhead = self.playhead.min(self.duration().max(0.0));
         }
@@ -4317,6 +4366,9 @@ impl Studio {
 
     /// Compose a canvas from native editable media, rectangle and title clips.
     pub fn apply_canvas_preset(&mut self, json: &str, all: bool, images:bool, videos:bool) {
+        if !self.production_transaction && (self.compound_edit_scope.is_some() || (!all && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
+            self.notify("Canvas layout presets need ungrouped media; use parent Canvas Motion for a compound.",true);return;
+        }
         let config = match concat_project::canvas_preset::Config::from_json(json) {
             Ok(config) => config, Err(e) => { self.notify(&e, true); return; }
         };
@@ -4328,11 +4380,15 @@ impl Studio {
             ((c.kind==model::ClipKind::Image && images)||(c.kind==model::ClipKind::Video && videos)) && !c.extra.contains_key("canvasOwner")
             && !self.locked(&c.track_id)
             && self.timeline().track(&c.track_id).is_some_and(|t| t.visible)
+            && concat_project::drag_edit::group_of(c).is_none()
             && (all || self.selection.contains(&c.id))).map(|c|c.id.clone()).collect();
         self.stage_canvas_plans(vec![(config,targets)]);
     }
 
     pub fn apply_canvas_favourites_randomly(&mut self, images:bool,videos:bool,selected_only:bool) {
+        if !self.production_transaction && (self.compound_edit_scope.is_some() || (selected_only && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
+            self.notify("Canvas layout presets need ungrouped media; use parent Canvas Motion for a compound.",true);return;
+        }
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         let pool:Vec<_>=concat_project::canvas_preset::ACTIVE_PRESETS.into_iter().filter(|preset|self.prefs.canvas_preset_favourites.contains(&format!("canvas:{preset}")))
             .filter_map(concat_project::canvas_preset::Config::editor_default).collect();
@@ -4342,6 +4398,7 @@ impl Studio {
             ((c.kind==model::ClipKind::Image && images)||(c.kind==model::ClipKind::Video && videos))
             && !c.extra.contains_key("canvasOwner") && !self.locked(&c.track_id)
             && self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
+            && concat_project::drag_edit::group_of(c).is_none()
             && (!selected_only || self.selection.contains(&c.id)))
             .map(|c|(pool[draw(pool.len())].clone(),vec![c.id.clone()])).collect();
         if plans.is_empty() {self.notify("No eligible media in the chosen scope.",true);return;}
@@ -4349,6 +4406,9 @@ impl Studio {
     }
 
     pub fn clear_canvas_presets(&mut self, selected_only:bool, images:bool, videos:bool) {
+        if !self.production_transaction && (self.compound_edit_scope.is_some() || (selected_only && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())))) {
+            self.notify("Ungroup media before clearing owned Canvas layout layers.",true);return;
+        }
         if !images && !videos { self.notify("Choose Images or Video Clips first.",true);return; }
         self.flush_commit();
         let locked_tracks:Vec<_>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
@@ -4454,11 +4514,19 @@ impl Studio {
     /// Applying a look is a GPU configuration edit, valid with zero caption
     /// segments. All project metadata and any existing cue styling share one
     /// atomic Undo step; no desktop transcription or sample timeline clips.
+    pub(crate) fn reload_custom_caption_presets(&mut self){
+        self.text_presets=presets::all(&self.host.dirs);
+    }
+
     pub fn apply_caption_preset(&mut self, preset: &str, all: bool) {
+        if all && self.compound_edit_scope.is_some() {self.notify("Return to the main timeline before changing the project-wide caption look.",true);return;}
+        if !all && self.selection.iter().any(|id|self.clip(id).is_some_and(|c|self.scoped_collapsed(c).is_some())) {
+            self.notify("Open the compound and select its caption children to edit their text look.",true);return;
+        }
         self.flush_commit();
         let Some(style) = self.caption_effective_style(preset).filter(|_| {
             self.text_presets.iter().any(|p|
-                p.id == preset && p.id.starts_with("cuda-caption."))
+                p.id == preset && concat_api::caption_presets::is_caption(&p.id))
         }) else {
             self.notify("Unknown CUDA caption preset", true);
             return;
@@ -4466,6 +4534,7 @@ impl Studio {
         let selected_caption_lane = self.selection.iter()
             .filter_map(|id| self.clip(id))
             .find(|c| c.kind == model::ClipKind::Text
+                && self.scoped_clip(c) && self.scoped_collapsed(c).is_none()
                 && !c.extra.contains_key("canvasOwner")
                 && !self.locked(&c.track_id))
             .map(|c| c.track_id.clone());
@@ -4475,6 +4544,7 @@ impl Studio {
             // otherwise style only positively identified captions, never titles.
             self.timeline().clips.iter()
                 .filter(|clip| clip.kind == model::ClipKind::Text
+                    && self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none()
                     && !self.locked(&clip.track_id)
                     && !clip.extra.contains_key("canvasOwner")
                     && self.timeline().track(&clip.track_id).is_some_and(|t| t.visible)
@@ -4488,6 +4558,7 @@ impl Studio {
             self.edit_targets().into_iter()
                 .filter(|id| self.clip(id).is_some_and(|clip|
                     clip.kind == model::ClipKind::Text
+                    && self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none()
                     && !self.locked(&clip.track_id)
                     && !clip.extra.contains_key("canvasOwner")
                     && self.timeline().track(&clip.track_id).is_some_and(|t| t.visible)))
@@ -4495,6 +4566,26 @@ impl Studio {
         };
         if !all && ids.is_empty() {
             self.notify("Select existing captions before Apply to Selected", true);
+            return;
+        }
+        if concat_api::caption_presets::is_custom(preset){
+            if concat_api::caption_presets::pending_gpu_request(self.project()){
+                self.notify("Finish or clear the pending GPU caption request before applying a custom look",true);return;
+            }
+            let Some(mut custom)=self.text_presets.iter().find(|p|p.id==preset).and_then(|p|p.custom.clone()) else{return;};
+            if ids.is_empty(){self.notify("Generate or select captions before applying a custom preset",true);return;}
+            custom.style=style.clone();custom.style.content.clear();custom.style.karaoke_words.clear();custom.style.karaoke_word=None;
+            let mut commands=Vec::new();
+            for id in ids{
+                let Some(clip)=self.clip(&id) else{continue;};
+                match custom.commands(clip){
+                    Ok(next)=>commands.extend(next),
+                    Err(error)=>{self.notify(&format!("{:?}",error),true);return;}
+                }
+                if commands.len()>2048{self.notify("Apply custom preset in smaller caption groups",true);return;}
+            }
+            self.ensure_font(&custom.style.font_family);
+            self.apply(Command::Batch{commands});
             return;
         }
         let mut commands = Vec::new();
@@ -4524,80 +4615,7 @@ impl Studio {
             }
         }
         if all {
-            let mut wire_style = serde_json::to_value(&style).unwrap_or_default();
-            if let Some(fields) = wire_style.as_object_mut() {
-                fields.remove("content");
-                fields.remove("karaokeWords");
-                fields.remove("karaokeWord");
-            }
-            // Keep the complete editable native style in captionPreset, but
-            // transmit only renderer-supported fields to the Salad worker.
-            // The worker's v1 validator rejects native-only fields such as
-            // italic, align, tracking and lineHeight.
-            let mut gpu_style = wire_style.clone();
-            if let Some(fields) = gpu_style.as_object_mut() {
-                fields.retain(|field, _| matches!(field.as_str(),
-                    "fontFamily" | "fontSize" | "fontWeight" | "color" |
-                    "strokeColor" | "strokeWidth" | "shadow" | "opacity" |
-                    "background" | "backgroundRadius" | "backgroundPaddingX" |
-                    "backgroundPaddingY" | "karaoke" | "karaokeColor" |
-                    "karaokeBackground" | "maxWidth" | "maxHeight"
-                ));
-            }
-            let position = self.project().extra.get("captionPreset")
-                .filter(|old| old.get("presetId").and_then(|p| p.as_str()) == Some(preset))
-                .and_then(|old| old.get("position")).cloned()
-                .unwrap_or_else(|| serde_json::json!({
-                    "anchor": "bottom-center", "offsetX": 0.0,
-                    "offsetY": 0.35, "safeMargin": 0.08
-                }));
-            // The worker takes normalized frame coordinates rather than the
-            // native offset-from-centre representation of the saved preset.
-            let gpu_position = serde_json::json!({
-                "x": (0.5 + position.get("offsetX")
-                    .and_then(serde_json::Value::as_f64).unwrap_or(0.0)).clamp(0.0, 1.0),
-                "y": (0.5 + position.get("offsetY")
-                    .and_then(serde_json::Value::as_f64).unwrap_or(0.35)).clamp(0.0, 1.0)
-            });
-            let existing_source = self.project().extra.get("gpuCaptionRequest")
-                .and_then(|req| req.get("sourceClipId"))
-                .and_then(|id| id.as_str())
-                .filter(|id| self.timeline().clip(id).is_some_and(|c|
-                    matches!(c.kind, model::ClipKind::Audio | model::ClipKind::Video)))
-                .map(str::to_owned);
-            let narration = self.timeline().clips.iter()
-                .find(|c| c.kind == model::ClipKind::Audio)
-                .map(|c| c.id.clone());
-            let video_with_sound = self.timeline().clips.iter()
-                .find(|c| c.kind == model::ClipKind::Video
-                    && self.project().media.iter().any(|m|
-                        m.id == c.media_id && m.has_audio))
-                .map(|c| c.id.clone());
-            let source_id = existing_source.or(narration).or(video_with_sound);
-            commands.push(Command::SetCaptionPresetSettings {
-                settings: serde_json::json!({
-                    "version": 1, "presetId": preset,
-                    "generateOnGpu": true, "style": wire_style,
-                    "position": position, "sourceClipId": source_id
-                }),
-            });
-            if let Some(source_id) = source_id {
-                // Preserve the exact one-of-nine gallery selection. PR #76
-                // supports native IDs; collapsing them to classic loses style.
-                commands.push(Command::SetGpuCaptionRequest {
-                    request: Some(serde_json::json!({
-                        "version": 1, "sourceClipId": source_id,
-                        "model": "small", "language": null,
-                        "wordTimestamps": true, "preset": preset,
-                        "renderAfter": true, "style": gpu_style,
-                        "position": gpu_position
-                    })),
-                });
-            } else {
-                // The project setting still saves before narration exists;
-                // do not hand the current worker an invalid sourceClipId.
-                commands.push(Command::SetGpuCaptionRequest { request: None });
-            }
+            commands.extend(concat_api::caption_presets::gpu_caption_configuration(self.project(),preset,&style));
         }
         if commands.is_empty() { return; }
         if let Some((family, path)) = self.text_presets.iter()
@@ -4669,13 +4687,507 @@ impl Studio {
         })
     }
 
+    /// Place an embedded PNG as ordinary, project-owned image media.
+    pub(crate) fn place_builtin_overlay(&mut self, id: &str) {
+        if let Err(error) = self.place_builtin_overlay_inner(id) {
+            self.notify(&error, true);
+        }
+    }
+
+    fn place_builtin_overlay_inner(&mut self, id: &str) -> Result<(), String> {
+        if self.compound_edit_scope.is_some(){return Err("Return to the main timeline before inserting overlay layers".into());}
+        let media_id=self.import_portable_overlay_asset(id)?;
+        self.place_overlay_png_media(&media_id,5.0)
+    }
+
+    fn import_portable_overlay_asset(&mut self,id:&str)->Result<String,String>{
+        let project=self.session.as_ref().ok_or("No project is open")?;
+        if id.starts_with("video-"){
+            let item=concat_api::native_production::materialize_portable_overlay_video(&self.host.dirs.config,std::path::Path::new(project.path()),id).map_err(|e|e.message)?;
+            if let Some(existing)=self.project().media.iter().find(|m|m.path==item.path){return Ok(existing.id.clone());}
+            return self.apply_result(Command::AddMedia{item})?.created_id.ok_or("Overlay video was not imported".into());
+        }
+        let (file,width,height)=concat_api::native_production::materialize_portable_overlay_asset(
+            &self.host.dirs.config,std::path::Path::new(project.path()),id).map_err(|e|e.message)?;
+        let name=concat_project::overlay_assets::builtin_catalog().ok().and_then(|v|v.into_iter().find(|a|a.id==id).map(|a|a.name))
+            .unwrap_or_else(||"Custom overlay PNG".into());
+        let path = file.to_string_lossy().into_owned();
+        let existing = self.project().media.iter().find(|m| m.path == path).map(|m| m.id.clone());
+        let media_id = match existing {
+            Some(id) => id,
+            None => self.apply_result(Command::AddMedia {
+                item: concat_project::commands::NewMedia {
+                    path, name, duration: None, kind: model::MediaKind::Image,
+                    width: Some(width), height: Some(height), frame_rate: None,
+                    frame_rate_fraction: None, video_codec: Some("png".into()),
+                    audio_codec: None, has_audio: false, audio_tracks: Vec::new(),
+                    origin: None, color_space: Default::default(),
+                },
+            })?.created_id.ok_or("Overlay media was not imported")?,
+        };
+        Ok(media_id)
+    }
+
+    fn selected_png_media(&self)->Option<String>{
+        if self.media.selected.len()!=1{return None;}
+        self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&m.kind==model::MediaKind::Image
+            &&!m.placeholder&&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
+            .map(|m|m.id.clone())
+    }
+
+    fn place_overlay_png_media(&mut self,media_id:&str,duration:f32)->Result<(),String>{
+        if self.compound_edit_scope.is_some(){return Err("Return to the main timeline before inserting overlay layers".into());}
+        let start=f64::from(self.playhead.max(0.0));
+        let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
+        let op=serde_json::json!({"action":"overlay_add","start":start,"duration":duration,
+            "layers":[{"kind":"image","mediaId":media_id}]});
+        self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true}))
+            .map_err(|e|e.message)?;
+        self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect();
+        Ok(())
+    }
+
+    pub(crate) fn place_selected_overlay_png(&mut self,duration:f32){
+        let result=self.selected_png_media().ok_or_else(||"Select exactly one imported PNG in Media first".to_owned())
+            .and_then(|id|self.place_overlay_png_media(&id,duration));
+        if let Err(error)=result{self.notify(&error,true);}
+
+    }
+
+    /// Insert native overlay presets through the same atomic path as MCP.
+    pub(crate) fn place_overlay_preset(&mut self, id: &str) {
+        if self.session.is_none() { return; }
+        if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting overlay presets.",true);return;}
+        let start=f64::from(self.playhead.max(0.0));
+        let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
+        let spec=serde_json::json!({"action":"batch_edit","operations":[{"action":"overlay_add",
+            "presetId":id,"start":start,"duration":5.0}],"requireAll":true});
+        match self.live_production(spec) {
+            Ok(_)=>{ self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect(); },
+            Err(error)=>self.notify(&error.message,true),
+        }
+    }
+
+    pub(crate) fn apply_overlay_controls(&mut self,id:&str,duration:f32,background:i32,color:&str,opacity:f32,fade_in:f32,fade_out:f32) {
+        self.apply_overlay_with_motion(id,duration,background,color,opacity,fade_in,fade_out,0,0,0.35,0.35,0.25);
+    }
+
+    pub(crate) fn apply_overlay_with_motion(&mut self,id:&str,duration:f32,background:i32,color:&str,opacity:f32,fade_in:f32,fade_out:f32,motion_in:i32,motion_out:i32,in_seconds:f32,out_seconds:f32,strength:f32) {
+        if self.session.is_none(){return;}
+        if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting overlay presets.",true);return;}
+        let start=f64::from(self.playhead.max(0.0));
+        let mut op=if let Some(name)=id.strip_prefix("custom:"){
+            let lib=match concat_mcp::production::overlay_library::load(&self.host.dirs.config){Ok(v)=>v,Err(e)=>{self.notify(&e.message,true);return;}};
+            let Some(recipe)=lib.templates.get(name) else{self.notify("Custom overlay no longer exists",true);return;};
+            let mut recipe=recipe.clone();recipe["start"]=serde_json::json!(start);recipe["duration"]=serde_json::json!(duration);
+            recipe
+        }else{serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration})};
+        if let Some(layers)=op["layers"].as_array_mut(){
+            for layer in layers{
+                if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
+                    match self.import_portable_overlay_asset(&asset){
+                        Ok(media)=>{layer.as_object_mut().expect("layer object").remove("assetId");layer["mediaId"]=serde_json::json!(media);},
+                        Err(error)=>{self.notify(&error,true);return;}
+                    }
+                }
+            }
+        }
+        op["fadeIn"]=serde_json::json!(fade_in);op["fadeOut"]=serde_json::json!(fade_out);
+        let modes=["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"];
+        let Some(incoming)=usize::try_from(motion_in).ok().and_then(|i|modes.get(i)) else{self.notify("Invalid IN motion",true);return;};
+        let Some(outgoing)=usize::try_from(motion_out).ok().and_then(|i|modes.get(i)) else{self.notify("Invalid OUT motion",true);return;};
+        op["motionIn"]=serde_json::json!(incoming);op["motionOut"]=serde_json::json!(outgoing);
+        op["motionInSeconds"]=serde_json::json!(if motion_in==0{0.0}else{in_seconds});
+        op["motionOutSeconds"]=serde_json::json!(if motion_out==0{0.0}else{out_seconds});
+        op["motionStrength"]=serde_json::json!(strength);
+        match background {
+            0=>{},
+            1|2=>{op["background"]=serde_json::json!(if background==1{"darkened"}else{"solid"});
+                op["backgroundColor"]=serde_json::json!(color);op["backgroundOpacity"]=serde_json::json!(opacity);},
+            5=>{
+                let fields=color.split('|').collect::<Vec<_>>();
+                if fields.len()!=3{self.notify("Specify both gradient colors and angle",true);return;}
+                let Ok(angle)=fields[2].parse::<f64>()else{self.notify("Invalid gradient angle",true);return;};
+                let asset=match concat_api::native_production::prepare_overlay_gradient(&self.host.dirs.config,fields[0],fields[1],angle){
+                    Ok(id)=>id,Err(e)=>{self.notify(&e.message,true);return;}
+                };
+                let id=match self.import_portable_overlay_asset(&asset){Ok(id)=>id,Err(e)=>{self.notify(&e,true);return;}};
+                op["background"]=serde_json::json!("image");op["backgroundMediaId"]=serde_json::json!(id);op["backgroundOpacity"]=serde_json::json!(opacity);
+                op["backgroundGradient"]=serde_json::json!({"from":fields[0],"to":fields[1],"angle":angle});
+            },
+            4=>{op["background"]=serde_json::json!("blurred");
+                let Ok(radius)=color.parse::<f64>()else{self.notify("Enter a blur radius between 1 and 50",true);return;};
+                op["backgroundBlurRadius"]=serde_json::json!(radius);op["backgroundOpacity"]=serde_json::json!(opacity);},
+            3=>{let Some(id)=self.selected_png_media() else{self.notify("Select an imported background PNG in Media first",true);return;};
+                op["background"]=serde_json::json!("image");op["backgroundMediaId"]=serde_json::json!(id);
+                op["backgroundOpacity"]=serde_json::json!(opacity);},
+            6=>{
+                let id=if self.media.selected.len()==1{self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&m.kind==model::MediaKind::Video&&!m.placeholder).map(|m|m.id.clone())}else{None};
+                let Some(id)=id else{self.notify("Select one imported background video in Media first",true);return;};
+                op["background"]=serde_json::json!("video");op["backgroundMediaId"]=serde_json::json!(id);
+                op["backgroundOpacity"]=serde_json::json!(opacity);
+            },
+            _=>{self.notify("Invalid overlay background",true);return;}
+        }
+        let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
+        match self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
+            Ok(_)=>{self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect();},
+            Err(error)=>self.notify(&error.message,true),
+        }
+    }
+
+    /// Build thumbnails in a throwaway native session, never in the user's
+    /// timeline. Titles/shapes and the final compositing use the same engine
+    /// as the editor/export, including portable PNGs, opacity and motion keys.
+    fn render_overlay_thumbnail(dirs: concat_host::AppDirs, mut op: serde_json::Value)
+        -> Result<Vec<u8>,String>
+    {
+        use concat_api::native_production::{NativeEditor,SavedEditor};
+        use concat_host::preview::{FrameSpec,Monitor};
+        use std::path::PathBuf;
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); }
+        }
+        const W:u32=320;
+        const H:u32=180;
+        let duration=op["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0)
+            .ok_or("Invalid thumbnail duration")?;
+        op["start"]=serde_json::json!(0.0);
+        // Only the shared, portable recipe format is accepted; never open
+        // project-specific media references from the library.
+        if op.get("backgroundMediaId").is_some(){return Err("Non-portable thumbnail background".into());}
+        let root=dirs.data.join("overlay-thumbnail-scratch");
+        std::fs::create_dir_all(&root).map_err(|e|e.to_string())?;
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e|e.to_string())?.as_nanos();
+        let folder=root.join(format!("{}-{stamp}",std::process::id()));
+        std::fs::create_dir(&folder).map_err(|e|e.to_string())?;
+        let scratch=Scratch(folder);
+        let settings=concat_project::DocumentSettings{
+            name:"Overlay thumbnail".into(),width:1920,height:1080,rate_num:30,rate_den:1,
+        };
+        let mut session=Session::open(scratch.0.to_str().ok_or("Invalid scratch path")?,settings)?;
+        if let Some(layers)=op["layers"].as_array_mut(){
+            let mut imported=HashMap::<String,String>::new();
+            for layer in layers {
+                if layer.get("mediaId").is_some(){
+                    return Err("Non-portable thumbnail layer".into());
+                }
+                if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
+                    let id=if let Some(id)=imported.get(&asset){id.clone()}else if layer["kind"]=="video"{
+                        let item=concat_api::native_production::materialize_portable_overlay_video(&dirs.config,&scratch.0,&asset).map_err(|e|e.message)?;
+                        let id=session.apply(Command::AddMedia{item})?.created_id.ok_or("Thumbnail video import failed")?;
+                        imported.insert(asset,id.clone());id
+                    }else{
+                        let (file,width,height)=concat_api::native_production::materialize_portable_overlay_asset(
+                            &dirs.config,&scratch.0,&asset).map_err(|e|e.message)?;
+                        let id=session.apply(Command::AddMedia{item:concat_project::commands::NewMedia{
+                            path:file.to_string_lossy().into_owned(),name:"Overlay PNG".into(),
+                            duration:None,kind:model::MediaKind::Image,width:Some(width),height:Some(height),
+                            frame_rate:None,frame_rate_fraction:None,video_codec:Some("png".into()),
+                            audio_codec:None,has_audio:false,audio_tracks:Vec::new(),origin:None,
+                            color_space:Default::default(),
+                        }})?.created_id.ok_or("Thumbnail PNG import failed")?;
+                        imported.insert(asset,id.clone());id
+                    };
+                    layer.as_object_mut().ok_or("Invalid thumbnail layer")?.remove("assetId");
+                    layer["mediaId"]=serde_json::json!(id);
+                }
+            }
+        }
+        // A neutral native sample backing keeps white and dark artwork visible.
+        // It is not a part of the preset or the user's project.
+        session.apply(Command::AddShapeClip{track_id:None,above:true,start:0.0,duration:Some(duration),
+            style:Some(model::ShapeStyle{kind:model::ShapeKind::parse("square").ok_or("Missing square shape")?,
+                width:1.0,height:1.0,fill:"#626770".into(),..Default::default()}),
+            name:"Thumbnail sample background".into()})?;
+        let editable=session.project().active().tracks.iter().map(|t|t.id.clone()).collect();
+        SavedEditor{session:&mut session,editable}.native_overlay_add(&op).map_err(|e|e.message)?;
+        // Use an isolated title cache as well: thumbnail work must not evict
+        // or sweep the open editor's title artifacts.
+        let titles=concat_host::Titles::new(&concat_host::AppDirs::under(&scratch.0));
+        let mut clips=session.flattened_clips();
+        let painted=titles.clips(session.project(),W,H);
+        let expected=session.project().active().clips.iter().filter(|c|
+            matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape)).count();
+        if painted.len()<expected{return Err("A thumbnail text/shape layer could not be rendered".into());}
+        clips.extend(painted.into_iter().map(|t|t.clip));
+        let monitor=Monitor::isolated(32*1024*1024,8);
+        let time=((duration*0.5*30.0).floor()/30.0).min((duration-1.0/30.0).max(0.0));
+        let pixels=monitor.frame(Arc::new(clips),&session.settings(),FrameSpec{
+            time,width:W,height:H,moving:false,proxy:false,color_space:session.video().color_space,
+        })?;
+        if pixels.len()!=W as usize*H as usize*4{return Err("Unexpected thumbnail frame size".into());}
+        Ok(pixels)
+    }
+
+    fn overlay_cards(&self,section:i32,query:&str)->Vec<CatalogueEntryData>{
+        // The UI cache is indexed by stable ID and complete recipe; changing
+        // a recipe invalidates the old image even when its name is unchanged.
+        // One native frame at a time, on the existing background worker pool.
+        thread_local! {
+            static ART: RefCell<HashMap<String,(String,slint::Image)>> = RefCell::new(HashMap::new());
+            static FAILED: RefCell<HashMap<String,(String,std::time::Instant)>> = RefCell::new(HashMap::new());
+            static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        ART.with(|art|art.borrow_mut().retain(|id,_|
+            !id.starts_with("custom:")||self.prefs.overlay_presets.contains_key(&id[7..])));
+        let preview=|id:&str|->slint::Image{
+            if let Some(png)=id.strip_prefix("png:"){
+                return ART.with(|art|art.borrow_mut().entry(id.to_owned()).or_insert_with(||{
+                    let image=concat_project::overlay_assets::builtin_png(png)
+                        .and_then(|bytes|image::load_from_memory(bytes).ok()).map(|i|i.to_rgba8());
+                    let image=image.map(|pixels|{
+                        let buffer=slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                            pixels.as_raw(),pixels.width(),pixels.height());
+                        slint::Image::from_rgba8(buffer)
+                    }).unwrap_or_default();
+                    (String::new(),image)
+                }).1.clone());
+            }
+            let recipe=if let Some(name)=id.strip_prefix("custom:"){
+                let Some(recipe)=self.prefs.overlay_presets.get(name)else{return slint::Image::default();};
+                recipe.clone()
+            }else{serde_json::json!({"action":"overlay_add","presetId":id,"start":0.0,"duration":5.0})};
+            let signature=recipe.to_string();
+            if let Some(image)=ART.with(|art|art.borrow().get(id)
+                .filter(|(key,_)|key==&signature).map(|(_,image)|image.clone())){
+                return image;
+            }
+            let cooling_down=FAILED.with(|failed|{
+                let mut failed=failed.borrow_mut();
+                failed.retain(|_,(_,at)|at.elapsed()<std::time::Duration::from_secs(10));
+                failed.get(id).is_some_and(|(key,_)|key==&signature)
+            });
+            if !cooling_down && self.session.is_some() && !BUSY.with(|busy|busy.replace(true)){
+                let dirs=self.host.dirs.clone();
+                let id=id.to_owned();
+                spawn(move||Self::render_overlay_thumbnail(dirs,recipe),move|studio,app,_,result|{
+                    BUSY.with(|busy|busy.set(false));
+                    let current=if let Some(name)=id.strip_prefix("custom:"){
+                        studio.prefs.overlay_presets.get(name).map(|r|r.to_string())
+                    }else{Some(signature.clone())};
+                    if current.as_deref()!=Some(signature.as_str()){return;}
+                    let image=match result {
+                        Ok(pixels)=>slint::Image::from_rgba8(
+                            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&pixels,320,180)),
+                        Err(error)=>{
+                            log::warn!("Overlay thumbnail {id}: {error}");
+                            // A transient renderer failure is not a valid cached thumbnail.
+                            FAILED.with(|failed|{failed.borrow_mut().insert(id,(signature,std::time::Instant::now()));});
+                            return;
+                        }
+                    };
+                    FAILED.with(|failed|{failed.borrow_mut().remove(&id);});
+                    ART.with(|art|{art.borrow_mut().insert(id,(signature,image));});
+                    // A same-name preset edit or asynchronous completion
+                    // must refresh the card, not merely the inspector.
+                    app.global::<crate::ui::OverlayControls>().set_entries(ModelRc::new(
+                        VecModel::<CatalogueEntryData>::default()));
+                });
+            }
+            slint::Image::default()
+        };
+        let q=query.trim().to_lowercase();let mut rows=Vec::new();
+        let mut push=|id:String,name:String,category:String,kind:i32|{
+            let favourite=self.prefs.overlay_favourites.iter().any(|s|s==&id);
+            if !(section==kind||section==3&&favourite){return;}
+            if !q.is_empty()&&![&id,&name,&category].iter().any(|s|s.to_lowercase().contains(&q)){return;}
+            rows.push(CatalogueEntryData{id:id.as_str().into(),name:name.into(),category:category.into(),group:kind,
+                description:if kind==1{"Transparent PNG asset".into()}else{"Editable native composition".into()},
+                art:preview(&id),favourite});
+        };
+        let catalogue=concat_api::native_production::overlay_catalogue(false);
+        if let Some(items)=catalogue.as_array(){
+            for item in items{
+                if let (Some(id),Some(name),Some(category))=(item["id"].as_str(),item["name"].as_str(),item["category"].as_str()){
+                    push(id.into(),name.into(),category.into(),0);
+                }
+            }
+        }
+        if let Ok(assets)=concat_project::overlay_assets::builtin_catalog(){for asset in assets{push(format!("png:{}",asset.id),asset.name,asset.category,1);}}
+        for name in self.prefs.overlay_presets.keys(){push(format!("custom:{name}"),name.clone(),"Custom".into(),2);}
+        rows
+    }
+
+    pub(crate) fn overlay_library_edit(&mut self,mode:&str,id:&str,name:&str){
+        let result=(||->Result<(),String>{
+            let recipe=if matches!(mode,"save"|"update"){
+                let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
+                Some(concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?)
+            }else{None};
+            let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe).map_err(|e|e.message)?;
+            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
+            self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
+            Ok(())
+        })();
+        match result{Ok(())=>self.notify("Overlay library updated",false),Err(error)=>self.notify(&error,true)}
+    }
+
+    fn selected_overlay_group(&self)->Option<String>{
+        let first=self.selection.first().and_then(|id|self.clip(id))?;
+        let group=concat_project::drag_edit::group_of(first)?;
+        if self.selection.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=Some(group)){return None;}
+        let members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
+        if !(2..=25).contains(&members.len())
+            ||members.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||!matches!(c.kind,model::ClipKind::Shape|model::ClipKind::Text|model::ClipKind::Image|model::ClipKind::Video|model::ClipKind::Layer)
+                ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)){
+            return None;
+        }
+        Some(group.to_owned())
+    }
+
+    fn replace_overlay_gradient(&mut self,id:&str,gradient:&serde_json::Value)->Result<(),String>{
+        let c=self.clip(id).filter(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)).ok_or("Overlay layer missing, hidden or locked")?;
+        if c.kind!=model::ClipKind::Image{return Err("Select an overlay image layer".into());}
+        let session=self.session.as_ref().ok_or("Project closed")?;
+        let command=concat_api::native_production::overlay_gradient_edit_command(self.project(),&self.host.dirs.config,std::path::Path::new(session.path()),id,gradient).map_err(|e|e.message)?;
+        self.apply_result(command)?;
+        Ok(())
+    }
+
+    pub(crate) fn edit_selected_overlay_gradient(&mut self,from:&str,to:&str,angle:f32){
+        let candidates=self.selection.iter().filter_map(|id|self.clip(id)).filter(|c|self.scoped_clip(c)&&self.scoped_collapsed(c).is_none()&&c.kind==model::ClipKind::Image&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)==Some(true)).collect::<Vec<_>>();
+        let marked=candidates.iter().filter(|c|c.extra.contains_key("concatOverlayGradient")).collect::<Vec<_>>();
+        let id=if marked.len()==1{Some(marked[0].id.clone())}else if candidates.len()==1{Some(candidates[0].id.clone())}else{None};
+        let Some(id)=id else{self.notify("Select exactly one gradient or overlay PNG layer",true);return;};
+        let g=serde_json::json!({"from":from,"to":to,"angle":angle});
+        match self.replace_overlay_gradient(&id,&g){Ok(())=>self.notify("Overlay gradient updated",false),Err(e)=>self.notify(&e,true)}
+    }
+
+    pub(crate) fn edit_overlay_controls(&mut self,id:&str,mode:&str,x:f32,y:f32,scale:f32,rotation:f32,opacity:f32){
+        if self.compound_edit_scope.is_some(){self.notify("Edit individual overlay children here, or return to the main timeline for group controls.",true);return;}
+        if self.selected_overlay_group().as_deref()!=Some(id){self.notify("Select a current overlay group first",true);return;}
+        let mut op=serde_json::json!({"action":"overlay_group","groupId":id,"mode":mode});
+        if mode=="transform"{op["offsetX"]=serde_json::json!(x);op["offsetY"]=serde_json::json!(y);
+            op["scaleFactor"]=serde_json::json!(scale);op["rotation"]=serde_json::json!(rotation);op["opacityFactor"]=serde_json::json!(opacity);}
+        if let Err(error)=self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
+            self.notify(&error.message,true);
+        }
+    }
+
     /// The selected clip's id, when exactly one is selected.
     /// The clips the inspector's knobs write to: the one selected clip, or
     /// every selected clip when two or more are selected and all of them
     /// are titles - a batch of captions styled together. Anything else
     /// selected together is nothing the inspector edits.
     /// https://github.com/jub0t/Concat/issues/224
+    // Keep native member selection for timeline movement, but recognize an
+    // exactly selected collapsed compound as an independent inspector target.
+    fn selected_parent_id(&self)->Option<String>{
+        let first=self.selection.first().and_then(|id|self.clip(id))?;
+        let group=self.scoped_collapsed(first)?;
+        let nodes=concat_project::compound::nodes(self.timeline()).ok()?;
+        let node=nodes.get(group)?;
+        if node.member_ids.len()!=self.selection.len()||!node.member_ids.iter().all(|id|self.selection.contains(id)){return None;}
+        // A surviving single member is not a valid compound appearance target.
+        if node.member_ids.len()<2{return None;}
+        Some(group.to_owned())
+    }
+
+    // Transient adapter for the existing clip property/keyframe evaluator.
+    // This object is never inserted in the timeline or passed to child edits.
+    fn parent_inspector_clip(&self)->Option<(String,Clip)>{
+        let id=self.selected_parent_id()?;
+        let node=concat_project::compound::nodes(self.timeline()).ok()?.remove(&id)?;
+        let style=concat_project::compound::parent_styles(self.timeline()).ok()?.remove(&id).unwrap_or_default();
+        if !node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|c.kind!=model::ClipKind::Audio)){return None;}
+        let mut clip=style.motion_target(node.duration).ok()?;
+        clip.id=id.clone();clip.name="Compound Clip".into();clip.start=node.origin;
+        Some((id,clip))
+    }
+
+    fn stage_parent_clip(&mut self,id:String,clip:Clip){
+        let Ok(mut styles)=concat_project::compound::parent_styles(self.timeline())else{
+            self.notify("Invalid stored compound parent style.",true);return;
+        };
+        let previous=styles.remove(&id).unwrap_or_default();
+        let mut style=previous.clone();
+        style.update_from_target(clip);
+        if style==previous{return;}
+        if let Err(error)=style.validate(){self.notify(&error.to_string(),true);return;}
+        let locked:Vec<_>=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+        if self.timeline().clips.iter().any(|c|concat_project::compound::contains(c,&id)&&locked.contains(&c.track_id)){
+            self.notify("Compound contains a locked or hidden track.",true);return;
+        }
+        // Validate on a temporary echo; a refused edit must not leave an echo behind.
+        let mut project=self.project().clone();
+        match concat_project::compound::set_parent_style(&mut project,&id,Some(style),&locked){
+            Ok(_)=>{self.echo=Some(project);self.clip_commit();},
+            Err(error)=>{
+                self.notify(&error.to_string(),true);
+            }
+        }
+    }
+
+    // Discrete inspector edits (keys, effect stack actions) are distinct undo steps.
+    fn commit_parent_clip(&mut self,id:String,clip:Clip){
+        self.flush_commit();
+        self.last_commit=None;
+        if let Some(session)=self.session.as_mut(){session.end_gesture();}
+        self.stage_parent_clip(id,clip);
+        self.flush_commit();
+        self.last_commit=None;
+        if let Some(session)=self.session.as_mut(){session.end_gesture();}
+    }
+
+    fn inspector_clip(&self)->Option<Clip>{
+        if self.selected_parent_id().is_some(){return self.parent_inspector_clip().map(|(_,clip)|clip);}
+        self.sole_selection().and_then(|id|self.clip(&id)).cloned()
+    }
+    fn inspector_key_point(&self)->Option<(Clip,f64)>{
+        let clip=self.inspector_clip()?;
+        let local=f64::from(self.playhead)-clip.start;
+        if clip.duration<=0.0||!(0.0..=clip.duration).contains(&local){return None;}
+        let at=local/clip.duration;Some((clip,at))
+    }
+    fn apply_parent_motion(&mut self,raw:&serde_json::Value)->bool{
+        self.flush_commit();
+        let Some(id)=self.selected_parent_id()else{return false;};
+        let result=(||{
+            let node=concat_project::compound::nodes(self.timeline()).map_err(|e|e.to_string())?.remove(&id).ok_or_else(||"Compound parent missing".to_owned())?;
+            let style=concat_project::compound::parent_styles(self.timeline()).map_err(|e|e.to_string())?.remove(&id).unwrap_or_default();
+            concat_api::native_production::compound_motion_style(&style,node.duration,self.frame_seconds(),self.output_size(),raw).map_err(|e|e.message)
+        })();
+        match result{
+            Ok(style)=>{
+                let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+                if let Err(error)=self.apply_result(Command::SetCompoundStyle{group_id:id,style:Some(style),locked_tracks}){self.notify(&error,true);}
+            },
+            Err(error)=>self.notify(&error,true),
+        }
+        true
+    }
+
+    // Reuse the inspector's native key command construction, but execute it
+    // on the transient authoring adapter and commit one parent style only.
+    fn apply_inspector_key_commands(&mut self,commands:Vec<Command>,gesture:Option<&str>){
+        if let Some((id,mut clip))=self.parent_inspector_clip(){
+            fn apply_to(clip:&mut Clip,command:Command)->bool{
+                match command{
+                    Command::Batch{commands}=>commands.into_iter().all(|c|apply_to(clip,c)),
+                    Command::SetClipKey{clip_id,property,at,value,ease} if clip_id==clip.id=>{clip.set_key(property,at,value,ease);true},
+                    Command::ClearClipKey{clip_id,property,at} if clip_id==clip.id=>{clip.clear_key(property,at);true},
+                    Command::ClearClipKeys{clip_id,property} if clip_id==clip.id=>{clip.clear_keys(property);true},
+                    Command::SetEffectKey{clip_id,entry,key,at,value,ease} if clip_id==clip.id=>{if let Some(e)=clip.video_effects.get_mut(entry){e.set_key(&key,at,value,ease);true}else{false}},
+                    Command::ClearEffectKey{clip_id,entry,key,at} if clip_id==clip.id=>{if let Some(e)=clip.video_effects.get_mut(entry){e.clear_key(&key,at);true}else{false}},
+                    Command::ClearEffectKeys{clip_id,entry,key} if clip_id==clip.id=>{if let Some(e)=clip.video_effects.get_mut(entry){e.clear_keys(&key);true}else{false}},
+                    Command::UpdateClip{clip_id,patch} if clip_id==clip.id=>{if let Some(effects)=patch.video_effects{clip.video_effects=effects;true}else{false}},
+                    _=>false,
+                }
+            }
+            if commands.into_iter().all(|c|apply_to(&mut clip,c)){
+                self.commit_parent_clip(id,clip);
+            }else{self.notify("Unsupported compound keyframe edit.",true);}
+        }else if self.selected_parent_id().is_none(){
+            self.apply_in(gesture,Command::Batch{commands});
+        }
+    }
+
     pub fn edit_targets(&self) -> Vec<String> {
+        if self.selected_parent_id().is_some(){return Vec::new();}
         if let Some(id) = self.sole_selection() {
             return vec![id];
         }
@@ -4694,6 +5206,7 @@ impl Studio {
     }
 
     fn volume_targets(&self) -> Vec<String> {
+        if self.selected_parent_id().is_some(){return Vec::new();}
         crate::batch_volume::targets(self.project(), &self.selection, |track| self.locked(track))
     }
 
@@ -4726,6 +5239,7 @@ impl Studio {
     /// One AddLayerClip command means one undo step and one independent layer.
     pub fn place_filter_layer(&mut self, id: &str, label: &str) {
         self.audition = None;
+        if self.selected_parent_id().is_some(){self.apply_catalogue(id,true);return;}
         if cfg!(windows) && !gpu_catalogue_has("filters", id) {
             self.notify(&t("studio.unsupportedGpuControl"), true);
             return;
@@ -4752,6 +5266,7 @@ impl Studio {
     /// nothing until a knob moves - called `label`, and opens the
     /// inspector on its Adjust page, where those knobs are.
     pub fn place_adjustment_layer(&mut self, label: &str) {
+        if self.compound_edit_scope.is_some()&&self.selected_parent_id().is_none(){self.notify("Return to the main timeline before inserting an adjustment layer.",true);return;}
         self.place_filter_layer(ADJUST_ID, label);
         self.inspector_jump = (self.inspector_jump.0 + 1, "Layer", "Adjust");
     }
@@ -4760,7 +5275,7 @@ impl Studio {
     /// a picture, a title, a shape or a layer - the way an effect goes on;
     /// with nothing selected, laid at the playhead as a layer of its own.
     pub fn apply_lut(&mut self, id: &str, label: &str) {
-        if self.sole_selection().is_some() {
+        if self.selected_parent_id().is_some()||self.sole_selection().is_some() {
             self.apply_catalogue(id, true);
         } else {
             self.place_filter_layer(id, label);
@@ -4773,7 +5288,7 @@ impl Studio {
     fn effect_package(id: &str) -> Option<&'static concat_effects::catalogue::Package> {
         let package = Catalogue::builtin().get(id)?;
         if package.kind() != PackageKind::Effect
-            || !matches!(package.manifest.effect.category.as_str(), "Color" | "Particles")
+            || (!matches!(package.manifest.effect.category.as_str(), "Color" | "Particles") && !matches!(id,"concat.motion-blur"|"concat.animation-motion-blur"))
             || (cfg!(windows) && !gpu_catalogue_has("video_effects", id))
         {
             return None;
@@ -4913,6 +5428,8 @@ impl Studio {
 
     /// A catalogue filter or effect, applied to the selected clip's chain.
     pub fn apply_catalogue_targeted(&mut self,id:&str,video:bool,images:bool,videos:bool) {
+        if video&&self.selected_parent_id().is_some()&&!images&&!videos{self.notify("Choose Images or Video Clips first.",true);return;}
+        if self.selected_parent_id().is_some()&&video&&!images&&!videos{return;}
         if video && self.sole_selection().and_then(|id|self.clip(&id)).is_some_and(|clip|
             (clip.kind==model::ClipKind::Image && !images)||(clip.kind==model::ClipKind::Video && !videos)) {
             self.notify("This media type is disabled in the shared targeting controls.",true);return;
@@ -4921,6 +5438,15 @@ impl Studio {
     }
 
     pub fn apply_catalogue(&mut self, id: &str, video: bool) {
+        if self.selected_parent_id().is_some(){
+            if !video||Catalogue::builtin().get(id).is_none_or(|p|p.kind()!=PackageKind::Effect)||(cfg!(windows)&&id!=ADJUST_ID&&!gpu_catalogue_has("video_effects",id)&&!gpu_catalogue_has("filters",id)){
+                self.notify("This effect cannot be applied to a compound parent.",true);return;
+            }
+            self.flush_commit();
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            model::upsert_effect(&mut clip.video_effects,self.effect_application(id));
+            self.commit_parent_clip(group,clip);return;
+        }
         let Some(clip_id) = self.sole_selection() else {
             self.notify(&t("studio.selectClipTimelineFirst"), true);
             return;
@@ -5252,6 +5778,7 @@ impl Studio {
     /// Drops one entry from the selected clip's chains, by the row id the
     /// inspector shows: video effects count from 1, audio filters from 1000.
     pub fn remove_effect(&mut self, row: i32) {
+        if self.selected_parent_id().is_some(){if row>0&&row<1000{self.chain_remove(false,row-1);}return;}
         let Some(clip_id) = self.sole_selection() else {
             return;
         };
@@ -5294,6 +5821,13 @@ impl Studio {
     /// One edit to the selected clip's chain, as a command. `edit` returns
     /// false to say it changed nothing.
     fn chain_edit(&mut self, audio: bool, edit: impl FnOnce(&mut Vec<AppliedFilter>) -> bool) {
+        if self.selected_parent_id().is_some(){
+            if audio{return;}
+            self.flush_commit();
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            if edit(&mut clip.video_effects){self.commit_parent_clip(group,clip);}
+            return;
+        }
         let Some(clip_id) = self.sole_selection() else {
             return;
         };
@@ -5367,6 +5901,11 @@ impl Studio {
 
     /// One knob of one link, on the echo. `clip_commit` makes it real.
     pub fn chain_set_param(&mut self, audio: bool, index: i32, key: &str, value: f32) {
+        if self.selected_parent_id().is_some(){
+            if audio||!value.is_finite(){return;}
+            self.edit_chain_link(index,|link|{let mut candidate=link.clone();candidate.params.insert(key.into(),f64::from(value));if concat_project::particle_validation::valid(&candidate){*link=candidate;}});
+            return;
+        }
         let Some(id) = self.sole_selection() else {
             return;
         };
@@ -5391,7 +5930,7 @@ impl Studio {
     /// untouched clip carries nothing. A wheel's puck and master are knobs
     /// of their own here, `<key>.x`, `<key>.y` and `<key>.m`.
     pub fn adjust_set(&mut self, key: &str, value: f32) {
-        let point = self.key_point().map(|(_, at)| at);
+        let point = self.inspector_key_point().map(|(_, at)| at);
         self.edit_adjust_link(|link| match point {
             // A knob that rides is edited where the playhead is: the value
             // becomes the key there, put on if there was none. Setting the
@@ -5423,6 +5962,11 @@ impl Studio {
     /// picture's chain if it is not there yet, handed to `edit`. Nothing
     /// for a clip that is not a picture.
     fn edit_adjust_link(&mut self, edit: impl FnOnce(&mut AppliedFilter)) {
+        if self.selected_parent_id().is_some(){
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            let index=clip.video_effects.iter().position(|e|e.id==ADJUST_ID).unwrap_or_else(||{clip.video_effects.insert(0,AppliedFilter::new(ADJUST_ID));0});
+            edit(&mut clip.video_effects[index]);self.stage_parent_clip(group,clip);return;
+        }
         let Some(id) = self.sole_selection() else {
             return;
         };
@@ -5473,6 +6017,11 @@ impl Studio {
 
     /// The picture chain's link `index` of the selected clip, on the echo.
     fn edit_chain_link(&mut self, index: i32, edit: impl FnOnce(&mut AppliedFilter)) {
+        if self.selected_parent_id().is_some(){
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            if let Some(link)=usize::try_from(index).ok().and_then(|i|clip.video_effects.get_mut(i)){edit(link);self.stage_parent_clip(group,clip);}
+            return;
+        }
         let Some(id) = self.sole_selection() else {
             return;
         };
@@ -5493,7 +6042,7 @@ impl Studio {
     /// None when nothing is selected, it is not a picture, or the playhead
     /// is outside it.
     fn adjust_point(&self) -> Option<(Clip, f64, Option<usize>)> {
-        let (clip, at) = self.key_point()?;
+        let (clip, at) = self.inspector_key_point()?;
         if !graded(clip.kind) {
             return None;
         }
@@ -5501,7 +6050,7 @@ impl Studio {
             .video_effects
             .iter()
             .position(|entry| entry.id == ADJUST_ID);
-        Some((clip.clone(), at, entry))
+        Some((clip, at, entry))
     }
 
     /// Puts a key on one Adjust knob at the playhead, or takes off the one
@@ -5535,7 +6084,7 @@ impl Studio {
                 value: *default,
                 ease: model::KeyEase::LINEAR,
             }));
-            self.apply(Command::Batch { commands });
+            self.apply_inspector_key_commands(commands,None);
             return;
         };
         let link = &clip.video_effects[entry];
@@ -5570,7 +6119,7 @@ impl Studio {
         } else {
             Command::Batch { commands }
         };
-        self.apply(command);
+        self.apply_inspector_key_commands(vec![command],None);
     }
 
     /// Takes every key off one Adjust knob - a wheel's puck and master
@@ -5592,10 +6141,10 @@ impl Studio {
         match commands.len() {
             0 => {}
             1 => {
-                self.apply(commands.remove(0));
+                self.apply_inspector_key_commands(vec![commands.remove(0)],None);
             }
             _ => {
-                self.apply(Command::Batch { commands });
+                self.apply_inspector_key_commands(commands,None);
             }
         }
     }
@@ -5620,6 +6169,9 @@ impl Studio {
     /// A press resolves the selection before anything moves, so a drag that
     /// starts on an already-selected clip carries the whole set.
     pub fn clip_cancelled(&mut self) {
+        // A pending parent property edit is not a timeline drag preview.
+        // Preserve it when a selection or drag cancellation discards the echo.
+        if self.commit_pending&&self.selected_parent_id().is_some(){self.flush_commit();}
         self.echo=None; self.gesture=Gesture::None; self.drag_request=None;
         self.drag_feedback=Default::default();self.drag_click_deselect=None;self.drag_copy=false;self.drag_copy_held=false;
     }
@@ -5630,8 +6182,42 @@ impl Studio {
 
     /// Select persistent group members together. Locks never silently remove
     /// one member from a group movement or deletion.
+    fn scoped_group_selection(&self,ids:&[String])->Vec<String>{
+        if let Some(group)=&self.compound_edit_scope{concat_project::compound::expand_selection(self.timeline(),group,ids)}
+        else{concat_project::drag_edit::expand_groups(self.timeline(),ids)}
+    }
+    fn scoped_clip(&self,c:&Clip)->bool{self.compound_edit_scope.as_ref().is_none_or(|g|concat_project::compound::contains(c,g))}
+    fn scoped_collapsed<'a>(&self,c:&'a Clip)->Option<&'a str>{
+        if let Some(group)=&self.compound_edit_scope{concat_project::compound::visible_child(c,group)}
+        else{concat_project::drag_edit::visible_compound_group(c)}
+    }
+    fn open_compound_scope(&mut self,id:&str){
+        self.flush_commit();self.clip_cancelled();
+        let group=self.clip(id).and_then(|c|self.scoped_collapsed(c).or_else(||if self.compound_edit_scope.is_none(){concat_project::drag_edit::group_of(c)}else{None})).map(str::to_owned);
+        if let Some(group)=group{
+            self.compound_edit_scope=Some(group);self.selection.clear();self.transition_selected=None;
+            if let Some((start,end))=self.compound_view_bounds(){
+                self.lanes.scroll_left=start;
+                self.seek(self.playhead.clamp(start,end));
+            }
+            self.notify("Editing compound contents; right-click a child to return",false);
+        }
+    }
+    fn exit_compound_scope(&mut self){
+        self.flush_commit();self.clip_cancelled();
+        let previous=self.compound_edit_scope.clone();
+        let parent=previous.as_ref().and_then(|g|concat_project::compound::nodes(self.timeline()).ok()?.get(g)?.parent_id.clone());
+        self.compound_edit_scope=parent;self.selection.clear();self.transition_selected=None;
+        // On returning, inspect the just-closed compound if it is a visible
+        // collapsed parent in this scope. Never select individual children.
+        if let Some(group)=previous{
+            let members:Vec<String>=self.timeline().clips.iter().filter(|c|concat_project::compound::contains(c,&group)).map(|c|c.id.clone()).collect();
+            if members.len()>=2&&members.iter().all(|id|self.clip(id).is_some_and(|c|self.scoped_collapsed(c)==Some(group.as_str()))){self.selection=members;}
+        }
+        if let Some((start,end))=self.compound_view_bounds(){self.lanes.scroll_left=start;self.seek(self.playhead.clamp(start,end));}
+    }
     pub fn expand_timeline_groups(&mut self) {
-        self.selection=concat_project::drag_edit::expand_groups(self.timeline(),&self.selection);
+        self.selection=self.scoped_group_selection(&self.selection);
     }
     fn change_clip_group(&mut self,grouped:bool){
         self.clip_cancelled();self.expand_timeline_groups();
@@ -5639,6 +6225,13 @@ impl Studio {
         if ids.is_empty(){self.notify("Select timeline clips first",true);return;}
         let locked_tracks=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
         self.apply(Command::SetClipGroup{clip_ids:ids,locked_tracks,grouped});
+    }
+    fn set_compound_collapsed(&mut self,collapsed:bool){
+        self.clip_cancelled();
+        let group=self.selection.first().and_then(|id|self.clip(id)).and_then(|c|if collapsed{concat_project::drag_edit::group_of(c)}else{concat_project::drag_edit::visible_compound_group(c)}).map(str::to_owned);
+        let Some(group_id)=group else{self.notify("Select a compound clip",true);return;};
+        let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+        self.apply(Command::SetNestedClipGroupCollapsed{group_id,locked_tracks,collapsed});
     }
     fn close_all_track_gaps(&mut self,include_start:bool){
         self.clip_cancelled();
@@ -5698,7 +6291,7 @@ impl Studio {
             vec![id.to_owned()]
         };
 
-        let pressed_group=concat_project::drag_edit::expand_groups(self.timeline(),&[id.to_owned()]);
+        let pressed_group=self.scoped_group_selection(&[id.to_owned()]);
         if self.spacer_mode {
             if !clip.kind.is_visual(){self.notify("Spacer starts on a visual clip",true);self.clip_cancelled();return;}
             self.selection=self.timeline().clips.iter().filter(|c|c.track_id==clip.track_id&&c.start>=clip.start-1e-6).map(|c|c.id.clone()).collect();
@@ -5789,7 +6382,8 @@ impl Studio {
                         mode:if self.drag_ripple&&!self.spacer_mode {concat_project::drag_edit::DragMode::Ripple}else{concat_project::drag_edit::DragMode::Free},
                         duplicate:self.drag_copy&&!self.spacer_mode,magnetic:self.magnetic()&&!self.spacer_mode,
                         locked_tracks:self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect()};
-                    match concat_project::drag_edit::plan(self.project(),&request) {
+                    let planned=if let Some(group)=&self.compound_edit_scope{concat_project::compound::plan_drag(self.project(),group,&request)}else{concat_project::drag_edit::plan(self.project(),&request)};
+                    match planned {
                         Ok(preview)=>{
                             let fps=self.frame_rate() as f64;
                             self.drag_feedback.valid=true;self.drag_feedback.start=preview.destination_start as f32;
@@ -5910,7 +6504,7 @@ impl Studio {
                         else {self.selection=origins.iter().filter(|o|self.clip(&o.clip).is_some()).map(|o|o.clip.clone()).collect();}
                     }
                 } else if feedback.active {self.notify(feedback.label.as_str(),true);}
-                else if let Some(id)=self.drag_click_deselect.take() {let ids=concat_project::drag_edit::expand_groups(self.timeline(),&[id]);self.selection.retain(|held|!ids.contains(held));}
+                else if let Some(id)=self.drag_click_deselect.take() {let ids=self.scoped_group_selection(&[id]);self.selection.retain(|held|!ids.contains(held));}
                 self.drag_copy=false;self.drag_copy_held=false;self.drag_click_deselect=None;
             }
             Gesture::Trim {
@@ -5988,6 +6582,36 @@ impl Studio {
     /// One field of the selected clip, on the echo. `clip_commit` turns the
     /// accumulated edits into commands.
     pub fn clip_set(&mut self, field: ClipField, value: f32) {
+        if self.selected_parent_id().is_some(){
+            let Some((id,mut clip))=self.parent_inspector_clip() else{return;};
+            if !value.is_finite(){return;}
+            let at=place_in(&clip,self.playhead);let value=f64::from(value);
+            match field{
+                ClipField::Scale=>write_keyable(&mut clip,model::KeyProperty::Scale,value.clamp(0.05,8.0),at),
+                ClipField::OffsetX=>write_keyable(&mut clip,model::KeyProperty::OffsetX,value.clamp(-1.0,1.0),at),
+                ClipField::OffsetY=>write_keyable(&mut clip,model::KeyProperty::OffsetY,value.clamp(-1.0,1.0),at),
+                ClipField::Rotation=>write_keyable(&mut clip,model::KeyProperty::Rotation,value.clamp(-180.0,180.0),at),
+                ClipField::Opacity=>write_keyable(&mut clip,model::KeyProperty::Opacity,value.clamp(0.0,1.0),at),
+                ClipField::StretchX=>clip.stretch_x=value.clamp(0.1,10.0),
+                ClipField::StretchY=>clip.stretch_y=value.clamp(0.1,10.0),
+                ClipField::MaskShape=>{
+                    let shape=(value>=0.0).then(||model::MaskShape::ALL.get(value as usize).copied()).flatten();
+                    clip.mask=shape.map(|shape|match clip.mask{
+                        Some(held) if held.shape==shape=>held,
+                        Some(held)=>model::ClipMask{x:held.x,y:held.y,rotation:held.rotation,roundness:held.roundness,feather:held.feather,invert:held.invert,..model::ClipMask::of(shape)},
+                        None=>model::ClipMask::of(shape)
+                    });
+                    if clip.mask.is_none(){clip.keys.retain(|k|!k.property.is_mask());}
+                },
+                ClipField::MaskInvert=>if let Some(mask)=clip.mask.as_mut(){mask.invert=value!=0.0;},
+                field if Self::key_property_of(field).is_some_and(|p|p.is_mask())=>{
+                    let property=Self::key_property_of(field).unwrap();
+                    write_keyable(&mut clip,property,model::ClipMask::clamp(property,value),at);
+                },
+                _=>return,
+            }
+            self.stage_parent_clip(id,clip);return;
+        }
         let mut ids = self.edit_targets();
         // A batch of sounds takes the level alone; see `batch_volume`.
         let batch_volume = ids.is_empty() && field == ClipField::Volume;
@@ -6244,6 +6868,22 @@ impl Studio {
                 ClipField::BackgroundPaddingY => {
                     text.background_padding_y = value.clamp(0.0, 0.5);
                 }
+                ClipField::DecorationKind => { text.decoration.get_or_insert_with(model::TextAccent::default).kind = value.round().clamp(0.0,3.0) as u8; }
+                ClipField::DecorationWidth => { text.decoration.get_or_insert_with(model::TextAccent::default).width = value.clamp(0.01,1.0); }
+                ClipField::DecorationHeight => { text.decoration.get_or_insert_with(model::TextAccent::default).height = value.clamp(0.002,1.0); }
+                ClipField::DecorationSpacing => { text.decoration.get_or_insert_with(model::TextAccent::default).spacing = value.clamp(0.0,0.2); }
+                ClipField::DecorationOffsetX => { text.decoration.get_or_insert_with(model::TextAccent::default).offset_x = value.clamp(-0.5,0.5); }
+                ClipField::DecorationOffsetY => { text.decoration.get_or_insert_with(model::TextAccent::default).offset_y = value.clamp(-0.5,0.5); }
+                ClipField::DecorationOpacity => { text.decoration.get_or_insert_with(model::TextAccent::default).opacity = value.clamp(0.0,1.0); }
+                ClipField::DecorationFeather => { text.decoration.get_or_insert_with(model::TextAccent::default).feather = value.clamp(0.0,1.0); }
+                ClipField::BackdropKind => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).kind = value.round().clamp(0.0,3.0) as u8; }
+                ClipField::BackdropWidth => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).width = value.clamp(0.01,1.0); }
+                ClipField::BackdropHeight => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).height = value.clamp(0.002,1.0); }
+                ClipField::BackdropSpacing => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).spacing = value.clamp(0.0,0.2); }
+                ClipField::BackdropOffsetX => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).offset_x = value.clamp(-0.5,0.5); }
+                ClipField::BackdropOffsetY => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).offset_y = value.clamp(-0.5,0.5); }
+                ClipField::BackdropOpacity => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).opacity = value.clamp(0.0,1.0); }
+                ClipField::BackdropFeather => { text.backdrop.get_or_insert_with(model::TextAccent::backdrop).feather = value.clamp(0.0,1.0); }
             }
             // A media clip has no text; the placeholder must not linger.
             if clip.kind != model::ClipKind::Text {
@@ -6439,6 +7079,8 @@ impl Studio {
                 ClipTextField::Color => text.color = hex_of(value),
                 ClipTextField::StrokeColor => text.stroke_color = hex_rgba(value),
                 ClipTextField::Background => text.background = hex_with_alpha(value),
+                ClipTextField::DecorationColor => text.decoration.get_or_insert_with(model::TextAccent::default).color=hex_rgba(value),
+                ClipTextField::BackdropColor => text.backdrop.get_or_insert_with(model::TextAccent::backdrop).color=hex_rgba(value),
                 _ => {}
             }
         }
@@ -6509,6 +7151,22 @@ impl Studio {
         let Some(echo) = self.echo.take() else {
             return;
         };
+        // Parent appearance is staged in timeline extra, not child fields.
+        let parent_change=self.session.as_ref().and_then(|session|{
+            let before=concat_project::compound::parent_styles(session.project().active()).ok()?;
+            let after=concat_project::compound::parent_styles(echo.active()).ok()?;
+            let id=after.keys().chain(before.keys()).find(|id|before.get(*id)!=after.get(*id))?.clone();
+            Some((id.clone(),after.get(&id).cloned()))
+        });
+        if let Some((group_id,style))=parent_change{
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            let key=format!("compound-style:{group_id}");
+            let now=std::time::Instant::now();
+            let continues=self.last_commit.as_ref().is_some_and(|(last,at)|last==&key&&now.duration_since(*at).as_millis()<900);
+            if !continues && let Some(session)=self.session.as_mut(){session.end_gesture();}
+            self.apply_within(&key,Command::SetCompoundStyle{group_id,style,locked_tracks});
+            self.last_commit=Some((key,now));return;
+        }
         let mut commands = Vec::new();
         for id in &ids {
             let (Some(after), Some(before)) = (
@@ -8088,6 +8746,8 @@ impl Studio {
         let Some(clip) = self.clip(id).cloned() else {
             return;
         };
+        if !self.scoped_clip(&clip)||self.scoped_collapsed(&clip).is_some(){self.notify("Open the compound and select an individual media child to reverse.",true);return;}
+        if clip.speed_curve.is_some(){self.notify("Reverse is unavailable for variable-speed clips; clear the speed curve first.",true);return;}
         let audio_only = match clip.kind {
             model::ClipKind::Video => false,
             model::ClipKind::Audio => true,
@@ -8128,6 +8788,10 @@ impl Studio {
             target,
         };
         let clip_id = clip.id.clone();
+        let expected_media_id=clip.media_id.clone();
+        let expected_media_path=media.path.clone();
+        let expected_timeline=self.timeline().id.clone();
+        let expected_scope=self.compound_edit_scope.clone();
         self.reverse_jobs.insert(clip_id.clone(), 0.0);
         self.notify(&tf("studio.reversing", &[&media.name]), false);
         let reversers = Arc::clone(&self.host.reversers);
@@ -8149,10 +8813,15 @@ impl Studio {
                 });
                 (clip_id, start, covered, result)
             },
-            |studio, _, _, (clip_id, start, covered, result)| {
+            move |studio, _, _, (clip_id, start, covered, result)| {
                 studio.reverse_jobs.remove(&clip_id);
                 match result {
-                    Ok(path) => studio.adopt_reversed(&clip_id, &path, start, covered),
+                    Ok(path) => {
+                        let valid=studio.timeline().id==expected_timeline && studio.compound_edit_scope==expected_scope
+                            && studio.clip(&clip_id).is_some_and(|c|c.media_id==expected_media_id&&c.speed_curve.is_none()&&studio.scoped_clip(c)&&studio.scoped_collapsed(c).is_none())
+                            && studio.project().media_by_id(&expected_media_id).is_some_and(|m|m.path==expected_media_path);
+                        if valid{studio.adopt_reversed(&clip_id, &path, start, covered)}else{studio.notify("Clip or compound scope changed while reversing; apply again.",true);}
+                    },
                     Err(error) if error.contains("cancelled") => {}
                     Err(error) => studio.notify(&tf("studio.reverse", &[&error]), true),
                 }
@@ -8186,12 +8855,12 @@ impl Studio {
             item.name = format!("{} (reversed)", original.name);
         }
         item.origin = Some(model::MediaOrigin::Processed);
-        self.apply(Command::ReplaceClipMedia {
+        if let Err(error)=self.apply_result(Command::ReplaceClipMedia {
             clip_id: id.to_owned(),
             item,
             source_start: Some(0.0),
             enhanced: false,
-        });
+        }) {self.notify(&error,true);return;}
         self.request_preview();
         self.notify(&t("studio.reversedClipNowShows"), false);
     }
@@ -8433,24 +9102,30 @@ impl Studio {
     pub fn split_at(&mut self, at: f32, only_selected: bool) {
         let selection = self.selection.clone();
         let at = f64::from(at);
-        let victims: Vec<String> = self
-            .timeline()
-            .clips
-            .iter()
-            .filter(|clip| {
-                clip.start + f64::from(MIN_DURATION) < at
-                    && at < clip.start + clip.duration - f64::from(MIN_DURATION)
-                    && (!only_selected || selection.is_empty() || selection.contains(&clip.id))
-                    && !self.locked(&clip.track_id)
-            })
-            .map(|clip| clip.id.clone())
-            .collect();
-        if !victims.is_empty() {
-            self.apply(Command::SplitClips {
-                clip_ids: victims,
-                time: at,
-            });
+        let mut victims: Vec<String> = self.timeline().clips.iter().filter(|clip| {
+            self.scoped_clip(clip) && self.scoped_collapsed(clip).is_none()
+                && clip.start + f64::from(MIN_DURATION) < at
+                && at < clip.start + clip.duration - f64::from(MIN_DURATION)
+                && (!only_selected || selection.is_empty() || selection.contains(&clip.id))
+                && !self.locked(&clip.track_id)
+        }).map(|clip|clip.id.clone()).collect();
+        let groups:HashSet<String>=self.timeline().clips.iter().filter(|c|self.scoped_clip(c)
+            && (!only_selected||selection.is_empty()||selection.contains(&c.id)))
+            .filter_map(|c|self.scoped_collapsed(c).map(str::to_owned)).collect();
+        if !groups.is_empty(){
+            let Ok(nodes)=concat_project::compound::nodes(self.timeline())else{self.notify("Invalid compound hierarchy",true);return;};
+            for group in groups{
+                let Some(node)=nodes.get(&group)else{continue;};
+                if at<=node.origin||at>=node.origin+node.duration{continue;}
+                if self.compound_edit_scope.is_some(){self.notify("Exit the compound before splitting a nested parent",true);return;}
+                if node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){
+                    self.notify("A compound member is locked",true);return;
+                }
+                victims.extend(node.member_ids.iter().cloned());
+            }
         }
+        victims.sort();victims.dedup();
+        if !victims.is_empty(){self.apply(Command::SplitClips{clip_ids:victims,time:at});}
     }
 
     /// Delete Left / Delete Right, CapCut's Q and W: the selected clips the
@@ -8671,23 +9346,26 @@ impl Studio {
     /// or the lane is locked.
     /// https://github.com/jub0t/Concat/issues/241
     pub fn split_clip_at(&mut self, id: &str, seconds: f32) {
-        let Some(clip) = self.clip(id).cloned() else {
-            return;
-        };
-        if self.locked(&clip.track_id) {
-            return;
-        }
+        let Some(clip) = self.clip(id).cloned() else { return; };
+        if self.locked(&clip.track_id) { return; }
         let fps = f64::from(self.frame_rate().max(1.0));
         let at = (f64::from(seconds) * fps).round() / fps;
         let edge = f64::from(MIN_DURATION);
-        if at <= clip.start + edge || at >= clip.start + clip.duration - edge {
-            return;
-        }
+        let ids=if let Some(group)=self.scoped_collapsed(&clip){
+            if self.compound_edit_scope.is_some(){self.notify("Exit the compound before splitting a nested parent",true);return;}
+            let Ok(nodes)=concat_project::compound::nodes(self.timeline())else{return;};
+            let Some(node)=nodes.get(group)else{return;};
+            if at<=node.origin+edge||at>=node.origin+node.duration-edge{return;}
+            if node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){
+                self.notify("A compound member is locked",true);return;
+            }
+            node.member_ids.clone()
+        }else{
+            if at<=clip.start+edge||at>=clip.start+clip.duration-edge{return;}
+            vec![id.to_owned()]
+        };
         self.flush_commit();
-        self.apply(Command::SplitClips {
-            clip_ids: vec![id.to_owned()],
-            time: at,
-        });
+        self.apply(Command::SplitClips{clip_ids:ids,time:at});
     }
 
     /// Delete: the selection goes, and the hole stays unless the timeline
@@ -8845,9 +9523,11 @@ impl Studio {
         if sources.is_empty() {
             return;
         }
-        let ids=concat_project::drag_edit::expand_groups(self.timeline(),&sources.iter().map(|c|c.id.clone()).collect::<Vec<_>>());
+        let ids=self.scoped_group_selection(&sources.iter().map(|c|c.id.clone()).collect::<Vec<_>>());
         if ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){self.notify("A selected group member is locked",true);return;}
         sources=ids.iter().filter_map(|id|self.clip(id).cloned()).collect();
+        if let Some(group)=&self.compound_edit_scope{for clip in &mut sources{concat_project::compound::detach_copy_scope(clip,group);}}
+        if let Err(error)=concat_project::compound::snapshot_clipboard_styles(self.timeline(),&mut sources){self.notify(&error.to_string(),true);return;}
         let grouped=sources.iter().any(|c|concat_project::drag_edit::group_of(c).is_some());
         let first=sources.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
         let last=sources.iter().map(|c|c.start+c.duration).fold(0.0,f64::max);
@@ -8878,7 +9558,7 @@ impl Studio {
         {
             ids = vec![anchor.to_owned()];
         }
-        let ids=concat_project::drag_edit::expand_groups(self.timeline(),&ids);
+        let ids=self.scoped_group_selection(&ids);
         let tracks = &self.timeline().tracks;
         let mut held: Vec<Held> = ids
             .iter()
@@ -8897,6 +9577,12 @@ impl Studio {
                 .total_cmp(&right.clip.start)
                 .then(left.row.cmp(&right.row))
         });
+        let mut snapshots:Vec<Clip>=held.iter().map(|entry|entry.clip.clone()).collect();
+        if let Some(group)=&self.compound_edit_scope{for clip in &mut snapshots{concat_project::compound::detach_copy_scope(clip,group);}}
+        if let Err(error)=concat_project::compound::snapshot_clipboard_styles(self.timeline(),&mut snapshots){
+            self.notify(&error.to_string(),true);return;
+        }
+        for (entry,clip) in held.iter_mut().zip(snapshots){entry.clip=clip;}
         self.clipboard = held;
     }
 
@@ -9281,6 +9967,7 @@ impl Studio {
             self.host.open_projects.release(session.path());
         }
         self.caption_preview.clear();
+        self.compound_edit_scope=None;
         self.session = None;
         self.bulk_motion.clear();
                 self.bulk_effects.clear();
@@ -9860,7 +10547,7 @@ impl Studio {
                 .iter()
                 .map(|timeline| TimelineTabData {
                     id: timeline.id.as_str().into(),
-                    name: timeline.name.as_str().into(),
+                    name: if timeline.id==project.active_timeline_id&&self.compound_edit_scope.is_some(){format!("{} / Compound",timeline.name).into()}else{timeline.name.as_str().into()},
                 })
                 .collect(),
         );
@@ -9893,19 +10580,36 @@ impl Studio {
         // Only the clips near the view: what the lanes show plus a screen
         // either side; see `TimelinePane::published_span`.
         let span = self.lanes.published_span();
+        let mut compounds=std::collections::HashMap::new();
+        for clip in &timeline.clips {
+            if !self.scoped_clip(clip){continue;}
+            let Some(group)=self.scoped_collapsed(clip) else {continue;};
+            if compounds.contains_key(group){continue;}
+            if let Some(anchor)=concat_project::drag_edit::compound_anchor(timeline,group){
+                if timeline.clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,group))
+                    .all(|c|self.scoped_collapsed(c)==Some(group)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
+                    compounds.insert(group,anchor);
+                }
+            }
+        }
         sync(
             &models.clips,
             timeline
                 .clips
                 .iter()
                 .filter(|clip| {
-                    crate::panes::timeline::TimelinePane::shows(
-                        span,
-                        clip.start as f32,
-                        clip.duration as f32,
-                    )
+                    if !self.scoped_clip(clip){return false;}
+                    if let Some((anchor,start,duration,_))=self.scoped_collapsed(clip).and_then(|g|compounds.get(g)){
+                        return anchor.id==clip.id&&crate::panes::timeline::TimelinePane::shows(span,*start as f32,*duration as f32);
+                    }
+                    crate::panes::timeline::TimelinePane::shows(span,clip.start as f32,clip.duration as f32)
                 })
                 .map(|clip| {
+                    if let Some((_,start,duration,count))=self.scoped_collapsed(clip).and_then(|g|compounds.get(g)){
+                        return ClipData{id:clip.id.as_str().into(),name:format!("Compound Clip ({count})").into(),
+                            kind:ClipKind::Filter,row:self.row_of(&clip.track_id),start:*start as f32,duration:*duration as f32,
+                            selected:self.selection.iter().any(|id|id==&clip.id),compound:true,..Default::default()};
+                    }
                     let wave =
                         if matches!(clip.kind, model::ClipKind::Audio | model::ClipKind::Video) {
                             self.wave(clip)
@@ -9923,6 +10627,7 @@ impl Studio {
                         transition_selected: self
                             .selected_transition()
                             .is_some_and(|picked| picked.id == clip.id),
+                        compound: false,
                         fx: clip.video_effects.iter().any(|effect| effect.enabled),
                         transition_duration: clip
                             .transition_in
@@ -9999,11 +10704,20 @@ impl Studio {
         app.global::<crate::ui::TimelineDrag>().set_duplicate(self.drag_duplicate);
         app.global::<crate::ui::TimelineDrag>().set_spacer(self.spacer_mode);
         app.global::<crate::ui::TimelineDrag>().set_group_selected(self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())));
+        let overlays=app.global::<crate::ui::OverlayControls>();
+        overlays.set_group_id(self.selected_overlay_group().unwrap_or_default().into());
+        overlays.set_custom_names(ModelRc::new(VecModel::from(self.prefs.overlay_presets.keys().map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
+        overlays.set_favourites(ModelRc::new(VecModel::from(self.prefs.overlay_favourites.iter().map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
+        let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str());
+        let current=overlays.get_entries();
+        if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.art!=c.art)){
+            overlays.set_entries(ModelRc::new(VecModel::from(cards)));
+        }
         self.publish_animation_timing(app);
         editor.set_selected_clip(self.selected());
         let layout = self.selected();
         app.global::<crate::ui::Keyframes>().set_layout_clip(crate::ui::LayoutSelectionData {
-            present:layout.present, editable:self.can_edit_layout(), count:self.selection.len() as i32, kind:layout.kind, scale:layout.scale, offset_x:layout.offset_x, offset_y:layout.offset_y, rotation:layout.rotation,opacity:layout.opacity,flip_h:layout.flip_h,flip_v:layout.flip_v,
+            present:layout.present, editable:if let Some(group)=self.selected_parent_id(){self.timeline().clips.iter().filter(|c|concat_project::compound::contains(c,&group)).all(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible))}else{self.can_edit_layout()}, count:if self.selected_parent_id().is_some(){1}else{self.selection.len() as i32}, kind:layout.kind, scale:layout.scale, offset_x:layout.offset_x, offset_y:layout.offset_y, rotation:layout.rotation,opacity:layout.opacity,flip_h:layout.flip_h,flip_v:layout.flip_v,
         });
         editor.set_selected_transition(self.selected_transition_data());
         // The background and Fit and Fill, on their own global: the Details
@@ -10036,6 +10750,7 @@ impl Studio {
             "stars", "gold-sparkles", "embers", "fireflies", "bokeh",
             "dust-motes", "snow", "rain", "ash", "light-leaks",
             "shooting-stars", "confetti",
+            "black-dust", "dark-ash", "black-smoke", "dark-debris", "black-confetti", "dark-grunge", "dark-film-grain", "dark-ink",
         ].into_iter().map(|id| {
             self.prefs.favourites.iter().any(|saved| saved == &format!("concat.particles-{id}"))
         }).collect::<Vec<_>>();
@@ -10045,9 +10760,7 @@ impl Studio {
         // keys and cannot be compared for a diff.
         models.key_editor_rows.set_vec(self.key_editor_rows());
         app.global::<KeyEditor>().set_at(
-            self.sole_selection()
-                .and_then(|id| self.clip(&id))
-                .map_or(0.0, |clip| place_in(clip, self.playhead) as f32),
+            self.inspector_clip().as_ref().map_or(0.0, |clip| place_in(clip, self.playhead) as f32),
         );
         let rows = self.key_rows();
         keys.set_available(!rows.is_empty());
@@ -10091,7 +10804,10 @@ impl Studio {
         sync(&models.key_marks, self.key_marks());
         editor.set_scroll_left(self.lanes.scroll_left);
         editor.set_seconds_per_pixel(self.lanes.seconds_per_pixel);
-        editor.set_duration_seconds(self.duration());
+        let bounds=self.compound_view_bounds();
+        editor.set_timeline_ruler_origin(bounds.map_or(0.0,|b|b.0));
+        editor.set_timeline_ruler_end(bounds.map_or(-1.0,|b|b.1));
+        editor.set_duration_seconds(bounds.map_or_else(||self.duration(),|b|b.1));
         editor.set_frame_rate(self.frame_rate());
         editor.set_tool(self.lanes.tool);
         editor.set_snap(self.lanes.snap);
@@ -10124,7 +10840,8 @@ impl Studio {
         });
 
         // The selected clip's chains, as the inspector's two stacks.
-        let (video, audio) = match self.sole_selection().and_then(|id| self.clip(&id)) {
+        let inspected=self.inspector_clip();
+        let (video, audio) = match inspected.as_ref() {
             Some(clip) => (
                 clip.video_effects
                     .iter()
@@ -10152,8 +10869,9 @@ impl Studio {
 
         // The same chains as the inspector's stacks see them: a row per
         // link and a row per knob, from the catalogue's manifests.
+        let inspected_clip=inspected.as_ref();
         let (visual, visual_params, sound, sound_params) =
-            match self.sole_selection().and_then(|id| self.clip(&id)) {
+            match inspected_clip {
                 Some(clip) => {
                     let (visual, visual_params) = chain_rows(&clip.video_effects);
                     let (sound, sound_params) = chain_rows(&clip.filters);
@@ -10165,7 +10883,7 @@ impl Studio {
         sync(&models.visual_params, visual_params);
         sync(
             &models.visual_colours,
-            match self.sole_selection().and_then(|id| self.clip(&id)) {
+            match inspected_clip {
                 Some(clip) if !cfg!(windows) => chain_colours(&clip.video_effects),
                 _ => Vec::new(),
             },
@@ -10174,9 +10892,9 @@ impl Studio {
         sync(&models.audio_params, sound_params);
         sync(
             &models.adjust_params,
-            match self.sole_selection().and_then(|id| self.clip(&id)) {
+            match inspected_clip {
                 Some(clip) if graded(clip.kind) => {
-                    adjust_rows(&clip.video_effects, self.key_point().map(|(_, at)| at))
+                    adjust_rows(&clip.video_effects, self.inspector_key_point().map(|(_, at)| at))
                 }
                 _ => Vec::new(),
             },
@@ -10185,7 +10903,7 @@ impl Studio {
         // The wheels and curves: the chain's by link, the colour panel's
         // keyable at the playhead. Each curve's points go into the model
         // kept for it.
-        let clip = self.sole_selection().and_then(|id| self.clip(&id));
+        let clip = inspected_clip;
         let (visual_wheels, visual_curves) = if cfg!(windows) {
             Default::default()
         } else {
@@ -10198,7 +10916,7 @@ impl Studio {
                     .iter()
                     .find(|entry| entry.id == ADJUST_ID),
                 -1,
-                Some(self.key_point().map(|(_, at)| at)),
+                Some(self.inspector_key_point().map(|(_, at)| at)),
             ),
             _ => Default::default(),
         };
@@ -10382,7 +11100,7 @@ impl Studio {
     /// indexes them. Empty when nothing can be keyed, which is what greys
     /// every cluster in the inspector at once.
     pub fn key_rows(&self) -> Vec<ClipKeyData> {
-        let Some((clip, at)) = self.key_point() else {
+        let Some((clip, at)) = self.inspector_key_point() else {
             return Vec::new();
         };
         model::KeyProperty::ALL
@@ -10406,7 +11124,8 @@ impl Studio {
     /// range, and the ease into it - what the knob is worth at the
     /// playhead, and the ride over the clip as a path for the curve view.
     pub fn key_editor_rows(&self) -> Vec<KeyRowData> {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return Vec::new();
         };
         let at = place_in(clip, self.playhead);
@@ -10469,6 +11188,7 @@ impl Studio {
         };
         let mut rows = Vec::new();
         for property in model::KeyProperty::ALL {
+            if self.selected_parent_id().is_some()&&property==model::KeyProperty::Volume{continue;}
             if cfg!(windows)
                 && (property.is_mask()
                     || property == model::KeyProperty::Volume
@@ -10657,7 +11377,7 @@ impl Studio {
                 .iter()
                 .find(|entry| entry.id == ADJUST_ID)
         {
-            let inside = self.key_point().map(|(_, at)| at);
+            let inside = self.inspector_key_point().map(|(_, at)| at);
             for row in adjust_rows(&clip.video_effects, inside) {
                 if !row.keyed {
                     continue;
@@ -10750,7 +11470,8 @@ impl Studio {
     /// Moves the key at `from` to `to` and gives it `fraction` of its
     /// row's range, keeping its ease: a drag of a handle in the curve view.
     pub fn drag_key(&mut self, field: ClipField, param: &str, from: f32, to: f32, fraction: f32) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let clip_id = clip.id.clone();
@@ -10820,14 +11541,15 @@ impl Studio {
             commands.extend(partners_moved(link, &clip_id, entry, param, from, to));
             commands
         };
-        self.apply(Command::Batch { commands });
+        self.apply_inspector_key_commands(commands,None);
     }
 
     /// The selected clip's keys as instants on the timeline, every property
     /// and Adjust knob together, one diamond per instant: what the ruler
     /// draws while exactly one clip is selected (#188).
     pub fn key_marks(&self) -> Vec<f32> {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return Vec::new();
         };
         let mut ats: Vec<f64> = model::KeyProperty::ALL
@@ -10852,7 +11574,8 @@ impl Studio {
     /// `from` to the instant `to`, as one undo step: what a dragged ruler
     /// diamond does.
     pub fn move_keys_at(&mut self, from: f32, to: f32) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         if clip.duration <= 0.0 {
@@ -10908,13 +11631,14 @@ impl Studio {
             }
         }
         if !commands.is_empty() {
-            self.apply(Command::Batch { commands });
+            self.apply_inspector_key_commands(commands,None);
         }
     }
 
     /// Moves the playhead to `at` of the selected clip, `0..1`.
     pub fn jump_to_key(&mut self, at: f32) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let (start, duration) = (clip.start, clip.duration);
@@ -10925,7 +11649,8 @@ impl Studio {
     /// knob `param` names: the same value and ease at the new place, as
     /// one undo step.
     pub fn move_key(&mut self, field: ClipField, param: &str, from: f32, to: f32) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let clip_id = clip.id.clone();
@@ -10986,13 +11711,14 @@ impl Studio {
             commands.extend(partners_moved(link, &clip_id, entry, param, from, to));
             commands
         };
-        self.apply(Command::Batch { commands });
+        self.apply_inspector_key_commands(commands,None);
     }
 
     /// Sets the ease into the key at `at`. A drag of the curve editor is
     /// many of these, folded into one undo step.
     pub fn set_key_ease(&mut self, field: ClipField, param: &str, at: f32, ease: [f32; 4]) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let clip_id = clip.id.clone();
@@ -11044,13 +11770,13 @@ impl Studio {
                 Command::Batch { commands }
             }
         };
-        self.apply_within("ease", command);
+        self.apply_inspector_key_commands(vec![command],Some("ease"));
     }
 
     /// Moves the playhead to the nearest key behind (-1) or ahead (+1) on
     /// any knob of the selected clip.
     pub fn step_any_key(&mut self, delta: i32) {
-        let Some((clip, at)) = self.key_point() else {
+        let Some((clip, at)) = self.inspector_key_point() else {
             return;
         };
         let mut candidates: Vec<f64> = model::KeyProperty::ALL
@@ -11087,7 +11813,8 @@ impl Studio {
     /// Takes every key off the selected clip: its properties and its
     /// Adjust knobs, as one undo step.
     pub fn clear_all_keys(&mut self) {
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
+        let inspected=self.inspector_clip();
+        let Some(clip) = inspected.as_ref() else {
             return;
         };
         let clip_id = clip.id.clone();
@@ -11113,7 +11840,7 @@ impl Studio {
             }
         }
         if !commands.is_empty() {
-            self.apply(Command::Batch { commands });
+            self.apply_inspector_key_commands(commands,None);
         }
     }
 
@@ -11124,6 +11851,20 @@ impl Studio {
     /// value on one that has them. That is what makes the diamond safe to
     /// press: it never moves the picture, it only says "hold this here".
     pub fn toggle_key(&mut self, field: ClipField) {
+        if self.selected_parent_id().is_some(){
+            self.flush_commit();
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            let Some(property)=Self::key_property_of(field).filter(|p|matches!(p,model::KeyProperty::Scale|model::KeyProperty::OffsetX|model::KeyProperty::OffsetY|model::KeyProperty::Rotation|model::KeyProperty::Opacity)||p.is_mask()&&clip.mask.is_some()) else{return;};
+            let local=f64::from(self.playhead)-clip.start;
+            if clip.duration<=0.0||!(0.0..=clip.duration).contains(&local){return;}
+            let at=local/clip.duration;
+            if clip.key_at(property,at).is_some(){clip.clear_key(property,at);}else{
+                let value=clip.value_at(property,at);
+                let ease=clip.keys_on(property).rfind(|k|k.at<at).map_or(model::KeyEase::LINEAR,|k|k.ease);
+                clip.set_key(property,at,value,ease);
+            }
+            self.commit_parent_clip(group,clip);return;
+        }
         let Some(property) = Self::key_property_of(field) else {
             return;
         };
@@ -11167,6 +11908,10 @@ impl Studio {
             _ => return,
         };
         self.flush_commit();
+        if self.selected_parent_id().is_some(){
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetId":preset.id()}));
+            return;
+        }
         let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
             self.notify(&t("studio.selectVideoImageClip"), true);
             return;
@@ -11207,6 +11952,10 @@ impl Studio {
     pub fn apply_physics_motion(&mut self, index: i32, strength: f32, duration: f32, speed: f32, intensity: f32, auto_fit: bool) {
         let Some(preset) = PhysicsPreset::from_index(index) else { return };
         self.flush_commit();
+        if self.selected_parent_id().is_some(){
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetId":preset.id(),"settings":{"strength":strength,"duration":duration,"speed":speed,"intensity":intensity,"auto_fit":auto_fit}}));
+            return;
+        }
         let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
             self.notify(&t("studio.selectVideoImageClip"), true);
             return;
@@ -11272,6 +12021,12 @@ impl Studio {
 
     /// Takes every key off a field, leaving it its constant.
     pub fn clear_keys_on(&mut self, field: ClipField) {
+        if self.selected_parent_id().is_some(){
+            self.flush_commit();
+            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
+            if let Some(property)=Self::key_property_of(field){clip.clear_keys(property);self.commit_parent_clip(group,clip);}
+            return;
+        }
         let Some(property) = Self::key_property_of(field) else {
             return;
         };
@@ -11283,6 +12038,12 @@ impl Studio {
 
     /// Moves the playhead to this field's previous (-1) or next (+1) key.
     pub fn step_key(&mut self, field: ClipField, delta: i32) {
+        if let Some((_,clip))=self.parent_inspector_clip(){
+            if let Some(property)=Self::key_property_of(field){
+                let at=place_in(&clip,self.playhead);let (prev,next)=clip.keys_around(property,at);
+                if let Some(target)=if delta<0{prev}else{next}{self.seek((clip.start+target*clip.duration) as f32);}
+            }return;
+        }
         let Some(property) = Self::key_property_of(field) else {
             return;
         };
@@ -11343,12 +12104,27 @@ impl Studio {
                 }
             ) as f32,
             intensity_supported: transition.id.starts_with("concat.")
+                && !matches!(transition.id.as_str(),"concat.cross-dissolve"|"concat.blur-dissolve")
                 && gpu_catalogue_has("transitions", &transition.id),
             into: clip.name.as_str().into(),
         }
     }
 
     fn selected(&self) -> SelectedClipData {
+        if self.selected_parent_id().is_some(){
+            let Some((id,clip))=self.parent_inspector_clip() else{return SelectedClipData::default();};
+            let at=place_in(&clip,self.playhead);
+            return SelectedClipData{present:true,batch:1,batch_volume:false,id:id.into(),name:"Compound Clip".into(),
+                kind:ClipKind::Image,duration:clip.duration as f32,frame_width:self.output_size().0 as i32,frame_height:self.output_size().1 as i32,
+                scale:shown(&clip,model::KeyProperty::Scale,at) as f32,offset_x:shown(&clip,model::KeyProperty::OffsetX,at) as f32,
+                offset_y:shown(&clip,model::KeyProperty::OffsetY,at) as f32,rotation:shown(&clip,model::KeyProperty::Rotation,at) as f32,
+                opacity:shown(&clip,model::KeyProperty::Opacity,at) as f32,stretch_x:clip.stretch_x as f32,stretch_y:clip.stretch_y as f32,
+                mask:clip.mask.and_then(|mask|model::MaskShape::ALL.iter().position(|s|*s==mask.shape)).map_or(-1,|i|i as i32),
+                mask_invert:clip.mask.is_some_and(|m|m.invert),mask_x:shown(&clip,model::KeyProperty::MaskX,at) as f32,mask_y:shown(&clip,model::KeyProperty::MaskY,at) as f32,
+                mask_width:shown(&clip,model::KeyProperty::MaskWidth,at) as f32,mask_height:shown(&clip,model::KeyProperty::MaskHeight,at) as f32,
+                mask_rotation:shown(&clip,model::KeyProperty::MaskRotation,at) as f32,mask_roundness:shown(&clip,model::KeyProperty::MaskRoundness,at) as f32,mask_feather:shown(&clip,model::KeyProperty::MaskFeather,at) as f32,
+                ..Default::default()};
+        }
         // Titles share their styling controls; a sound batch exposes volume
         // alone, using the first unlocked clip as the displayed reference.
         let mut targets = self.edit_targets();
@@ -11473,6 +12249,24 @@ impl Studio {
             plate_radius: text.background_radius as f32,
             plate_padding_x: text.background_padding_x as f32,
             plate_padding_y: text.background_padding_y as f32,
+            decoration_kind: text.decoration.as_ref().map(|a|a.kind).unwrap_or_else(||model::TextAccent::default().kind) as i32,
+            decoration_width: text.decoration.as_ref().map(|a|a.width).unwrap_or_else(||model::TextAccent::default().width) as f32,
+            decoration_height: text.decoration.as_ref().map(|a|a.height).unwrap_or_else(||model::TextAccent::default().height) as f32,
+            decoration_spacing: text.decoration.as_ref().map(|a|a.spacing).unwrap_or_else(||model::TextAccent::default().spacing) as f32,
+            decoration_offset_x: text.decoration.as_ref().map(|a|a.offset_x).unwrap_or_else(||model::TextAccent::default().offset_x) as f32,
+            decoration_offset_y: text.decoration.as_ref().map(|a|a.offset_y).unwrap_or_else(||model::TextAccent::default().offset_y) as f32,
+            decoration_opacity: text.decoration.as_ref().map(|a|a.opacity).unwrap_or_else(||model::TextAccent::default().opacity) as f32,
+            decoration_feather: text.decoration.as_ref().map(|a|a.feather).unwrap_or_else(||model::TextAccent::default().feather) as f32,
+            decoration_color: colour_of(&text.decoration.as_ref().map(|a|a.color.clone()).unwrap_or_else(||model::TextAccent::default().color)),
+            backdrop_kind: text.backdrop.as_ref().map(|a|a.kind).unwrap_or_else(||model::TextAccent::backdrop().kind) as i32,
+            backdrop_width: text.backdrop.as_ref().map(|a|a.width).unwrap_or_else(||model::TextAccent::backdrop().width) as f32,
+            backdrop_height: text.backdrop.as_ref().map(|a|a.height).unwrap_or_else(||model::TextAccent::backdrop().height) as f32,
+            backdrop_spacing: text.backdrop.as_ref().map(|a|a.spacing).unwrap_or_else(||model::TextAccent::backdrop().spacing) as f32,
+            backdrop_offset_x: text.backdrop.as_ref().map(|a|a.offset_x).unwrap_or_else(||model::TextAccent::backdrop().offset_x) as f32,
+            backdrop_offset_y: text.backdrop.as_ref().map(|a|a.offset_y).unwrap_or_else(||model::TextAccent::backdrop().offset_y) as f32,
+            backdrop_opacity: text.backdrop.as_ref().map(|a|a.opacity).unwrap_or_else(||model::TextAccent::backdrop().opacity) as f32,
+            backdrop_feather: text.backdrop.as_ref().map(|a|a.feather).unwrap_or_else(||model::TextAccent::backdrop().feather) as f32,
+            backdrop_color: colour_of(&text.backdrop.as_ref().map(|a|a.color.clone()).unwrap_or_else(||model::TextAccent::backdrop().color)),
             line_height: text.line_height as f32,
             tracking: text.tracking as f32,
             text_width: text.max_width as f32,
@@ -11756,6 +12550,42 @@ impl Studio {
 
     /// The menus, the dialogs, the bin and the engine lists.
     pub fn publish_chrome(&self, app: &App, models: &Models) {
+        let template_editor = app.global::<Editor>();
+        let selected = template_editor.get_smart_template_selected();
+        let names = self.smart_template_names(0);
+        let custom = self.smart_template_names(1);
+        let favourites = self.smart_template_names(2);
+        for (current, next, category) in [
+            (template_editor.get_smart_template_names(), names, 0),
+            (template_editor.get_custom_template_names(), custom, 1),
+            (template_editor.get_favorite_template_names(), favourites, 2),
+        ] {
+            if current.row_count() != next.len() || next.iter().enumerate().any(|(i,n)| current.row_data(i).as_ref() != Some(n)) {
+                let model = ModelRc::new(VecModel::from(next));
+                match category {
+                    0 => template_editor.set_smart_template_names(model),
+                    1 => template_editor.set_custom_template_names(model),
+                    _ => template_editor.set_favorite_template_names(model),
+                }
+            }
+        }
+        if selected != template_editor.get_smart_template_loaded() {
+            if let Ok((sample, motion, effects)) = self.smart_template_defaults(selected.as_str()) {
+                template_editor.set_smart_template_sample(sample);
+                template_editor.set_smart_template_motion(motion);
+                template_editor.set_smart_template_effects(effects);
+            }
+            let draft=self.smart_recipe(selected.as_str()).ok()
+                .and_then(|recipe|serde_json::to_string_pretty(&recipe).ok()).unwrap_or_default();
+            template_editor.set_smart_template_recipe_draft(draft.into());
+            template_editor.set_smart_template_loaded(selected.clone());
+        }
+        if !selected.is_empty() && self.smart_template_defaults(selected.as_str()).is_err() {
+            template_editor.set_smart_template_selected("".into());
+            template_editor.set_smart_template_loaded("".into());
+            template_editor.set_smart_template_recipe_draft("".into());
+        }
+        template_editor.set_smart_template_is_custom(self.is_custom_smart_template(selected.as_str()));
         let effect_panel = app.global::<ParticleBulk>();
         let (params, colours) = self.effect_draft_rows();
         effect_panel.set_draft_id(self.effect_selected.as_deref().unwrap_or("").into());
@@ -11964,7 +12794,7 @@ impl Studio {
             &models.style_presets,
             cards.iter()
                 .filter(|card| if cfg!(windows) {
-                    card.id.as_str().starts_with("cuda-caption.")
+                    concat_api::caption_presets::is_caption(card.id.as_str())
                 } else {
                     latin(card)
                 })
@@ -12202,6 +13032,21 @@ impl Studio {
             ..Default::default()
         };
 
+        if self.compound_edit_scope.is_some()&&self.scoped_collapsed(clip).is_some(){return vec![action("enter-compound","Edit Nested Contents".into(),Glyph::Fold,"",!locked),action("reset-compound-style","Reset Parent Appearance".into(),Glyph::None,"",!locked),action("exit-compound","Return to Parent Timeline".into(),Glyph::Fold,"",true)];}
+        if self.scoped_collapsed(clip).is_some(){
+            if concat_project::drag_edit::visible_compound_group(clip)!=concat_project::drag_edit::group_of(clip){
+                return vec![action("enter-compound","Edit Nested Contents".into(),Glyph::Fold,"",!locked),action("reset-compound-style","Reset Parent Appearance".into(),Glyph::None,"",!locked),action("expand-group","Open Nested Compound".into(),Glyph::Fold,"",!locked),
+                    action("collapse-parent-group","Collapse Parent Compound".into(),Glyph::Fold,"",!locked)];
+            }
+            return vec![
+                action("enter-compound","Edit Compound Contents".into(),Glyph::Fold,"",!locked),
+                action("reset-compound-style","Reset Parent Appearance".into(),Glyph::None,"",!locked),
+                action("expand-group","Open Compound Clip".into(),Glyph::Fold,"",!locked),
+                action("copy",t("common.copy"),Glyph::Copy,"",true),
+                action("duplicate",t("studio.duplicate"),Glyph::Plus,"",!locked),
+                action("delete",t("common.delete"),Glyph::None,"",!locked),
+            ];
+        }
         let mut rows = vec![
             action(
                 "copy",
@@ -12265,6 +13110,11 @@ impl Studio {
                     && (clip.kind == model::ClipKind::Video || clip.kind == model::ClipKind::Image),
             ),
         ];
+        if self.compound_edit_scope.is_some(){rows.insert(0,action("exit-compound","Return to Parent Timeline".into(),Glyph::Fold,"",true));}
+        else if concat_project::drag_edit::group_of(clip).is_some() {
+            rows.insert(0,action("enter-compound","Edit Compound Contents".into(),Glyph::Fold,"",!locked));
+            rows.insert(0,action("collapse-group","Create Compound Clip".into(),Glyph::Fold,"",!locked));
+        }
         if !cfg!(windows) {
             // The row opens the clip's local Enhance model in the inspector.
             rows.push(action(
@@ -12577,6 +13427,7 @@ impl Studio {
 
     /// The project's override of the user's default magnetic editing preference.
     pub fn magnetic(&self) -> bool {
+        if self.compound_edit_scope.is_some(){return false;}
         self.timeline().extra.get("magnetic").and_then(serde_json::Value::as_bool)
             .unwrap_or(self.prefs.magnetic)
     }
@@ -13209,12 +14060,16 @@ impl Studio {
             },
         };
         let token = self.toast.token;
+        let previous: HashSet<String> = self.timeline().clips.iter().map(|other| other.id.clone()).collect();
         self.apply(command);
         let sounds: Vec<String> = self
             .timeline()
             .clips
             .iter()
-            .filter(|other| other.detached_from.as_deref() == Some(clip.id.as_str()))
+            .filter(|other| !previous.contains(&other.id) && (
+                other.detached_from.as_deref() == Some(clip.id.as_str())
+                || other.extra.get("detachedAudioSource").and_then(serde_json::Value::as_str) == Some(clip.id.as_str())
+            ))
             .map(|other| other.id.clone())
             .collect();
         if sounds.is_empty() {
@@ -13233,7 +14088,22 @@ impl Studio {
         let Some(clip) = self.clip(id).cloned() else {
             return;
         };
+        if action=="enter-compound"{self.open_compound_scope(id);return;}
+        if action=="exit-compound"{self.exit_compound_scope();return;}
+        if action=="reset-compound-style"{
+            self.flush_commit();
+            let Some(group_id)=self.scoped_collapsed(&clip).map(str::to_owned)else{return;};
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            self.apply(Command::SetCompoundStyle{group_id,style:Some(Default::default()),locked_tracks});return;
+        }
+        if self.scoped_collapsed(&clip).is_some()
+            && !matches!(action,"expand-group"|"collapse-parent-group"|"copy"|"duplicate"|"delete"|"ripple-delete"){
+            self.notify("Open the compound clip before editing its contents",true);return;
+        }
         match action {
+            "collapse-group"|"expand-group"|"collapse-parent-group"=>{
+                self.selection=vec![id.to_owned()];self.set_compound_collapsed(action!="expand-group");
+            }
             "copy" => self.copy_clips(Some(id)),
             "duplicate" => self.duplicate_selected(),
             // Pasted after the clip that was right-clicked, on its lane.
@@ -13328,7 +14198,7 @@ impl Studio {
             .timeline()
             .clips
             .iter()
-            .filter(|clip| !self.locked(&clip.track_id))
+            .filter(|clip| self.scoped_clip(clip)&&!self.locked(&clip.track_id))
             .map(|clip| clip.id.clone())
             .collect();
     }
@@ -13448,7 +14318,7 @@ mod tests {
 
     #[test]
     fn particle_browser_shows_only_relevant_controls() {
-        let common = ["density", "size", "speed", "opacity"];
+        let common = ["density", "size", "speed", "opacity", "scope", "blend_mode"];
         let cases: [(&str, &[&str]); 12] = [
             ("stars", &["twinkle"]),
             ("gold-sparkles", &["glow"]),

@@ -22,6 +22,7 @@ class FilterSettings:
     temperature: float = 0.0
     blur_radius: int = 0
     sharpen: float = 0.0
+    gaussian_radius: float = 0.0
 
     def __post_init__(self):
         ranges = {
@@ -32,6 +33,8 @@ class FilterSettings:
             value = getattr(self, name)
             if type(value) not in (float, int) or not minimum <= value <= maximum:
                 raise ValueError(f"{name} must be in [{minimum}, {maximum}]")
+        if type(self.gaussian_radius) not in (float, int) or not (self.gaussian_radius == 0 or 1 <= self.gaussian_radius <= 50):
+            raise ValueError("gaussian_radius must be zero or in [1, 50]")
         if type(self.blur_radius) is not int or not 0 <= self.blur_radius <= 16:
             raise ValueError("blur_radius must be an integer in [0, 16]")
 
@@ -233,6 +236,20 @@ def apply(pixels, settings: FilterSettings = FilterSettings(), lut: CudaLut | No
         raise ValueError("LUT is on a different CUDA device than the surface")
     if settings == FilterSettings() and lut is None:
         return pixels
+    if settings.gaussian_radius:
+        # Match the native scene-linear, alpha-premultiplied Gaussian.
+        # CuPy performs both separable spatial passes on the CUDA device.
+        from cupyx.scipy.ndimage import gaussian_filter
+        from dataclasses import replace
+        image = cp.ascontiguousarray(pixels)
+        alpha = image[..., 3:4]
+        premul = cp.concatenate((cp.power(cp.maximum(image[..., :3], 0), 2.4) * alpha, alpha), axis=2)
+        blurred = gaussian_filter(premul, sigma=(settings.gaussian_radius, settings.gaussian_radius, 0),
+                                  mode="nearest", truncate=3.0)
+        coverage = cp.clip(blurred[..., 3:4], 0, 1)
+        rgb = cp.power(cp.maximum(blurred[..., :3] / cp.maximum(coverage, 1e-6), 0), 1 / 2.4)
+        pixels = cp.ascontiguousarray(cp.concatenate((rgb, coverage), axis=2))
+        return apply(pixels, replace(settings, gaussian_radius=0.0), lut)
 
     height, width = pixels.shape[:2]
     if height * width > 2 ** 29 - 1:

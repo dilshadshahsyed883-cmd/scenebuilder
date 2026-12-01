@@ -23,8 +23,12 @@ pub(super) fn apply_with_locks(
     match command {
         Command::CopyClips { copies } => {
             let mut staged = project.clone();
+            let mut next = mint.clone();
             let mut ids = std::collections::HashMap::new();
             for source in &copies {
+                if ids.contains_key(&source.id) {
+                    return Err(CommandError::UnsafeEdit { reason: "Copy selection contains duplicate clip IDs".into() });
+                }
                 if staged.active().track(&source.track_id).is_none() {
                     return Err(CommandError::TrackGone);
                 }
@@ -39,16 +43,20 @@ pub(super) fn apply_with_locks(
                 if source.duration < MIN_CLIP_DURATION || source.speed <= 0.0 {
                     return Err(CommandError::UnsafeEdit { reason: "Invalid copied clip timing".into() });
                 }
-                ids.insert(source.id.clone(), mint.next("c"));
+                ids.insert(source.id.clone(), next.next("c"));
             }
+            let mut snapshot: Option<serde_json::Value> = None;
             let mut last = None;
             let mut groups=std::collections::HashMap::<String,String>::new();
             let mut touched=HashSet::new();
             for mut copy in copies {
+                if let Some(raw)=copy.extra.remove(crate::compound::CLIPBOARD_STYLES_KEY){
+                    if snapshot.as_ref().is_some_and(|previous|previous!=&raw){return Err(CommandError::UnsafeEdit{reason:"Inconsistent compound clipboard snapshot".into()});}
+                    snapshot=Some(raw);
+                }
                 copy.id = ids[&copy.id].clone();
-                if let Some(group)=crate::drag_edit::group_of(&copy).map(str::to_owned) {
-                    let fresh=groups.entry(group).or_insert_with(||mint.next("g")).clone();
-                    copy.extra.insert(crate::drag_edit::GROUP_KEY.into(),serde_json::Value::String(fresh));
+                if crate::drag_edit::group_of(&copy).is_some() {
+                    crate::drag_edit::remap_clip_groups(&mut copy,&mut groups,&mut next);
                     touched.insert(copy.track_id.clone());
                 } else {
                     copy.start = staged.active().nearest_free_start(&copy.track_id, copy.start.max(0.0), copy.duration, &[]);
@@ -68,8 +76,19 @@ pub(super) fn apply_with_locks(
                 staged.active_mut().clips.push(Arc::new(copy));
             }
             if !touched.is_empty(){crate::drag_edit::validate_exact_geometry(project,&staged,&touched)?;}
+            // Clipboard clips may have originated on another timeline. Group
+            // IDs are project-wide; import only complete copied source groups.
+            if let Some(raw)=snapshot{
+                crate::compound::paste_clipboard_styles(staged.active_mut(),raw,&groups)?;
+            }else{
+                for source in &project.timelines {
+                    if !source.clips.iter().any(|c| ids.contains_key(&c.id)) { continue; }
+                    crate::compound::copy_parent_styles(source,staged.active_mut(),&groups,&ids)?;
+                }
+            }
             let applied = last.is_some();
             *project = staged;
+            *mint = next;
             Ok(Outcome { created_id: last, applied })
         }
 
@@ -343,6 +362,8 @@ pub(super) fn apply_with_locks(
             delta,
             ripple,
         } => {
+            // Ripple may shift stationary compound members on only one lane.
+            let before = (ripple && project.active().clips.iter().any(|c| crate::drag_edit::group_of(c).is_some())).then(|| project.clone());
             let timeline = project.active_mut();
             let Some(clip) = timeline.clip_mut(&clip_id) else {
                 return Ok(Outcome::default());
@@ -421,6 +442,12 @@ pub(super) fn apply_with_locks(
                     other.start = (other.start + by).max(0.0);
                 }
             }
+            if let Some(before) = before {
+                if let Err(error) = crate::drag_edit::validate_group_motion(&before, project) {
+                    *project = before;
+                    return Err(error);
+                }
+            }
             Ok(Outcome {
                 created_id: None,
                 applied,
@@ -428,7 +455,10 @@ pub(super) fn apply_with_locks(
         }
 
         Command::SplitClips { clip_ids, time } => {
-            let timeline = project.active_mut();
+            let roots=crate::compound::split_roots(project.active(),&clip_ids,time)?;
+            let mut staged=project.clone();
+            let mut next=mint.clone();
+            let timeline = staged.active_mut();
             let requested: HashSet<_> = clip_ids.iter().cloned().collect();
             let mut expanded = clip_ids;
             for piece in &timeline.clips {
@@ -467,7 +497,7 @@ pub(super) fn apply_with_locks(
                 let untouched = crate::canvas_preset::untouched_companion(clip)
                     && clip.extra.get("canvasOwner").and_then(serde_json::Value::as_str).is_some_and(|owner|requested.contains(owner));
                 let mut tail = clip.clone();
-                tail.id = mint.next("c");
+                tail.id = next.next("c");
                 tail.start = clip.start + offset;
                 tail.duration = clip.duration - offset;
                 tail.source_start = tail_source;
@@ -504,13 +534,12 @@ pub(super) fn apply_with_locks(
                     tail.extra.insert("canvasOwner".into(),serde_json::json!(owner));
                 }
             }
-            // A split always mints the tail, so "minted anything" and
-            // "changed anything" are the same fact here.
+            if let Some(right)=crate::compound::finish_split(project.active(),timeline,&mut next,&roots,time)?{
+                created=Some(right);
+            }
             let applied = created.is_some();
-            Ok(Outcome {
-                created_id: created,
-                applied,
-            })
+            if applied{*project=staged;*mint=next;}
+            Ok(Outcome { created_id: created, applied })
         }
 
         Command::ReplaceClipMedia {
@@ -814,6 +843,8 @@ pub(super) fn apply_with_locks(
         }
 
         Command::RemoveClips { clip_ids, ripple } => {
+            // Ripple may shift stationary compound members on only one lane.
+            let before = (ripple && project.active().clips.iter().any(|c| crate::drag_edit::group_of(c).is_some())).then(|| project.clone());
             let timeline = project.active_mut();
             let doomed: HashSet<&str> = clip_ids.iter().map(String::as_str).collect();
             // The spans going, per track, taken before they are gone: the
@@ -837,6 +868,12 @@ pub(super) fn apply_with_locks(
             let applied = timeline.clips.len() != clip_count;
             if ripple && applied {
                 close_gaps(timeline, &removed);
+            }
+            if let Some(before) = before {
+                if let Err(error) = crate::drag_edit::validate_group_motion(&before, project) {
+                    *project = before;
+                    return Err(error);
+                }
             }
             Ok(Outcome {
                 created_id: None,

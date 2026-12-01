@@ -89,6 +89,12 @@ pub struct ClipMove {
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipPatch {
+    /// Explicit identity of a native overlay layer; independent of its editable display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_member: Option<bool>,
+    /// Editable gradient parameters for an overlay image layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_gradient: Option<serde_json::Value>,
     /// New display name, taken verbatim. A later `text` patch overwrites it
     /// with the title's first line.
     pub name: Option<String>,
@@ -589,6 +595,14 @@ pub enum Command {
     CloseAllTrackGaps { track_id: String, locked_tracks: Vec<String> },
     /// Create or remove a persistent clip group in one undo step.
     SetClipGroup { clip_ids: Vec<String>, locked_tracks: Vec<String>, grouped: bool },
+    /// Collapse or expand a persistent group without changing its contents.
+    SetClipGroupCollapsed { clip_ids: Vec<String>, locked_tracks: Vec<String>, collapsed: bool },
+    /// Open or collapse one explicit node of a persistent nested compound hierarchy.
+    SetNestedClipGroupCollapsed { group_id:String, locked_tracks:Vec<String>, collapsed:bool },
+    /// Replace or disable the persistent appearance of an existing compound parent.
+    SetCompoundStyle { group_id:String, style:Option<crate::compound::CompoundStyle>, #[serde(default)] locked_tracks:Vec<String> },
+    /// Edit children of one compound without affecting the outer timeline.
+    EditCompoundChildren { group_id:String, locked_tracks:Vec<String>, command:Box<Command> },
     /// Applies a declarative canvas composition to selected source clips in one undo step.
     ApplyCanvasPreset { config: crate::canvas_preset::Config, targets: Vec<String>, locked_tracks: Vec<String> },
     /// Apply to exactly the targets whose authored conflicts the user confirmed.
@@ -801,6 +815,11 @@ pub enum Command {
     /// video whose media has audio and is not already detached.
     DetachAudio {
         /// The video clip to detach from.
+        clip_id: String,
+    },
+    /// Extract sound onto independent native audio clips retaining original media.
+    /// Mutes the video without linking audio to later visual edits.
+    ExtractAudio {
         clip_id: String,
     },
     /// Undoes a detach: deletes the detached sound clip(s), unmutes the
@@ -1022,9 +1041,13 @@ impl IdMint {
             for track in &timeline.tracks {
                 self.adopt(&track.id);
             }
+            if let Some(styles)=timeline.extra.get(crate::compound::PARENT_STYLES_KEY).and_then(serde_json::Value::as_object){
+                for id in styles.keys(){self.adopt(id);}
+            }
             for clip in &timeline.clips {
                 self.adopt(&clip.id);
                 if let Some(group)=crate::drag_edit::group_of(clip){self.adopt(group);}
+                for group in crate::drag_edit::group_ancestors(clip){self.adopt(group);}
             }
         }
     }
@@ -1100,7 +1123,7 @@ impl Command {
                     || c.keys.iter().any(|k| bad([k.at, k.value]) || bad(k.ease.0))
             }),
             Command::Batch { commands } => commands.iter().any(Command::has_non_finite),
-            Command::ProtectCanvasTracks {command,..} | Command::ProtectTrackLocks {command,..} => command.has_non_finite(),
+            Command::ProtectCanvasTracks {command,..} | Command::ProtectTrackLocks {command,..} | Command::EditCompoundChildren {command,..} => command.has_non_finite(),
             Command::InsertMedia { time, .. } => bad([*time]),
             Command::CloseTrackGaps { at, .. } => bad(*at),
             Command::AddMedia { item }
@@ -1273,6 +1296,27 @@ pub fn apply(
     mint: &mut IdMint,
     command: Command,
 ) -> Result<Outcome, CommandError> {
+    // Compound scopes already stage their native commands and validate the
+    // entire outer timeline. Reconcile again on a private snapshot, then
+    // reject any outside transition/companion change before publishing it.
+    if let Command::EditCompoundChildren{group_id,..}=&command {
+        let group_id=group_id.clone();
+        let mut staged=project.clone();
+        let mut next=mint.clone();
+        let outcome=apply_inner(&mut staged,&mut next,command)?;
+        if outcome.applied {
+            crate::canvas_preset::reconcile_companions(project,&mut staged);
+            clips::reconcile_transition_links(project,&mut staged);
+            for c in &project.active().clips{
+                if !crate::compound::contains(c,&group_id)&&staged.active().clip(&c.id)!=Some(c.as_ref()){
+                    return Err(CommandError::UnsafeEdit{reason:"Compound edit changes an outside transition or companion".into()});
+                }
+            }
+            *project=staged;
+            *mint=next;
+        }
+        return Ok(outcome);
+    }
     // Whole-project snapshots share Arcs, so normal edits on Canvas groups
     // can reconcile dependent timing/deletion transactionally at this boundary.
     if project.timelines.iter().any(|t|t.clips.iter().any(|c|c.extra.contains_key("canvasOwner") || c.extra.contains_key("canvasOriginal") || c.detached_from.is_some() || c.transition_in.is_some())) {
@@ -1327,10 +1371,14 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
             }
             Ok(outcome)
         }
+        Command::SetCompoundStyle {group_id,style,locked_tracks} => {
+            let mut all=locked_tracks;all.extend_from_slice(locked);
+            crate::compound::set_parent_style(project,&group_id,style,&all)
+        }
         command @ (Command::AddClipAtFirstFree {..} | Command::AddClipsInSequence {..}
             | Command::AddTextClip {..} | Command::AddShapeClip {..} | Command::AddLayerClip {..}) =>
             clips::apply_with_locks(project, mint, command, locked),
-        command @ Command::DetachAudio {..} => audio::apply_with_locks(project, mint, command, locked),
+        command @ (Command::DetachAudio {..} | Command::ExtractAudio {..}) => audio::apply_with_locks(project, mint, command, locked),
         command => apply(project, mint, command),
     }
 }
@@ -1396,9 +1444,11 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         Command::ApplyCanvasPresetConfirmed {config,targets,locked_tracks} =>
             crate::canvas_preset::apply_with_confirmation(project,mint,config,targets,locked_tracks,true),
         Command::DragClips {request} => crate::drag_edit::apply(project,mint,request),
+        Command::SetCompoundStyle {group_id,style,locked_tracks} => crate::compound::set_parent_style(project,&group_id,style,&locked_tracks),
+        Command::EditCompoundChildren {group_id,locked_tracks,command} => crate::compound::apply(project,mint,&group_id,&locked_tracks,*command),
         Command::ApplyCanvasPreset { config, targets, locked_tracks } => crate::canvas_preset::apply(project, mint, config, targets, locked_tracks),
         command @ (Command::InsertMedia { .. } | Command::ReplaceMediaInSlot { .. }
-            | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),
+            | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetClipGroupCollapsed { .. } | Command::SetNestedClipGroupCollapsed { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),
         command @ (Command::AddMedia { .. }
         | Command::SetMediaPlaceholder { .. }
         | Command::FillSlot { .. }
@@ -1437,7 +1487,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         | Command::SetClipSpeedCurve { .. }
         | Command::SetClipTransform { .. }
         | Command::FrameClip { .. }) => properties::apply(project, mint, command),
-        command @ (Command::DetachAudio { .. } | Command::ReattachAudio { .. }) => {
+        command @ (Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::ReattachAudio { .. }) => {
             audio::apply(project, mint, command)
         }
         command @ (Command::AddTrack { .. }

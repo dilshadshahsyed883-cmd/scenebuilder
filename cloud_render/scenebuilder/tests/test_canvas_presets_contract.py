@@ -16,7 +16,11 @@ class CanvasPresetContracts(unittest.TestCase):
         mask=parse_mask({'shape':'rectangle','width':1.,'height':1.6,'roundness':.2})
         self.assertGreater(mask_coverage(mask,.5,.5,720,1280),.99)
         self.assertLess(mask_coverage(mask,0,0,720,1280),.01)
-        with self.assertRaises(ValueError):parse_mask({'shape':'circle'})
+        circle = parse_mask({'shape':'circle'})
+        self.assertEqual(circle.shape, 'circle')
+        self.assertGreater(mask_coverage(circle,.5,.5,720,1280),.99)
+        self.assertLess(mask_coverage(circle,0,0,720,1280),.01)
+        with self.assertRaises(ValueError):parse_mask({'shape':'unsupported'})
         with self.assertRaises(ValueError):parse_shape({'kind':'square','width':float('nan')})
     def test_mixed_presets_keep_ordinary_media_as_primary_background_lane(self):
         document = minimal_project()

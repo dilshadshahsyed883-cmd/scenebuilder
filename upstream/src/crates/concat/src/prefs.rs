@@ -83,6 +83,11 @@ pub struct Preferences {
     /// Stable Canvas preset IDs starred for this app (never project data).
     /// Legacy saved string keys use canvas:1 through canvas:8.
     pub canvas_preset_favourites: Vec<String>,
+    /// Portable overlay recipes and starred stable library IDs.
+    pub overlay_presets: BTreeMap<String,serde_json::Value>,
+    pub overlay_favourites: Vec<String>,
+    pub smart_templates: BTreeMap<String,serde_json::Value>,
+    pub smart_template_favourites: Vec<String>,
     /// Optional defaults for NEW transition applications only; existing cuts
     /// continue to use their own project-stored duration and intensity.
     pub transition_default_duration: Option<f64>,
@@ -290,10 +295,14 @@ impl Preferences {
 
     /// Reads the file, or the defaults when there is none.
     pub fn load(dirs: &AppDirs) -> Self {
-        std::fs::read(dirs.config.join(FILE))
+        let mut prefs:Self=std::fs::read(dirs.config.join(FILE))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(lib)=concat_mcp::production::overlay_library::load(&dirs.config){
+            prefs.overlay_presets=lib.templates;prefs.overlay_favourites=lib.favourites;
+        }
+        prefs
     }
 
     /// Writes the file. Best effort: a preference that did not stick is

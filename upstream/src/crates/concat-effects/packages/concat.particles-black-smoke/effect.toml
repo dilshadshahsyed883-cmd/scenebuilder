@@ -1,0 +1,190 @@
+format = 2
+
+[effect]
+id = "concat.particles-black-smoke"
+name = "Black Smoke"
+kind = "effect"
+category = "Particles"
+order = 214
+description = "Black Smoke: deterministic dark cinematic overlay."
+
+[[param]]
+key = "density"
+label = "Density"
+min = 0.0
+max = 100.0
+default = 48
+step = 1
+animate = true
+
+[[param]]
+key = "size"
+label = "Size"
+min = 0.001
+max = 0.04
+default = 0.04
+step = 0.001
+animate = true
+
+[[param]]
+key = "size_variance"
+label = "Size variation"
+min = 0.0
+max = 100.0
+default = 60.0
+step = 1
+animate = true
+
+[[param]]
+key = "speed"
+label = "Speed"
+min = 0.0
+max = 2.0
+default = 0.025
+step = 0.05
+animate = true
+
+[[param]]
+key = "direction"
+label = "Direction"
+min = -180.0
+max = 180.0
+default = -90
+step = 1
+animate = true
+
+[[param]]
+key = "seed"
+label = "Seed"
+min = 0.0
+max = 65535.0
+default = 1.0
+step = 1
+animate = false
+
+[[param]]
+key = "lifetime"
+label = "Lifetime"
+min = 0.2
+max = 60.0
+default = 8.0
+step = 0.05
+animate = true
+
+[[param]]
+key = "fade"
+label = "Fade"
+min = 0.0
+max = 10.0
+default = 0.7
+step = 0.05
+animate = true
+
+[[param]]
+key = "opacity"
+label = "Opacity"
+min = 0.0
+max = 1.0
+default = 0.42
+step = 0.05
+animate = true
+
+[[param]]
+key = "red"
+label = "Red"
+min = 0.0
+max = 1.0
+default = 0.055
+step = 0.05
+animate = true
+
+[[param]]
+key = "green"
+label = "Green"
+min = 0.0
+max = 1.0
+default = 0.05
+step = 0.05
+animate = true
+
+[[param]]
+key = "blue"
+label = "Blue"
+min = 0.0
+max = 1.0
+default = 0.05
+step = 0.05
+animate = true
+
+[[param]]
+key = "glow"
+label = "Glow"
+min = 0.0
+max = 2.0
+default = 0
+step = 0.05
+animate = true
+
+[[param]]
+key = "twinkle"
+label = "Twinkle"
+min = 0.0
+max = 10.0
+default = 0
+step = 0.05
+animate = true
+
+[[param]]
+key = "points"
+label = "Star points (4 or 6)"
+min = 4.0
+max = 6.0
+default = 4.0
+step = 2
+animate = false
+
+[[param]]
+key = "start"
+label = "Start (timeline seconds)"
+min = 0.0
+max = 86400.0
+default = 0.0
+step = 0.05
+animate = false
+
+[[param]]
+key = "end"
+label = "End (timeline seconds)"
+min = 0.0
+max = 86400.0
+default = 86400.0
+step = 0.05
+animate = false
+
+[[param]]
+key = "scope"
+label = "Rendering Scope (0 Clip Only / 1 Full Canvas)"
+min = 0.0
+max = 1.0
+default = 1.0
+step = 1
+animate = false
+
+[[param]]
+key = "blend_mode"
+label = "Blend Mode"
+type = "enum"
+min = 0.0
+max = 3.0
+default = 3.0
+step = 1
+animate = false
+values = [0.0, 1.0, 2.0, 3.0]
+labels = ["Normal", "Additive", "Screen", "Multiply"]
+
+[wgsl]
+entry = "effect.wgsl"
+space = "display"
+
+[card]
+moment = 2

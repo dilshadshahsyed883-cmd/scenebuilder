@@ -46,6 +46,7 @@ import { CBuilderHome } from "workspace/c-builder-home.slint";
 import { CBuilderKeywordData } from "workspace/c-builder-selection.slint";
 import { TransitionControls } from "inspector/creative-transition-controls.slint";
 import { ParticleBulk } from "workspace/particle-effects.slint";
+import { OverlayControls } from "workspace/overlay-controls.slint";
 import { CanvasPresets } from "workspace/canvas-presets.slint";
 import { CaptionPresetPreview, CaptionPreviewCard } from "workspace/caption-preset-preview.slint";
 import { ParamFormat } from "inspector/controls.slint";
@@ -64,7 +65,7 @@ import {
 import { KeyEditor, KeyMarkData, KeyRowData } from "workspace/keyframes-pane.slint";
 
 export {
-    CaptionPresetPreview, CaptionPreviewCard, CBuilderKeywordData, TransitionControls, ParticleBulk, CanvasPresets, Curves, Fmt, Focus, Payload, Theme, Bezier, Editor, I18n, CloudGpu, GpuQueueDialog, GpuQueueRow, GpuCompatibility,
+    CaptionPresetPreview, CaptionPreviewCard, CBuilderKeywordData, TransitionControls, ParticleBulk, OverlayControls, CanvasPresets, Curves, Fmt, Focus, Payload, Theme, Bezier, Editor, I18n, CloudGpu, GpuQueueDialog, GpuQueueRow, GpuCompatibility,
     AppliedEntryData, AppliedParamData, CatalogueEntryData, Library, LibraryViewData, ParamFormat,
     DockDivider, DockSide, PaneKind, SeatBox,
     EffectData, FontSearch, Meters, MediaFilter, MediaItemData, MediaKind, SourcePreview, TextPresetData,
@@ -185,6 +186,7 @@ export component App inherits Window {
     callback start-reveal-recent(path: string);
     callback start-rename-recent(path: string);
     callback start-delete-recent(path: string);
+    callback start-remove-missing-recent(path: string);
     callback start-rename-edited(name: string);
     callback start-apply-rename();
     callback start-dismiss-rename();
@@ -667,6 +669,7 @@ export component App inherits Window {
                 reveal-recent(path) => { root.start-reveal-recent(path); }
                 rename-recent(path) => { root.start-rename-recent(path); }
                 delete-recent(path) => { root.start-delete-recent(path); }
+                remove-missing-recent(path) => { root.start-remove-missing-recent(path); }
                 search-edited(query) => { root.start-search-edited(query); }
                 sort-changed(sort) => { root.start-sort-changed(sort); }
                 link(name) => { root.start-link(name); }

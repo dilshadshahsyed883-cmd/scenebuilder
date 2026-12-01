@@ -1,0 +1,58 @@
+format = 2
+
+[effect]
+id = "concat.animation-motion-blur"
+name = "Automatic Motion Blur"
+kind = "effect"
+category = "Blur"
+order = 24
+intensity = "strength"
+description = "Opt-in shutter approximation from animated position, zoom and rotation."
+
+[[param]]
+key = "strength"
+label = "Strength"
+min = 0
+max = 100
+default = 50
+step = 1
+unit = "%"
+animate = true
+
+[[param]]
+key = "motion_x"
+label = "motionX"
+min = -2
+max = 2
+default = 0
+
+[[param]]
+key = "motion_y"
+label = "motionY"
+min = -2
+max = 2
+default = 0
+
+[[param]]
+key = "motion_zoom"
+label = "motionZoom"
+min = -2
+max = 2
+default = 0
+
+[[param]]
+key = "motion_angle"
+label = "motionAngle"
+min = -180
+max = 180
+default = 0
+
+[[param]]
+key = "canvas_aspect"
+label = "canvasAspect"
+min = 0.1
+max = 10
+default = 1.7777777778
+
+[wgsl]
+entry = "effect.wgsl"

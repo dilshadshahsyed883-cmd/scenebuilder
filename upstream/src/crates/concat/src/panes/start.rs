@@ -57,6 +57,8 @@ pub enum StartMsg {
     DismissRename,
     /// Prompt to recycle an actual project directory with name/path confirmation.
     PromptDelete(String),
+    /// Remove a missing history entry without touching the filesystem.
+    RemoveMissingRecent(String),
     /// What the projects' search field holds now.
     SearchEdited(String),
     /// How the projects are ordered: [`SORT_RECENT`] or [`SORT_NAME`].
@@ -339,6 +341,11 @@ impl StartPane {
                 }
             }
             StartMsg::PromptRename(path) => {
+                if !projects::is_project(Path::new(&path)) {
+                    studio.notify("Project folder is missing", true);
+                    studio.recents = projects::recents(&studio.host.dirs.config);
+                    return;
+                }
                 let name = studio
                     .recents
                     .iter()
@@ -382,6 +389,16 @@ impl StartPane {
                 self.renaming = false;
                 self.rename_path.clear();
                 self.rename_name.clear();
+            }
+            StartMsg::RemoveMissingRecent(path) => {
+                match projects::forget_missing(&studio.host.dirs.config, &path) {
+                    Ok(()) => {
+                        studio.posters.remove(&path);
+                        studio.notify("Removed from Recent Projects", false);
+                    }
+                    Err(error) => studio.notify(&error, true),
+                }
+                studio.recents = projects::recents(&studio.host.dirs.config);
             }
             StartMsg::PromptDelete(path) => {
                 if studio.session.is_some() {

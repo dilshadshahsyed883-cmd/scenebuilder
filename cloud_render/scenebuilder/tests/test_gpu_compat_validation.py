@@ -351,7 +351,7 @@ class GpuManifestValidationTests(unittest.TestCase):
         self.assertEqual([[clip.id for clip in lane] for lane in load_fixture(document).lanes],
                          [["photo1"], ["overlay1"], []])
         caption["trackId"] = "video"
-        with self.assertRaisesRegex(ValueError, "caption1.*higher track"):
+        with self.assertRaisesRegex(ValueError, "caption1.*overlaps video or effects on its track"):
             validate_gpu_manifest(document)
 
     def test_rejects_unaligned_transition_in_preflight_and_renderer(self):
@@ -371,8 +371,10 @@ class GpuManifestValidationTests(unittest.TestCase):
         from cloud_render.scenebuilder.hybrid.capcut_transitions import CAPCUT_IDS
         from cloud_render.scenebuilder.hybrid.creative_transitions import CREATIVE_IDS
         self.assertEqual(set(capabilities["transitions"]),
-                         {"concat.fade-black", "concat.fade-white", *CAPCUT_IDS, *CREATIVE_IDS})
-        for native_id in ("concat.dissolve", "concat.push", "concat.zoom-transition"):
+                         {"concat.fade-black", "concat.fade-white", *CAPCUT_IDS, *CREATIVE_IDS,
+                          "concat.cross-dissolve", "concat.dip-to-color", "concat.smooth-zoom",
+                          "concat.motion-blur-slide", "concat.blur-dissolve"})
+        for native_id in ("concat.dissolve", "concat.zoom-transition"):
             with self.subTest(transition=native_id):
                 document = minimal_project()
                 document["timelines"][0]["clips"].append({
@@ -382,6 +384,43 @@ class GpuManifestValidationTests(unittest.TestCase):
                 })
                 with self.assertRaisesRegex(ValueError, rf"{native_id}.*photo2"):
                     validate_gpu_manifest(document)
+
+    def test_native_push_passes_preflight_and_preserves_cut(self):
+        document = minimal_project()
+        document["timelines"][0]["clips"].append({
+            "id": "photo2", "kind": "image", "trackId": "video", "mediaId": "photo",
+            "start": 1, "duration": 1, "transitionIn": {"id": "concat.push", "duration": .4},
+        })
+        validate_gpu_manifest(document)
+        cut, = load_fixture(document).native_cuts
+        self.assertEqual(cut.transition.kind, "native-push")
+        self.assertEqual(cut.incoming.id, "photo2")
+        self.assertEqual(cut.transition.span.end - cut.transition.span.start, 12)
+
+    def test_professional_transitions_pass_preflight_and_preserve_native_cut(self):
+        cases = (
+            ("concat.cross-dissolve", "cross-dissolve", {"speed": 2.0}),
+            ("concat.dip-to-color", "dip-to-color", {"dip_green": .5, "speed": 1.5}),
+            ("concat.smooth-zoom", "smooth-zoom", {"speed": .75}),
+            ("concat.motion-blur-slide", "motion-blur-slide", {"direction": 3, "softness": 2.0}),
+            ("concat.blur-dissolve", "blur-dissolve", {"strength": 45.0, "softness": .5}),
+        )
+        for ident, kind, params in cases:
+            with self.subTest(transition=ident):
+                document = minimal_project()
+                document["timelines"][0]["clips"].append({
+                    "id": "photo2", "kind": "image", "trackId": "video",
+                    "mediaId": "photo", "start": 1, "duration": 1,
+                    "transitionIn": {"id": ident, "duration": .4, "params": params},
+                })
+                validate_gpu_manifest(document)
+                project = load_fixture(document)
+                cut, = project.native_cuts
+                self.assertEqual(project.frames, 60)
+                self.assertEqual((cut.transition.span.start, cut.transition.span.end), (24, 36))
+                self.assertEqual((cut.outgoing.id, cut.incoming.id), ("photo1", "photo2"))
+                self.assertEqual(cut.transition.kind, kind)
+                self.assertEqual(dict(cut.transition.params), params)
 
     def test_packaged_fades_plan_centered_still_cut_without_changing_length(self):
         document = minimal_project()
@@ -441,7 +480,7 @@ class GpuManifestValidationTests(unittest.TestCase):
         self.assertAlmostEqual(second.source_start + (30 - second.start) * second.speed / 30, .6)
         self.assertEqual(project.frames, 60)
 
-    def test_overlapping_packaged_fades_fail_in_preflight(self):
+    def test_overlapping_packaged_fades_on_independent_tracks_are_preserved(self):
         document = minimal_project()
         timeline = document["timelines"][0]
         timeline["tracks"].append({"id": "upper"})
@@ -453,15 +492,20 @@ class GpuManifestValidationTests(unittest.TestCase):
             {**first, "id": "upper2", "trackId": "upper", "start": 1,
              "transitionIn": {"id": "concat.fade-white", "duration": .4}},
         ]
-        for operation in (validate_gpu_manifest, load_fixture):
-            with self.assertRaisesRegex(ValueError, "upper2.*overlaps another transition"):
-                operation(document)
+        validate_gpu_manifest(document)
+        cuts = load_fixture(document).native_cuts
+        self.assertEqual(len(cuts), 2)
+        self.assertEqual({cut.incoming.id for cut in cuts}, {"photo2", "upper2"})
+        self.assertEqual({cut.rank for cut in cuts}, {0, 1})
+        self.assertEqual(cuts[0].transition.span, cuts[1].transition.span)
+        self.assertEqual({cut.transition.kind for cut in cuts}, {"native-fade-black", "native-fade-white"})
 
     def test_rejects_inexact_packaged_filters_in_preflight(self):
         capabilities = json.loads((Path(__file__).parents[1] / "hybrid"
                                    / "gpu_ui_capabilities.json").read_text())
         from cloud_render.scenebuilder.hybrid.particles import PARTICLE_IDS
-        self.assertEqual(set(capabilities["video_effects"]), {"concat.exposure", "concat.contrast", *PARTICLE_IDS})
+        self.assertEqual(set(capabilities["video_effects"]), {"concat.exposure", "concat.contrast", "concat.gaussian-blur",
+                          "concat.motion-blur", "concat.animation-motion-blur", *PARTICLE_IDS})
         for effect_id in ("concat.saturation", "concat.sharpen"):
             with self.subTest(effect=effect_id):
                 document = minimal_project()

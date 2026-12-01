@@ -18,6 +18,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -28,7 +29,7 @@ from pathlib import Path
 
 from cloud_render.scenebuilder.hybrid.contract import (
     BUNDLE_VERSION, HYBRID_MODE, RENDER_MODES, WORKER_API_VERSION,
-    RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION,
+    RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_PARENT_VERSION,
 )
 from cloud_render.scenebuilder.project_bundle import restore, MAX_PROJECT_MANIFEST_BYTES
 from cloud_render.scenebuilder.hybrid.naming import read_project_names, content_disposition, mp4_name
@@ -96,6 +97,8 @@ def concat_stage1_plan(project: Path) -> Path:
         timeline = document
     if not isinstance(timeline, dict):
         raise ValueError("CUDA Stage 1: invalid timeline")
+    if timeline.get("concatCompoundStylesV1"):
+        raise ValueError("CUDA Stage 1: styled compounds require cuda-hybrid-v1; refusing flattened output")
     video = timeline.get("video") or document.get("video") or {}
     if (not isinstance(video, dict) or video.get("width") != 1920 or
         video.get("height") != 1080 or video.get("rateNum") != 30 or
@@ -471,8 +474,9 @@ class RenderWorker:
     def _process_active(self, job: str, reuse_project=False):
         directory = self.inputs / job
         output = self.outputs / (job + ".mp4")
+        attempt_dir = None
         try:
-            self._change(job, state="running")
+            self._change(job, state="running", output_size=0, output_sha256="")
             extracted = directory / "project"
             cancel = self.cancellations.setdefault(job, threading.Event())
             if cancel.is_set():
@@ -506,26 +510,33 @@ class RenderWorker:
                 self._change(job, caption_state="rendering")
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled before rendering; source bundle retained")
+            # A fresh, private attempt path prevents a failed retry from
+            # publishing a stale MP4 left by an earlier render.
+            attempt_dir = Path(tempfile.mkdtemp(prefix=".render-attempt-", dir=self.outputs))
+            candidate = attempt_dir / output.name
             render_started = time.perf_counter()
             if self.renderer is not None:
-                report = self.renderer(extracted, output)
+                report = self.renderer(extracted, candidate)
             elif mode == HYBRID_MODE:
-                report = self._hybrid_render(job, extracted, output)
+                report = self._hybrid_render(job, extracted, candidate)
             else:
-                report = self._cuda_render(extracted, output)
+                report = self._cuda_render(extracted, candidate)
             elapsed = time.perf_counter() - render_started
             if cancel.is_set():
-                raise CaptionCancelled("Job cancelled during rendering; source bundle and output retained")
-            if not output.is_file() or output.is_symlink() or output.stat().st_size < 12:
-                raise RuntimeError("Concat did not produce an MP4")
-            with output.open("rb") as handle:
+                raise CaptionCancelled("Job cancelled during rendering; source bundle retained")
+            if not candidate.is_file() or candidate.is_symlink() or candidate.stat().st_size < 12:
+                raise RuntimeError("Concat did not produce an MP4 for this render attempt")
+            with candidate.open("rb") as handle:
                 header = handle.read(12)
             if header[4:8] != MP4_SIGNATURE:
                 raise RuntimeError("Concat output MP4 signature invalid")
-            checksum = digest_file(output)
+            checksum = digest_file(candidate)
             with self.lock:
                 if cancel.is_set():
-                    raise CaptionCancelled("Job cancelled before publishing render; source bundle and output retained")
+                    raise CaptionCancelled("Job cancelled before publishing render; source bundle retained")
+                # Publish only the verified current attempt, on the same
+                # filesystem. Never expose partial output as a final file.
+                os.replace(candidate, output)
                 self._change(job, state="delivering" if self.receiver else "rendered", output_size=output.stat().st_size,
                              output_sha256=checksum,
                              **({"caption_state": "rendered"} if caption_result is not None else {}),
@@ -540,7 +551,10 @@ class RenderWorker:
             # Source bundle and output, if any, remain for diagnosis/retry.
             prior = self.status(job)
             self._change(job, state="delivery_failed" if prior["state"] == "delivering" else "failed",
-                         error=str(exc)[:500])
+                         error=(str(exc) or type(exc).__name__)[:500])
+        finally:
+            if attempt_dir is not None:
+                shutil.rmtree(attempt_dir, ignore_errors=True)
 
     def _hybrid_render(self, job: str, project: Path, output: Path):
         job_id = check_id(job)
@@ -700,6 +714,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "bundle_versions": [BUNDLE_VERSION],
                                     "render_modes": list(RENDER_MODES),
                                     "validation_version": 1,
+                                    "compound_parent_version": COMPOUND_PARENT_VERSION,
                                     "source_sha": os.environ.get("CONCAT_SOURCE_SHA", "unknown"),
                                     "render_contract": {"id": RENDER_CONTRACT_ID, "version": RENDER_CONTRACT_VERSION},
                                     "gpu_captions": {"request_version": 1, **FasterWhisperCuda.capability()},

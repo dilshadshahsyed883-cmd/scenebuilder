@@ -14,9 +14,9 @@ from pathlib import Path
 
 # Works both as a Python module and when invoked directly as an offline CLI.
 try:
-    from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION
+    from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION
 except ModuleNotFoundError:
-    from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION
+    from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION
 
 PROJECT_NAMES = ("concat.json", "wolfcut.json")
 SAFE_MEDIA = re.compile(r"media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?")
@@ -49,6 +49,17 @@ def _load_project(root: Path):
                 raise TransferError("Invalid Concat project media list")
             return filename, doc
     raise TransferError("No concat.json or legacy wolfcut.json found")
+
+
+def requires_compound_renderer(project: dict) -> bool:
+    timelines = project.get("timelines") or [project]
+    if not isinstance(timelines, list) or not all(isinstance(t, dict) for t in timelines):
+        raise TransferError("Invalid project timelines")
+    active = next((t for t in timelines if t.get("id") == project.get("activeTimelineId")), timelines[0])
+    styles = active.get("concatCompoundStylesV1", {})
+    if not isinstance(styles, dict):
+        raise TransferError("Invalid compound parent styles")
+    return bool(styles)
 
 
 def pack(root: Path, destination: Path) -> dict:
@@ -88,7 +99,7 @@ def pack(root: Path, destination: Path) -> dict:
         member, _, digest, size = seen[identity]
         references.append({"index": index, "member": member, "sha256": digest, "size": size})
     control = {"version": 1, "project_file": manifest_name, "references": references,
-               "render_contract": {"id": RENDER_CONTRACT_ID, "version": RENDER_CONTRACT_VERSION}}
+               "render_contract": {"id": RENDER_CONTRACT_ID, "version": COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
         with zipfile.ZipFile(destination, "x", allowZip64=True) as bundle:
@@ -127,7 +138,7 @@ def restore(archive: Path, destination: Path) -> dict:
             if "render_contract" in control and (not isinstance(declared, dict)
                     or declared.get("id") != RENDER_CONTRACT_ID
                     or type(declared.get("version")) is not int
-                    or declared["version"] not in (1, RENDER_CONTRACT_VERSION)):
+                    or declared["version"] not in (1, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION)):
                 raise TransferError("Concat ZIP render contract does not match this Salad worker image")
             project_name = control["project_file"]
             refs = control.get("references")
@@ -158,11 +169,29 @@ def restore(archive: Path, destination: Path) -> dict:
             project = json.loads(original.decode("utf-8-sig"))
             if not isinstance(project, dict) or not isinstance(project.get("media", []), list):
                 raise TransferError("Invalid project document")
+            # Every non-placeholder media record must resolve to exactly one
+            # verified archive member. Otherwise a compound's leaf can silently
+            # retain its original desktop path or be relinked to the wrong file.
+            # Multiple media records may still share the same archive member.
+            expected_indices = set()
+            for index, entry in enumerate(project.get("media", [])):
+                if not isinstance(entry, dict):
+                    raise TransferError("Invalid media record")
+                raw = entry.get("path")
+                if raw is None or raw == "":
+                    continue
+                if not isinstance(raw, str):
+                    raise TransferError("Invalid media path")
+                expected_indices.add(index)
+            restored_indices = set()
             for ref in refs:
                 index = ref["index"]
-                if index < 0 or index >= len(project["media"]) or not isinstance(project["media"][index], dict):
-                    raise TransferError("Invalid media index")
+                if index not in expected_indices or index in restored_indices:
+                    raise TransferError("Unexpected or duplicate media index")
+                restored_indices.add(index)
                 project["media"][index]["path"] = str(destination / ref["member"])
+            if restored_indices != expected_indices:
+                raise TransferError("Missing bundled media reference")
             for member, (digest, size) in members.items():
                 target = staging / member
                 target.parent.mkdir(parents=True, exist_ok=True)

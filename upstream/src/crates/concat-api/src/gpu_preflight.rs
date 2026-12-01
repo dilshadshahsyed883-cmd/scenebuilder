@@ -17,7 +17,15 @@ except ModuleNotFoundError as exc:
     from cloud_render.concat.hybrid.project import validate_gpu_manifest
 raw=sys.stdin.buffer.read(8*1024*1024+1)
 if len(raw)>8*1024*1024: raise ValueError("manifest too large")
-validate_gpu_manifest(json.loads(raw))
+document=json.loads(raw)
+timelines=document.get("timelines") or [document]
+active=next((item for item in timelines if item.get("id")==document.get("activeTimelineId")), timelines[0])
+if active.get("concatCompoundStylesV1"):
+    # Old pinned planners can validate the leaves while ignoring the parent.
+    # Require the explicit contract marker before accepting a styled project.
+    from cloud_render.scenebuilder.hybrid.contract import COMPOUND_PARENT_VERSION
+    if COMPOUND_PARENT_VERSION != 1: raise ValueError("compound parent rendering contract mismatch")
+validate_gpu_manifest(document)
 print(json.dumps({"manifestAccepted":True,"inputSha256":hashlib.sha256(raw).hexdigest()}))
 "#;
 

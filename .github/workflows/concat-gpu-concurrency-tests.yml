@@ -1,12 +1,6 @@
 name: Concat Salad single-replica concurrency tests
 
 on:
-  pull_request:
-    paths:
-      - 'cloud_render/scenebuilder/gpu/worker.py'
-      - 'cloud_render/scenebuilder/tests/test_gpu_render_concurrency.py'
-      - 'cloud_render/scenebuilder/tests/test_gpu_worker.py'
-      - '.github/workflows/concat-gpu-concurrency-tests.yml'
   workflow_dispatch:
 
 permissions:

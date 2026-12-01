@@ -217,6 +217,23 @@ export global Editor {
     in-out property <string> library-audition;
     callback library-apply-audio(effect-id: string);
     callback library-save-template();
+    in-out property <[string]> smart-template-names;
+    in-out property <[string]> custom-template-names;
+    in-out property <[string]> favorite-template-names;
+    in-out property <string> smart-template-selected;
+    in-out property <string> smart-template-loaded;
+    in-out property <string> smart-template-custom-name;
+    in-out property <string> smart-template-recipe-draft;
+    in-out property <bool> smart-template-advanced-open: false;
+    callback library-advanced-smart-template(mode: string, id: string, name: string, draft: string);
+    callback library-reload-smart-template();
+    in-out property <int> smart-template-sample: 100;
+    in-out property <bool> smart-template-motion: true;
+    in-out property <bool> smart-template-effects: true;
+    in-out property <bool> smart-template-is-custom: false;
+    callback library-select-smart-template(name: string);
+    callback library-apply-smart-template(name: string, sample-percent: int, motion: bool, effects: bool);
+    callback library-edit-smart-template(mode: string, name: string, new-name: string, sample-percent: int, motion: bool, effects: bool);
     /// Adjustments page: import `.cube` tables as looks of the user's own,
     /// which its LUTs shelf lists.
     callback library-import-lut();
@@ -458,6 +475,9 @@ export global Editor {
     in-out property <float> seconds-per-pixel;
     /// Where the cut ends, in seconds: how far the lanes can scroll to.
     in-out property <float> duration-seconds;
+    // Compound rulers use local labels while all edit callbacks stay in project time.
+    in-out property <float> timeline-ruler-origin: 0;
+    in-out property <float> timeline-ruler-end: -1;
 
     callback tab-selected(index: int);
     callback tab-renamed(index: int, name: string);

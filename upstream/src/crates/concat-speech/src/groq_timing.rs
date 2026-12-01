@@ -11,7 +11,6 @@ pub fn append_words(
         || !speed.is_finite() || speed <= 0.0 || words.len() > 100_000 {
         return Err("Invalid Groq word timing context".into());
     }
-    let mut previous = output.last().and_then(|word| word["endMs"].as_u64()).unwrap_or(0);
     for word in words {
         let text = word["word"].as_str().ok_or("Groq word text missing")?.trim();
         let start = word["start"].as_f64().ok_or("Groq word start missing")?;
@@ -20,18 +19,80 @@ pub fn append_words(
             || start < 0.0 || end <= start || end > window + 0.05 {
             return Err("Invalid Groq word timestamp".into());
         }
-        let raw_start = ((offset + start) / speed * 1000.0).round() as u64;
-        let last = (((offset + end.min(window)) / speed * 1000.0).round() as u64).min(limit);
-        // Whisper can return a tiny overlap at a word boundary. Shorten only
-        // the overlapping head; never invent a duration or shift later words.
-        let first = raw_start.max(previous);
-        if last <= first || raw_start.saturating_add(250) < previous {
-            return Err("Groq returned overlapping or unrepresentable word timing".into());
+        let chunk_end = (((offset + window) / speed * 1000.0).round() as u64).min(limit);
+        if start >= window {
+            return Err("Invalid Groq word timestamp".into());
         }
-        output.push(json!({"text":text,"startMs":first,"endMs":last}));
-        previous = last;
+        let (first,last) = rounded_interval(
+            (offset + start) / speed * 1000.0,
+            (offset + end.min(window)) / speed * 1000.0, chunk_end);
+        append_normalized(output,text,first,last,chunk_end,250)
+            .map_err(|_|"Groq returned excessively overlapping or unrepresentable word timing")?;
         if output.len() > 100_000 { return Err("Too many Groq words".into()); }
     }
+    Ok(())
+}
+
+// Keep the public transcript in playback milliseconds. Positive sub-ms
+// intervals can collapse under nearest-ms rounding; retain their enclosing
+// millisecond when it exists inside the narration.
+fn rounded_interval(start: f64, end: f64, limit: u64) -> (u64,u64) {
+    let a = (start.round() as u64).min(limit);
+    let z = (end.round() as u64).min(limit);
+    if z > a { (a,z) } else {
+        ((start.floor() as u64).min(limit), (end.ceil() as u64).min(limit))
+    }
+}
+
+// Keep word order and the narration bound. For minor provider overlaps with
+// no surviving tail, share the previous interval where possible, or reserve
+// one millisecond locally. Do not ripple ordinary timings or hide large errors.
+fn append_normalized(output: &mut Vec<Value>, text: &str, start: u64, end: u64,
+                     limit: u64, tolerance: u64) -> Result<(), ()> {
+    let previous = output.last().and_then(|w|w["endMs"].as_u64()).unwrap_or(0);
+    if start.saturating_add(tolerance) < previous || start >= limit || end > limit {
+        return Err(());
+    }
+    // At a touching boundary or an overlap of at most one centisecond,
+    // prefer shortening the previous word by up to 10 ms, rather than
+    // shifting the incoming word. Never collapse the previous word.
+    const BOUNDARY_SLACK_MS: u64 = 10;
+    if start <= previous && previous - start <= BOUNDARY_SLACK_MS && end > start {
+        if let Some(prior) = output.last_mut() {
+            let p = prior["startMs"].as_u64().ok_or(())?;
+            let shortened = previous.saturating_sub(BOUNDARY_SLACK_MS)
+                .max(p.saturating_add(1));
+            if shortened <= start && shortened < previous {
+                prior["endMs"] = json!(shortened);
+                output.push(json!({"text":text,"startMs":start,"endMs":end}));
+                return Ok(());
+            }
+        }
+    }
+    let mut a = start.max(previous);
+    let mut z = end;
+    if z <= a {
+        if let Some(prior) = output.last_mut() {
+            let p = prior["startMs"].as_u64().ok_or(())?;
+            // Split a contained/identical interval without moving later words.
+            // The combined original end is preserved.
+            let lo = start.max(p.saturating_add(1));
+            let hi = previous.saturating_sub(1);
+            if end <= previous && lo <= hi {
+                let desired = start.saturating_add(end.saturating_sub(start)/2);
+                a = desired.clamp(lo,hi);
+                z = previous;
+                prior["endMs"] = json!(a);
+            }
+        }
+        if z <= a {
+            // A short run of collapsed boundaries can use a single free ms.
+            // The tolerance check above bounds cumulative drift.
+            if a >= limit { return Err(()); }
+            z = a + 1;
+        }
+    }
+    output.push(json!({"text":text,"startMs":a,"endMs":z}));
     Ok(())
 }
 
@@ -77,8 +138,8 @@ pub fn valid_transcript(value: &Value, limit: u64) -> bool {
 }
 
 /// Raw verbose ASR JSON: word timings are seconds from the original,
-/// untrimmed audio. Normalize only overlapping starts, never invent words
-/// or extend their end. Allow one frame of duration rounding.
+/// untrimmed audio. Normalize bounded timing artifacts without dropping words.
+/// Allow the existing duration rounding tolerance.
 pub fn import_raw_words(value:&Value,limit:u64)->Result<Value,String>{
     if limit==0 || limit>14_400_000 {return Err("Invalid narration duration".into());}
     if let Some(duration)=value.get("duration") {
@@ -91,18 +152,15 @@ pub fn import_raw_words(value:&Value,limit:u64)->Result<Value,String>{
     let raw=value["words"].as_array().filter(|w|!w.is_empty()&&w.len()<=100_000)
         .ok_or("Raw narration requires actual word timestamps")?;
     let mut words=Vec::with_capacity(raw.len());
-    let mut previous=0u64;
     for word in raw {
         let text=word["word"].as_str().or_else(||word["text"].as_str())
             .map(str::trim).filter(|t|!t.is_empty()&&t.len()<=1024).ok_or("Missing word text")?;
         let start=word["start"].as_f64().filter(|v|v.is_finite()&&*v>=0.0).ok_or("Invalid word start")?;
         let end=word["end"].as_f64().filter(|v|v.is_finite()&&*v>start&&*v*1000.0<=limit as f64+50.0).ok_or("Invalid word end")?;
-        let raw_start=(start*1000.0).round() as u64;
-        let a=raw_start.max(previous);
-        let z=((end*1000.0).round() as u64).min(limit);
-        if raw_start.saturating_add(500)<previous||z<=a{return Err("Raw word timing overlaps excessively or has no remaining duration".into());}
-        words.push(json!({"text":text,"startMs":a,"endMs":z}));
-        previous=z;
+        if start*1000.0 >= limit as f64 {return Err("Invalid word start".into());}
+        let (a,z)=rounded_interval(start*1000.0,end*1000.0,limit);
+        append_normalized(&mut words,text,a,z,limit,500)
+            .map_err(|_|"Raw word timing overlaps excessively or has no remaining duration")?;
     }
     let mut transcript=make_transcript(&words)?;
     transcript["timing"]=json!("imported-word-timestamps");
@@ -123,6 +181,64 @@ mod tests {
         assert!(valid_transcript(&t,2000));
         assert_eq!(t["cues"][0]["text"],"Hello world.");
         assert_eq!(t["cues"][0]["endMs"],1500);
+    }
+    #[test]
+    fn centisecond_boundary_slack_preserves_incoming_word_start() {
+        let raw=json!([
+            {"word":"one","start":0.0,"end":0.20},
+            {"word":"two","start":0.19,"end":0.40},
+            {"word":"three","start":0.40,"end":0.60},
+            {"word":"four","start":0.65,"end":0.80}
+        ]);
+        let mut words=vec![];
+        append_words(&raw,0.0,1.0,1.0,1000,&mut words).unwrap();
+        assert_eq!(words[0]["endMs"],190);
+        assert_eq!(words[1]["startMs"],190);
+        assert_eq!(words[1]["endMs"],390);
+        assert_eq!(words[2]["startMs"],400);
+        assert_eq!(words[2]["endMs"],600);
+        assert_eq!(words[3]["startMs"],650);
+        assert!(valid_transcript(&make_transcript(&words).unwrap(),1000));
+        let imported=import_raw_words(&json!({"words":raw}),1000).unwrap();
+        assert_eq!(imported["cues"][0]["words"][0]["endMs"],190);
+        assert_eq!(imported["cues"][0]["words"][1]["startMs"],190);
+    }
+    #[test]
+    fn centisecond_slack_never_collapses_a_short_word() {
+        let mut words=vec![];
+        append_words(&json!([
+            {"word":"a","start":0.010,"end":0.012},
+            {"word":"b","start":0.012,"end":0.020}
+        ]),0.0,1.0,1.0,1000,&mut words).unwrap();
+        assert_eq!(words[0]["startMs"],10);
+        assert_eq!(words[0]["endMs"],11);
+        assert_eq!(words[1]["startMs"],12);
+        assert!(valid_transcript(&make_transcript(&words).unwrap(),1000));
+    }
+    #[test]
+    fn contained_word_and_submillisecond_word_are_preserved() {
+        let mut words=vec![];
+        append_words(&json!([
+            {"word":"one","start":0.0,"end":0.4},
+            {"word":"two","start":0.30,"end":0.35},
+            {"word":"three","start":0.5001,"end":0.5002}
+        ]),0.0,1.0,1.0,1000,&mut words).unwrap();
+        assert_eq!(words.len(),3);
+        assert_eq!(words[0]["endMs"],words[1]["startMs"]);
+        assert_eq!(words[1]["endMs"],400);
+        assert_eq!(words[2]["startMs"],500);
+        assert_eq!(words[2]["endMs"],501);
+        assert!(valid_transcript(&make_transcript(&words).unwrap(),1000));
+    }
+    #[test]
+    fn contained_word_at_narration_end_and_raw_import() {
+        let raw=json!([{"word":"one","start":0.75,"end":1.0},
+                       {"word":"two","start":0.90,"end":1.0}]);
+        let mut words=vec![];
+        append_words(&raw,0.0,1.0,1.0,1000,&mut words).unwrap();
+        assert_eq!(words[1]["endMs"],1000);
+        assert!(valid_transcript(&make_transcript(&words).unwrap(),1000));
+        assert!(valid_transcript(&import_raw_words(&json!({"words":raw}),1000).unwrap(),1000));
     }
     #[test]
     fn invalid_or_missing_word_timing_is_never_invented() {

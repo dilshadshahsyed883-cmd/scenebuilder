@@ -1,0 +1,21 @@
+format = 2
+
+[effect]
+id = "concat.cross-dissolve"
+name = "Cross Dissolve"
+kind = "transition"
+category = "Basic"
+order = 3
+description = "Pure alpha-aware dissolve with no zoom, blur or movement."
+
+[[param]]
+key = "speed"
+label = "Speed"
+min = 0.25
+max = 4
+default = 1
+step = 0.05
+
+[transition]
+entry = "effect.wgsl"
+fallback = "cross-fade"

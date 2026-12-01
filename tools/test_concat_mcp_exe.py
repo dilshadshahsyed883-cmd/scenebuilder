@@ -78,7 +78,23 @@ def main():
         assert max(sizes.values()) < 64_000, sizes
         print(f"MCP_DISCOVERY={len(names)} tools; schema catalogue={sum(sizes.values())} bytes")
         tools = {tool["name"]: tool for tool in listed}
+        assert {"sfx_library", "narration_sync_plan"} <= names, names
+        assert "sfx" in tools["preset_catalogue"]["inputSchema"]["properties"]["family"]["enum"]
+        sfx_schema = tools["sfx_library"]["inputSchema"]
+        assert {"mode", "id", "confirm"} <= set(sfx_schema["required"])
+        assert set(sfx_schema["properties"]["mode"]["enum"]) == {"prepare", "favorite"}
+        assert sfx_schema["properties"]["confirm"]["enum"] == [True]
         batch_fields = tools["batch_edit"]["inputSchema"]["properties"]
+        sfx_choices = [choice for choice in batch_fields["operations"]["items"]["oneOf"]
+                       if choice.get("properties", {}).get("action", {}).get("const") == "sfx_add"]
+        assert len(sfx_choices) == 1, sfx_choices
+        assert {"mediaId", "trackId", "start", "volume", "action"} <= set(sfx_choices[0]["required"])
+        discovery = replies[3]["result"]["structuredContent"]["mcp"]["discovery"]
+        assert discovery["toolCount"] == len(names)
+        assert set(discovery["toolNames"]) == names
+        assert all(discovery["sfx"][key] for key in ("library", "catalogue", "batchAdd", "narrationSync"))
+        assert len(discovery["fingerprint"]) == 16
+        print("SFX_DISCOVERY=PASS; FINGERPRINT=" + discovery["fingerprint"])
         assert {"dryRun", "includeCandidate", "expectedCandidateRevision"} <= set(batch_fields)
         recipe_fields = tools["recipe_plan"]["inputSchema"]["properties"]["recipe"]
         assert {"version", "name", "operations", "seed"} <= set(recipe_fields["required"])

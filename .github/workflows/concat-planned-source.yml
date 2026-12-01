@@ -1,19 +1,73 @@
 name: Concat planned features source tests
+run-name: ${{ inputs.orchestrate && 'SceneBuilder test orchestrator' || format('Concat planned source ({0})', inputs.only_stages || inputs.resume_from || 'full') }} @ ${{ github.ref_name }}
 on:
-  push:
-    branches: [integration/planned-features-source-20261117]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths: ['upstream/src/crates/**', 'upstream/src/Cargo.*', 'cloud_render/scenebuilder/**', 'tools/**', '.github/workflows/concat-planned-source.yml']
   workflow_dispatch:
+    inputs:
+      orchestrate:
+        description: 'Plan missing tests using successful stage history'
+        type: boolean
+        default: false
+      dispatch_pending:
+        description: 'Orchestrator only: dispatch pending groups; otherwise preview'
+        type: boolean
+        default: false
+      only_stages:
+        description: 'Optional comma-separated exact planned stages (overrides resume_from)'
+        type: string
+        default: ''
+      resume_from:
+        description: "Start at this stage; earlier stages are not reverified"
+        type: choice
+        required: true
+        default: full
+        options:
+          - full
+          - project
+          - canvas
+          - text
+          - effects
+          - builder
+          - slint
+          - syntax
+          - worker
+          - animation_ui
+          - layout_ui
+          - caption_ui
+          - home_ui
+          - builder_ui
+
 permissions:
   contents: read
 concurrency:
-  group: concat-planned-source-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: true
+  group: concat-planned-source-${{ github.ref_name }}-${{ inputs.orchestrate && 'orchestrator' || 'checks' }}
+  cancel-in-progress: false
 jobs:
+  orchestrator:
+    if: inputs.orchestrate == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML==6.0.2
+      - name: Reuse valid passed checks and schedule only missing checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_PENDING: ${{ inputs.dispatch_pending }}
+        run: |
+          args=()
+          if [ "$DISPATCH_PENDING" = true ]; then args+=(--dispatch); fi
+          python tools/test_orchestrator.py --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME" --head "$GITHUB_SHA" --exclude-run "$GITHUB_RUN_ID" "${args[@]}"
   scope:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: inputs.orchestrate != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -51,72 +105,123 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
+      - name: Select explicit resume stage
+        id: resume
+        env:
+          RESUME_FROM: ${{ inputs.resume_from || 'full' }}
+          ONLY_STAGES: ${{ inputs.only_stages || '' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          stages = ["project","canvas","text","effects","builder","slint","syntax","worker","animation_ui","layout_ui","caption_ui","home_ui","builder_ui"]
+          requested = os.environ["RESUME_FROM"]
+          if requested != "full" and requested not in stages:
+              raise SystemExit(f"Unknown resume stage: {requested}")
+          start = 0 if requested == "full" else stages.index(requested)
+          explicit = os.environ["ONLY_STAGES"].strip()
+          selected = set(explicit.split(",")) if explicit else set(stages[start:])
+          if not selected or not selected <= set(stages):
+              raise SystemExit(f"Invalid explicit stage set: {explicit}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for stage in stages:
+                  print(f"{stage}={str(stage in selected).lower()}", file=out)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("## Selected source stages: " + ", ".join(s for s in stages if s in selected), file=summary)
+              print(f"Commit: {os.environ['GITHUB_SHA']}", file=summary)
+              if selected != set(stages):
+                  print("Intentionally not rerun: " + ", ".join(s for s in stages if s not in selected), file=summary)
+                  print("Partial run: not evidence of a full regression pass on this commit.", file=summary)
+          PY
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        if: steps.resume.outputs.project == 'true' || steps.resume.outputs.canvas == 'true' || steps.resume.outputs.text == 'true' || steps.resume.outputs.effects == 'true' || steps.resume.outputs.builder == 'true' || steps.resume.outputs.slint == 'true' || steps.resume.outputs.syntax == 'true' || steps.resume.outputs.worker == 'true'
         with:
           toolchain: '1.93.0'
           components: rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        if: steps.resume.outputs.project == 'true' || steps.resume.outputs.canvas == 'true' || steps.resume.outputs.text == 'true' || steps.resume.outputs.effects == 'true' || steps.resume.outputs.builder == 'true' || steps.resume.outputs.slint == 'true' || steps.resume.outputs.worker == 'true'
+        with:
+          workspaces: |
+            upstream/src
+            tools/cbuilder-source-check
+            tools/slint-source-check
+          key: planned-source-v1
+          cache-on-failure: true
       - name: Install FFmpeg for real-media ZIP and caption audio fixtures
-        if: steps.scope.outputs.ui_only != 'true'
+        if: steps.scope.outputs.ui_only != 'true' && (steps.resume.outputs.project == 'true' || steps.resume.outputs.canvas == 'true' || steps.resume.outputs.text == 'true' || steps.resume.outputs.effects == 'true' || steps.resume.outputs.builder == 'true' || steps.resume.outputs.worker == 'true')
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg libvulkan1 mesa-vulkan-drivers
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - if: steps.scope.outputs.ui_only != 'true'
+      - if: steps.scope.outputs.ui_only != 'true' && steps.resume.outputs.worker == 'true'
         run: python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt numpy==2.2.6
       - name: Rust project, compatibility and undo tests
-        if: steps.scope.outputs.ui_only != 'true'
+        if: steps.resume.outputs.project == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
         run: cargo test --locked -p concat-project --features schema --lib
       - name: Fixed Canvas viewport native GPU/reference parity
-        if: steps.scope.outputs.ui_only != 'true'
+        if: steps.resume.outputs.canvas == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
         env:
           CONCAT_REQUIRE_GPU: '1'
         run: cargo test --locked -p concat-render --lib fixed_
-      - name: Native glyph rendering and complete effect catalogue fixtures
-        if: steps.scope.outputs.ui_only != 'true'
+      - name: Native glyph rendering
+        if: steps.resume.outputs.text == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
-        run: |
-          cargo test --locked -p concat-text --lib
-          cargo test --locked -p concat-effects --lib --test creative_pack
+        run: cargo test --locked -p concat-text --lib
+      - name: Complete effect catalogue fixtures
+        if: steps.resume.outputs.effects == 'true' && steps.scope.outputs.ui_only != 'true'
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-effects --lib --test creative_pack
       - name: Real C Builder cached planner and document-writing tests (probe IO unavailable)
-        if: steps.scope.outputs.ui_only != 'true'
+        if: steps.resume.outputs.builder == 'true' && steps.scope.outputs.ui_only != 'true'
         run: cargo test --locked --manifest-path tools/cbuilder-source-check/Cargo.toml
       - name: Compile complete Slint tree without linking the application
+        if: steps.resume.outputs.slint == 'true'
         run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
       - name: Rust syntax and new module formatting
-        if: steps.scope.outputs.ui_only != 'true'
+        if: steps.resume.outputs.syntax == 'true' && steps.scope.outputs.ui_only != 'true'
         run: |
           rustfmt --edition 2024 --check upstream/src/crates/concat-project/src/planning.rs upstream/src/crates/concat-project/src/commands/editing.rs
           for module in upstream/src/crates/concat/src/{c_builder,lib,studio}.rs; do
             rustfmt --edition 2024 --emit stdout "$module" > /dev/null
           done
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio/caption_preview.rs > /dev/null
+      - name: Regenerate native worker fixtures when earlier stages were skipped
+        if: steps.resume.outputs.worker == 'true' && steps.scope.outputs.ui_only != 'true' && (steps.resume.outputs.project != 'true' || steps.resume.outputs.builder != 'true')
+        run: |
+          if [ "${{ steps.resume.outputs.project }}" != true ]; then
+            for fixture in generated_canvas_documents_reopen_with_editable_layers content_keyframes_compose_inside_fixed_aperture_and_survive_reapply shaped_apertures_cover_original_and_match_cross_renderer_samples dense_generated_keys_survive_application_and_document_io write_native_caption_requests_for_worker_zip_integration; do
+              cargo test --locked --manifest-path upstream/src/Cargo.toml -p concat-project --features schema --lib "$fixture"
+            done
+          fi
+          if [ "${{ steps.resume.outputs.builder }}" != true ]; then
+            cargo test --locked --manifest-path tools/cbuilder-source-check/Cargo.toml write_real_duration_edit_for_worker_zip_regression
+          fi
       - name: Build shared animation generator for CUDA manifest parity
-        if: steps.scope.outputs.ui_only != 'true'
+        if: steps.resume.outputs.worker == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
         run: cargo build --locked -p concat-project --bin concat-motion-expand
       - name: Worker source regressions
-        if: steps.scope.outputs.ui_only != 'true'
+        if: steps.resume.outputs.worker == 'true' && steps.scope.outputs.ui_only != 'true'
         env:
           CONCAT_MOTION_EXPAND: ${{ github.workspace }}/upstream/src/target/debug/concat-motion-expand
         run: |
           python -m compileall -q cloud_render/scenebuilder
           python -m unittest discover -v -s cloud_render/scenebuilder/tests
       - name: animation UI contract
-        if: steps.scope.outputs.animation == 'true'
+        if: steps.resume.outputs.animation_ui == 'true' && steps.scope.outputs.animation == 'true'
         run: python upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
       - name: layout UI contract
-        if: steps.scope.outputs.layout == 'true'
+        if: steps.resume.outputs.layout_ui == 'true' && steps.scope.outputs.layout == 'true'
         run: python upstream/src/crates/concat/tests/test_ui_shared_layout_contract.py
       - name: caption UI contract
-        if: steps.scope.outputs.caption == 'true'
+        if: steps.resume.outputs.caption_ui == 'true' && steps.scope.outputs.caption == 'true'
         run: python upstream/src/crates/concat/tests/test_caption_preset_ui_71.py
       - name: home UI contract
-        if: steps.scope.outputs.home == 'true'
+        if: steps.resume.outputs.home_ui == 'true' && steps.scope.outputs.home == 'true'
         run: python upstream/src/crates/concat/tests/test_home_project_layout.py
       - name: builder UI contract
-        if: steps.scope.outputs.builder == 'true'
+        if: steps.resume.outputs.builder_ui == 'true' && steps.scope.outputs.builder == 'true'
         run: python upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py

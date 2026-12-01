@@ -161,6 +161,27 @@ default = 86400.0
 step = 0.05
 animate = false
 
+[[param]]
+key = "scope"
+label = "Rendering Scope (0 Clip Only / 1 Full Canvas)"
+min = 0.0
+max = 1.0
+default = 1.0
+step = 1
+animate = false
+
+[[param]]
+key = "blend_mode"
+label = "Blend Mode"
+type = "enum"
+min = 0.0
+max = 3.0
+default = 1.0
+step = 1
+animate = false
+values = [0.0, 1.0, 2.0, 3.0]
+labels = ["Normal", "Additive", "Screen", "Multiply"]
+
 [wgsl]
 entry = "effect.wgsl"
 space = "display"

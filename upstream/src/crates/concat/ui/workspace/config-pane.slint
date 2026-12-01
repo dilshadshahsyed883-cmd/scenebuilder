@@ -7,13 +7,14 @@ import { I18n } from "../i18n.slint";
 import { Button, Theme, SegmentedControl } from "../primitives/primitives.slint";
 import { Select } from "../primitives/select.slint";
 import { Pane, PaneBody, PaneScroll } from "pane.slint";
-import { Param, ParamFormat, Check } from "../inspector/controls.slint";
+import { Param, ParamFormat, Check, SearchField } from "../inspector/controls.slint";
 import { CanvasMotionPanel } from "canvas-motion.slint";
 import { Editor } from "../editor.slint";
 import { LibraryFocus } from "library-focus.slint";
 import { CanvasPresets, CanvasPresetPanel, CanvasPresetApplyBar, CanvasPresetClearBar } from "canvas-presets.slint";
 import { MediaLayoutPanel, MediaLayoutApplyBar, MediaTargetControls } from "media-layout.slint";
 import { ParticleBulk, ParticleEffectsPanel, ParticleApplyBar, EffectSettings, EffectDefaultBar } from "particle-effects.slint";
+import { OverlayInspector } from "overlay-controls.slint";
 import { CaptionPresetPreview, CaptionPresetPreviewPanel, CaptionPresetApplyBar } from "caption-preset-preview.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
 import { EffectData } from "../demo/effects-panel.slint";
@@ -352,6 +353,12 @@ export component ConfigPane inherits Rectangle {
     callback transition-default-reset();
 
 
+    function motion-name(index: int) -> string {
+        return index < 0 ? "None"
+            : index < 9 ? root.animation-basic-names[index]
+            : index >= 30 && index < 45 ? root.animation-expanded-names[index - 30]
+            : root.animation-canvas-names[index >= 45 ? index - 24 : index - 9];
+    }
     property <[string]> animation-basic-names: [
         "Spring Zoom", "Pendulum Swing", "Gravity Bounce", "Elastic Pop",
         "Inertia Glide", "Damped Shake", "Push In", "Pan Right", "Fade In"
@@ -431,7 +438,7 @@ export component ConfigPane inherits Rectangle {
         if (root.selected.id != root.browsing-selection-id) {
             root.browsing-selection-id = root.selected.id;
             // Target selection must not replace the actively inspected effect.
-            if LibraryFocus.page != 1 && LibraryFocus.page != 2 && LibraryFocus.page != 9 {
+            if LibraryFocus.page != 1 && LibraryFocus.page != 2 && LibraryFocus.page != 9 && LibraryFocus.page != 14 && LibraryFocus.page != 7 {
                 LibraryFocus.page = -1;
             }
         }
@@ -567,6 +574,20 @@ export component ConfigPane inherits Rectangle {
                     padding: 10px;
                     spacing: 8px;
                     MediaTargetControls { }
+                    if Keyframes.animation-phase != 0 && Keyframes.animation-selected >= 0: VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "IN / OUT Settings"; color: Theme.fg; font-size: Theme.fs; font-weight: Theme.weight-title; }
+                        Text { text: "IN: " + root.motion-name(Keyframes.animation-in-index); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
+                        if Keyframes.animation-in-index >= 0: Param { label: "IN duration"; value <=> Keyframes.animation-in-seconds; minimum: 0.1; maximum: 10; step: 0.1; default-value: 0.6; unit: "s"; }
+                        Text { text: "OUT: " + root.motion-name(Keyframes.animation-out-index); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
+                        if Keyframes.animation-out-index >= 0: Param { label: "OUT duration"; value <=> Keyframes.animation-out-seconds; minimum: 0.1; maximum: 10; step: 0.1; default-value: 0.6; unit: "s"; }
+                    }
+                    if Keyframes.animation-selected == -1: Text {
+                        text: "None / No Animation";
+                        color: Theme.fg; font-size: Theme.fs; font-weight: Theme.weight-title;
+                    }
+                    if Keyframes.animation-phase == 0 && Keyframes.animation-selected >= 0: VerticalLayout {
+                    spacing: 8px;
                     Text {
                         text: Keyframes.animation-selected == -1 ? "None / No Animation"
                             : Keyframes.animation-selected < 9
@@ -646,15 +667,9 @@ export component ConfigPane inherits Rectangle {
                         text: "Switching presets discards unsaved edits. Save/Reset never changes applied timeline animations.";
                         color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
                     }
-                    if Keyframes.animation-selected == -1: Text {
-                        text: "Selecting None changes nothing. Use Clear Selected Animation or Clear All Eligible Animations below. Hand-edited keys and unrelated styling are protected.";
-                        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
-                    }
                     Text { text: Keyframes.animation-timing; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-                    Text {
-                        text: "Generated keys remain editable. Existing manual keyframes are protected; bulk Apply is one Undo step.";
-                        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
                     }
+
                 }
             }
             AnimationApplyBar { }
@@ -689,7 +704,7 @@ export component ConfigPane inherits Rectangle {
                         : LibraryFocus.page == 9 ? "Particle Effects"
                         : LibraryFocus.page == 10 ? "Transform"
                         : LibraryFocus.page == 11 ? "Mirror / Flip"
-                        : LibraryFocus.page == 12 ? "Canvas" : "Content Zoom / Crop";
+                        : LibraryFocus.page == 12 ? "Canvas" : LibraryFocus.page == 14 ? "Overlays" : "Content Zoom / Crop";
                     color: Theme.fg;
                     font-size: Theme.fs-sm;
                     font-weight: Theme.weight-title;
@@ -781,6 +796,7 @@ export component ConfigPane inherits Rectangle {
                     if LibraryFocus.page == 2 && LibraryFocus.selected-id != "__none_effect__" && GpuCompatibility.enabled: MediaTargetControls { }
                     if LibraryFocus.page == 2 && LibraryFocus.selected-id != "__none_effect__": EffectSettings { }
                     if LibraryFocus.page == 9: ParticleEffectsPanel { }
+                    if LibraryFocus.page == 14: OverlayInspector { }
                     if LibraryFocus.page >= 10 && LibraryFocus.page <= 13: VerticalLayout {
                         spacing: 8px;
                         MediaTargetControls { }
@@ -917,11 +933,50 @@ export component ConfigPane inherits Rectangle {
                         import-font => { root.import-font(); }
                         set-default => { root.text-style-default(); }
                     }
-                    if LibraryFocus.page == 7: Text {
-                        text: "Use Save Project Template in the left library. The existing template save flow remains unchanged; no template editing controls are exposed until the selected template supports them.";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        wrap: word-wrap;
+                    if LibraryFocus.page == 7: VerticalLayout {
+                        spacing: 6px;
+                        if Editor.smart-template-selected == "": Text { text: "Choose a Smart Editing template in the Library."; color: Theme.fg-muted; wrap: word-wrap; }
+                        if Editor.smart-template-selected != "": VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "Original image / video scope, according to recipe"; color: Theme.fg-muted; wrap: word-wrap; }
+                            SegmentedControl {
+                                options: ["25%", "50%", "100%"];
+                                current: Editor.smart-template-sample <= 25 ? 0 : Editor.smart-template-sample <= 50 ? 1 : 2;
+                                changed(index) => { Editor.smart-template-sample = index == 0 ? 25 : index == 1 ? 50 : 100; }
+                            }
+                            Button { label: Editor.smart-template-motion ? "Image Animation: On" : "Image Animation: Off"; clicked => { Editor.smart-template-motion = !Editor.smart-template-motion; } }
+                            Button { label: Editor.smart-template-effects ? "Style / Effects: On" : "Style / Effects: Off"; clicked => { Editor.smart-template-effects = !Editor.smart-template-effects; } }
+                            Button { label: "Apply Template"; clicked => { Editor.library-apply-smart-template(Editor.smart-template-selected, Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            Button { label: "Toggle Favorite"; clicked => { Editor.library-edit-smart-template("favorite", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            SearchField { text <=> Editor.smart-template-custom-name; placeholder: "Custom template name"; edited(value) => { Editor.smart-template-custom-name = value; } }
+                            Button { label: "Save as Custom Template"; clicked => { Editor.library-edit-smart-template("save", Editor.smart-template-selected, Editor.smart-template-custom-name, Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            if Editor.smart-template-is-custom: Button { label: "Update Custom Template"; clicked => { Editor.library-edit-smart-template("update", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            if Editor.smart-template-is-custom: Button { label: "Rename Custom Template"; clicked => { Editor.library-edit-smart-template("rename", Editor.smart-template-selected, Editor.smart-template-custom-name, Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            if Editor.smart-template-is-custom: Button { label: "Delete Custom Template"; clicked => { Editor.library-edit-smart-template("delete", Editor.smart-template-selected, "", Editor.smart-template-sample, Editor.smart-template-motion, Editor.smart-template-effects); } }
+                            Button { label: Editor.smart-template-advanced-open ? "Hide Advanced Recipe" : "Advanced Recipe"; clicked => { Editor.smart-template-advanced-open = !Editor.smart-template-advanced-open; } }
+                            if Editor.smart-template-advanced-open: VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Edit the complete native recipe JSON. Advanced Apply uses this draft exactly; basic toggles do not alter it. Explicit text, overlay and audio operations need valid project timing and targets."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+                                Rectangle {
+                                    height: 220px; clip: true; background: Theme.field; border-width: 1px; border-color: Theme.line;
+                                    Flickable {
+                                        x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+                                        viewport-width: self.width; viewport-height: Math.max(self.height, draft-input.preferred-height);
+                                        draft-input := TextInput {
+                                            x: 0; y: 0; width: parent.width; height: Math.max(self.preferred-height, 200px);
+                                            text <=> Editor.smart-template-recipe-draft;
+                                            color: Theme.fg; font-family: Theme.font-technical; font-size: Theme.fs-sm;
+                                            single-line: false; wrap: word-wrap;
+                                            selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+                                        }
+                                    }
+                                }
+                                Button { label: "Reload Saved Recipe"; clicked => { Editor.library-reload-smart-template(); } }
+                                Button { label: "Apply Advanced Recipe"; clicked => { Editor.library-advanced-smart-template("apply", Editor.smart-template-selected, "", Editor.smart-template-recipe-draft); } }
+                                Button { label: "Save Advanced as Custom"; clicked => { Editor.library-advanced-smart-template("save", Editor.smart-template-selected, Editor.smart-template-custom-name, Editor.smart-template-recipe-draft); } }
+                                if Editor.smart-template-is-custom: Button { label: "Update Custom from Recipe"; clicked => { Editor.library-advanced-smart-template("update", Editor.smart-template-selected, "", Editor.smart-template-recipe-draft); } }
+                            }
+                        }
                     }
                 }
             }

@@ -44,6 +44,7 @@ pub fn flatten_timeline_in(
     };
     // Found once: asked of every clip, it is a walk of every clip.
     let lane = timeline.background_lane();
+    let compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
 
     timeline
         .clips
@@ -70,6 +71,7 @@ pub fn flatten_timeline_in(
                     fade_in: clip.fade_in,
                     fade_out: clip.fade_out,
                     effects: clip.video_effects.clone(),
+                    compound_path: concat_project::compound::render_path(clip,&compound_specs),
                     opacity: clip.opacity,
                     has_audio: Some(false),
                     ..ExportClip::blank(ClipKind::Layer, clip.start, clip.duration, index)
@@ -88,6 +90,7 @@ pub fn flatten_timeline_in(
             };
             Some(ExportClip {
                 path: media.path.clone(),
+                compound_path: concat_project::compound::render_path(clip,&compound_specs),
                 audio_stream: clip.audio_stream,
                 color_range: media.color_range,
                 source_start: clip.source_start,

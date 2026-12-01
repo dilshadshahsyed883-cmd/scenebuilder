@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Shared portable overlay-preset storage; native recipes remain the only editing engine.
+use concat_api::ApiError;
+use serde_json::{Value,json};
+use std::{collections::BTreeMap,fs,io::Write,path::Path};
+const FILE:&str="overlay-library-v1.json";
+const LIMIT:usize=100;
+const MAX:usize=4*1024*1024;
+fn invalid(s:&str)->ApiError{ApiError::invalid(s)}
+fn fail(e:impl std::fmt::Display)->ApiError{ApiError::failed(e.to_string())}
+#[derive(Default)]
+pub struct Library{pub templates:BTreeMap<String,Value>,pub favourites:Vec<String>}
+fn name(s:&str)->Result<&str,ApiError>{
+    let s=s.trim();if s.is_empty()||s.chars().count()>80||s.chars().any(char::is_control){return Err(invalid("Invalid overlay preset name"));}Ok(s)
+}
+fn read_json(path:&Path)->Result<Option<Value>,ApiError>{
+    match fs::symlink_metadata(path){
+        Ok(m) if m.is_file()&&!m.file_type().is_symlink()&&m.len()<=MAX as u64=>{},
+        Ok(_)=>return Err(invalid("Unsafe or oversized overlay-preset file")),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(fail(e)),
+    }
+    let bytes=fs::read(path).map_err(fail)?;
+    if bytes.len()>MAX{return Err(invalid("Editing-template file too large"));}
+    serde_json::from_slice(&bytes).map(Some).map_err(fail)
+}
+pub fn load(config:&Path)->Result<Library,ApiError>{
+    if let Some(raw)=read_json(&config.join(FILE))?{
+        if !raw.is_object(){return Err(invalid("Invalid overlay-preset library"));}
+        let lib=Library{
+            templates:serde_json::from_value(raw["templates"].clone()).map_err(fail)?,
+            favourites:serde_json::from_value(raw["favourites"].clone()).map_err(fail)?,
+        };
+        if lib.templates.len()>LIMIT{return Err(invalid("Too many overlay presets"));}return Ok(lib);
+    }
+    let old=read_json(&config.join("settings.json"))?.unwrap_or_default();
+    let templates=if old["overlayPresets"].is_object(){serde_json::from_value(old["overlayPresets"].clone()).map_err(fail)?}else{BTreeMap::new()};
+    let favourites=if old["overlayFavourites"].is_array(){serde_json::from_value(old["overlayFavourites"].clone()).map_err(fail)?}else{Vec::new()};
+    Ok(Library{templates,favourites})
+}
+// Hold an OS advisory lock for the whole read/modify/write transaction.
+// The lock file is persistent: removing it would race with other processes.
+// The operating system releases the lock on process exit, including crashes.
+fn persist(config:&Path,lib:&Library)->Result<(),ApiError>{
+    let bytes=serde_json::to_vec_pretty(&json!({"templates":&lib.templates,"favourites":&lib.favourites})).map_err(fail)?;
+    if bytes.len()>MAX{return Err(invalid("Overlay preset library exceeds size limit"));}
+    let tmp=config.join(format!(".overlay-library-{}-{}.tmp",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos()));
+    let result=(||->std::io::Result<()>{
+        let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+        f.write_all(&bytes)?;f.sync_all()?;drop(f);fs::rename(&tmp,config.join(FILE))
+    })();
+    if result.is_err(){let _=fs::remove_file(&tmp);}result.map_err(fail)
+}
+
+pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiError>{
+    if spec["confirm"]!=true{return Err(invalid("Confirm overlay library change"));}
+    fs::create_dir_all(config).map_err(fail)?;
+    let config=config.canonicalize().map_err(fail)?;
+    let lock=config.join(".overlay-library-v1.lock.os");
+    if let Ok(meta)=fs::symlink_metadata(&lock){
+        if !meta.is_file()||meta.file_type().is_symlink(){return Err(invalid("Unsafe preset library lock"));}
+    }
+    let _guard=fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&lock).map_err(fail)?;
+    _guard.try_lock().map_err(|_|invalid("Preset library is busy; retry after the current write"))?;
+    let mut lib=load(&config)?;
+    let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing overlay library mode"))?;
+    let id=spec["id"].as_str().unwrap_or("");
+    let old=id.strip_prefix("custom:");
+    let mut result=id.to_owned();
+    match mode{
+        "save"|"update"=>{
+            let key=if mode=="save"{
+                let n=name(spec["name"].as_str().unwrap_or(""))?;
+                if lib.templates.contains_key(n)||lib.templates.len()>=LIMIT{return Err(invalid("Preset name exists or library full"));}
+                n
+            }else{old.filter(|k|lib.templates.contains_key(*k)).ok_or_else(||invalid("Choose an existing custom preset"))?};
+            let recipe=recipe.ok_or_else(||invalid("Choose an editable source overlay group"))?;
+            super::validate_overlay_operation(&recipe)?;
+            lib.templates.insert(key.to_owned(),recipe);result=format!("custom:{key}");
+        },
+        "rename"=>{
+            let old=old.ok_or_else(||invalid("Choose a custom preset"))?;
+            let n=name(spec["name"].as_str().unwrap_or(""))?;
+            if lib.templates.contains_key(n){return Err(invalid("Preset name already exists"));}
+            let recipe=lib.templates.remove(old).ok_or_else(||invalid("Preset no longer exists"))?;
+            lib.templates.insert(n.to_owned(),recipe);result=format!("custom:{n}");
+            for v in &mut lib.favourites{if v==id{*v=result.clone();}}
+        },
+        "delete"=>{
+            let old=old.ok_or_else(||invalid("Choose a custom preset"))?;
+            lib.templates.remove(old).ok_or_else(||invalid("Preset no longer exists"))?;
+            lib.favourites.retain(|v|v!=id);
+        },
+        "favorite"=>{
+            let known=concat_api::native_production::overlay_catalogue(false).as_array().is_some_and(|rows|rows.iter().any(|r|r["id"].as_str()==Some(id)))
+                ||old.is_some_and(|n|lib.templates.contains_key(n))
+                ||id.strip_prefix("png:").is_some_and(|n|concat_project::overlay_assets::builtin_png(n).is_some());
+            if !known{return Err(invalid("Choose an existing overlay preset"));}
+            let starred=spec["favorite"].as_bool().unwrap_or(!lib.favourites.iter().any(|v|v==id));
+            lib.favourites.retain(|v|v!=id);if starred{lib.favourites.push(id.to_owned());}
+        },
+        _=>return Err(invalid("Unknown overlay library action")),
+    }
+    persist(&config,&lib)?;
+    Ok(json!({"id":result,"mode":mode,"saved":true,"projectChanged":false}))
+}
+
+/// Expand saved overlay IDs once before workload validation and staging.
+/// Keep the native placement path, timing, and revision checks authoritative.
+pub fn needs_resolution(ops:&[Value])->bool{
+    ops.iter().any(|op|op["action"]=="overlay_add"&&op["presetId"].as_str().is_some_and(|id|id.starts_with("custom:")))
+}
+pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError>{
+    if !needs_resolution(ops){return Ok(ops.to_vec());}
+    let lib=load(config)?;
+    ops.iter().map(|op|{
+        if op["action"]!="overlay_add"{return Ok(op.clone());}
+        let Some(key)=op["presetId"].as_str().and_then(|id|id.strip_prefix("custom:")) else{return Ok(op.clone());};
+        if op.get("layers").is_some(){return Err(invalid("Supply presetId or layers, not both"));}
+        let recipe=lib.templates.get(name(key)?).ok_or_else(||invalid("Custom overlay preset not found"))?;
+        super::validate_overlay_operation(recipe)?;
+        let layers=recipe["layers"].as_array().ok_or_else(||invalid("Custom overlay preset has no native layers"))?;
+        let mut resolved=op.clone();
+        resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("presetId");
+        resolved["layers"]=json!(layers);
+        super::validate_overlay_operation(&resolved)?;
+        Ok(resolved)
+    }).collect()
+}

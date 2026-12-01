@@ -1,4 +1,4 @@
-struct Params { density: f32, size: f32, size_variance: f32, speed: f32, direction: f32, seed: f32, lifetime: f32, fade: f32, opacity: f32, red: f32, green: f32, blue: f32, glow: f32, twinkle: f32, points: f32, start: f32, end: f32 }
+struct Params { density: f32, size: f32, size_variance: f32, speed: f32, direction: f32, seed: f32, lifetime: f32, fade: f32, opacity: f32, red: f32, green: f32, blue: f32, glow: f32, twinkle: f32, points: f32, start: f32, end: f32, scope: f32, blend_mode: f32 }
 fn particle_hash(cell: vec2<i32>, seed: f32, salt: u32) -> f32 {
     var h = bitcast<u32>(cell.x)*1664525u + bitcast<u32>(cell.y)*1013904223u + u32(seed)*374761393u + salt*668265263u;
     h = (h ^ (h >> 13u))*1274126177u;
@@ -39,5 +39,9 @@ fn effect(uv: vec2<f32>) -> vec4<f32> {
         amount+=(shape+params.glow*0.15*exp(-r2*0.5))*envelope*blink;
     } }
     amount=clamp(amount*params.opacity,0.0,1.0);
-    return vec4<f32>(c.rgb+vec3<f32>(params.red,params.green,params.blue)*amount,c.a);
+    let ink=vec3<f32>(params.red,params.green,params.blue);
+    if (params.blend_mode==0.0) { return vec4<f32>(mix(c.rgb,ink,amount),c.a); }
+    if (params.blend_mode==2.0) { return vec4<f32>(mix(c.rgb,vec3<f32>(1.0)-(vec3<f32>(1.0)-c.rgb)*(vec3<f32>(1.0)-ink),amount),c.a); }
+    if (params.blend_mode==3.0) { return vec4<f32>(mix(c.rgb,c.rgb*ink,amount),c.a); }
+    return vec4<f32>(c.rgb+ink*amount,c.a);
 }

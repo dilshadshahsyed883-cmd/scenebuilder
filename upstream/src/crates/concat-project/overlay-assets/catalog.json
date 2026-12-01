@@ -1,0 +1,110 @@
+[
+  {
+    "id": "torn-paper",
+    "name": "Torn paper",
+    "category": "Paper & Editorial",
+    "width": 512,
+    "height": 256,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "masking-tape",
+    "name": "Masking tape",
+    "category": "Paper & Editorial",
+    "width": 384,
+    "height": 192,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "brush-stroke",
+    "name": "Brush stroke",
+    "category": "Highlights & Graphics",
+    "width": 512,
+    "height": 192,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "handdrawn-arrow",
+    "name": "Hand-drawn arrow",
+    "category": "Highlights & Graphics",
+    "width": 384,
+    "height": 256,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "corner-frame",
+    "name": "Corner frame",
+    "category": "Frames & Borders",
+    "width": 512,
+    "height": 288,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "soft-vignette",
+    "name": "Soft vignette",
+    "category": "Light & Atmosphere",
+    "width": 512,
+    "height": 288,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "marker-underline",
+    "name": "Marker underline",
+    "category": "Highlights & Graphics",
+    "width": 512,
+    "height": 128,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "highlight-circle",
+    "name": "Highlight circle",
+    "category": "Highlights & Graphics",
+    "width": 384,
+    "height": 256,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "film-frame",
+    "name": "Film frame",
+    "category": "Frames & Borders",
+    "width": 512,
+    "height": 288,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "dust-grain",
+    "name": "Dust and grain",
+    "category": "Textures",
+    "width": 384,
+    "height": 216,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "film-scratches",
+    "name": "Film scratches",
+    "category": "Textures",
+    "width": 384,
+    "height": 216,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "warm-glow",
+    "name": "Warm glow",
+    "category": "Light & Atmosphere",
+    "width": 384,
+    "height": 216,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  }
+]

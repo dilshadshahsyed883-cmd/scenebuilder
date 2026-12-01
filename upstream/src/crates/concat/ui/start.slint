@@ -945,6 +945,7 @@ component PosterCard inherits Pressable {
     callback revealed();
     callback rename-requested();
     callback delete-requested();
+    callback remove-missing-requested();
 
     property <length> inset: 6px;
     property <length> menu-w: 174px;
@@ -952,7 +953,7 @@ component PosterCard inherits Pressable {
     property <bool> actions: root.touchy || root.lit || root.ring || root.project.missing;
 
     label: root.project.name;
-    clicked => { root.opened(); }
+    clicked => { if !root.project.missing { root.opened(); } }
     background: root.lit ? Theme.launch-raised : Theme.launch-panel;
     border-width: 1px;
     border-color: root.lit ? Theme.line-strong : Theme.line;
@@ -1071,6 +1072,7 @@ component PosterCard inherits Pressable {
                 RecentMenuRow {
                     glyph: Glyph.folder;
                     label: I18n.t("start.open");
+                    enabled: !root.project.missing;
                     clicked => {
                         menu.close();
                         root.opened();
@@ -1080,6 +1082,7 @@ component PosterCard inherits Pressable {
                 RecentMenuRow {
                     glyph: Glyph.text-mark;
                     label: I18n.t("start.rename");
+                    enabled: !root.project.missing;
                     clicked => {
                         menu.close();
                         root.rename-requested();
@@ -1088,12 +1091,12 @@ component PosterCard inherits Pressable {
 
                 RecentMenuRow {
                     glyph: Glyph.trash;
-                    label: "Delete Project";
-                    danger: true;
-                    enabled: !root.project.missing;
+                    label: root.project.missing ? "Remove from Recent" : "Delete Project";
+                    danger: !root.project.missing;
                     clicked => {
                         menu.close();
-                        root.delete-requested();
+                        if root.project.missing { root.remove-missing-requested(); }
+                        else { root.delete-requested(); }
                     }
                 }
             }
@@ -1129,6 +1132,7 @@ component PosterCard inherits Pressable {
         x: root.inset + 6px;
         y: poster.y + poster.height + 67px;
         width: root.width - 2 * root.inset - 103px;
+        visible: !root.project.missing;
         height: 22px;
         text: root.project.missing ? I18n.t("start.folderNotFound") : root.project.when;
         color: Theme.fg-dim;
@@ -1140,15 +1144,17 @@ component PosterCard inherits Pressable {
     // Absolute-positioned Slint rectangles otherwise fill their parent height,
     // stretching the button/touch target far below its project card.
     Button {
-        x: root.width - 94px;
+        x: root.width - self.width - 12px;
         y: poster.y + poster.height + 63px;
-        width: 82px;
+        width: root.project.missing ? 160px : 82px;
         height: 28px;
         glyph: Glyph.trash;
-        label: "Delete";
-        danger: true;
-        enabled: !root.project.missing;
-        clicked => { root.delete-requested(); }
+        label: root.project.missing ? "Remove from Recent" : "Delete";
+        danger: !root.project.missing;
+        clicked => {
+            if root.project.missing { root.remove-missing-requested(); }
+            else { root.delete-requested(); }
+        }
     }
 }
 
@@ -1168,6 +1174,7 @@ component ProjectsGrid inherits Rectangle {
     callback revealed(path: string);
     callback rename-requested(path: string);
     callback delete-requested(path: string);
+    callback remove-missing-requested(path: string);
 
     property <length> gap: 16px;
     property <length> min-card: 220px;
@@ -1193,6 +1200,7 @@ component ProjectsGrid inherits Rectangle {
         revealed => { root.revealed(project.path); }
         rename-requested => { root.rename-requested(project.path); }
         delete-requested => { root.delete-requested(project.path); }
+        remove-missing-requested => { root.remove-missing-requested(project.path); }
     }
 }
 
@@ -1204,10 +1212,11 @@ component ProjectRow inherits Pressable {
 
     callback opened();
     callback delete-requested();
+    callback remove-missing-requested();
 
     label: root.project.name;
     radius: Theme.r;
-    clicked => { root.opened(); }
+    clicked => { if !root.project.missing { root.opened(); } }
     height: 68px;
     background: root.lit || root.down ? Theme.launch-raised : Colors.transparent;
 
@@ -1284,10 +1293,12 @@ component ProjectRow inherits Pressable {
         // Delete asks permission to recycle the actual project folder.
         Button {
             glyph: Glyph.trash;
-            label: "Delete";
-            danger: true;
-            enabled: !root.project.missing;
-            clicked => { root.delete-requested(); }
+            label: root.project.missing ? "Remove from Recent" : "Delete";
+            danger: !root.project.missing;
+            clicked => {
+                if root.project.missing { root.remove-missing-requested(); }
+                else { root.delete-requested(); }
+            }
         }
     }
 }
@@ -1727,6 +1738,7 @@ component WideHome inherits Rectangle {
     callback reveal-recent(path: string);
     callback rename-recent(path: string);
     callback delete-recent(path: string);
+    callback remove-missing-recent(path: string);
     callback search-edited(query: string);
     callback sort-changed(sort: int);
     callback link(name: string);
@@ -1910,6 +1922,7 @@ component WideHome inherits Rectangle {
                     revealed(path) => { root.reveal-recent(path); }
                     rename-requested(path) => { root.rename-recent(path); }
                     delete-requested(path) => { root.delete-recent(path); }
+                    remove-missing-requested(path) => { root.remove-missing-recent(path); }
                 }
 
                 // ── learn, under the projects ────────────────────────
@@ -2023,6 +2036,7 @@ component NarrowHome inherits Rectangle {
     callback open-c-builder();
     callback open-recent(path: string);
     callback delete-recent(path: string);
+    callback remove-missing-recent(path: string);
     callback search-edited(query: string);
     callback link(name: string);
 
@@ -2152,6 +2166,7 @@ component NarrowHome inherits Rectangle {
                 enabled: !root.busy;
                 opened => { root.open-recent(project.path); }
                 delete-requested => { root.delete-recent(project.path); }
+                remove-missing-requested => { root.remove-missing-recent(project.path); }
             }
 
             Rectangle { height: 32px; }
@@ -2228,6 +2243,7 @@ export component StartScreen inherits Rectangle {
     callback reveal-recent(path: string);
     callback rename-recent(path: string);
     callback delete-recent(path: string);
+    callback remove-missing-recent(path: string);
     callback open-settings();
     callback open-c-builder();
     callback search-edited(query: string);
@@ -2256,6 +2272,7 @@ export component StartScreen inherits Rectangle {
         reveal-recent(path) => { root.reveal-recent(path); }
         rename-recent(path) => { root.rename-recent(path); }
         delete-recent(path) => { root.delete-recent(path); }
+        remove-missing-recent(path) => { root.remove-missing-recent(path); }
         search-edited(query) => { root.search-edited(query); }
         sort-changed(sort) => { root.sort-changed(sort); }
         link(name) => { root.link(name); }
@@ -2278,6 +2295,7 @@ export component StartScreen inherits Rectangle {
         open-c-builder => { root.open-c-builder(); }
         open-recent(path) => { root.open-recent(path); }
         delete-recent(path) => { root.delete-recent(path); }
+        remove-missing-recent(path) => { root.remove-missing-recent(path); }
         search-edited(query) => { root.search-edited(query); }
         link(name) => { root.link(name); }
     }

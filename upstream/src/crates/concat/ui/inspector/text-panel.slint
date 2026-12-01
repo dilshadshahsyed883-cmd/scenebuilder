@@ -783,4 +783,105 @@ export component TextPanel inherits VerticalLayout {
         }
         }
     }
+    Section {
+        SectionHeader { title: "Text Decoration"; }
+        SectionBody {
+            Select { options: ["None","Textured Underline","Double Brush Stroke","Rough Underline"]; current: root.selected.decoration-kind;
+                changed(index) => { root.set(ClipField.decoration-kind,index); root.commit(); } }
+            if root.selected.decoration-kind > 0: ColourField {
+                label: "Color"; value: root.selected.decoration-color; alpha: true;
+                changed(v) => { root.set-colour(ClipTextField.decoration-color,v); root.commit(); }
+            }
+            if root.selected.decoration-kind > 0: Param {
+                label: "Width"; value: root.selected.decoration-width;
+                minimum: 0.01; maximum: 1; step: 0.005; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.decoration-width,v); root.commit(); }
+            }
+            if root.selected.decoration-kind > 0: Param {
+                label: "Thickness"; value: root.selected.decoration-height;
+                minimum: 0.002; maximum: 0.15; step: 0.002; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.decoration-height,v); root.commit(); }
+            }
+            if root.selected.decoration-kind > 0: Param {
+                label: "Spacing"; value: root.selected.decoration-spacing;
+                minimum: 0; maximum: 0.2; step: 0.002; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.decoration-spacing,v); root.commit(); }
+            }
+            if root.selected.decoration-kind > 0: Param {
+                label: "Horizontal"; value: root.selected.decoration-offset-x;
+                minimum: -0.5; maximum: 0.5; step: 0.005; fmt: ParamFormat.centred;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.decoration-offset-x,v); root.commit(); }
+            }
+            if root.selected.decoration-kind > 0: Param {
+                label: "Vertical"; value: root.selected.decoration-offset-y;
+                minimum: -0.5; maximum: 0.5; step: 0.005; fmt: ParamFormat.centred;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.decoration-offset-y,v); root.commit(); }
+            }
+            if root.selected.decoration-kind > 0: Param {
+                label: "Opacity"; value: root.selected.decoration-opacity;
+                minimum: 0; maximum: 1; step: 0.01; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.decoration-opacity,v); root.commit(); }
+            }
+            if root.selected.decoration-kind > 0: Param {
+                label: "Feather"; value: root.selected.decoration-feather;
+                minimum: 0; maximum: 1; step: 0.01; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.decoration-feather,v); root.commit(); }
+            }
+        }
+    }
+    Section {
+        SectionHeader { title: "Text Backdrop"; }
+        SectionBody {
+            Select { options: ["None","Soft Gradient","Feathered Shadow","Localized Vignette"]; current: root.selected.backdrop-kind;
+                changed(index) => { root.set(ClipField.backdrop-kind,index); root.commit(); } }
+            if root.selected.backdrop-kind > 0: ColourField {
+                label: "Color"; value: root.selected.backdrop-color; alpha: true;
+                changed(v) => { root.set-colour(ClipTextField.backdrop-color,v); root.commit(); }
+            }
+            if root.selected.backdrop-kind > 0: Param {
+                label: "Width"; value: root.selected.backdrop-width;
+                minimum: 0.01; maximum: 1; step: 0.005; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.backdrop-width,v); root.commit(); }
+            }
+            if root.selected.backdrop-kind > 0: Param {
+                label: "Height"; value: root.selected.backdrop-height;
+                minimum: 0.002; maximum: 1; step: 0.002; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.backdrop-height,v); root.commit(); }
+            }
+            if root.selected.backdrop-kind > 0: Param {
+                label: "Horizontal"; value: root.selected.backdrop-offset-x;
+                minimum: -0.5; maximum: 0.5; step: 0.005; fmt: ParamFormat.centred;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.backdrop-offset-x,v); root.commit(); }
+            }
+            if root.selected.backdrop-kind > 0: Param {
+                label: "Vertical"; value: root.selected.backdrop-offset-y;
+                minimum: -0.5; maximum: 0.5; step: 0.005; fmt: ParamFormat.centred;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.backdrop-offset-y,v); root.commit(); }
+            }
+            if root.selected.backdrop-kind > 0: Param {
+                label: "Opacity"; value: root.selected.backdrop-opacity;
+                minimum: 0; maximum: 1; step: 0.01; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.backdrop-opacity,v); root.commit(); }
+            }
+            if root.selected.backdrop-kind > 0: Param {
+                label: "Feather"; value: root.selected.backdrop-feather;
+                minimum: 0; maximum: 1; step: 0.01; fmt: ParamFormat.fraction;
+                unit: "%"; unit-scale: 100;
+                changed(v) => { root.set(ClipField.backdrop-feather,v); root.commit(); }
+            }
+        }
+    }
+
 }

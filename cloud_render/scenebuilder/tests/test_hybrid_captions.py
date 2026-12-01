@@ -1,8 +1,9 @@
 import unittest
+from dataclasses import replace
 from fractions import Fraction
 
 from cloud_render.scenebuilder.hybrid.captions import (
-    CaptionRenderer, CaptionStyle, Cue, WordTiming, _glyph_texture, parse_srt,
+    CaptionAccent, CaptionRenderer, CaptionStyle, Cue, WordTiming, _glyph_texture, parse_srt,
 )
 from cloud_render.scenebuilder.hybrid.contract import FrameRate, cuda
 
@@ -66,6 +67,34 @@ class CaptionTimingTests(unittest.TestCase):
             self.assertTrue(red)
             self.assertTrue(all((x < image.width / 2) == left for x, _ in red))
         self.assertIn(style.outline, tuple(first.getpixel((x, y)) for y in range(first.height) for x in range(first.width)))
+
+    def test_native_accent_masks_keep_text_and_are_local(self):
+        cue = Cue(1, 0, 1000, "Visible title")
+        base = CaptionStyle(font_size=24, background=(0,0,0,0),
+                            anchor=(.5,.5), padding=0, margin=0)
+        plain = _glyph_texture(cue,None,base,640,360)
+        accent = CaptionAccent(1,(246,198,72,255),.35,.025,.012,0,0,.9,.25)
+        for kind in (1,2,3):
+            for name, a in (("decoration",replace(accent,kind=kind)),
+                            ("backdrop",replace(accent,kind=kind,color=(0,0,0,255),height=.3))):
+                with self.subTest(kind=kind,family=name):
+                    image = _glyph_texture(cue,None,replace(base,**{name:a}),640,360)
+                    self.assertNotEqual((image.size,image.tobytes()),(plain.size,plain.tobytes()))
+                    self.assertTrue(any(r==255 and g==255 and b==255 and alpha>0
+                                        for r,g,b,alpha in image.getdata()))
+                    self.assertLessEqual(image.width,640)
+                    self.assertLessEqual(image.height,360)
+        with self.assertRaises(ValueError):
+            replace(accent,feather=2)
+
+    def test_fit_background_is_not_the_wrap_box(self):
+        cue=Cue(1,0,1000,"Hi")
+        style=CaptionStyle(font_size=24,anchor=(.5,.5),margin=0,padding=5,
+                           max_width=500,background=(255,0,0,255),background_fit=True)
+        image=_glyph_texture(cue,None,style,640,360)
+        left,_,right,_=image.getchannel("A").getbbox()
+        self.assertLess(right-left,150)
+        self.assertEqual(image.width,500)
 
     def test_wraps_text_and_validates_style(self):
         cue = Cue(1, 0, 1000, "ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT")

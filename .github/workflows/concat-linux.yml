@@ -1,12 +1,7 @@
 name: Concat Linux verification
 
 on:
-  push:
-    branches: ['gpu/**', '!gpu/final-integration', 'desktop/whole-timeline-filter-presets']
-    paths: ['cloud_render/scenebuilder/**', 'upstream/src/crates/concat*/**', '.github/workflows/concat-linux.yml']
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths: ['cloud_render/scenebuilder/**', '.github/workflows/concat-linux.yml']
+  workflow_dispatch:
 
 permissions:
   contents: read

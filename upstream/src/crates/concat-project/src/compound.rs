@@ -1,0 +1,610 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Compound hierarchy and guarded editing of child clips without flattening.
+#![allow(missing_docs)]
+use crate::{commands::{self,Command,CommandError,IdMint,Outcome},drag_edit::{self,DragRequest,DragPreview},model::{Clip,Project,Timeline}};
+use std::{collections::{BTreeMap,HashSet},sync::Arc};
+use serde::{Serialize,Deserialize};
+fn refused(reason:&str)->CommandError{CommandError::UnsafeEdit{reason:reason.into()}}
+fn path(c:&Clip)->Vec<String>{drag_edit::group_ancestors(c).into_iter().chain(drag_edit::group_of(c)).map(str::to_owned).collect()}
+fn set_path(c:&mut Clip,mut ids:Vec<String>,collapsed:Vec<String>){
+    c.extra.remove(drag_edit::GROUP_KEY);
+    if let Some(outer)=ids.pop(){c.extra.insert(drag_edit::GROUP_KEY.into(),serde_json::json!(outer));}
+    drag_edit::set_group_ancestors(c,ids);
+    drag_edit::set_collapsed_group_ids(c,collapsed);
+}
+pub fn contains(c:&Clip,group:&str)->bool{drag_edit::clip_in_group(c,group)}
+pub fn child_group<'a>(c:&'a Clip,group:&str)->Option<&'a str>{
+    let ids=drag_edit::group_ancestors(c).into_iter().chain(drag_edit::group_of(c)).collect::<Vec<_>>();
+    let at=ids.iter().position(|g|*g==group)?;
+    at.checked_sub(1).and_then(|i|ids.get(i).copied())
+}
+pub fn visible_child<'a>(c:&'a Clip,group:&str)->Option<&'a str>{
+    let ids=drag_edit::group_ancestors(c).into_iter().chain(drag_edit::group_of(c)).collect::<Vec<_>>();
+    let at=ids.iter().position(|g|*g==group)?;
+    ids[..at].iter().rev().copied().find(|g|drag_edit::is_group_collapsed(c,g))
+}
+pub fn expand_selection(t:&Timeline,group:&str,ids:&[String])->Vec<String>{
+    let selected:HashSet<_>=ids.iter().map(String::as_str).collect();
+    let nodes:HashSet<_>=t.clips.iter().filter(|c|contains(c,group)&&selected.contains(c.id.as_str())).filter_map(|c|child_group(c,group)).collect();
+    t.clips.iter().filter(|c|contains(c,group)&&(selected.contains(c.id.as_str())||child_group(c,group).is_some_and(|g|nodes.contains(g)))).map(|c|c.id.clone()).collect()
+}
+/// Canonical, deterministic node descriptor shared by the editor and future
+/// compositors. Child positions are absolute; origin defines local time zero.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct CompoundNode{
+    pub id:String,pub parent_id:Option<String>,pub child_groups:Vec<String>,
+    pub direct_clip_ids:Vec<String>,pub member_ids:Vec<String>,pub origin:f64,pub duration:f64,
+}
+pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
+    let mut nodes=BTreeMap::<String,CompoundNode>::new();
+    for c in &t.clips{
+        let ids=path(c);let mut seen=HashSet::new();
+        if !ids.is_empty() && (!c.start.is_finite() || !c.duration.is_finite() || c.start<0.0 || c.duration<=0.0 || !(c.start+c.duration).is_finite()){return Err(refused("Invalid compound member timing"));}
+        for (i,id) in ids.iter().enumerate(){
+            if ids.len()>17||id.len()>128||!seen.insert(id){return Err(refused("Invalid or cyclic compound hierarchy"));}
+            let parent=ids.get(i+1).cloned();
+            let node=nodes.entry(id.clone()).or_insert_with(||CompoundNode{id:id.clone(),parent_id:parent.clone(),child_groups:vec![],direct_clip_ids:vec![],member_ids:vec![],origin:c.start,duration:c.duration});
+            if node.parent_id!=parent{return Err(refused("Compound node has multiple parents"));}
+            let end=(node.origin+node.duration).max(c.start+c.duration);
+            node.origin=node.origin.min(c.start);node.duration=end-node.origin;
+            node.member_ids.push(c.id.clone());
+            if i==0{node.direct_clip_ids.push(c.id.clone());}else if !node.child_groups.contains(&ids[i-1]){node.child_groups.push(ids[i-1].clone());}
+        }
+    }Ok(nodes)
+}
+/// Explicit parent appearance is separate from ordinary grouping and from
+/// editable child settings. It is opt-in; legacy groups have no render node.
+pub const PARENT_STYLES_KEY:&str="concatCompoundStylesV1";
+
+#[cfg_attr(feature="schema",derive(schemars::JsonSchema))]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",default,deny_unknown_fields)]
+pub struct CompoundStyle{
+    pub scale:f64,pub offset_x:f64,pub offset_y:f64,pub rotation:f64,
+    pub stretch_x:f64,pub stretch_y:f64,pub opacity:f64,
+    pub keys:Vec<crate::model::ClipKey>,
+    pub effects:Vec<crate::model::AppliedFilter>,
+    /// Native shape mask, evaluated on the isolated parent surface.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub mask:Option<crate::model::ClipMask>,
+    /// Native generated-motion ownership; renderer uses only the actual keys.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub motion:Option<serde_json::Value>,
+}
+impl Default for CompoundStyle{
+    fn default()->Self{Self{scale:1.0,offset_x:0.0,offset_y:0.0,rotation:0.0,
+        stretch_x:1.0,stretch_y:1.0,opacity:1.0,keys:vec![],effects:vec![],mask:None,motion:None}}
+}
+impl CompoundStyle{
+    /// A transient native authoring target, never inserted into the timeline.
+    /// All generated keys use the parent's visible local duration.
+    pub fn motion_target(&self,duration:f64)->Result<Clip,CommandError>{
+        self.validate()?;
+        if !duration.is_finite()||duration<=0.0{return Err(refused("Invalid compound motion duration"));}
+        let mut clip=Clip::blank("","",crate::model::ClipKind::Image,"Compound",0.0,duration);
+        clip.scale=self.scale;clip.offset_x=self.offset_x;clip.offset_y=self.offset_y;
+        clip.rotation=self.rotation;clip.stretch_x=self.stretch_x;clip.stretch_y=self.stretch_y;
+        clip.opacity=self.opacity;clip.mask=self.mask.clone();clip.keys=self.keys.clone();
+        clip.video_effects=self.effects.clone();
+        if let Some(motion)=&self.motion{clip.extra.insert(crate::motion_preset::OWNERSHIP_KEY.into(),motion.clone());}
+        clip.sort_keys();
+        Ok(clip)
+    }
+    /// Copy only parent authoring channels from a transient native target.
+    pub fn update_from_target(&mut self,clip:Clip){
+        self.scale=clip.scale;self.offset_x=clip.offset_x;self.offset_y=clip.offset_y;
+        self.rotation=clip.rotation;self.stretch_x=clip.stretch_x;self.stretch_y=clip.stretch_y;
+        self.opacity=clip.opacity;self.keys=clip.keys;self.effects=clip.video_effects;
+        self.mask=clip.mask;self.motion=clip.extra.get(crate::motion_preset::OWNERSHIP_KEY).cloned();
+    }
+    fn with_motion_keys(&self,keys:Vec<crate::model::ClipKey>)->Result<Self,CommandError>{
+        if keys.iter().any(|key|self.keys.iter().any(|old|old.property==key.property)){
+            return Err(refused("Compound animation conflicts with existing parent keys"));
+        }
+        let mut style=self.clone();
+        style.keys.extend(keys);
+        style.keys.sort_by(|a,b|a.property.name().cmp(b.property.name()).then_with(||a.at.total_cmp(&b.at)));
+        style.validate()?;
+        Ok(style)
+    }
+    /// Generate native Basic motion without touching child clips.
+    pub fn with_basic_motion(&self,preset:crate::motion_preset::MotionPreset,duration:f64,frame:f64,strength:f64,active_fraction:f64,speed:f64)->Result<Self,CommandError>{
+        let target=self.motion_target(duration)?;
+        let (keys,_)=preset.keys_with(&target,frame,strength,active_fraction,speed)
+            .map_err(|_|refused("Native Basic motion cannot be applied to this compound"))?;
+        self.with_motion_keys(keys)
+    }
+    /// Generate native Physics motion on the parent only.
+    pub fn with_physics_motion(&self,preset:crate::physics_motion::PhysicsPreset,duration:f64,frame:f64,controls:crate::physics_motion::PhysicsControls)->Result<Self,CommandError>{
+        let target=self.motion_target(duration)?;
+        let (keys,_)=preset.keys_with(&target,frame,controls)
+            .map_err(|_|refused("Native Physics motion cannot be applied to this compound"))?;
+        self.with_motion_keys(keys)
+    }
+    /// Generate the native Canvas motion key tracks on the parent surface.
+    /// Canvas layout/background authoring is separate from motion keys.
+    pub fn with_canvas_motion(&self,preset:crate::canvas_motion::CanvasMotionPreset,duration:f64,frame:f64,controls:crate::canvas_motion::CanvasMotionControls)->Result<Self,CommandError>{
+        let target=self.motion_target(duration)?;
+        let keys=preset.keys(&target,frame,controls)
+            .map_err(|_|refused("Native Canvas motion cannot be applied to this compound"))?;
+        self.with_motion_keys(keys)
+    }
+    pub fn validate(&self)->Result<(),CommandError>{
+        use crate::model::KeyProperty::*;
+        fn between(n:f64,lo:f64,hi:f64)->bool{n.is_finite()&&n>=lo&&n<=hi}
+        if !between(self.scale,0.01,100.0)||!between(self.stretch_x,0.1,10.0)
+            ||!between(self.stretch_y,0.1,10.0)||!between(self.offset_x,-10.0,10.0)
+            ||!between(self.offset_y,-10.0,10.0)||!between(self.rotation,-36000.0,36000.0)
+            ||!between(self.opacity,0.0,1.0)||self.keys.len()>2048||self.effects.len()>128{
+            return Err(refused("Compound parent style exceeds supported bounds"));
+        }
+        let valid_mask_number=|property:crate::model::KeyProperty,value:f64|match property{
+            MaskX|MaskY=>between(value,-crate::model::ClipMask::MAX_OFFSET,crate::model::ClipMask::MAX_OFFSET),
+            MaskWidth|MaskHeight=>between(value,crate::model::ClipMask::MIN_SIZE,crate::model::ClipMask::MAX_SIZE),
+            MaskRotation=>between(value,-36000.0,36000.0),
+            MaskRoundness|MaskFeather=>between(value,0.0,1.0),
+            _=>false,
+        };
+        if let Some(mask)=&self.mask{
+            for property in crate::model::KeyProperty::MASK{
+                if !mask.get(property).is_some_and(|value|valid_mask_number(property,value)){
+                    return Err(refused("Invalid compound parent mask"));
+                }
+            }
+        }
+        for key in &self.keys{
+            let valid=match key.property{
+                Scale=>between(key.value,0.01,100.0),
+                OffsetX|OffsetY=>between(key.value,-10.0,10.0),
+                Rotation=>between(key.value,-36000.0,36000.0),
+                Opacity=>between(key.value,0.0,1.0),
+                property if property.is_mask()=>self.mask.is_some()&&valid_mask_number(property,key.value),
+                _=>false,
+            };
+            if !valid||!between(key.at,0.0,1.0)||key.ease.0.iter().any(|v|!v.is_finite()){
+                return Err(refused("Invalid compound parent keyframe"));
+            }
+        }
+        if let Some(motion)=&self.motion{
+            let owned:crate::motion_preset::GeneratedOwnership=serde_json::from_value(motion.clone()).map_err(|_|refused("Invalid compound motion ownership"))?;
+            if owned.version!=1||owned.preset.len()>128||owned.keys.len()>2048||owned.keys.iter().any(|k|!k.at.is_finite()||!k.value.is_finite()||!(0.0..=1.0).contains(&k.at)||k.ease.0.iter().any(|v|!v.is_finite())){
+                return Err(refused("Invalid compound motion ownership"));
+            }
+        }
+        for e in &self.effects{
+            if e.id.is_empty()||e.id.len()>128||e.params.values().any(|v|!v.is_finite())
+                ||e.keys.values().flatten().any(|k|!k.at.is_finite()||!k.value.is_finite()||k.at<0.0||k.at>1.0||k.ease.0.iter().any(|v|!v.is_finite())){
+                return Err(refused("Invalid compound parent effect"));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct CompoundRenderSpec{
+    pub id:String,pub origin:f64,pub duration:f64,pub track:usize,pub style:CompoundStyle,
+}
+/// Decode the one canonical persisted parent appearance map. An absent key
+/// means a legacy grouping-only timeline, never an implicit render surface.
+pub fn parent_styles(t:&Timeline)->Result<BTreeMap<String,CompoundStyle>,CommandError>{
+    let Some(raw)=t.extra.get(PARENT_STYLES_KEY)else{return Ok(BTreeMap::new());};
+    let styles:BTreeMap<String,CompoundStyle>=serde_json::from_value(raw.clone()).map_err(|_|refused("Invalid compound parent styles"))?;
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    for (id,style) in &styles{
+        if id.is_empty()||id.len()>128{return Err(refused("Invalid compound parent identity"));}
+        style.validate()?;
+    }
+    Ok(styles)
+}
+fn write_styles(t:&mut Timeline,styles:&BTreeMap<String,CompoundStyle>)->Result<(),CommandError>{
+    if styles.is_empty(){t.extra.remove(PARENT_STYLES_KEY);}
+    else{let value=serde_json::to_value(styles).map_err(|_|refused("Cannot serialize compound parent styles"))?;
+        t.extra.insert(PARENT_STYLES_KEY.into(),value);}
+    Ok(())
+}
+/// A native undoable edit changes only the parent appearance, not the child clips.
+/// None disables parent compositing; Some(default()) explicitly enables it.
+pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>,locked:&[String])->Result<Outcome,CommandError>{
+    let t=project.active();
+    let hierarchy=nodes(t)?;
+    let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
+    if node.member_ids.len()<2||node.member_ids.len()>512{return Err(refused("Compound requires 2–512 members"));}
+    if t.clips.iter().any(|c|c.id==id)||t.tracks.iter().any(|track|track.id==id)||project.media.iter().any(|m|m.id==id)||project.timelines.iter().any(|timeline|timeline.id==id){
+        return Err(refused("Compound parent ID collides with another object"));
+    }
+    if project.timelines.iter().any(|other|other.id!=t.id&&other.clips.iter().any(|c|contains(c,id)||c.id==id)){
+        return Err(refused("Compound parent ID is already used in another timeline"));
+    }
+    if t.clips.iter().any(|c|contains(c,id)&&locked.contains(&c.track_id)){return Err(refused("Compound contains a locked track"));}
+    let mut styles=parent_styles(t)?;
+    if let Some(style)=style{
+        style.validate()?;
+        if styles.get(id)==Some(&style){return Ok(Outcome::default());}
+        styles.insert(id.to_owned(),style);
+        if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+        // Reject an incompatible active render hierarchy before committing a parent edit.
+        render_specs_with_styles(t,&styles)?;
+    }else if styles.remove(id).is_none(){return Ok(Outcome::default());}
+    write_styles(project.active_mut(),&styles)?;
+    Ok(Outcome{created_id:None,applied:true})
+}
+/// Preserve styles when a complete group is copied with fresh group IDs.
+/// Partial selections remain ordinary grouping-only copies.
+pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
+    if groups.is_empty()||!before.extra.contains_key(PARENT_STYLES_KEY){return Ok(());}
+    let source_styles=parent_styles(before)?;
+    let mut styles=parent_styles(after)?;
+    let hierarchy=nodes(before)?;
+    for (old,new) in groups{
+        if hierarchy.get(old).is_some_and(|node|node.member_ids.iter().all(|id|clips.contains_key(id))){
+            if let Some(style)=source_styles.get(old).cloned(){styles.insert(new.clone(),style);}
+        }
+    }
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    write_styles(after,&styles)
+}
+/// Copying a child from an open parent does not copy that enclosing parent.
+pub fn detach_copy_scope(clip:&mut Clip,group:&str){
+    let mut ids=path(clip);
+    if let Some(at)=ids.iter().position(|id|id==group){
+        ids.truncate(at);
+        let collapsed=drag_edit::collapsed_group_ids(clip);
+        set_path(clip,ids,collapsed);
+    }
+}
+/// Transient clipboard-only metadata. Never persist it on a pasted clip.
+pub const CLIPBOARD_STYLES_KEY:&str="concatCompoundClipboardStylesV1";
+/// Capture appearance at copy time, even if the source is later edited or deleted.
+pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),CommandError>{
+    let selected:HashSet<_>=copies.iter().map(|c|c.id.clone()).collect();
+    let mut styles=parent_styles(t)?;
+    let hierarchy=nodes(t)?;
+    styles.retain(|id,_|copies.iter().any(|c|contains(c,id))&&hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
+    let snapshot=serde_json::to_value(styles).map_err(|_|refused("Cannot serialize compound clipboard"))?;
+    if let Some(clip)=copies.first_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot);}
+    Ok(())
+}
+/// Restore only remapped groups present in the copied snapshots, keeping
+/// destination parent records intact.
+pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
+    let snapshot:BTreeMap<String,CompoundStyle>=serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?;
+    if snapshot.len()>512{return Err(refused("Too many compound clipboard styles"));}
+    let mut styles=parent_styles(t)?;
+    let hierarchy=nodes(t)?;
+    for (old,style) in snapshot{
+        style.validate()?;
+        let Some(id)=groups.get(&old) else{continue;};
+        if !hierarchy.get(id).is_some_and(|node|node.member_ids.len()>=2&&node.member_ids.len()<=512){return Err(refused("Incomplete compound clipboard group"));}
+        styles.insert(id.clone(),style);
+    }
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    write_styles(t,&styles)
+}
+/// Remove records whose last member disappeared, only after a committed
+/// outer editor operation. Never prune inside temporary detached scopes.
+pub fn prune_orphan_styles(t:&mut Timeline){
+    if let Ok(mut styles)=parent_styles(t){
+        let count=styles.len();
+        styles.retain(|id,_|t.clips.iter().any(|c|contains(c,id)));
+        if count!=styles.len(){let _=write_styles(t,&styles);}
+    }
+}
+/// Convert absolute timeline seconds into parent-local seconds.
+impl CompoundNode{
+    pub fn local_time(&self,absolute:f64)->f64{absolute-self.origin}
+    pub fn absolute_time(&self,local:f64)->f64{self.origin+local}
+}
+impl CompoundRenderSpec{
+    /// Normalized local progress for the existing native keyframe evaluator.
+    pub fn progress_at(&self,absolute:f64)->f64{((absolute-self.origin)/self.duration).clamp(0.0,1.0)}
+}
+/// Build render descriptors from the persisted, explicitly enabled parent
+/// styles and the canonical group hierarchy. Stale styles do not activate
+/// unrelated clips; callers may prune orphaned ids on a subsequent edit.
+pub fn render_specs(t:&Timeline)->Result<BTreeMap<String,CompoundRenderSpec>,CommandError>{
+    render_specs_with_styles(t,&parent_styles(t)?)
+}
+fn render_specs_with_styles(t:&Timeline,styles:&BTreeMap<String,CompoundStyle>)->Result<BTreeMap<String,CompoundRenderSpec>,CommandError>{
+    if styles.is_empty(){return Ok(BTreeMap::new());}
+    let hierarchy=nodes(t)?;
+    let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
+    let mut specs=BTreeMap::new();
+    for (id,style) in styles{
+        let Some(node)=hierarchy.get(id)else{continue;};
+        style.validate()?;
+        let track=node.member_ids.iter().filter_map(|id|t.clip(id)).filter(|c|c.kind!=crate::model::ClipKind::Audio)
+            .filter_map(|c|ranks.get(c.track_id.as_str()).copied()).max();
+        if let Some(track)=track{
+            specs.insert(id.clone(),CompoundRenderSpec{id:id.clone(),origin:node.origin,duration:node.duration,track,style:style.clone()});
+        }
+    }
+    // Match the desktop and CUDA renderer limit without rejecting legacy,
+    // grouping-only ancestors that do not allocate a compositing surface.
+    if t.clips.iter().any(|c|path(c).iter().filter(|id|specs.contains_key(*id)).count()>16){
+        return Err(refused("Compound render depth exceeds 16"));
+    }
+    Ok(specs)
+}
+/// Outermost-to-innermost activated parents for a clip.
+pub fn render_path(c:&Clip,specs:&BTreeMap<String,CompoundRenderSpec>)->Vec<CompoundRenderSpec>{
+    path(c).iter().rev().filter_map(|id|specs.get(id).cloned()).collect()
+}
+/// Detect complete collapsed parents targeted by a timeline split.
+pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,CommandError>{
+    let selected:HashSet<_>=ids.iter().map(String::as_str).collect();
+    let hierarchy=nodes(t)?;
+    let mut roots=HashSet::new();
+    for c in &t.clips{
+        if !selected.contains(c.id.as_str()){continue;}
+        if let Some(group)=drag_edit::visible_compound_group(c){
+            let node=hierarchy.get(group).ok_or_else(||refused("Missing compound split target"))?;
+            if time>node.origin&&time<node.origin+node.duration{
+                if !node.member_ids.iter().all(|id|selected.contains(id.as_str())){return Err(refused("Select the complete compound before splitting"));}
+                roots.insert(group.to_owned());
+            }
+        }
+    }
+    if roots.is_empty(){return Ok(roots);}
+    let members:HashSet<_>=t.clips.iter().filter(|c|roots.iter().any(|id|contains(c,id))).map(|c|c.id.as_str()).collect();
+    for c in &t.clips{
+        if members.contains(c.id.as_str())&&protected(c){return Err(refused("Split linked compound contents explicitly"));}
+        if !members.contains(c.id.as_str())&&(c.detached_from.as_ref().is_some_and(|id|members.contains(id.as_str()))||
+            ["canvasOwner","gpuCaptionSource"].iter().any(|key|c.extra.get(*key).and_then(serde_json::Value::as_str).is_some_and(|id|members.contains(id)))){
+            return Err(refused("Split linked compound contents explicitly"));
+        }
+    }
+    Ok(roots)
+}
+/// Partition the native split's leaves. Crossing nested nodes receive fresh
+/// right-side IDs; parent key windows reuse the native clip evaluator.
+pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:&HashSet<String>,time:f64)->Result<Option<String>,CommandError>{
+    if roots.is_empty(){return Ok(None);}
+    let old_nodes=nodes(before)?;
+    let mut crossing=BTreeMap::<String,(usize,usize)>::new();
+    let mut right_clip=None;
+    for c in &after.clips{
+        let ids=path(c);
+        let Some(root)=ids.iter().rposition(|id|roots.contains(id))else{continue;};
+        if c.start<time-1e-6&&c.start+c.duration>time+1e-6{return Err(refused("Compound split would leave a sub-frame child fragment"));}
+        let right=c.start>=time-1e-6;
+        if right&&right_clip.is_none(){right_clip=Some(c.id.clone());}
+        for id in &ids[..=root]{
+            let counts=crossing.entry(id.clone()).or_default();
+            if right{counts.1+=1;}else{counts.0+=1;}
+        }
+    }
+    let mut remap=BTreeMap::new();
+    for (id,(left,right)) in crossing{
+        if left>0&&right>0{
+            if left<2||right<2{return Err(refused("Each split compound must retain at least two members; split its contents instead"));}
+            remap.insert(id,mint.next("g"));
+        }
+    }
+    if roots.iter().any(|id|!remap.contains_key(id)){return Err(refused("Compound split requires content on both sides"));}
+    for c in &mut after.clips{
+        if c.start<time-1e-6{continue;}
+        let ids=path(c);
+        if !ids.iter().any(|id|roots.contains(id)){continue;}
+        let mapped=ids.into_iter().map(|id|remap.get(&id).cloned().unwrap_or(id)).collect();
+        let collapsed=drag_edit::collapsed_group_ids(c).into_iter().map(|id|remap.get(&id).cloned().unwrap_or(id)).collect();
+        set_path(Arc::make_mut(c),mapped,collapsed);
+    }
+    let new_nodes=nodes(after)?;
+    let mut styles=parent_styles(after)?;
+    for (old,new) in remap{
+        let Some(style)=styles.get(&old).cloned()else{continue;};
+        let original=old_nodes.get(&old).ok_or_else(||refused("Missing original compound"))?;
+        for id in [old,new]{
+            let node=new_nodes.get(&id).ok_or_else(||refused("Missing split compound"))?;
+            let mut target=style.motion_target(original.duration)?;
+            target.rewindow_keys(original.duration,node.origin-original.origin,node.origin+node.duration-original.origin);
+            let mut windowed=style.clone();
+            windowed.update_from_target(target);windowed.validate()?;
+            styles.insert(id,windowed);
+        }
+    }
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    write_styles(after,&styles)?;
+    Ok(right_clip)
+}
+fn protected(c:&Clip)->bool{
+    ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))||c.detached_from.is_some()
+}
+struct Scope{members:HashSet<String>,suffix:Vec<String>,collapsed:Vec<String>,start:f64,end:f64}
+fn detach(project:&mut Project,group:&str,locked:&[String])->Result<Scope,CommandError>{
+    let nodes=nodes(project.active())?;
+    let node=nodes.get(group).ok_or_else(||refused("Compound no longer exists"))?;
+    if node.member_ids.len()<2||node.member_ids.len()>512{return Err(refused("Compound must contain 2–512 clips"));}
+    let members:HashSet<_>=node.member_ids.iter().cloned().collect();
+    let first=project.active().clip(&node.member_ids[0]).ok_or(CommandError::MediaGone)?;
+    let first_path=path(first);let at=first_path.iter().position(|g|g==group).ok_or(CommandError::MediaGone)?;
+    let suffix=first_path[at..].to_vec();
+    let collapsed=drag_edit::collapsed_group_ids(first).into_iter().filter(|g|suffix.contains(g)).collect::<Vec<_>>();
+    for c in project.active().clips.iter().filter(|c|members.contains(&c.id)){
+        if protected(c)||locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible){
+            return Err(refused("Compound contains locked, hidden or linked clips"));
+        }
+        let p=path(c);let at=p.iter().position(|g|g==group).ok_or(CommandError::MediaGone)?;
+        if p[at..]!=suffix[..]{return Err(refused("Inconsistent compound ancestry"));}
+        let state=drag_edit::collapsed_group_ids(c).into_iter().filter(|g|suffix.contains(g)).collect::<Vec<_>>();
+        if state!=collapsed{return Err(refused("Inconsistent compound collapse state"));}
+    }
+    if project.active().clips.iter().any(|c|!members.contains(&c.id)&&(
+        c.detached_from.as_ref().is_some_and(|id|members.contains(id))||["canvasOwner","gpuCaptionSource"].iter().any(|k|c.extra.get(*k).and_then(serde_json::Value::as_str).is_some_and(|id|members.contains(id))))){
+        return Err(refused("Compound has linked layers outside the edit scope"));
+    }
+    let scope=Scope{members,suffix,collapsed,start:node.origin,end:node.origin+node.duration};
+    for c in &mut project.active_mut().clips{
+        if !scope.members.contains(&c.id){continue;}
+        let c=Arc::make_mut(c);let mut ids=path(c);ids.truncate(ids.len()-scope.suffix.len());
+        let state=drag_edit::collapsed_group_ids(c);set_path(c,ids,state);
+    }
+    Ok(scope)
+}
+fn drag_in_scope(scope:&Scope,request:&DragRequest)->bool{
+    !request.moves.is_empty()&&request.moves.iter().all(|m|scope.members.contains(&m.clip_id))
+}
+fn scoped_targets(scope:&Scope,command:&Command)->bool{
+    match command{
+        Command::Batch{commands}=>commands.iter().all(|c|scoped_targets(scope,c)),
+        Command::DragClips{request}=>drag_in_scope(scope,request),
+        Command::MoveClips{moves}=>moves.iter().all(|m|scope.members.contains(&m.clip_id)),
+        Command::TrimClip{clip_id,..}|Command::ReplaceMediaInSlot{clip_id,..}|Command::ReplaceMediaFromFile{clip_id,..}|Command::ReplaceClipMedia{clip_id,..}=>scope.members.contains(clip_id),
+        Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}=>!clip_ids.is_empty()&&clip_ids.iter().all(|id|scope.members.contains(id)),
+        _=>true,
+    }
+}
+fn allowed(command:&Command)->bool{
+    match command{
+        Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed),
+        Command::DragClips{request}=>!request.magnetic,
+        Command::InsertMedia{linked_audio:false,..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::ReplaceMediaFromFile{linked_audio:false,..}|Command::ReplaceClipMedia{..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
+        Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
+        Command::ClearClipKeys{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..}|
+        Command::ApplyGeneratedMotion{..}|Command::ClearGeneratedMotion{..}|Command::SetClipSpeed{..}|Command::SetClipSpeedCurve{..}|Command::FrameClip{..}=>true,
+        _=>false
+    }
+}
+// Execute lane-wide operations against only the selected compound's children.
+fn requires_isolation(command:&Command)->bool{
+    match command{
+        Command::Batch{commands}=>commands.iter().any(requires_isolation),
+        Command::InsertMedia{..}|Command::ReplaceMediaInSlot{..}|Command::ReplaceMediaFromFile{..}|Command::CopyClips{..}|Command::TrimClip{ripple:true,..}|Command::RemoveClips{ripple:true,..}=>true,
+        Command::DragClips{request}=>request.mode==drag_edit::DragMode::Ripple,
+        _=>false,
+    }
+}
+fn validate_insert(project:&Project,scope:&Scope,locked:&[String],command:&Command)->Result<(),CommandError>{
+    match command{
+        Command::Batch{commands}=>{for c in commands{validate_insert(project,scope,locked,c)?;}},
+        Command::ReplaceMediaInSlot{clip_id,tracks,..}|Command::ReplaceMediaFromFile{clip_id,tracks,..}=>{
+            let clip=project.active().clip(clip_id).ok_or(CommandError::MediaGone)?;
+            for id in tracks.iter().chain(std::iter::once(&clip.track_id)){
+                if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible){return Err(refused("Replacement lane is hidden or locked"));}
+            }
+        },
+        Command::InsertMedia{media_id,track_id,tracks,time,..}=>{
+            let media=project.media_by_id(media_id).ok_or(CommandError::MediaGone)?;
+            if !time.is_finite()||*time<scope.start-1e-6||*time>=scope.end{return Err(refused("Insert position is outside the compound span"));}
+            for id in tracks.iter().chain(std::iter::once(track_id)){
+                if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible){return Err(refused("Insert lane is hidden or locked"));}
+            }
+            if media.kind!=crate::model::MediaKind::Audio&&project.active().clips.iter().any(|c|c.track_id==*track_id&&c.kind==crate::model::ClipKind::Audio){return Err(refused("Cannot insert visual media onto a narration lane"));}
+        },
+        _=>{}
+    }
+    Ok(())
+}
+fn isolate(project:&mut Project,scope:&Scope){
+    project.active_mut().clips.retain(|c|scope.members.contains(&c.id));
+}
+fn rejoin(before:&Project,after:&mut Project,scope:&Scope)->Result<(),CommandError>{
+    // Keep original clip ordering and preserve every outside Arc unchanged.
+    let edited=std::mem::take(&mut after.active_mut().clips);
+    let mut by_id=BTreeMap::new();
+    for c in &edited{
+        if by_id.insert(c.id.clone(),c.clone()).is_some()||(!scope.members.contains(&c.id)&&before.active().clip(&c.id).is_some()){return Err(refused("Compound edit generated a conflicting clip ID"));}
+    }
+    let mut merged=Vec::with_capacity(before.active().clips.len()+edited.len());
+    for c in &before.active().clips{
+        if !scope.members.contains(&c.id){merged.push(c.clone());}
+        else if let Some(updated)=by_id.remove(&c.id){merged.push(updated);}
+    }
+    for c in edited{if by_id.remove(&c.id).is_some(){merged.push(c);}}
+    after.active_mut().clips=merged;
+    Ok(())
+}
+fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Result<(),CommandError>{
+    if !after.media.starts_with(&before.media)||before.fonts!=after.fonts||before.active_timeline_id!=after.active_timeline_id||before.extra!=after.extra
+        ||before.timelines.len()!=after.timelines.len()||before.active().tracks!=after.active().tracks
+        ||before.active().extra.iter().filter(|(k,_)|k.as_str()!=PARENT_STYLES_KEY).ne(after.active().extra.iter().filter(|(k,_)|k.as_str()!=PARENT_STYLES_KEY))
+        ||before.active().video!=after.active().video
+        ||before.active().background!=after.active().background{return Err(refused("Compound edit changed outside timeline state"));}
+    for t in &before.timelines{if t.id!=before.active_timeline_id&&after.timelines.iter().find(|v|v.id==t.id)!=Some(t){return Err(refused("Compound edit changed another timeline"));}}
+    for c in &before.active().clips{
+        if !scope.members.contains(&c.id)&&after.active().clip(&c.id)!=Some(c.as_ref()){return Err(refused("Compound edit would change a clip outside the scope"));}
+    }
+    for media in after.media.iter().skip(before.media.len()){
+        if !after.active().clips.iter().any(|c|c.media_id==media.id&&(scope.members.contains(&c.id)||before.active().clip(&c.id).is_none())){
+            return Err(refused("Compound edit added unused media"));
+        }
+    }
+    let mut touched=HashSet::new();let mut remaining=0;
+    for c in &mut after.active_mut().clips{
+        if !scope.members.contains(&c.id)&&before.active().clip(&c.id).is_some(){continue;}
+        if c.start<scope.start-1e-6||c.start+c.duration>scope.end+1e-6||locked.contains(&c.track_id){
+            return Err(refused("Child edit exceeds the compound span or a locked lane"));
+        }
+        let c=Arc::make_mut(c);
+        let mut ids=path(c);let mut collapsed=drag_edit::collapsed_group_ids(c);
+        ids.extend(scope.suffix.iter().cloned());collapsed.extend(scope.collapsed.iter().cloned());set_path(c,ids,collapsed);
+        touched.insert(c.id.clone());remaining+=1;
+    }
+    if remaining<2{return Err(refused("Keep at least two clips in a compound; ungroup first"));}
+    if remaining>512{return Err(refused("Compound exceeds 512 clips"));}
+    // Geometry is checked by the native edit; enforce no new collisions with
+    // external clips even when a legacy operation would silently overlap.
+    for c in after.active().clips.iter().filter(|c|touched.contains(&c.id)){
+        if !after.active().track(&c.track_id).is_some_and(|t|t.visible){return Err(refused("Child moved to a hidden lane"));}
+        if after.active().clips.iter().any(|o|!touched.contains(&o.id)&&o.track_id==c.track_id&&o.start<c.start+c.duration-1e-6&&o.start+o.duration>c.start+1e-6){
+            let old=before.active().clip(&c.id);
+            if !old.is_some_and(|old|old.start==c.start&&old.duration==c.duration&&old.track_id==c.track_id){return Err(refused("Child edit overlaps a clip outside the compound"));}
+        }
+    }
+    let hierarchy=nodes(after.active())?;
+    let old_styles=parent_styles(before.active())?;
+    let new_styles=parent_styles(after.active())?;
+    if old_styles.iter().any(|(id,style)|new_styles.get(id)!=Some(style)){
+        return Err(refused("Scoped child edit changed an existing parent appearance"));
+    }
+    // A complete duplicate or clipboard paste may mint a fresh parent style.
+    // Only newly minted all-new child groups may extend the table; outside
+    // and ancestor appearance remain untouched.
+    let old_nodes=nodes(before.active())?;
+    for (id,_) in new_styles.iter().filter(|(id,_)|!old_styles.contains_key(*id)){
+        if old_nodes.contains_key(id)
+            ||!hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|child|touched.contains(child)&&before.active().clip(child).is_none())){
+            return Err(refused("Scoped edit created an invalid compound parent appearance"));
+        }
+    }
+    // A drag preview and a committed scoped edit must agree after the
+    // detached ancestors are restored, including active render depth.
+    render_specs(after.active())?;
+    Ok(())
+}
+pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],command:Command)->Result<Outcome,CommandError>{
+    if !allowed(&command){return Err(refused("This edit is not available inside a compound; exit the compound first"));}
+    let mut staged=project.clone();let scope=detach(&mut staged,group,locked)?;
+    if !scoped_targets(&scope,&command){return Err(refused("Edit source is outside the compound"));}
+    validate_insert(project,&scope,locked,&command)?;
+    let isolated=requires_isolation(&command);
+    if isolated{isolate(&mut staged,&scope);}
+    let original_children=staged.clone();
+    let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
+    if isolated{
+        let touched:HashSet<String>=original_children.active().clips.iter().chain(staged.active().clips.iter()).map(|c|c.track_id.clone()).collect();
+        drag_edit::validate_exact_geometry(&original_children,&staged,&touched)?;
+        rejoin(project,&mut staged,&scope)?;
+    }
+    restore(project,&mut staged,&scope,locked)?;
+    if outcome.applied{*project=staged;*mint=next;}
+    Ok(outcome)
+}
+pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragPreview,CommandError>{
+    if request.magnetic{return Err(refused("Global magnetic editing is not available inside a compound"));}
+    let mut staged=project.clone();let scope=detach(&mut staged,group,&request.locked_tracks)?;
+    if !drag_in_scope(&scope,request){return Err(refused("Drag source is outside the compound"));}
+    let mut mint=IdMint::default();mint.adopt_project(project);
+    let isolated=request.mode==drag_edit::DragMode::Ripple;
+    if isolated{isolate(&mut staged,&scope);}
+    let mut preview=drag_edit::plan_with_mint(&staged,request,&mut mint)?;
+    if isolated{
+        let touched:HashSet<String>=staged.active().clips.iter().chain(preview.project.active().clips.iter()).map(|c|c.track_id.clone()).collect();
+        drag_edit::validate_exact_geometry(&staged,&preview.project,&touched)?;
+        rejoin(project,&mut preview.project,&scope)?;
+    }
+    restore(project,&mut preview.project,&scope,&request.locked_tracks)?;
+    Ok(preview)
+}

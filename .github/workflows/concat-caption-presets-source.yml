@@ -1,16 +1,7 @@
 name: Concat caption presets source-only regression
 on:
-  push:
-    branches: ['fix/caption-preset-ui-71']
-    paths:
-      - 'upstream/src/crates/concat/src/studio.rs'
-      - 'upstream/src/crates/concat/src/studio/caption_preview.rs'
-      - 'upstream/src/crates/concat/src/presets.rs'
-      - 'upstream/src/crates/concat-project/src/commands/editing.rs'
-      - 'upstream/src/crates/concat-project/src/gpu_captions.rs'
-      - 'upstream/src/crates/concat/tests/test_caption_preset_ui_71.py'
-      - 'cloud_render/scenebuilder/tests/test_caption_preset_2.py'
-      - '.github/workflows/concat-caption-presets-source.yml'
+  workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

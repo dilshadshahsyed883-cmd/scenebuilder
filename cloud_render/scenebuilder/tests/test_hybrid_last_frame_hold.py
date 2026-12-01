@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from cloud_render.scenebuilder.hybrid.contract import FrameSpan
 from cloud_render.scenebuilder.hybrid.render import Sources
+from cloud_render.scenebuilder.hybrid.project import Picture
 
 
 class FakeDecoder:
@@ -28,9 +29,9 @@ class FakeDecoder:
 
 class LastFrameHoldTests(unittest.TestCase):
     def make_clip(self, *, span=(0, 90), start=0.0, speed=1.0):
-        return SimpleNamespace(
-            id="clip-1", path=Path("/media/short.mp4"),
-            span=FrameSpan(*span), source_start=start, speed=speed)
+        return Picture(
+            id="clip-1", kind="video", path=Path("/media/short.mp4"),
+            span=FrameSpan(*span), source_start=start, speed=speed, constants={})
 
     def run_frames(self, length, indices, *, clip=None, source_fps=30):
         source = Sources(Path("/tmp"))

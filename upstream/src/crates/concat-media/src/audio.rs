@@ -365,6 +365,71 @@ impl MixInput {
     }
 }
 
+/// Copies exactly one audio stream to a standalone Matroska audio file.
+/// No decode, resample, gain, fade or speed is baked into the asset.
+/// The caller owns the new destination and must discard it on failure.
+pub fn extract_audio_stream(source: &Path, wanted: Option<usize>, destination: &Path) -> Result<()> {
+    ffi::init();
+    let mut input = ffmpeg::format::input(source)
+        .map_err(|error| ffi::fail("open", source, error))?;
+    let (index, time_base, mut parameters) = {
+        let stream = match wanted {
+            Some(index) => input.stream(index).filter(|stream| {
+                stream.parameters().medium() == ffmpeg::media::Type::Audio
+            }),
+            None => input.streams().find(|stream| {
+                stream.parameters().medium() == ffmpeg::media::Type::Audio
+            }),
+        }.ok_or_else(|| Error::NoAudioStream { path: source.to_path_buf() })?;
+        let mut parameters = ffmpeg::codec::Parameters::new();
+        // SAFETY: both codec parameter pointers are valid and the destination is owned.
+        let result = unsafe {
+            ffmpeg::ffi::avcodec_parameters_copy(
+                parameters.as_mut_ptr(),
+                stream.parameters().as_ptr(),
+            )
+        };
+        if result < 0 {
+            return Err(ffi::fail("copy audio parameters", source, ffmpeg::Error::from(result)));
+        }
+        (stream.index(), stream.time_base(), parameters)
+    };
+    // Container-specific codec tags (e.g. MP4 tags) do not belong in MKA.
+    // SAFETY: parameters is an owned copy, not the input stream's parameters.
+    unsafe { (*parameters.as_mut_ptr()).codec_tag = 0; }
+    let mut output = ffmpeg::format::output(destination)
+        .map_err(|error| ffi::fail("create", destination, error))?;
+    {
+        let mut stream = output.add_stream(encoder::find(ffmpeg::codec::Id::None))
+            .map_err(|error| ffi::fail("add stream", destination, error))?;
+        stream.set_parameters(parameters);
+        stream.set_time_base(time_base);
+    }
+    output.write_header().map_err(|error| ffi::fail("write header", destination, error))?;
+    let output_base = output.stream(0).map(|stream| stream.time_base()).unwrap_or(time_base);
+    let mut wrote = false;
+    loop {
+        let mut packet = ffmpeg::Packet::empty();
+        match packet.read(&mut input) {
+            Ok(()) if packet.stream() == index => {
+                packet.set_stream(0);
+                packet.rescale_ts(time_base, output_base);
+                packet.set_position(-1);
+                packet.write_interleaved(&mut output)
+                    .map_err(|error| ffi::fail("write packet", destination, error))?;
+                wrote = true;
+            }
+            Ok(()) => {}
+            Err(ffmpeg::Error::Eof) => break,
+            Err(error) => return Err(ffi::fail("read", source, error)),
+        }
+    }
+    if !wrote {
+        return Err(Error::Probe { path: source.to_path_buf(), detail: "audio stream is empty".into() });
+    }
+    output.write_trailer().map_err(|error| ffi::fail("write trailer", destination, error))
+}
+
 /// Mixes `clips` into one AAC file at `destination`.
 ///
 /// Every clip's file must contain an audio stream; see [`mix_graph`].

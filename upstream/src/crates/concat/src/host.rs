@@ -486,8 +486,10 @@ fn check_live_access(state: u64, request: &concat_api::Request) -> Result<(), co
         return Err(denied("Live AI access was revoked"));
     }
     match request {
-        Request::ProjectList | Request::ProjectOpen { .. } |
-        Request::ProjectGet { .. } | Request::ProjectDocument { .. } | Request::LiveInspect { .. } => Ok(()),
+        Request::ProjectList | Request::ProjectRecentList | Request::ProjectOpen { .. } |
+        Request::ProjectGet { .. } | Request::ProjectDocument { .. } | Request::LiveInspect { .. } |
+        Request::PreviewFrame { output: None, .. } => Ok(()),
+        Request::ProjectDelete { .. } | Request::ProjectRemoveFromRecent { .. } |
         Request::ProjectSave { name: None, .. } | Request::ProjectSetVideo { .. } |
         Request::EditApply { .. } | Request::LiveBulk { .. } | Request::EditUndo { .. } | Request::EditRedo { .. } |
         Request::MediaImport { .. } if level == LIVE_EDIT => Ok(()),
@@ -596,7 +598,7 @@ pub(crate) fn live_request(
             } else if epoch != project_epoch() {
                 Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
             } else if let Ok(mut studio) = shell.studio.try_borrow_mut() {
-                let inspection = matches!(&request, Request::LiveInspect { .. });
+                let inspection = matches!(&request, Request::LiveInspect { .. } | Request::PreviewFrame { .. });
                 let result = studio.live_request(request);
                 if result.is_ok() && !inspection {
                     studio.refresh_art();
@@ -1032,6 +1034,12 @@ mod live_access_tests {
     use concat_api::Request;
     #[test]
     fn live_access_fails_closed_and_downgrades_to_read_only() {
+        let delete = Request::ProjectDelete { path: "project".into(), expected_name: "Project".into(), confirm: true };
+        let forget = Request::ProjectRemoveFromRecent { path: "project".into(), confirm: true };
+        for request in [&delete, &forget] {
+            assert!(check_live_access(LIVE_READ, request).is_err());
+            assert!(check_live_access(LIVE_EDIT, request).is_ok());
+        }
         let read = Request::ProjectGet { path: "project".into() };
         let edit = Request::EditUndo { path: "project".into() };
         assert!(check_live_access(LIVE_REVOKED, &read).is_err());
@@ -1052,6 +1060,12 @@ mod live_access_tests {
         }
         assert!(check_live_access(LIVE_REVOKED, &home_list).is_err());
         assert!(check_live_access(LIVE_READ, &home_list).is_ok());
+        let frame=Request::PreviewFrame{path:"project".into(),time:0.0,output:None,width:Some(640),height:Some(360)};
+        assert!(check_live_access(LIVE_READ,&frame).is_ok());
+        assert!(check_live_access(LIVE_REVOKED,&frame).is_err());
+        let file=Request::PreviewFrame{path:"project".into(),time:0.0,output:Some("frame.png".into()),width:None,height:None};
+        assert!(check_live_access(LIVE_READ,&file).is_err());
+        assert!(check_live_access(LIVE_EDIT,&file).is_err());
         assert!(check_live_access(LIVE_EDIT, &edit).is_ok());
         assert!(check_live_access(LIVE_EDIT, &Request::MediaProbe { path: "file".into() }).is_err());
         assert!(check_live_access(LIVE_EDIT, &Request::ProjectSave { path: "project".into(), name: Some("renamed".into()) }).is_err());

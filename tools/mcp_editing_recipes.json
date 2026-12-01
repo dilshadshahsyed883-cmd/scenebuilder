@@ -12,8 +12,29 @@
           "kind": "image"
         },
         "presetIndex": 15
+      },
+      {
+        "action": "bulk_color",
+        "mode": "set",
+        "target": {
+          "kind": "both"
+        },
+        "settings": {
+          "contrast": 10,
+          "saturation": -8
+        }
+      },
+      {
+        "action": "bulk_transition",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.cross-dissolve",
+        "duration": 0.6
       }
-    ]
+    ],
+    "adaptive": true
   },
   {
     "version": 1,
@@ -28,8 +49,29 @@
           "kind": "image"
         },
         "presetIndex": 14
+      },
+      {
+        "action": "bulk_color",
+        "mode": "set",
+        "target": {
+          "kind": "both"
+        },
+        "settings": {
+          "contrast": 18,
+          "saturation": 12
+        }
+      },
+      {
+        "action": "bulk_transition",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.cross-dissolve",
+        "duration": 0.3
       }
-    ]
+    ],
+    "adaptive": true
   },
   {
     "version": 1,
@@ -44,8 +86,29 @@
           "kind": "image"
         },
         "presetIndex": 52
+      },
+      {
+        "action": "bulk_color",
+        "mode": "set",
+        "target": {
+          "kind": "both"
+        },
+        "settings": {
+          "contrast": 22,
+          "vignette": 28
+        }
+      },
+      {
+        "action": "bulk_transition",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.cross-dissolve",
+        "duration": 0.75
       }
-    ]
+    ],
+    "adaptive": true
   },
   {
     "version": 1,
@@ -60,8 +123,29 @@
           "kind": "image"
         },
         "presetIndex": 7
+      },
+      {
+        "action": "bulk_color",
+        "mode": "set",
+        "target": {
+          "kind": "both"
+        },
+        "settings": {
+          "exposure": 0.15,
+          "contrast": 12
+        }
+      },
+      {
+        "action": "bulk_transition",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.cross-dissolve",
+        "duration": 0.4
       }
-    ]
+    ],
+    "adaptive": true
   },
   {
     "version": 1,
@@ -76,6 +160,115 @@
           "kind": "image"
         },
         "presetIndex": 49
+      },
+      {
+        "action": "bulk_color",
+        "mode": "set",
+        "target": {
+          "kind": "both"
+        },
+        "settings": {
+          "contrast": 14,
+          "saturation": 9
+        }
+      },
+      {
+        "action": "bulk_transition",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetId": "concat.cross-dissolve",
+        "duration": 0.35
+      }
+    ],
+    "adaptive": true
+  },
+  {
+    "version": 1,
+    "name": "Video Commentary",
+    "seed": "video-commentary-v1",
+    "samplePercent": 100,
+    "adaptive": true,
+    "operations": [
+      {
+        "action": "bulk_adjustment",
+        "mode": "set",
+        "target": {
+          "kind": "video"
+        },
+        "settings": {
+          "scale": 1.18,
+          "y": 0.06
+        }
+      },
+      {
+        "action": "bulk_color",
+        "mode": "set",
+        "target": {
+          "kind": "video"
+        },
+        "settings": {
+          "contrast": 12,
+          "saturation": 5
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "name": "Canvas Slideshow",
+    "seed": "canvas-slideshow-v1",
+    "samplePercent": 100,
+    "adaptive": true,
+    "operations": [
+      {
+        "action": "bulk_canvas",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetNumber": 1
+      },
+      {
+        "action": "bulk_animation",
+        "mode": "apply",
+        "target": {
+          "kind": "image"
+        },
+        "presetIndex": 15
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "name": "Dark Cinematic Grain",
+    "seed": "dark-grain-v1",
+    "samplePercent": 100,
+    "adaptive": true,
+    "operations": [
+      {
+        "action": "bulk_color",
+        "mode": "set",
+        "target": {
+          "kind": "both"
+        },
+        "settings": {
+          "contrast": 15,
+          "saturation": -12,
+          "vignette": 22
+        }
+      },
+      {
+        "action": "bulk_effects",
+        "mode": "particle",
+        "target": {
+          "kind": "both"
+        },
+        "presetId": "concat.particles-dark-film-grain",
+        "settings": {
+          "opacity": 0.16
+        }
       }
     ]
   }

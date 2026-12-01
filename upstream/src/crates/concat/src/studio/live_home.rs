@@ -70,6 +70,27 @@ impl Studio {
         }
         Ok(())
     }
+    pub(super) fn live_recent_list(&mut self) -> Result<Reply, ApiError> {
+        self.require_home()?;
+        self.recents = projects::recents(&self.host.dirs.config);
+        Ok(Reply::Document(projects::recent_history(&self.host.dirs.config)))
+    }
+    pub(super) fn live_recent_mutate(&mut self, request: &concat_api::Request) -> Result<Reply, ApiError> {
+        use concat_api::Request;
+        self.require_idle_home()?;
+        let (path, result) = match request {
+            Request::ProjectDelete { path, expected_name, confirm: true } =>
+                (path, concat_host::project_delete::recycle(&self.host.dirs.config, path, expected_name, None)),
+            Request::ProjectRemoveFromRecent { path, confirm: true } =>
+                (path, projects::forget_missing(&self.host.dirs.config, path)),
+            _ => return Err(refused("Explicit user approval is required")),
+        };
+        self.recents = projects::recents(&self.host.dirs.config);
+        result.map_err(ApiError::failed)?;
+        self.posters.remove(path);
+        self.lengths.remove(path);
+        Ok(Reply::Done(concat_api::Done {}))
+    }
     pub(super) fn live_home_list(&self, args: &Value) -> Result<Reply, ApiError> {
         self.require_home()?;
         fields(args, &["offset", "limit"])?;

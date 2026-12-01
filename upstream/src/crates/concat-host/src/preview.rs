@@ -237,7 +237,7 @@ impl Monitor {
             // A layer that needs FFmpeg for a package with no shader takes
             // the frame through the CPU; the picture then goes up as one
             // layer of its own.
-            let frame = sources.composite(&mut *gpu);
+            let frame = sources.try_composite(&mut *gpu)?;
             let mut plan = concat_render::FramePlan::empty(spec.width, spec.height);
             plan.layers.push(concat_render::PlannedLayer::picture(
                 concat_render::detached_clip(),

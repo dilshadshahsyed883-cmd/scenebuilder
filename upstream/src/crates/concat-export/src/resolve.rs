@@ -151,6 +151,7 @@ pub(crate) struct BuiltTimeline {
     pub(crate) decode_sizes: HashMap<ClipId, (u32, u32)>,
     /// Each picture's track, so a treatment knows what lies beneath it.
     pub(crate) tracks: HashMap<ClipId, usize>,
+    pub(crate) compound_paths: HashMap<ClipId, Vec<concat_project::compound::CompoundRenderSpec>>,
     /// The crop and flips the frame plan draws. See [`planned_geometry`].
     pub(crate) geometry: HashMap<ClipId, PlannedGeometry>,
     /// The fades to a colour and wipes the frame plan draws, per clip.
@@ -190,6 +191,8 @@ pub(crate) struct TransitionSpan {
     pub(crate) start: Rational,
     pub(crate) end: Rational,
     pub(crate) to_track: usize,
+    /// Render-only marker for a chain connected to an explicit compound.
+    pub(crate) compound: bool,
     pub(crate) id: String,
     pub(crate) params: BTreeMap<String, f64>,
 }
@@ -222,6 +225,7 @@ pub(crate) struct Treatment {
     pub(crate) strength: f32,
     pub(crate) ramp_in: f64,
     pub(crate) ramp_out: f64,
+    pub(crate) compound_path:Vec<concat_project::compound::CompoundRenderSpec>,
 }
 
 impl Treatment {
@@ -268,6 +272,7 @@ pub(crate) fn build_timeline(
     let mut stills = std::collections::HashSet::new();
     let mut decode_sizes: HashMap<ClipId, (u32, u32)> = HashMap::new();
     let mut tracks_of: HashMap<ClipId, usize> = HashMap::new();
+    let mut compound_paths=HashMap::new();
     let mut treatments: Vec<Treatment> = Vec::new();
     let mut geometry: HashMap<ClipId, PlannedGeometry> = HashMap::new();
     let mut shapes: HashMap<ClipId, Vec<crate::TransitionShape>> = HashMap::new();
@@ -307,6 +312,7 @@ pub(crate) fn build_timeline(
                     strength: clip.opacity.clamp(0.0, 1.0) as f32,
                     ramp_in: clip.fade_in.max(0.0),
                     ramp_out: clip.fade_out.max(0.0),
+                    compound_path:clip.compound_path.clone(),
                 });
             }
             continue;
@@ -341,6 +347,7 @@ pub(crate) fn build_timeline(
 
         if let Some(id) = timeline.add_clip(tracks[clip.track], engine_clip) {
             tracks_of.insert(id, clip.track);
+            if !clip.compound_path.is_empty(){compound_paths.insert(id,clip.compound_path.clone());}
             if clip.kind == ClipKind::Image {
                 stills.insert(id);
             }
@@ -402,6 +409,7 @@ pub(crate) fn build_timeline(
         stills,
         decode_sizes,
         tracks: tracks_of,
+        compound_paths,
         treatments,
         transitions,
         geometry,

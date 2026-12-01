@@ -1,0 +1,25 @@
+# Straight RGBA in linear working light. Expected colours are computed from
+# the transition's display-space blend (gamma 2.4) at the slider bounds.
+
+[[probe]]
+name = "default"
+input = [0.8, 0.5, 0.3, 1]
+to = [0.05, 0.15, 0.4, 1]
+progress = 0.37
+expect = [0.45168, 0.365848, 0.329155, 1]
+
+[[probe]]
+name = "min"
+at = "min"
+input = [0.8, 0.5, 0.3, 1]
+to = [0.05, 0.15, 0.4, 1]
+progress = 0.37
+expect = [0.798632, 0.499508, 0.300095, 1]
+
+[[probe]]
+name = "max"
+at = "max"
+input = [0.8, 0.5, 0.3, 1]
+to = [0.05, 0.15, 0.4, 1]
+progress = 0.37
+expect = [0.088676, 0.180739, 0.386686, 1]

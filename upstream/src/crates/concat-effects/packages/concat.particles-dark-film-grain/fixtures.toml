@@ -1,0 +1,33 @@
+# Independent numeric reference: 8x8 center pixel, t=0, display transfer exponent 2.4.
+# Minimum density is zero; maximum start=end, so both bounds are identity.
+# Real GPU probe execution still required.
+
+[[probe]]
+name = "default dark blend and preserved alpha"
+at = "default"
+input = [0.5, 0.25, 0.125, 0.5]
+expect = [0.4964305639, 0.2482152819, 0.124107641, 0.5]
+tolerance = 0.02
+
+[[probe]]
+name = "minimum density leaves source unchanged"
+at = "min"
+input = [0.5, 0.25, 0.125, 0.5]
+expect = [0.5, 0.25, 0.125, 0.5]
+tolerance = 0.02
+
+[[probe]]
+name = "maximum empty time interval leaves source unchanged"
+at = "max"
+input = [0.5, 0.25, 0.125, 0.5]
+expect = [0.5, 0.25, 0.125, 0.5]
+tolerance = 0.02
+
+[[probe]]
+name = "zero opacity leaves source unchanged"
+at = "default"
+params = { opacity = 0 }
+input = [0.5, 0.25, 0.125, 0.5]
+expect = [0.5, 0.25, 0.125, 0.5]
+tolerance = 0.02
+

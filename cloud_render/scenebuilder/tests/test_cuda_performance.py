@@ -43,14 +43,18 @@ class StageProfilerTests(TestCase):
                 StageProfiler(sample_every=value)
 
 
+from cloud_render.scenebuilder.hybrid.project import Picture
+from cloud_render.scenebuilder.hybrid.contract import FrameSpan
+
+
 class SourceFrameCacheTests(TestCase):
     def setUp(self):
         self.source = Path("video.mp4")
         # Use a native-shaped clip so frame-cache regressions also exercise
         # the last-frame-hold span preflight added by the CUDA renderer.
-        self.clip = SimpleNamespace(id="cache-test-clip", path=self.source,
-                                    span=SimpleNamespace(start=0, end=300),
-                                    speed=1.0, source_start=0.0)
+        self.clip = Picture(id="cache-test-clip", kind="video", path=self.source,
+                            span=FrameSpan(0, 300), speed=1.0, source_start=0.0,
+                            constants={})
         self.decoder = Mock()
         self.decoder.__len__ = Mock(return_value=240)
         self.decoder.frame.side_effect = lambda number: "frame:" + str(number)

@@ -12,8 +12,9 @@ pub fn bounds(key: &str) -> Option<(f64, f64)> {
         "seed" => (0.0, 65535.0),
         "lifetime" => (0.2, 60.0),
         "fade" | "twinkle" => (0.0, 10.0),
-        "opacity" | "red" | "green" | "blue" => (0.0, 1.0),
+        "opacity" | "red" | "green" | "blue" | "scope" => (0.0, 1.0),
         "points" => (4.0, 6.0),
+        "blend_mode" => (0.0, 3.0),
         "start" | "end" => (0.0, 86400.0),
         _ => return None,
     })
@@ -23,6 +24,8 @@ fn value_valid(key: &str, value: f64) -> bool {
     bounds(key).is_some_and(|(lo, hi)| value.is_finite() && (lo..=hi).contains(&value))
         && (key != "seed" || value.fract() == 0.0)
         && (key != "points" || value == 4.0 || value == 6.0)
+        && (key != "scope" || value == 0.0 || value == 1.0)
+        && (key != "blend_mode" || value.fract() == 0.0)
 }
 
 /// Whether the edited particle entry satisfies static and keyframe constraints.
@@ -34,7 +37,7 @@ pub fn valid(entry: &AppliedFilter) -> bool {
     let end = entry.params.get("end").copied().unwrap_or(86400.0);
     if end <= start { return false; }
     entry.keys.iter().all(|(name, keys)| {
-        bounds(name).is_some() && !matches!(name.as_str(), "seed" | "points" | "start" | "end")
+        bounds(name).is_some() && !matches!(name.as_str(), "seed" | "points" | "start" | "end" | "scope" | "blend_mode")
             && keys.len() <= 2048
             && keys.iter().enumerate().all(|(index, key)| {
                 key.at.is_finite() && (0.0..=1.0).contains(&key.at)

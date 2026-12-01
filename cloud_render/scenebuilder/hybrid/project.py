@@ -16,7 +16,7 @@ from .canvas import CanvasBackground, parse_background
 from .viewport import Viewport, parse_viewport
 from .canvas_shapes import Rectangle, RectangleMask, parse_shape, parse_mask
 from .particles import PARTICLE_IDS, ParticleEffect, parse_effect
-from .captions import CaptionStyle, Cue, WordTiming
+from .captions import CaptionAccent, CaptionStyle, Cue, WordTiming
 from .fonts import resolve_font
 from .contract import FrameSpan
 from .filters import FilterSettings
@@ -28,11 +28,20 @@ FPS = 30
 WIDTH, HEIGHT = 1920, 1080
 KEYS = {"scale": "scale", "offsetX": "pan_x", "offsetY": "pan_y",
         "rotation": "rotation_degrees", "opacity": "opacity"}
+MASK_KEYS = {"maskX": "x", "maskY": "y", "maskWidth": "width",
+             "maskHeight": "height", "maskRotation": "rotation",
+             "maskRoundness": "roundness", "maskFeather": "feather"}
+MASK_BOUNDS = {"maskX": (-2, 2), "maskY": (-2, 2), "maskWidth": (.01, 4),
+               "maskHeight": (.01, 4), "maskRotation": (-36000, 36000),
+               "maskRoundness": (0, 1), "maskFeather": (0, 1)}
 EASE = {"in": (.42, 0, 1, 1), "out": (0, 0, .58, 1), "inOut": (.42, 0, .58, 1)}
 EXPOSURE = "concat.exposure"
 CONTRAST = "concat.contrast"
+MOTION_BLUR = "concat.motion-blur"
+ANIMATION_BLUR = "concat.animation-motion-blur"
 NATIVE_COLOR_PARAMS = {EXPOSURE: ("stops", -4, 4), CONTRAST: ("amount", -100, 100)}
 TRANSITIONS = {"cross-fade": ("dissolve", "left"), "fade-black": ("fade", "left"),
+               "fade-white": ("native-fade-white", "left"),
                "push": ("slide", "left"), "zoom": ("zoom", "left"),
                "wipe-left": ("wipe", "left"), "wipe-right": ("wipe", "right")}
 
@@ -118,7 +127,7 @@ def _validated_timeline(document):
     media_items = index_by_id(media, "media")
     index_by_id(clips, "clip")
     unsupported_fields = ("cutout", "stabilize", "enhanced",
-                          "speedCurve", "transitionOut")
+                          "transitionOut")
     if not clips:
         raise ValueError("Active timeline has no clips to render")
     for clip in clips:
@@ -166,7 +175,13 @@ def _validated_timeline(document):
             if value != 1 and kind not in ("image", "video"):
                 raise ValueError(f"Unsupported GPU {field} for {kind} on clip {ident}")
         if clip.get("filters"):
-            raise ValueError(f"Unsupported GPU audio/legacy filters on clip {ident}")
+            if kind not in ("audio", "video"):
+                raise ValueError(f"Unsupported audio filters on {kind} clip {ident}")
+            audio_filter_chain(clip)
+        if clip.get("speedCurve"):
+            if kind not in ("audio", "video"):
+                raise ValueError(f"Unsupported speed curve on {kind} clip {ident}")
+            speed_points(clip)
         owner = clip.get("generatedMotionV1")
         if isinstance(owner, dict) and "parameterOnly" in owner:
             raise ValueError(f"Unexpanded parameterized motion on clip {ident}")
@@ -177,8 +192,12 @@ def _validated_timeline(document):
             raise ValueError(f"GPU clip {ident} has too many animation keyframes (2048 maximum)")
         for key in keys:
             prop = key.get("property") if isinstance(key, dict) else None
+            if prop == "volume" and kind in ("audio", "video"):
+                continue
             if kind not in ("image", "video", "layer", "shape", "text") or not isinstance(prop, str) or prop not in KEYS:
                 raise ValueError(f"Unsupported GPU keyframe {prop} on clip {ident}")
+        if kind in ("audio", "video"):
+            _volume_keys(clip)
         effects = clip.get("videoEffects") or []
         if not isinstance(effects, list):
             raise ValueError(f"Invalid GPU effects on clip {ident}")
@@ -191,7 +210,8 @@ def _validated_timeline(document):
                 continue
             effect_id = effect.get("id")
             if (kind not in ("image", "video", "layer")
-                    or not (effect_id == "concat.box-blur"
+                    or not (effect_id in ("concat.box-blur", "concat.gaussian-blur", MOTION_BLUR)
+                            or (effect_id == ANIMATION_BLUR and kind in ("image", "video"))
                             or effect_id == ADJUST
                             or (kind != "layer" and effect_id in NATIVE_COLOR_PARAMS)
                             or (kind == "layer" and effect_id in FILTER_LOOKS)
@@ -268,6 +288,7 @@ class NativeColorEffect:
     keys: tuple[tuple[float, float, tuple | str | None], ...]
     start: float
     duration: float
+    bounds: tuple[float, float] | None = None
 
     def at_frame(self, index):
         if not self.keys:
@@ -282,8 +303,27 @@ class NativeColorEffect:
         if fraction == left[0]:
             return left[1]
         weight = ease((fraction - left[0]) / (after[0] - left[0]), after[2])
-        _, minimum, maximum = NATIVE_COLOR_PARAMS[self.id]
+        minimum, maximum = self.bounds if self.bounds is not None else NATIVE_COLOR_PARAMS[self.id][1:]
         return min(maximum, max(minimum, left[1] + (after[1] - left[1]) * weight))
+
+
+@dataclass(frozen=True)
+class MotionBlur:
+    length: NativeColorEffect
+    angle: NativeColorEffect
+
+    def at_frame(self, index):
+        return self.length.at_frame(index), self.angle.at_frame(index)
+
+
+@dataclass(frozen=True)
+class GaussianBlur:
+    radius: NativeColorEffect
+
+
+@dataclass(frozen=True)
+class AnimationBlur:
+    strength: NativeColorEffect
 
 
 @dataclass
@@ -296,7 +336,7 @@ class Picture:
     speed: float
     constants: dict
     keys: dict = field(default_factory=dict)
-    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect, ...] = ()
+    filters: tuple[FilterSettings | NativeColorEffect | Adjust | ParticleEffect | MotionBlur | AnimationBlur | GaussianBlur, ...] = ()
     transition: Transition | None = None
     outgoing: Picture | None = None
     flip_h: bool = False
@@ -309,18 +349,50 @@ class Picture:
     viewport: Viewport | None = None
     crop: tuple[float, float, float, float] | None = None
     blend: str = "normal"
+    speed_curve: tuple = ()
+    compound_timing: tuple[float, float] | None = None
+    mask_keys: dict = field(default_factory=dict)
+
+    def source_offset(self, frames):
+        length = self.span.end - self.span.start
+        if not self.speed_curve:
+            return frames * self.speed / FPS
+        return length / FPS * speed_consumed(self.speed_curve, frames / length)
+
+    def progress(self, index):
+        if self.compound_timing is not None:
+            start, duration = self.compound_timing
+            fraction = min(max((index / FPS - start) / duration, 0), 1)
+        else:
+            fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
+        return fraction
+
+    @staticmethod
+    def sample_keys(points, fraction):
+        right = bisect_right(points, fraction, key=lambda point: point[0])
+        if right in (0, len(points)):
+            return points[0 if right == 0 else -1][1]
+        left, after = points[right - 1], points[right]
+        if fraction == left[0]:
+            return left[1]
+        weight = ease((fraction - left[0]) / (after[0] - left[0]), after[2])
+        return left[1] + (after[1] - left[1]) * weight
+
+    def mask_at(self, index):
+        if self.mask is None or not self.mask_keys:
+            return self.mask
+        fraction = self.progress(index)
+        values = {}
+        for prop, points in self.mask_keys.items():
+            low, high = MASK_BOUNDS[prop]
+            values[MASK_KEYS[prop]] = min(high, max(low, self.sample_keys(points, fraction)))
+        return replace(self.mask, **values)
 
     def transform(self, index):
-        fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
+        fraction = self.progress(index)
         values = self.constants.copy()
         for name, points in self.keys.items():
-            right = bisect_right(points, fraction, key=lambda point: point[0])
-            if right in (0, len(points)):
-                values[name] = points[0 if right == 0 else -1][1]
-                continue
-            left, after = points[right - 1], points[right]
-            weight = ease((fraction - left[0]) / (after[0] - left[0]), after[2])
-            values[name] = left[1] + (after[1] - left[1]) * weight
+            values[name] = self.sample_keys(points, fraction)
         values["opacity"] = min(max(values["opacity"], 0), 1)
         values["scale"] = min(max(values["scale"], .0001), 1e4)
         content = Transform(**values)
@@ -338,6 +410,11 @@ class Sound:
     volume: float
     fade_in: float
     fade_out: float
+    volume_keys: tuple = ()
+    key_start: float = 0.0
+    key_duration: float = 0.0
+    filter_chain: str = ""
+    speed_curve: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -347,6 +424,11 @@ class NativeCut:
     outgoing: Picture
     incoming: Picture
     hold_outgoing: bool
+    # Legacy cuts use the same scheduling object in compound scopes,
+    # but must not change their original audio or source-handle behavior.
+    extend_audio: bool = True
+    # Render-only connected chain, including any root clips touching it.
+    compound: bool = False
 
     def outgoing_frame(self, index):
         return min(index, self.outgoing.span.end - 1) if self.hold_outgoing else index
@@ -360,6 +442,127 @@ class Project:
     frames: int
     native_cuts: tuple[NativeCut, ...] = ()
     background_rank: int | None = None
+    # Only explicitly styled groups become render nodes. Legacy group metadata
+    # remains an editor-only construct, exactly as in the native contract.
+    compound_parents: dict = field(default_factory=dict)
+    compound_paths: dict = field(default_factory=dict)
+    caption_paths: dict = field(default_factory=dict)
+
+
+def _compound_plan(timeline, track_order):
+    """Consume concatCompoundStylesV1 and innermost-first membership metadata.
+
+    Match concat-project::compound::render_specs: derive bounds from all
+    members (including audio/hidden clips), rank from visual members, and
+    activate only explicitly styled parents. No source media is synthesized.
+    """
+    if "concatCompoundStylesV1" not in timeline:
+        return {}, {}
+    styles = timeline["concatCompoundStylesV1"]
+    if not isinstance(styles, dict) or len(styles) > 512:
+        raise ValueError("Invalid compound parent styles")
+    nodes, paths = {}, {}
+    for clip in timeline["clips"]:
+        inner = clip.get("concatClipGroupAncestors", [])
+        # Match strict native admission for explicit compound documents.
+        # Malformed paths must not silently render as ungrouped children.
+        if not isinstance(inner, list) or any(not isinstance(g, str) or not g for g in inner):
+            raise ValueError(f"Invalid compound ancestor references on {clip['id']}")
+        ids = list(inner)
+        if "concatClipGroup" in clip:
+            outer = clip["concatClipGroup"]
+            if not isinstance(outer, str) or not outer:
+                raise ValueError(f"Invalid compound parent ID on {clip['id']}")
+            ids.append(outer)
+        elif ids:
+            raise ValueError(f"Missing outer compound parent on {clip['id']}")
+        if len(ids) > 17 or any(len(g) > 128 for g in ids) or len(set(ids)) != len(ids):
+            raise ValueError("Invalid or cyclic compound hierarchy")
+        paths[clip["id"]] = ids
+        start = positive_time(clip.get("start"), "compound child start")
+        end = start + positive_time(clip.get("duration"), "compound child duration")
+        for i, ident in enumerate(ids):
+            parent = ids[i+1] if i+1 < len(ids) else None
+            node = nodes.setdefault(ident, [parent, start, end, -1])
+            if node[0] != parent:
+                raise ValueError("Compound node has multiple parents")
+            node[1] = min(node[1], start)
+            node[2] = max(node[2], end)
+            if clip["kind"] != "audio":
+                node[3] = max(node[3], track_order[clip["trackId"]])
+    parents = {}
+    bounds = {"scale": (.01, 100), "offsetX": (-10, 10), "offsetY": (-10, 10),
+              "rotation": (-36000, 36000), "opacity": (0, 1),
+              "stretchX": (.1, 10), "stretchY": (.1, 10)}
+    allowed = {"concat.box-blur", "concat.gaussian-blur", MOTION_BLUR, ANIMATION_BLUR,
+               ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *PARTICLE_IDS}
+    for ident, style in styles.items():
+        if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask", "motion"}:
+            raise ValueError(f"Invalid compound parent style {ident}")
+        if ident not in nodes:
+            continue
+        _, start, end, rank = nodes[ident]
+        if rank < 0:
+            continue
+        def checked(key, value):
+            value = number(value, f"compound {ident} {key}")
+            lo, hi = bounds[key]
+            if not lo <= value <= hi:
+                raise ValueError(f"Invalid compound {ident} {key}")
+            return value
+        constants = {name: checked(key, style.get(key, getattr(Transform(), name)))
+                     for key, name in KEYS.items()}
+        constants.update(stretch_x=checked("stretchX", style.get("stretchX", 1)),
+                         stretch_y=checked("stretchY", style.get("stretchY", 1)))
+        raw_keys, effects = style.get("keys", []), style.get("effects", [])
+        if (not isinstance(raw_keys, list) or len(raw_keys) > 2048
+                or not isinstance(effects, list) or len(effects) > 128):
+            raise ValueError(f"Invalid compound parent animation/effects {ident}")
+        keys, mask_keys = {}, {}
+        mask = parse_mask(style.get("mask"))
+        if mask is not None and not -36000 <= mask.rotation <= 36000:
+            raise ValueError("Invalid compound parent mask rotation")
+        for key in raw_keys:
+            prop = key.get("property") if isinstance(key, dict) else None
+            if prop not in KEYS and (prop not in MASK_KEYS or mask is None):
+                raise ValueError(f"Unsupported compound keyframe {prop}")
+            at = number(key.get("at"), "compound key position")
+            curve = key.get("ease", "linear")
+            if not 0 <= at <= 1:
+                raise ValueError("Invalid compound keyframe")
+            if isinstance(curve, list) and len(curve) == 4:
+                curve = tuple(number(v, "compound key easing") for v in curve)
+                if curve == (0, 0, 1, 1):
+                    curve = None
+            elif isinstance(curve, str):
+                curve = EASE.get(curve)
+            else:
+                curve = None
+            if prop in MASK_KEYS:
+                lo, hi = MASK_BOUNDS[prop]
+                value = number(key.get("value"), prop)
+                if not lo <= value <= hi:
+                    raise ValueError(f"Invalid compound mask key {prop}")
+                mask_keys.setdefault(prop, {})[at] = (at, value, curve)
+            else:
+                keys.setdefault(KEYS[prop], {})[at] = (at, checked(prop, key.get("value")), curve)
+        for effect in effects:
+            if not isinstance(effect, dict) or not isinstance(effect.get("id"), str):
+                raise ValueError("Invalid compound effect")
+            if effect.get("enabled", True) and effect["id"] not in allowed:
+                raise ValueError(f"Unsupported CUDA compound effect {effect['id']}")
+        span = FrameSpan(round(start * FPS), round(end * FPS))
+        parent = Picture(ident, "compound", None, span, 0, 1, constants,
+                         {name: sorted(points.values()) for name, points in keys.items()},
+                         filters_for({"id": ident, "videoEffects": effects}, start, end-start),
+                         compound_timing=(start, end-start), mask=mask,
+                         mask_keys={name: sorted(points.values()) for name, points in mask_keys.items()})
+        parents[ident] = (rank, parent)
+    paths = {ident: tuple(g for g in reversed(ids) if g in parents)
+             for ident, ids in paths.items()}
+    if any(len(ids) > 16 for ids in paths.values()):
+        raise ValueError("CUDA compound render depth exceeds 16")
+    return parents, {ident: ids for ident, ids in paths.items() if ids}
 
 
 def _native_cut(rank, previous, incoming, ident, duration, media_duration, intensity=None):
@@ -371,7 +574,8 @@ def _native_cut(rank, previous, incoming, ident, duration, media_duration, inten
     cut = incoming.span.start
     head = length / 2
     if incoming.kind == "video":
-        head = min(head, incoming.source_start / incoming.speed)
+        # Native export gives a curved source clock no pre-roll handles.
+        head = 0 if incoming.speed_curve else min(head, incoming.source_start / incoming.speed)
     if head < .5 / FPS:
         head = 0
     start = floor(cut - head * FPS + .5)
@@ -380,7 +584,9 @@ def _native_cut(rank, previous, incoming, ident, duration, media_duration, inten
     previous_frames = previous.span.end - previous.span.start
     available = ((media_duration - previous.source_start) / previous.speed
                  if type(media_duration) in (float, int) and isfinite(media_duration) else 0)
-    hold = previous.kind == "video" and (available * FPS - previous_frames - 1) < tail - .5
+    # Native export holds the outgoing last frame rather than extending a curve.
+    hold = previous.kind == "video" and (bool(previous.speed_curve) or
+                                            (available * FPS - previous_frames - 1) < tail - .5)
     return NativeCut(rank, Transition(NATIVE_TRANSITIONS[ident], FrameSpan(start, end),
                                       intensity=intensity),
                      previous, incoming, hold)
@@ -403,12 +609,12 @@ def _native_cut_audio(sounds, cut):
             fade_out=max(outgoing.fade_out, seconds))
 
 
-def _native_color_effect(effect, params, start, duration):
+def _native_color_effect(effect, params, start, duration, *, parameter_range=None, default=0):
     effect_id = effect["id"]
-    parameter, minimum, maximum = NATIVE_COLOR_PARAMS[effect_id]
+    parameter, minimum, maximum = parameter_range or NATIVE_COLOR_PARAMS[effect_id]
     if set(params) - {parameter}:
         raise ValueError("unknown effect parameter")
-    value = number(params.get(parameter, 0), parameter)
+    value = number(params.get(parameter, default), parameter)
     if not minimum <= value <= maximum:
         raise ValueError(f"{parameter} must be within {minimum} to {maximum}")
     keys = effect.get("keys", {})
@@ -433,7 +639,19 @@ def _native_color_effect(effect, params, start, duration):
         elif curve is not None and curve not in ("linear", *EASE):
             raise ValueError("invalid effect key easing")
         parsed[at] = at, key_value, curve
-    return NativeColorEffect(effect_id, value, tuple(sorted(parsed.values())), start, duration)
+    return NativeColorEffect(effect_id, value, tuple(sorted(parsed.values())), start, duration, (minimum, maximum))
+
+
+def _motion_blur_effect(effect, params, start, duration):
+    keys = effect.get("keys", {})
+    if set(params) - {"length", "angle"} or not isinstance(keys, dict) or set(keys) - {"length", "angle"}:
+        raise ValueError("unknown motion blur parameter")
+    def track(name, low, high, default):
+        return _native_color_effect(
+            {**effect, "keys": {name: keys[name]} if name in keys else {}},
+            {name: params[name]} if name in params else {}, start, duration,
+            parameter_range=(name, low, high), default=default)
+    return MotionBlur(track("length", 2, 60, 18), track("angle", -90, 90, 0))
 
 
 def filters_for(clip, start, duration):
@@ -449,6 +667,16 @@ def filters_for(clip, start, duration):
                 settings = parse_effect(effect, start, duration)
             elif ident == ADJUST:
                 settings = parse_adjust(effect, start, duration)
+            elif ident == MOTION_BLUR:
+                settings = _motion_blur_effect(effect, params, start, duration)
+            elif ident == ANIMATION_BLUR:
+                settings = AnimationBlur(_native_color_effect(effect, params, start, duration,
+                    parameter_range=("strength", 0, 100), default=50))
+            elif ident == "concat.gaussian-blur":
+                radius = _native_color_effect(effect, params, start, duration,
+                    parameter_range=("radius", 1, 50), default=10)
+                settings = (GaussianBlur(radius) if radius.keys else
+                            FilterSettings(gaussian_radius=radius.value))
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in FILTER_LOOKS:
@@ -466,6 +694,169 @@ def filters_for(clip, start, duration):
         else:
             filters.append(settings)
     return tuple(filters)
+
+
+def audio_filter_chain(clip):
+    """Compile only known native catalogue filters; never accept raw FFmpeg syntax."""
+    filters = clip.get("filters") or []
+    if not isinstance(filters, list) or len(filters) > 64:
+        raise ValueError("Invalid GPU audio filter list")
+    specs = {
+        "echo": {"delay": (.05, 1, .25), "decay": (.1, .9, .4)},
+        "denoise": {"strength": (0, 100, 50)},
+        "bass": {"gain": (0, 12, 5)},
+        "treble": {"gain": (0, 12, 4)},
+        "telephone": {"drive": (0, 10, 3)},
+        "pitch": {"semitones": (-12, 12, 0)},
+        "robot": {"depth": (1, 10, 5)},
+        "radio": {"noise": (0, 100, 30)},
+        "chipmunk": {"pitch": (3, 12, 7)},
+        "deep": {"pitch": (-8, -1, -3), "body": (0, 8, 3)},
+        "room": {"size": (0, 100, 40)},
+        "hall": {"size": (0, 100, 50)},
+        "loudness": {"target": (-30, -12, -23)},
+        "cathedral": {"size": (0, 100, 55)},
+        "plate": {"size": (0, 100, 40)},
+        "stadium": {"size": (1, 10, 6)},
+        "enhance-voice": {"amount": (0, 100, 60)},
+        "lofi": {"bits": (4, 12, 8)},
+        "megaphone": {"drive": (1, 10, 5)},
+        "underwater": {"depth": (1, 10, 5)},
+        "vinyl": {"warmth": (0, 10, 5)},
+        "whisper": {"air": (1, 10, 5)},
+        "distorted": {"drive": (0, 100, 50)},
+    }
+    result = []
+    for effect in filters:
+        if not isinstance(effect, dict):
+            raise ValueError("Invalid audio filter")
+        if effect.get("enabled", True) is False:
+            continue
+        ident = effect.get("id")
+        name = ident.removeprefix("concat.") if isinstance(ident, str) else None
+        name = {"bullhorn":"megaphone","loudspeaker":"megaphone","arena":"stadium","submerged":"underwater","record":"vinyl","gramophone":"vinyl","breathy":"whisper","intimate":"whisper"}.get(name,name)
+        if name not in specs or effect.get("keys"):
+            raise ValueError(f"Unsupported GPU audio filter or animated parameter: {ident}")
+        params = effect.get("params", {})
+        if not isinstance(params, dict) or set(params) - specs[name].keys():
+            raise ValueError(f"Invalid audio filter parameters: {ident}")
+        p = {key: number(params.get(key, default), key)
+             for key, (low, high, default) in specs[name].items()}
+        if any(not low <= p[key] <= high for key, (low, high, _) in specs[name].items()):
+            raise ValueError(f"Audio filter parameter outside native range: {ident}")
+        if name == "echo":
+            chain = f"aecho=0.8:0.85:{floor(p['delay'] * 1000 + .5)}:{p['decay']:.2f}"
+        elif name == "denoise":
+            strength = p["strength"] / 100
+            chain = f"afftdn=nf={-20 - strength * 30:.1f}:nr={6 + strength * 30:.1f}"
+        elif name in ("bass", "treble"):
+            freq, width = (110, .6) if name == "bass" else (9000, .7)
+            chain = f"{name}=g={p['gain']:.2f}:f={freq}:w={width},alimiter=limit=0.95"
+        elif name == "telephone":
+            chain = f"highpass=f=400,lowpass=f=3400,equalizer=f=1600:t=q:w=1.4:g={3+p['drive']/2:.2f},alimiter=limit=0.92"
+        elif name in ("pitch", "chipmunk", "deep"):
+            ratio = 2 ** (p.get("semitones", p.get("pitch", 0)) / 12)
+            chain = f"aresample=48000,asetrate={48000*ratio:.6f},aresample=48000,atempo={1/ratio:.8f}"
+            if name == "chipmunk":
+                chain += ",highpass=f=120,alimiter=limit=0.94"
+            if name == "deep":
+                chain += f",highpass=f=55,equalizer=f=140:t=q:w=1.0:g={p['body']:.2f},equalizer=f=2600:t=q:w=0.9:g=-1.2,alimiter=limit=0.94:attack=5:release=60"
+        elif name == "robot":
+            chain = f"aphaser=type=t:speed={.4+p['depth']/10*1.6:.2f}:decay=0.6,flanger=delay=2:depth=4:speed=0.8,equalizer=f=1800:t=q:w=1.2:g=3,alimiter=limit=0.94"
+        elif name == "radio":
+            bits = floor(16-p["noise"]/100*12+.5)
+            chain = f"highpass=f=300,lowpass=f=3400,acrusher=bits={bits}:mode=log:mix=0.6,alimiter=limit=0.9"
+        elif name in ("room", "hall"):
+            scale = (.4 + p["size"]/100*1.6) if name == "room" else (.5 + p["size"]/100*1.5)
+            delays, decays, out = ((23,41,67,97), "0.320|0.240|0.170|0.110", "0.88") if name == "room" else ((60,110,180,270), "0.5|0.4|0.3|0.2", "0.85")
+            chain = "aecho=0.8:" + out + ":" + "|".join(str(floor(d*scale+.5)) for d in delays) + ":" + decays
+        elif name in ("cathedral", "plate"):
+            scale = .5 + p["size"]/100*1.5
+            delays, decays = ((120,230,390,600), "0.6|0.5|0.4|0.3") if name == "cathedral" else ((8,17,29,43), "0.45|0.35|0.25|0.15")
+            chain = "aecho=0.8:0.9:" + "|".join(str(floor(d*scale+.5)) for d in delays) + ":" + decays
+        elif name == "stadium":
+            chain = f"aecho=0.8:0.88:{floor(120+p['size']*18+.5)}|{floor(240+p['size']*36+.5)}:0.45|0.28,lowpass=f=6500"
+        elif name == "enhance-voice":
+            a = p["amount"]/100
+            chain = f"highpass=f=80,afftdn=nf={-25-a*20:.1f}:nr={6+a*18:.1f},deesser=i={a*.5:.2f},acompressor=threshold={.5-a*.3:.2f}:ratio={2+a*2:.1f}:attack=15:release=120,alimiter=limit=0.95"
+        elif name == "lofi":
+            chain = f"lowpass=f=3200,acrusher=bits={floor(p['bits']+.5)}:mode=log:mix=0.8,alimiter=limit=0.9"
+        elif name == "megaphone":
+            chain = f"highpass=f=550,lowpass=f=2800,equalizer=f=1600:t=q:w=2.0:g={3+p['drive']*.8:.2f},alimiter=limit=0.88"
+        elif name == "underwater":
+            chain = f"lowpass=f={800-p['depth']*40:.1f},equalizer=f=200:t=q:w=2.0:g={2+p['depth']*.3:.2f},alimiter=limit=0.92"
+        elif name == "vinyl":
+            chain = f"highpass=f=250,lowpass=f=5000,equalizer=f=1200:t=q:w=1.5:g={2+p['warmth']*.4:.2f},alimiter=limit=0.95"
+        elif name == "whisper":
+            chain = f"highpass=f=500,equalizer=f=3200:t=q:w=1.4:g={2+p['air']*.6:.2f},equalizer=f=7500:t=q:w=1.2:g={1+p['air']*.5:.2f},alimiter=limit=0.92"
+        elif name == "distorted":
+            d = p["drive"]/100
+            chain = f"volume={1+d*7:.2f},acrusher=bits=6:mode=lin:mix={d*.7:.2f},alimiter=limit=0.85:level=false"
+        else:
+            chain = f"loudnorm=I={p['target']:.1f}:TP=-1.5:LRA=11"
+        result.append(chain)
+    return ",".join(result)
+
+
+def speed_points(clip):
+    raw = clip.get("speedCurve") or []
+    if not isinstance(raw, list) or len(raw) > 2048:
+        raise ValueError("Invalid GPU speed curve")
+    points = []
+    for row in raw:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid GPU speed point")
+        at, speed = number(row.get("at"), "speed position"), number(row.get("speed"), "speed")
+        if not 0 <= at <= 1 or not .0625 <= speed <= 16:
+            raise ValueError("Speed curve outside native bounds")
+        points.append((at, speed))
+    points.sort(key=lambda row: row[0])
+    if any(a[0] == b[0] for a,b in zip(points,points[1:])):
+        raise ValueError("Duplicate speed curve position")
+    if points and points[0][0] > 0:
+        points.insert(0, (0., points[0][1]))
+    if points and points[-1][0] < 1:
+        points.append((1., points[-1][1]))
+    return tuple(points)
+
+
+def speed_consumed(points, fraction):
+    """Area under the native piecewise-linear speed curve."""
+    if fraction < 0:
+        return fraction * points[0][1]
+    area = 0.
+    for (x0,v0),(x1,v1) in zip(points,points[1:]):
+        if fraction <= x0:
+            break
+        end = min(x1, fraction)
+        v = v0 + (v1-v0)*(end-x0)/(x1-x0)
+        area += (end-x0)*(v0+v)/2
+        if fraction <= x1:
+            return area
+    return area + max(0.,fraction-1)*points[-1][1]
+
+
+def _volume_keys(clip):
+    """Native volume keys replace the constant gain; ease belongs to the next key."""
+    points = {}
+    for key in clip.get("keys") or ():
+        if key.get("property") != "volume":
+            continue
+        at = number(key.get("at"), "volume key position")
+        value = number(key.get("value"), "volume key gain")
+        if not 0 <= at <= 1 or value < 0 or at in points:
+            raise ValueError("Invalid or duplicate volume key")
+        curve = key.get("ease")
+        if isinstance(curve, str):
+            if curve not in ("linear", *EASE):
+                raise ValueError("Invalid volume key easing")
+            curve = EASE.get(curve)
+        elif curve is not None:
+            if not isinstance(curve, (tuple, list)) or len(curve) != 4:
+                raise ValueError("Invalid volume key easing")
+            curve = tuple(number(p, "volume key easing") for p in curve)
+        points[at] = (at, value, curve or (0, 0, 1, 1))
+    return tuple(sorted(points.values()))
 
 
 def _media_path(item):
@@ -513,7 +904,7 @@ def _caption(clip, first, end, index, track_rank):
     neutral = {"italic": False, "tracking": 0}
     supported = {"content", "fontFamily", "fontSize", "fontWeight", "color",
                  "opacity", "strokeWidth", "strokeColor", "shadow", "align",
-                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight"}
+                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "decoration", "backdrop", "backgroundFit"}
     for name, value in style.items():
         if name not in supported and (name not in neutral or value != neutral[name]):
             raise ValueError(f"Unsupported caption styling {name} on clip {ident}")
@@ -640,6 +1031,15 @@ def _caption(clip, first, end, index, track_rank):
     max_height = number(style.get("maxHeight", 0), f"caption maxHeight on {ident}")
     if not 0 <= max_width <= 1 or not 0 <= max_height <= 1:
         raise ValueError(f"Unsupported caption styling maxWidth/maxHeight on clip {ident}")
+    def accent(field):
+        value=style.get(field)
+        if value is None:
+            return None
+        if not isinstance(value,dict) or set(value)-{"kind","color","width","height","spacing","offsetX","offsetY","opacity","feather"}:
+            raise ValueError(f"Unsupported native text accent {field} on {ident}")
+        return CaptionAccent(value.get("kind",0), _caption_color(value.get("color","#F6C648"),field,ident),
+                             value.get("width",.3),value.get("height",.018),value.get("spacing",.012),
+                             value.get("offsetX",0),value.get("offsetY",0),value.get("opacity",.9),value.get("feather",.25))
     caption_style = CaptionStyle(font=str(font), font_size=size, fill=fill,
                                  outline=outline, background=background,
                                  highlight=highlight, word_background=word_background,
@@ -649,7 +1049,9 @@ def _caption(clip, first, end, index, track_rank):
                                  plate_radius=(round(radius * HEIGHT) if background[3] or word_background[3] else 0),
                                  anchor=(anchor_x, anchor_y), shadow=shadow,
                                  opacity=opacity * clip_opacity, track_rank=track_rank,
-                                 align=align, line_height=line_height, motion=motion)
+                                 align=align, line_height=line_height, motion=motion,
+                                 decoration=accent("decoration"),backdrop=accent("backdrop"),
+                                 background_fit=style.get("backgroundFit",True))
     return cue, caption_style
 
 
@@ -672,6 +1074,8 @@ def _plan_project(document, timeline, resolve_media):
     sounds, captions, pending = {}, [], {}
     media_durations, native_cuts = {}, []
     track_order = {track: rank for rank, track in enumerate(tracks)}
+    compound_parents, compound_paths = _compound_plan(timeline, track_order)
+    caption_paths = {}
     end_frame = 0
     for clip in timeline["clips"]:
         ident, kind = clip["id"], clip["kind"]
@@ -698,7 +1102,9 @@ def _plan_project(document, timeline, resolve_media):
             sounds[ident] = Sound(resolve_media(item), first, source, (end-first)/FPS, speed,
                                   clip.get("audioStream"), number(clip.get("volume", 1), "volume"),
                                   positive_time(clip.get("fadeIn", 0), "fade in"),
-                                  positive_time(clip.get("fadeOut", 0), "fade out"))
+                                  positive_time(clip.get("fadeOut", 0), "fade out"),
+                                  _volume_keys(clip), start, duration,
+                                  audio_filter_chain(clip), speed_points(clip))
         if not visible:
             continue
         if kind == "text":
@@ -706,6 +1112,8 @@ def _plan_project(document, timeline, resolve_media):
             caption = _caption(clip, first, end, len(captions) + 1, rank)
             if caption:
                 captions.append((rank, span, ident, caption))
+                if ident in compound_paths:
+                    caption_paths[caption[0].number] = compound_paths[ident]
             continue
         defaults = Transform()
         constants = {name: number(clip.get(key, getattr(defaults, name)), key) for key, name in KEYS.items()}
@@ -713,6 +1121,8 @@ def _plan_project(document, timeline, resolve_media):
         constants["stretch_y"] = number(clip.get("stretchY", 1), "stretchY")
         keys = {}
         for key in clip.get("keys") or ():
+            if kind == "video" and key.get("property") == "volume":
+                continue
             name = KEYS.get(key.get("property"))
             if name is None:
                 raise ValueError(f"Unsupported GPU key {key.get('property')} on {ident}")
@@ -732,7 +1142,8 @@ def _plan_project(document, timeline, resolve_media):
                           canvas_backdrop=clip.get("canvasRole") == "backdrop",
                           canvas_companion="canvasOwner" in clip,
                           viewport=parse_viewport(clip["canvasViewportV1"]) if "canvasViewportV1" in clip else None,
-                          crop=parse_crop(clip.get("crop"), ident), blend=clip.get("blend", "") or "normal")
+                          crop=parse_crop(clip.get("crop"), ident), blend=clip.get("blend", "") or "normal",
+                          speed_curve=speed_points(clip))
         lanes[clip["trackId"]].append(picture)
         media_durations[ident] = item.get("duration")
         if clip.get("transitionIn"):
@@ -742,11 +1153,29 @@ def _plan_project(document, timeline, resolve_media):
     # Native track index zero is the bottom of the picture stack.
     for rank, lane in enumerate(lanes.values()):
         lane.sort(key=lambda clip: clip.span.start)
+        # Propagate explicit compound membership through adjacent cuts.
+        connected = {clip.id for clip in lane if compound_paths.get(clip.id)}
+        for pairs in (zip(lane, lane[1:]), zip(reversed(lane[:-1]), reversed(lane[1:]))):
+            for previous, incoming in pairs:
+                if (incoming.id in pending and previous.span.end == incoming.span.start
+                        and (previous.id in connected or incoming.id in connected)):
+                    connected.update((previous.id, incoming.id))
         for previous, incoming in zip(lane, lane[1:]):
             spec = pending.pop(incoming.id, None)
             if not spec:
                 continue
             ident = spec["id"]
+            compound_cut = previous.id in connected or incoming.id in connected
+            # Use the same exact native package equivalents as desktop for
+            # explicitly styled compounds, including handle-aware timing.
+            legacy_ident = ident
+            if compound_cut:
+                ident = {"cross-fade": "concat.cross-dissolve",
+                         "fade-black": "concat.fade-black",
+                         "fade-white": "concat.fade-white",
+                         "push": "concat.push", "zoom": "concat.smooth-zoom",
+                         "wipe-left": "concat.linear-wipe",
+                         "wipe-right": "concat.linear-wipe"}.get(ident, ident)
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
             intensity = (None if "intensity" not in spec else
@@ -761,37 +1190,52 @@ def _plan_project(document, timeline, resolve_media):
                 cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id], intensity)
                 parameters=spec.get("params",{})
                 if not isinstance(parameters,dict):raise ValueError("Invalid transition parameters")
+                if compound_cut and legacy_ident in ("wipe-left", "wipe-right"):
+                    parameters = {"direction": 1 if legacy_ident == "wipe-left" else 0,
+                                  "softness": 0, **parameters}
                 if parameters:
                     cut=replace(cut,transition=replace(cut.transition,params=tuple(sorted(parameters.items()))))
-                native_cuts.append(cut)
+                native_cuts.append(replace(cut, compound=compound_cut))
                 continue
             mode = TRANSITIONS[ident]
             length = round(duration * FPS)
             if not 2 <= length <= span.end - span.start:
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
-            incoming.transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1])
-            incoming.outgoing = previous
+            transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1])
+            if compound_cut:
+                # All compound cuts, even legacy cuts between siblings, must
+                # blend two independently composed scope surfaces. Keep the
+                # legacy timing and audio contract, not the leaf-only shortcut.
+                native_cuts.append(NativeCut(rank, transition, previous, incoming, False, False, True))
+            else:
+                incoming.transition = transition
+                incoming.outgoing = previous
         sorted_lanes.append(tuple(lane))
     for ident, spec in pending.items():
         raise ValueError(f"GPU transition {spec.get('id')} lacks an adjacent clip on {ident}")
     native_cuts.sort(key=lambda cut: cut.transition.span.start)
-    for first, second in zip(native_cuts, native_cuts[1:]):
-        if first.transition.span.end > second.transition.span.start:
-            raise ValueError(f"GPU transition on {second.incoming.id} overlaps another transition")
+    last_by_rank = {}
+    for cut in native_cuts:
+        previous_cut = last_by_rank.get(cut.rank)
+        if (previous_cut and previous_cut.transition.span.end > cut.transition.span.start
+                and not (previous_cut.compound and cut.compound)):
+            raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition on its track")
+        last_by_rank[cut.rank] = cut
     for cut in native_cuts:
         previous = cut.outgoing.transition
         if previous and previous.span.end > cut.transition.span.start:
             raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition")
-        _native_cut_audio(sounds, cut)
-    if not any(clip.path for lane in sorted_lanes for clip in lane):
-        raise ValueError("The active timeline contains no visible video or images")
-    # The worker composites captions above its picture stack. A caption
-    # underneath a concurrent picture/layer would otherwise render on top.
+        if cut.extend_audio:
+            _native_cut_audio(sounds, cut)
+    if not captions and not any(clip.kind in ("image", "video", "shape")
+                                for lane in sorted_lanes for clip in lane):
+        raise ValueError("The active timeline contains no visible video, images, shapes or text")
+    # Captions are composited at their actual track rank. Same-track overlaps
+    # with pictures remain ambiguous and are explicitly rejected.
     for rank, span, ident, _ in captions:
-        for lane in sorted_lanes[rank:]:
-            if any(clip.span.start < span.end and span.start < clip.span.end for clip in lane):
-                raise ValueError(f"GPU caption {ident} overlaps video or effects on its track or above; "
-                                 "move the caption to a higher track")
+        if any(clip.span.start < span.end and span.start < clip.span.end for clip in sorted_lanes[rank]):
+            raise ValueError(f"GPU caption {ident} overlaps video or effects on its track; "
+                             "move the caption to a separate track")
     # Concat draws Canvas only under the lowest track containing pictures,
     # never under additional video layers or captions. Generated canvas
     # companion pictures must not claim the main lane for the whole timeline;
@@ -801,4 +1245,4 @@ def _plan_project(document, timeline, resolve_media):
                                    for clip in lane)), None)
     return Project(tuple(sorted_lanes), tuple(caption for _, _, _, caption in sorted(
         captions, key=lambda entry: (entry[0], entry[1].start))), tuple(sounds.values()), end_frame,
-        tuple(native_cuts), background_rank)
+        tuple(native_cuts), background_rank, compound_parents, compound_paths, caption_paths)

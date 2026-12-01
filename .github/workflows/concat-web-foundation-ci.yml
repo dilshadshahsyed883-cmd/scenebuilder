@@ -1,15 +1,12 @@
 name: Concat Web essential checks
 on:
-  pull_request:
-    paths:
-      - 'scenebuilder-web/**'
-      - '.github/workflows/concat-web-*.yml'
   push:
     branches: [main]
     paths:
       - 'scenebuilder-web/**'
       - '.github/workflows/concat-web-*.yml'
   workflow_dispatch:
+
 defaults:
   run:
     working-directory: scenebuilder-web
