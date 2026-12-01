@@ -11,7 +11,8 @@ from .creative_transitions import CREATIVE_IDS, CREATIVE_KINDS, render_creative_
 
 
 _KINDS = {"dissolve": 0, "fade": 1, "wipe": 2, "slide": 3, "zoom": 4,
-          "native-fade-black": 5, "native-fade-white": 6}
+          "native-fade-black": 5, "native-fade-white": 6,
+          "native-push": 205}
 _KINDS.update({slug: index + 7 for slug, index in CAPCUT_KINDS.items()})
 _KINDS.update({slug: index + 100 for slug, index in CREATIVE_KINDS.items()})
 PROFESSIONAL_KINDS = {"cross-dissolve": 200, "dip-to-color": 201, "smooth-zoom": 202,
@@ -41,7 +42,8 @@ def professional_controls(kind, value):
 _DIRECTIONS = {"left": 0, "right": 1, "up": 2, "down": 3}
 NATIVE_FADES = {"concat.fade-black": "native-fade-black",
                 "concat.fade-white": "native-fade-white"}
-NATIVE_TRANSITIONS = {**NATIVE_FADES, **CAPCUT_IDS, **CREATIVE_IDS, **PROFESSIONAL_IDS}
+NATIVE_TRANSITIONS = {**NATIVE_FADES, **CAPCUT_IDS, **CREATIVE_IDS, **PROFESSIONAL_IDS,
+                      "concat.push": "native-push"}
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,10 @@ class Transition:
             raise ValueError("Unknown transition kind")
         if self.kind in PROFESSIONAL_KINDS:
             professional_controls(self.kind, dict(self.params))
+        elif self.kind == "native-push":
+            params = dict(self.params)
+            if set(params) - {"direction"} or params.get("direction", 0) not in (0, 1, 2, 3):
+                raise ValueError("Invalid native push direction")
         elif self.params:
             from .creative_transitions import controls
             if self.kind not in CREATIVE_KINDS or self.kind=="clock-wipe":raise ValueError("Unsupported transition controls")
@@ -78,7 +84,7 @@ class Transition:
             raise ValueError("Frame index must be a nonnegative integer")
         if frame_index < self.span.start:
             return 0.0
-        if self.kind in NATIVE_FADES.values() or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS:
+        if self.kind in NATIVE_FADES.values() or self.kind == "native-push" or self.kind in CREATIVE_KINDS or self.kind in PROFESSIONAL_KINDS:
             return min((frame_index - self.span.start) / (self.span.end - self.span.start), 1.0)
         last = self.span.end - 1
         if frame_index >= last:
@@ -191,6 +197,18 @@ extern "C" __global__ void transition_rgba(
                                   pro_blur(incoming,u,v,radius/width,radius/height,width,height),p);
             output[i]=make_float4(display_channel(mixed.x),display_channel(mixed.y),display_channel(mixed.z),mixed.w);
         }
+    } else if (kind == 205) {
+        // Existing desktop concat.push: both surfaces move together with
+        // a smoothstep clock; retain each selected surface's own alpha.
+        float p=progress*progress*(3.f-2.f*progress);
+        float u=(x+.5f)/width,v=(y+.5f)/height;
+        float dx=horizontal?(toward_start?1.f:-1.f):0.f;
+        float dy=horizontal?0.f:(toward_start?1.f:-1.f);
+        float tu=u-dx*(1.f-p),tv=v-dy*(1.f-p);
+        if(tu>=0.f&&tu<=1.f&&tv>=0.f&&tv<=1.f)
+            output[i]=sample_uv(incoming,tu,tv,width,height);
+        else
+            output[i]=sample_uv(outgoing,u+dx*p,v+dy*p,width,height);
     } else if (kind == 0) {
         output[i] = blend_rgba(outgoing[i], incoming[i], progress);
     } else if (kind == 1) {
@@ -262,7 +280,9 @@ def render_transition(outgoing, incoming, transition: Transition, frame_index: i
 
     professional = transition.kind in PROFESSIONAL_KINDS
     cfg = professional_controls(transition.kind, dict(transition.params)) if professional else _PRO_DEFAULTS
-    direction = int(cfg["direction"]) if professional else _DIRECTIONS[transition.direction]
+    direction = (int(dict(transition.params).get("direction", _DIRECTIONS[transition.direction]))
+                 if transition.kind == "native-push" else
+                 int(cfg["direction"]) if professional else _DIRECTIONS[transition.direction])
     strength = transition.intensity if transition.intensity is not None else (.7 if professional else 1.)
     cp = cuda()
     height, width, _ = source.shape
