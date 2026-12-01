@@ -3338,6 +3338,13 @@ impl Studio {
         let clips = if cached {
             std::sync::Arc::clone(&self.flat.as_ref().expect("checked").3)
         } else {
+            // Do not cache a flattened, visually incorrect preview when the
+            // saved compound appearance is malformed. Preserve the document.
+            if let Err(error) = concat_project::compound::render_specs(self.timeline()) {
+                log::warn!("Preview refused invalid compound: {error}");
+                self.notify(&format!("Preview refused: {error}"), true);
+                return None;
+            }
             let mut clips = concat_export::flatten::flatten_timeline_in(
                 self.project(),
                 None,
