@@ -2623,7 +2623,7 @@ impl WgpuCompositor {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2656,7 +2656,7 @@ impl WgpuCompositor {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let group = self.bind_group_of(&texture, "concat staging");
@@ -3813,6 +3813,16 @@ impl WgpuCompositor {
         let to_index = self.upload(to);
         let from_view = view_of(self, from, from_index);
         let to_view = view_of(self, to, to_index);
+        self.combine_views(width,height,time,&from_view,&to_view,pass,transparent)
+    }
+
+    /// Combine resident working-space inputs using the existing transition
+    /// pipeline. Only the result needs to cross the Frame interface.
+    fn combine_views(
+        &mut self,width:u32,height:u32,time:f32,
+        from_view:&wgpu::TextureView,to_view:&wgpu::TextureView,
+        pass:&TransitionPass,transparent:bool,
+    )->Option<Frame>{
         let (canvas, _, canvas_view) = self.canvas(width, height);
         self.target(width, height);
         let target_texture = self.current_target().texture.clone();
@@ -3821,8 +3831,8 @@ impl WgpuCompositor {
             width,
             height,
             time,
-            &from_view,
-            &to_view,
+            from_view,
+            to_view,
             pass,
             &canvas_view,
         )?;
@@ -3890,16 +3900,52 @@ impl WgpuCompositor {
     /// Transition inputs are evaluated on isolated straight-alpha surfaces.
     /// Use the existing shader for both ordinary scoped and boundary cuts.
     fn combine_scoped_surfaces(&mut self,base:&FramePlan,from:&FramePlan,to:&FramePlan,pass:&TransitionPass)->Option<Frame>{
-        let a=self.render_isolated_rgba(from)?;
-        let b=self.render_isolated_rgba(to)?;
+        use concat_core::frame::Signal;
+        if self.dead{return None;}
+        let uncaught=self.uncaught.load(std::sync::atomic::Ordering::Relaxed);
+        let memory=self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let old_output=self.output;
         let old_delivery=self.deliver_hdr;
-        self.output=base.output;
-        if base.output!=concat_core::frame::Signal::Sdr{
-            self.output=concat_core::frame::Signal::Pq;self.deliver_hdr=true;
+        let (w,h)=(base.width,base.height);
+        let [a,b]=self.stages(w,h);
+        for (plan,stage) in [(from,&a),(to,&b)]{
+            let (draws,vertices)=self.prepare_isolated(plan);
+            let canvas=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
+            // Preserve the previous quantized straight-alpha intermediate
+            // exactly, including SDR clipping and HDR PQ encoding. Resolve
+            // into the reusable upload staging texture, then decode it
+            // into a resident transition stage, with no CPU mapping.
+            let deep=plan.output!=Signal::Sdr;
+            let (staging,group)=if deep{self.deep_staging_for(w,h)}else{self.staging_for(w,h)};
+            let staging_view=staging.create_view(&wgpu::TextureViewDescriptor::default());
+            let stage_view=stage.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("concat isolated transition stage")});
+            let resolve=if deep{&self.resolve_pq_rgba_pipeline}else{&self.resolve_rgba_pipeline};
+            Self::copy(&mut encoder,resolve,&self.pool[&(w,h)][canvas].bind_group,&staging_view);
+            let upload=if deep{&self.deep_pipelines[4]}else{&self.upload_pipeline};
+            Self::copy(&mut encoder,upload,&group,&stage_view);
+            self.queue.submit([encoder.finish()]);
+            self.retire();
         }
-        let result=self.combine_frames(base.width,base.height,base.seconds(),&a,&b,pass,true);
+        // Stage textures are not part of the claim pool and remain valid
+        // when the second plan or transition result reuses its slots.
+        self.used.values_mut().for_each(|used|*used=0);
+        self.output=base.output;
+        if base.output!=Signal::Sdr{
+            self.output=Signal::Pq;self.deliver_hdr=true;
+        }
+        let av=a.create_view(&wgpu::TextureViewDescriptor::default());
+        let bv=b.create_view(&wgpu::TextureViewDescriptor::default());
+        let result=self.combine_views(w,h,base.seconds(),&av,&bv,pass,true);
         self.output=old_output;self.deliver_hdr=old_delivery;
+        let refused=pollster::block_on(validation.pop());
+        let exhausted=pollster::block_on(memory.pop());
+        if refused.is_some()||exhausted.is_some()
+            ||self.uncaught.load(std::sync::atomic::Ordering::Relaxed)!=uncaught{
+            self.dead=true;
+            return None;
+        }
         result
     }
 
