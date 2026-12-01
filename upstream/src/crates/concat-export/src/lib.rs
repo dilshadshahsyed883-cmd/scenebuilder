@@ -684,6 +684,7 @@ fn resolve_transitions_at(
                 "cross-fade" => Some("concat.cross-dissolve"),
                 "fade-black" => Some("concat.fade-black"),
                 "fade-white" => Some("concat.fade-white"),
+                "push" => Some("concat.push"),
                 _ => None,
             };
             if let Some(package) = package {
