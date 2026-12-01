@@ -676,7 +676,20 @@ fn resolve_transitions_at(
         }
     }
 
-    for cut in cuts {
+    for mut cut in cuts {
+        // Exact native package equivalents for legacy compound cuts. Flat
+        // projects retain their historical resolver and timing behavior.
+        if !clips[cut.outgoing].compound_path.is_empty() || !clips[cut.incoming].compound_path.is_empty() {
+            let package = match cut.kind.as_str() {
+                "cross-fade" => Some("concat.cross-dissolve"),
+                "fade-black" => Some("concat.fade-black"),
+                "fade-white" => Some("concat.fade-white"),
+                _ => None,
+            };
+            if let Some(package) = package {
+                cut.kind = package.to_owned();
+            }
+        }
         match cut.kind.as_str() {
             "cross-fade" | "push" | "zoom" | "wipe-left" | "wipe-right" => {
                 // The two pictures across the cut: the incoming clip on the
@@ -2058,8 +2071,11 @@ fn partition_compound_transitions(
                 let x=rank(from,a)?;let y=rank(to,b)?;
                 let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,low:x.min(y),high:x.max(y)};
                 let common=&a[..depth];
-                if scoped.iter().any(|t|t.path.as_slice()==common&&t.boundary.as_ref().is_some_and(|other|range.low<=other.high&&other.low<=range.high)){
-                    return Err("Simultaneous compound boundary transitions overlap in layer order".into());
+                // Independent cuts can overlap in their atomic layer ranges.
+                // Reject only shared endpoints, which require a three-way cut.
+                if scoped.iter().any(|t|t.boundary.as_ref().is_some_and(|other|
+                    [range.outgoing,range.incoming].iter().any(|id|*id==other.outgoing||*id==other.incoming))){
+                    return Err("Simultaneous compound transitions share a clip endpoint".into());
                 }
                 boundary=Some(range);
                 common
@@ -2072,8 +2088,9 @@ fn partition_compound_transitions(
                 let to=incoming.ok_or("Missing incoming compound child")?;
                 let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,
                     low:from.track.min(to.track),high:from.track.max(to.track)};
-                if scoped.iter().any(|t|t.path.as_slice()==a&&t.boundary.as_ref().is_some_and(|other|range.low<=other.high&&other.low<=range.high)){
-                    return Err("Simultaneous compound transitions overlap in layer order".into());
+                if scoped.iter().any(|t|t.boundary.as_ref().is_some_and(|other|
+                    [range.outgoing,range.incoming].iter().any(|id|*id==other.outgoing||*id==other.incoming))){
+                    return Err("Simultaneous compound transitions share a clip endpoint".into());
                 }
                 boundary=Some(range);
                 a
@@ -2147,7 +2164,7 @@ fn resolve_compound_plan(
         let boundary=rows.iter().filter_map(|row|match row.leaf{
             Leaf::Transition(t) if row.path.len()==depth&&t.boundary.is_some()=>Some(t),
             _=>None,
-        }).max_by_key(|t|t.track());
+        }).max_by_key(|t|(t.track(),t.span.to_track,t.span.start));
         if let Some(cut)=boundary{
             let b=cut.boundary.as_ref().ok_or("Missing compound boundary")?;
             let mut ranks=BTreeMap::<&str,usize>::new();
