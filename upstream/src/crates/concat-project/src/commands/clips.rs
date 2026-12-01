@@ -353,6 +353,8 @@ pub(super) fn apply_with_locks(
             delta,
             ripple,
         } => {
+            // Ripple may shift stationary compound members on only one lane.
+            let before = (ripple && project.active().clips.iter().any(|c| crate::drag_edit::group_of(c).is_some())).then(|| project.clone());
             let timeline = project.active_mut();
             let Some(clip) = timeline.clip_mut(&clip_id) else {
                 return Ok(Outcome::default());
@@ -429,6 +431,12 @@ pub(super) fn apply_with_locks(
                     other.id != clip_id && other.track_id == track_id && other.start >= behind
                 }) {
                     other.start = (other.start + by).max(0.0);
+                }
+            }
+            if let Some(before) = before {
+                if let Err(error) = crate::drag_edit::validate_group_motion(&before, project) {
+                    *project = before;
+                    return Err(error);
                 }
             }
             Ok(Outcome {
@@ -824,6 +832,8 @@ pub(super) fn apply_with_locks(
         }
 
         Command::RemoveClips { clip_ids, ripple } => {
+            // Ripple may shift stationary compound members on only one lane.
+            let before = (ripple && project.active().clips.iter().any(|c| crate::drag_edit::group_of(c).is_some())).then(|| project.clone());
             let timeline = project.active_mut();
             let doomed: HashSet<&str> = clip_ids.iter().map(String::as_str).collect();
             // The spans going, per track, taken before they are gone: the
@@ -847,6 +857,12 @@ pub(super) fn apply_with_locks(
             let applied = timeline.clips.len() != clip_count;
             if ripple && applied {
                 close_gaps(timeline, &removed);
+            }
+            if let Some(before) = before {
+                if let Err(error) = crate::drag_edit::validate_group_motion(&before, project) {
+                    *project = before;
+                    return Err(error);
+                }
             }
             Ok(Outcome {
                 created_id: None,
