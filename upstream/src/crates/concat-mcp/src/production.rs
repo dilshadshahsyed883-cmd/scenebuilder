@@ -537,7 +537,11 @@ fn validate(view:&Value)->Result<Value,ApiError>{
     }
     // Check the canonical hierarchy using the shared native model, not a parallel group engine.
     let compound_validation=serde_json::from_value::<concat_project::model::Project>(view["project"].clone())
-        .map_err(|e|e.to_string()).and_then(|p|concat_project::compound::nodes(p.active()).map(|_|()).map_err(|e|e.to_string()));
+        .map_err(|e|e.to_string()).and_then(|p|{
+            let timeline=p.active();
+            concat_project::compound::nodes(timeline).map_err(|e|e.to_string())?;
+            concat_project::compound::render_specs(timeline).map(|_|()).map_err(|e|e.to_string())
+        });
     let mut lanes:BTreeMap<&str,Vec<&Value>>=BTreeMap::new();for c in clips.iter().filter(|c|original(c)){lanes.entry(c["trackId"].as_str().unwrap_or("")).or_default().push(c);}
     let(mut gaps,mut overlaps)=(Vec::new(),Vec::new());let(mut gap_count,mut overlap_count)=(0,0);
     let rate=view["settings"]["rateNum"].as_f64().unwrap_or(30.0)/view["settings"]["rateDen"].as_f64().unwrap_or(1.0).max(1.0);let tolerance=0.5/rate.max(1.0);
@@ -828,6 +832,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         parent["selection"] = json!({"tool":"project_summary","collection":"clipGroups","id":"groupId","changesGuiSelection":false,"parentField":"parentGroupId","membersField":"clipIds","styleField":"parentStyle","compositingField":"parentCompositing","editableField":"editable","timeFields":["start","end"]});
         parent["operationEnvelope"] = json!({"action":"native_commands","commands":[{"op":"setCompoundStyle","groupId":"GROUP_ID","style":{"opacity":0.8}}]});
         parent["scopeRule"] = json!("One parent command per native_commands operation; groupId inside command; omit compoundGroupId on operation. Locked or hidden member tracks refuse parent edits.");
+        parent["maxActiveRenderDepth"] = json!(16);
         parent["styleFields"] = json!(["scale","offsetX","offsetY","rotation","stretchX","stretchY","opacity","keys","effects","mask","motion"]);
         parent["reset"] = json!({"identityStyle":{},"disableStyle":null,"ungroups":false,"note":"Both replace the entire parent style; copy existing fields for a partial appearance change."});
         parent["keyframes"] = json!({"fields":["property","at","value","ease"],"properties":["scale","offsetX","offsetY","rotation","opacity","maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather"],"atRange":[0,1],"maskKeysRequireMask":true,"maxKeys":2048});
@@ -846,7 +851,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "time":"Absolute timeline seconds for move/split/insert; trim delta in seconds; clip keys use normalized clip progress.",
             "limitations":"Insert and explicit nonmagnetic duplication are separate scoped operations; linked-audio insert, out-of-scope targets, locked/hidden tracks and unsafe linked-layer edits are refused. Bulk target filters do not accept compoundGroupId."
         });
-        out["compoundValidation"] = json!({"tool":"timeline_validate","valid":"compoundHierarchyValid","error":"compoundHierarchyError","note":"Structural validation, not filesystem or visual verification."});
+        out["compoundValidation"] = json!({"tool":"timeline_validate","valid":"compoundHierarchyValid","error":"compoundHierarchyError","note":"Structural hierarchy and active parent render-descriptor validation, not filesystem or visual verification."});
     }
     out["revision"] = json!(revision(&view["project"]));
     Ok(out)
