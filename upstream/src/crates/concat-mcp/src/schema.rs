@@ -183,6 +183,70 @@ pub(crate) fn compact(schema: Value) -> Value {
     }
 }
 
+/// Visit actual JSON Schema nodes, never literal enum/const/default data or
+/// the names of properties. A false return skips that node's descendants.
+fn walk_schema_mut(node: &mut Value, visit: &mut impl FnMut(&mut Value) -> bool) {
+    if !visit(node) { return; }
+    let Some(fields) = node.as_object_mut() else { return; };
+    for (key, value) in fields {
+        match key.as_str() {
+            "properties" | "patternProperties" | "dependentSchemas" => {
+                if let Some(children) = value.as_object_mut() {
+                    for child in children.values_mut() { walk_schema_mut(child, visit); }
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" | "prefixItems" => {
+                if let Some(children) = value.as_array_mut() {
+                    for child in children { walk_schema_mut(child, visit); }
+                }
+            }
+            "items" | "additionalProperties" | "unevaluatedProperties" |
+            "unevaluatedItems" | "propertyNames" | "contains" | "not" |
+            "if" | "then" | "else" => walk_schema_mut(value, visit),
+            _ => {}
+        }
+    }
+}
+
+/// Share exact repeated sub-schemas in the large production batch contract.
+/// No validation rules or guidance are removed. Only introduce a local
+/// reference when the serialized contract becomes smaller; other tool
+/// schemas remain inline. Definitions can refer only to earlier definitions.
+pub(crate) fn share_repeated_batch_nodes(mut root: Value) -> Value {
+    if root.get("$defs").is_some() { return root; }
+    let mut defs = Map::new();
+    loop {
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        walk_schema_mut(&mut root, &mut |node| {
+            if node.is_object() && node.get("$ref").is_none() {
+                let encoded = node.to_string();
+                if encoded.len() >= 64 { *counts.entry(encoded).or_default() += 1; }
+            }
+            true
+        });
+        let name = format!("s{}", defs.len());
+        let reference = json!({"$ref": format!("#/$defs/{name}")});
+        let ref_len = reference.to_string().len();
+        let best = counts.into_iter().filter(|(_, n)| *n > 1)
+            .filter_map(|(encoded, n)| {
+                let saved = ((n - 1) * encoded.len())
+                    .saturating_sub(n * ref_len + name.len() + 20);
+                (saved >= 32).then_some((saved, encoded))
+            }).max();
+        let Some((_, encoded)) = best else { break; };
+        let definition: Value = serde_json::from_str(&encoded).expect("schema serialized");
+        walk_schema_mut(&mut root, &mut |node| {
+            if *node == definition {
+                *node = reference.clone();
+                false
+            } else { true }
+        });
+        defs.insert(name, definition);
+    }
+    if !defs.is_empty() { root["$defs"] = Value::Object(defs); }
+    root
+}
+
 /// The first sentence of a doc comment, on one line.
 fn first_sentence(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -531,6 +595,20 @@ mod tests {
         assert_eq!(result["minimum"], 0);
         assert_eq!(result["maximum"], 10);
         assert!(check(&result, &json!(11), &result, "$").is_err());
+    }
+
+    #[test]
+    fn repeated_batch_contract_keeps_validation_and_literal_values() {
+        let shared = json!({"type":"object","properties":{"value":{"type":"number","minimum":0,"maximum":1,"description":"Required normalized value."}},"required":["value"],"additionalProperties":false});
+        let original = json!({"type":"object","properties":{"a":shared,"b":shared,"c":shared,"literal":{"const":{"description":"literal","value":1}}},"required":["a","b","c","literal"],"additionalProperties":false});
+        let compact = share_repeated_batch_nodes(original.clone());
+        assert!(compact.to_string().len() < original.to_string().len());
+        assert_eq!(compact["properties"]["literal"], original["properties"]["literal"]);
+        assert!(compact["$defs"].as_object().unwrap().values().any(|value| value == &shared));
+        let mut sample = json!({"a":{"value":0},"b":{"value":0.5},"c":{"value":1},"literal":{"description":"literal","value":1}});
+        assert!(check(&compact,&sample,&compact,"$").is_ok());
+        sample["b"]["value"]=json!(2);
+        assert!(check(&compact,&sample,&compact,"$").is_err());
     }
 
     #[test]
