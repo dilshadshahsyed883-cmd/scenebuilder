@@ -455,7 +455,28 @@ pub fn read_document(path: &str) -> Result<Option<serde_json::Value>, String> {
     let manifest = manifest_path(Path::new(path));
     let bytes = match std::fs::read(&manifest) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A crash before the first manifest rename can leave a complete
+            // or partial temporary document. Do not open as a blank edit and
+            // overwrite the user's only recoverable snapshot.
+            let root = Path::new(path);
+            let entries = match std::fs::read_dir(root) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(format!("could not inspect {} for interrupted saves: {error}", root.display())),
+            };
+            let prefix = format!("{MANIFEST}.saving.");
+            for entry in entries {
+                let entry = entry.map_err(|error| format!("could not inspect interrupted save: {error}"))?;
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    return Err(format!(
+                        "Project manifest missing after an interrupted save. Recovery file retained at {}. Back up and inspect this file before reopening.",
+                        entry.path().display()
+                    ));
+                }
+            }
+            return Ok(None);
+        }
         Err(error) => return Err(format!("could not read {}: {error}", manifest.display())),
     };
     serde_json::from_slice(&bytes)
