@@ -326,13 +326,16 @@ def picture_layers(sources, clip, index, *, with_canvas=False, **kwargs):
 def native_transition_frame(sources, layers, cut, index, background_rank=None, *, background=(0,0,0,1)):
     outgoing_index = cut.outgoing_frame(index)
     held = outgoing_index != index
-    uses_canvas = cut.rank == background_rank
+    # Explicit clip canvas backdrops belong to the endpoint, even when its
+    # track is not the project's bottom/background track.
+    outgoing_canvas = cut.rank == background_rank or cut.outgoing.canvas_backdrop
+    incoming_canvas = cut.rank == background_rank or cut.incoming.canvas_backdrop
     outgoing_layers = [*layers, *picture_layers(
-        sources, cut.outgoing, outgoing_index, with_canvas=uses_canvas, tail=True,
+        sources, cut.outgoing, outgoing_index, with_canvas=outgoing_canvas, tail=True,
         placement_index=cut.outgoing.span.end if held else None)]
     isolated = background[3] == 0
     incoming_layers = picture_layers(sources, cut.incoming, index,
-                                     with_canvas=uses_canvas, force_opacity=not isolated)
+                                     with_canvas=incoming_canvas, force_opacity=not isolated)
     canvas = dict(width=WIDTH, height=HEIGHT, background=background)
     outgoing_stack = composite(outgoing_layers, **canvas)
     # A transparent child cut needs two independent alpha surfaces. Keeping
