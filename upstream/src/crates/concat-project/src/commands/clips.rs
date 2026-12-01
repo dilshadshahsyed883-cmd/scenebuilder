@@ -23,8 +23,12 @@ pub(super) fn apply_with_locks(
     match command {
         Command::CopyClips { copies } => {
             let mut staged = project.clone();
+            let mut next = mint.clone();
             let mut ids = std::collections::HashMap::new();
             for source in &copies {
+                if ids.contains_key(&source.id) {
+                    return Err(CommandError::UnsafeEdit { reason: "Copy selection contains duplicate clip IDs".into() });
+                }
                 if staged.active().track(&source.track_id).is_none() {
                     return Err(CommandError::TrackGone);
                 }
@@ -39,7 +43,7 @@ pub(super) fn apply_with_locks(
                 if source.duration < MIN_CLIP_DURATION || source.speed <= 0.0 {
                     return Err(CommandError::UnsafeEdit { reason: "Invalid copied clip timing".into() });
                 }
-                ids.insert(source.id.clone(), mint.next("c"));
+                ids.insert(source.id.clone(), next.next("c"));
             }
             let mut last = None;
             let mut groups=std::collections::HashMap::<String,String>::new();
@@ -47,7 +51,7 @@ pub(super) fn apply_with_locks(
             for mut copy in copies {
                 copy.id = ids[&copy.id].clone();
                 if crate::drag_edit::group_of(&copy).is_some() {
-                    crate::drag_edit::remap_clip_groups(&mut copy,&mut groups,mint);
+                    crate::drag_edit::remap_clip_groups(&mut copy,&mut groups,&mut next);
                     touched.insert(copy.track_id.clone());
                 } else {
                     copy.start = staged.active().nearest_free_start(&copy.track_id, copy.start.max(0.0), copy.duration, &[]);
@@ -70,6 +74,7 @@ pub(super) fn apply_with_locks(
             crate::compound::copy_parent_styles(project.active(),staged.active_mut(),&groups,&ids)?;
             let applied = last.is_some();
             *project = staged;
+            *mint = next;
             Ok(Outcome { created_id: last, applied })
         }
 
