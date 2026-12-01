@@ -88,7 +88,7 @@ class SaladAutoWorker:
             self.manager.salad_idle.request_stop(con, int(time.time()), manual=True)
             state = self.manager.get(con, 'salad_idle_status')
             self.manager.put(con, 'salad_worker_status', state)
-            if state in ('stopped', 'stop_requested'):
+            if state == 'stopped':
                 self.manager.put(con, 'salad_manual_action', '')
         return bool(action)
 
@@ -185,6 +185,13 @@ class SaladAutoWorker:
                 return status('requires_one_replica')
             if group.get('autostart_policy') is not False:
                 return status('disable_salad_autostart')
+            # An earlier stop supersedes its start journal, but only a fresh
+            # settled stopped observation permits a new lifecycle cycle.
+            if m.get(con, 'salad_stop_record') == path:
+                if state != 'stopped' or group.get('pending_change'):
+                    return status('stop_pending_confirmation')
+                m.salad_idle.confirm_stopped(con, path)
+                record = {'group': path}
             if state == 'stopped' and not group.get('pending_change'):
                 if pending_intake:
                     return status('waiting_for_drive')
@@ -200,6 +207,9 @@ class SaladAutoWorker:
                 return False
             if state not in ('running', 'deploying') or group.get('pending_change'):
                 return status('waiting_for_group')
+            # The provider has confirmed start; worker health is a separate
+            # gate. A later stop must not leave this start pending forever.
+            record['start_requested'] = False
             instances = self._request(con, 'GET', path + '/instances').get('instances')
             if not isinstance(instances, list) or len(instances) != 1:
                 return status('waiting_for_instance')

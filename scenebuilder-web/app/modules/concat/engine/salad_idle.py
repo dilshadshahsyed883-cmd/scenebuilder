@@ -51,6 +51,14 @@ class SaladIdleStop:
         if attempt is not None:
             self.manager.put(con, "salad_idle_attempt", attempt)
 
+    def confirm_stopped(self, con, path):
+        """Close the previous start cycle only after a fresh, settled stop."""
+        record = self.manager.salad_worker._record(con)
+        if record.get('group') == path:
+            self.manager.salad_worker._save(con, {'group': path}, 'stopped')
+        self.manager.put(con, 'salad_stop_record', '')
+        self._set(con, 'stopped', idle=0, attempt=0)
+
     def check(self):
         # The dispatcher has a cross-process flock; the manager lock additionally
         # serializes a final stop decision against job scans/retries/config saves.
@@ -106,9 +114,15 @@ class SaladIdleStop:
                     'Accept': 'application/json', 'Cache-Control': 'no-cache'},
                     timeout=(3, 8), allow_redirects=False)
                 SaladAutoWorker.check_freshness(group, now)
-                if group.status_code == 200 and group.json().get('current_state', {}).get('status') in ('stopped', 'stopping'):
-                    self._set(con, 'stopped', idle=0)
-                    return
+                if group.status_code == 200:
+                    data = group.json()
+                    state = data.get('current_state', {}).get('status')
+                    if state == 'stopped' and not data.get('pending_change'):
+                        self.confirm_stopped(con, path)
+                        return
+                    if state in ('stopped', 'stopping') or data.get('pending_change'):
+                        self._set(con, 'stop_pending_confirmation', idle=0)
+                        return
             except (requests.RequestException, ValueError, TypeError, AttributeError):
                 self._set(con, 'api_unavailable')
                 return
@@ -145,8 +159,11 @@ class SaladIdleStop:
             SaladAutoWorker.check_freshness(group, now)
             data = group.json()
             state = data.get("current_state", {}).get("status") if isinstance(data, dict) else None
-            if state in ("stopped", "stopping"):
-                self._set(con, "stopped", idle=0)
+            if state == 'stopped' and not data.get('pending_change'):
+                self.confirm_stopped(con, path)
+                return
+            if state in ('stopped', 'stopping'):
+                self._set(con, 'stop_pending_confirmation', idle=0)
                 return
             if state != "running" or data.get("pending_change"):
                 self._set(con, "api_state_uncertain")

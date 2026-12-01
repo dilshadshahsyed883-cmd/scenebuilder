@@ -404,6 +404,66 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(len(self.posts()), 1)
         self.assertEqual(self.status(), 'start_pending_confirmation')
 
+    def test_switch_alone_preserves_unconfirmed_start(self):
+        self.group['current_state']['status'] = 'stopped'
+        self.check(1000)
+        self.manager.save({'auto_start': False})
+        self.manager.save({'auto_start': True})
+        self.check(1005)
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.status(), 'start_pending_confirmation')
+
+    def test_confirmed_start_can_restart_after_later_stop_before_health(self):
+        self.group['current_state']['status'] = 'stopped'
+        self.check(1000)
+        self.group['current_state']['status'] = 'deploying'
+        self.check(1005)
+        self.group['current_state']['status'] = 'stopped'
+        self.check(1010)
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_manual_stop_closes_old_start_only_after_settled_stop(self):
+        self.group['current_state']['status'] = 'stopped'
+        self.check(1000)
+        self.manager.save({'auto_start': False})
+        self.manager.salad_worker.manual('stop')
+        self.group['current_state']['status'] = 'stopping'
+        with patch('app.modules.concat.engine.salad_idle.requests.get',
+                   return_value=Mock(status_code=200, json=lambda: self.group)):
+            with self.manager.connection() as con:
+                self.manager.salad_worker.tick_manual(con)
+            self.assertEqual(self.manager.config()['salad_manual_action'], 'stop')
+            with self.assertRaises(HTTPException):
+                self.manager.save({'auto_start': True})
+            self.group['current_state']['status'] = 'stopped'
+            self.group['pending_change'] = True
+            with self.manager.connection() as con:
+                self.manager.salad_worker.tick_manual(con)
+            self.assertEqual(self.manager.config()['salad_manual_action'], 'stop')
+            self.group['pending_change'] = False
+            with self.manager.connection() as con:
+                self.manager.salad_worker.tick_manual(con)
+            self.assertEqual(self.manager.config()['salad_manual_action'], '')
+        self.manager.save({'auto_start': True})
+        self.check(1010)
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_pending_stop_blocks_dispatch_until_confirmed_then_restarts_once(self):
+        self.group['current_state']['status'] = 'stopped'
+        self.check(1000)
+        with self.manager.connection() as con:
+            self.manager.put(con, 'salad_stop_record', self.manager.salad_group_path(con))
+        self.group['current_state']['status'] = 'running'
+        self.instance.update(state='running', ready=True)
+        self.assertFalse(self.check(1005))
+        self.assertEqual(self.status(), 'stop_pending_confirmation')
+        self.assertEqual(len(self.posts()), 1)
+        self.group['current_state']['status'] = 'stopped'
+        self.check(1010)
+        self.check(1015)
+        self.assertEqual(len(self.posts()), 2)
+        self.assertEqual(self.status(), 'start_pending_confirmation')
+
     def test_ambiguous_start_is_not_repeated_and_can_be_manually_reconciled(self):
         self.group['current_state']['status'] = 'stopped'
         self.post_error = True
