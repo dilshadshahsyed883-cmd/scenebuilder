@@ -94,6 +94,21 @@ transfers and `active_renders=0` on the worker. Unreachable/busy workers or API
 uncertainty block shutdown. Failed post-submission jobs with unverified output
 also block shutdown until retried or explicitly resolved, preserving GPU output. A web restart begins a fresh idle window.
 
+## Auto/Manual handoff recovery
+
+A fresh, settled stopped response closes the previous start cycle. Manual Stop
+remains pending while the group is stopping or has a pending change, and
+Automatic mode cannot take over until that stop is confirmed. A journaled stop
+also blocks new automatic dispatch until reconciliation. A confirmed running or
+deploying group closes its start acknowledgement independently of worker health;
+worker readiness still gates new jobs.
+
+Changing modes alone preserves an unconfirmed start journal to avoid duplicate
+requests. If an old start remains unconfirmed with no confirmed stop, inspect
+Salad before using Retry Worker Action. The lifecycle regression suite covers
+mode-only switching, stop confirmation, restarting before initial worker health,
+and a pending stop followed by exactly one new start.
+
 ## Verification and release
 
 The requested partial branch `feature/salad-auto-worker-lifecycle-20261122`
