@@ -3175,6 +3175,8 @@ impl Studio {
     pub fn undo(&mut self) {
         self.caption_preview.clear();
         self.flush_commit();
+        self.last_commit=None;
+        if let Some(session)=self.session.as_mut(){session.end_gesture();}
         self.echo = None;
         if let Some(session) = self.session.as_mut()
             && session.can_undo()
@@ -3187,6 +3189,8 @@ impl Studio {
     pub fn redo(&mut self) {
         self.caption_preview.clear();
         self.flush_commit();
+        self.last_commit=None;
+        if let Some(session)=self.session.as_mut(){session.end_gesture();}
         self.echo = None;
         if let Some(session) = self.session.as_mut()
             && session.can_redo()
@@ -4355,6 +4359,7 @@ impl Studio {
 
     /// Compose a canvas from native editable media, rectangle and title clips.
     pub fn apply_canvas_preset(&mut self, json: &str, all: bool, images:bool, videos:bool) {
+        if !all&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only. Open the compound to edit its contents, or use parent Canvas Motion.",true);return;}
         if !all&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
         let config = match concat_project::canvas_preset::Config::from_json(json) {
             Ok(config) => config, Err(e) => { self.notify(&e, true); return; }
@@ -4372,6 +4377,7 @@ impl Studio {
     }
 
     pub fn apply_canvas_favourites_randomly(&mut self, images:bool,videos:bool,selected_only:bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Open the compound to apply child Canvas layout presets.",true);return;}
         if selected_only&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         let pool:Vec<_>=concat_project::canvas_preset::ACTIVE_PRESETS.into_iter().filter(|preset|self.prefs.canvas_preset_favourites.contains(&format!("canvas:{preset}")))
@@ -4389,6 +4395,7 @@ impl Studio {
     }
 
     pub fn clear_canvas_presets(&mut self, selected_only:bool, images:bool, videos:bool) {
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){self.notify("Open the compound to clear child Canvas layout presets.",true);return;}
         if selected_only&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
         if !images && !videos { self.notify("Choose Images or Video Clips first.",true);return; }
         self.flush_commit();
@@ -5051,6 +5058,8 @@ impl Studio {
         let nodes=concat_project::compound::nodes(self.timeline()).ok()?;
         let node=nodes.get(group)?;
         if node.member_ids.len()!=self.selection.len()||!node.member_ids.iter().all(|id|self.selection.contains(id)){return None;}
+        // A surviving single member is not a valid compound appearance target.
+        if node.member_ids.len()<2{return None;}
         Some(group.to_owned())
     }
 
@@ -5070,16 +5079,23 @@ impl Studio {
         let Ok(mut styles)=concat_project::compound::parent_styles(self.timeline())else{
             self.notify("Invalid stored compound parent style.",true);return;
         };
-        let mut style=styles.remove(&id).unwrap_or_default();
+        let previous=styles.remove(&id).unwrap_or_default();
+        let mut style=previous.clone();
         style.update_from_target(clip);
+        if style==previous{return;}
+        if let Err(error)=style.validate(){self.notify(&error.to_string(),true);return;}
         let locked:Vec<_>=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        self.begin_echo();
-        if let Some(project)=self.echo.as_mut(){
-            if let Err(error)=concat_project::compound::set_parent_style(project,&id,Some(style),&locked){
-                self.notify(&error.to_string(),true);return;
+        if self.timeline().clips.iter().any(|c|concat_project::compound::contains(c,&id)&&locked.contains(&c.track_id)){
+            self.notify("Compound contains a locked or hidden track.",true);return;
+        }
+        // Validate on a temporary echo; a refused edit must not leave an echo behind.
+        let mut project=self.project().clone();
+        match concat_project::compound::set_parent_style(&mut project,&id,Some(style),&locked){
+            Ok(_)=>{self.echo=Some(project);self.clip_commit();},
+            Err(error)=>{
+                self.notify(&error.to_string(),true);
             }
         }
-        self.clip_commit();
     }
 
     fn inspector_clip(&self)->Option<Clip>{
@@ -10754,7 +10770,8 @@ impl Studio {
         });
 
         // The selected clip's chains, as the inspector's two stacks.
-        let (video, audio) = match self.sole_selection().and_then(|id| self.clip(&id)) {
+        let inspected=self.inspector_clip();
+        let (video, audio) = match inspected.as_ref() {
             Some(clip) => (
                 clip.video_effects
                     .iter()
@@ -10782,8 +10799,7 @@ impl Studio {
 
         // The same chains as the inspector's stacks see them: a row per
         // link and a row per knob, from the catalogue's manifests.
-        let parent_clip=self.parent_inspector_clip().map(|(_,clip)|clip);
-        let inspected_clip=parent_clip.as_ref().or_else(||self.sole_selection().and_then(|id|self.clip(&id)));
+        let inspected_clip=inspected.as_ref();
         let (visual, visual_params, sound, sound_params) =
             match inspected_clip {
                 Some(clip) => {
@@ -11014,12 +11030,7 @@ impl Studio {
     /// indexes them. Empty when nothing can be keyed, which is what greys
     /// every cluster in the inspector at once.
     pub fn key_rows(&self) -> Vec<ClipKeyData> {
-        let parent=self.parent_inspector_clip().map(|(_,clip)|clip);
-        let point=parent.as_ref().and_then(|clip|{
-            let local=f64::from(self.playhead)-clip.start;
-            (clip.duration>0.0&&(0.0..=clip.duration).contains(&local)).then(||(clip,local/clip.duration))
-        });
-        let Some((clip, at)) = point.or_else(||self.key_point()) else {
+        let Some((clip, at)) = self.inspector_key_point() else {
             return Vec::new();
         };
         model::KeyProperty::ALL
