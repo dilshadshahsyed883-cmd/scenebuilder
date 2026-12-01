@@ -9535,6 +9535,11 @@ impl Studio {
                 .total_cmp(&right.clip.start)
                 .then(left.row.cmp(&right.row))
         });
+        let mut snapshots:Vec<Clip>=held.iter().map(|entry|entry.clip.clone()).collect();
+        if let Err(error)=concat_project::compound::snapshot_clipboard_styles(self.timeline(),&mut snapshots){
+            self.notify(&error.to_string(),true);return;
+        }
+        for (entry,clip) in held.iter_mut().zip(snapshots){entry.clip=clip;}
         self.clipboard = held;
     }
 
