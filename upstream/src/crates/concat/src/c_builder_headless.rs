@@ -59,11 +59,6 @@ fn transcript(path:&Path)->Result<(Value,String),String>{
 mod narration_timing;
 
 fn opening(v:&Value, duration:f64)->Result<Value,String>{
-    let normalized;
-    let v=if v["timeBase"].is_null() && v.get("words").is_some(){
-        normalized=narration_timing::import_raw_words(v,(duration*1000.0).round() as u64)?;
-        &normalized
-    }else{v};
     let rows=v.get("segments").and_then(Value::as_array)
         .or_else(||v.get("cues").and_then(Value::as_array))
         .or_else(||v.as_array()).ok_or("Expected timestamped narration segments or cues")?;
@@ -161,7 +156,7 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  // and shared-folder headless C Builder.
  fn portable_narration(value:Value,duration:f64)->Result<Value,String>{
     let duration_ms=(duration*1000.0).round() as u64;
-    let mut portable=narration_timing::import_narration(&value,duration_ms)?;
+    let mut portable=narration_timing::import_transcript(&value,duration_ms)?;
     portable["timeBase"]=json!("source-clip-playback-ms");
     portable["durationMs"]=json!(duration_ms);
     Ok(portable)

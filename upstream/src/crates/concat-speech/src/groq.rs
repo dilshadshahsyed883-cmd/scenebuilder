@@ -6,9 +6,8 @@ use serde_json::{Value,json};
 use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
 pub const MODEL:&str="whisper-large-v3-turbo";
 
-pub use crate::groq_timing::{import_transcript,import_narration,import_segment_transcript,word_timing_available};
-
-pub use crate::groq_timing::import_raw_words;
+// One pure parser is shared by GUI, Live MCP, Headless MCP and C Builder.
+pub use crate::groq_timing::{import_transcript,import_raw_words};
 
 /// Produce a bounded diagnostic-only response; never return the full source
 /// transcript or claim a failed parse is ready for timeline timing.
@@ -23,7 +22,8 @@ pub fn normalization_preview(result:Result<Value,String>)->Value {
                 "correctedTimestampCount":0,"maximumTimingAdjustmentMs":0,
                 "remainingValidationErrors":[],"normalizationReady":true,"timelineTimingReady":true
             }));
-            json!({"preview":true,"normalizationReady":true,"timelineTimingReady":true,"wordTimingAvailable":word_timing_available(&value),"normalization":report})
+            json!({"preview":true,"normalizationReady":true,"timelineTimingReady":true,
+                "wordTimingAvailable":value["timing"]!="segment-timestamps","normalization":report})
         }
         Err(error)=>json!({"preview":true,"normalizationReady":false,"timelineTimingReady":false,
             "remainingValidationErrors":[error]})
@@ -31,9 +31,12 @@ pub fn normalization_preview(result:Result<Value,String>)->Value {
 }
 
 /// Wrap already validated cues for the existing native editable caption engine.
-pub fn local_caption_artifact(transcript:&Value,source:&str,start:u64,preset:Option<&str>)->Value{
-    json!({"version":1,"sourceClipId":source,"timelineStartMs":start,
-        "preset":preset.unwrap_or("cuda-caption.karaoke-highlight"),"cues":transcript["cues"]})
+pub fn local_caption_artifact(transcript:&Value,source:&str,start:u64,preset:Option<&str>)->Result<Value,String>{
+    if transcript["timing"]=="segment-timestamps" {
+        return Err("Word-level captions require actual word timestamps; this narration supports analysis only".into());
+    }
+    Ok(json!({"version":1,"sourceClipId":source,"timelineStartMs":start,
+        "preset":preset.unwrap_or("cuda-caption.karaoke-highlight"),"cues":transcript["cues"]}))
 }
 
 #[cfg(test)]
