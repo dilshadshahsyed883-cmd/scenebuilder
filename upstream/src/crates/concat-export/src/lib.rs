@@ -2026,7 +2026,6 @@ fn resolve_compound_at(
 struct CompoundBoundary {
     outgoing:ClipId,
     incoming:ClipId,
-    low:usize,
     high:usize,
 }
 struct ScopedCompoundTransition {
@@ -2069,7 +2068,7 @@ fn partition_compound_transitions(
                 let from=outgoing.ok_or("Missing outgoing compound transition layer")?;
                 let to=incoming.ok_or("Missing incoming compound transition layer")?;
                 let x=rank(from,a)?;let y=rank(to,b)?;
-                let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,low:x.min(y),high:x.max(y)};
+                let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,high:x.max(y)};
                 let common=&a[..depth];
                 // Independent cuts can overlap in their atomic layer ranges.
                 // Reject only shared endpoints, which require a three-way cut.
@@ -2087,7 +2086,7 @@ fn partition_compound_transitions(
                 let from=outgoing.ok_or("Missing outgoing compound child")?;
                 let to=incoming.ok_or("Missing incoming compound child")?;
                 let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,
-                    low:from.track.min(to.track),high:from.track.max(to.track)};
+                    high:from.track.max(to.track)};
                 if scoped.iter().any(|t|t.boundary.as_ref().is_some_and(|other|
                     [range.outgoing,range.incoming].iter().any(|id|*id==other.outgoing||*id==other.incoming))){
                     return Err("Simultaneous compound transitions share a clip endpoint".into());
