@@ -901,8 +901,8 @@ def _caption(clip, first, end, index, track_rank):
     # The Rust serializer writes every TextStyle field. Accept the native
     # defaults where they have no visible effect and reject changed styles
     # that the worker cannot faithfully draw.
-    neutral = {"italic": False, "tracking": 0}
-    supported = {"content", "fontFamily", "fontSize", "fontWeight", "color",
+    neutral = {"tracking": 0}
+    supported = {"content", "fontFamily", "fontSize", "fontWeight", "italic", "color",
                  "opacity", "strokeWidth", "strokeColor", "shadow", "align",
                  "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "decoration", "backdrop", "backgroundFit"}
     for name, value in style.items():
@@ -910,7 +910,7 @@ def _caption(clip, first, end, index, track_rank):
             raise ValueError(f"Unsupported caption styling {name} on clip {ident}")
     family = style.get("fontFamily", "Hanken Grotesk")
     try:
-        font = resolve_font(family, style.get("fontWeight", 600))
+        font = resolve_font(family, style.get("fontWeight", 600), style.get("italic", False))
     except ValueError as exc:
         raise ValueError(f"{exc} on clip {ident}") from exc
     align=style.get("align","center")

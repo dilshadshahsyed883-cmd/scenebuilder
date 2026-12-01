@@ -710,6 +710,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200 if ok else 503, {"ok": ok, "engine": "cuda-nvenc-stage1", "cuda_stage1": True, "native_vulkan": False})
         self._authorize()
         if action == "GET" and path == "/api/capabilities":
+            from cloud_render.scenebuilder.hybrid.fonts import font_capabilities
             return self._json(200, {"api_version": WORKER_API_VERSION,
                                     "bundle_versions": [BUNDLE_VERSION],
                                     "render_modes": list(RENDER_MODES),
@@ -718,6 +719,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "source_sha": os.environ.get("CONCAT_SOURCE_SHA", "unknown"),
                                     "render_contract": {"id": RENDER_CONTRACT_ID, "version": RENDER_CONTRACT_VERSION},
                                     "gpu_captions": {"request_version": 1, **FasterWhisperCuda.capability()},
+                                    "font_compatibility": font_capabilities(),
                                     "max_project_manifest_bytes": MAX_PROJECT_MANIFEST_BYTES})
         if action == "GET" and path == "/api/metrics/hardware":
             return self._json(200, self.worker.hardware_metrics())

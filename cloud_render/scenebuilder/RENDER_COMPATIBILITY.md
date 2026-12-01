@@ -50,3 +50,9 @@ contract does **not** claim existing PNG decoding or GPU ASR capability.
 ## Fixed Canvas viewports (contract version 2)
 
 Version 2 composes ordinary content transforms/keys inside the fixed `canvasViewportV1` opening. Both desktop preview and CUDA render clip output at the same rounded/rotated aperture. Original native crop/stretch restrictions remain. The standalone and embedded Windows helpers require a version 2 worker before upload; a version 1 worker would not understand the new geometry. Version 1 project documents and stored version 1 ZIPs remain readable by the version 2 worker. Publish the EXE and image from the same full source SHA, and verify startup/contract evidence separately from physical GPU acceptance.
+
+## Portable title and caption font compatibility
+
+The worker accepts the complete shipped desktop font catalogue, normalizes family names, resolves native weights in the 100–900 range to the nearest available face, and uses packaged italic faces where available. Windows-only names use deterministic bundled substitutions (e.g. Arial -> Inter; unknown families -> Hanken Grotesk). This is a portable approximation, not pixel-exact reproduction of a Windows-only font or synthetic italic. Substitutions are logged; missing packaged files and invalid input remain errors. The authenticated capabilities endpoint describes the policy and supported face catalogue. No arbitrary project-controlled paths or font downloads are accepted.
+
+The same resolver is used by manifest validation and caption rendering; the candidate image smoke suite checks every shipped font asset and exercises animated native titles across the catalogue. Existing strict guards for unsupported non-font renderer features are preserved. A candidate passing software checks is not evidence of physical GPU rendering or exact desktop text shaping parity.

@@ -274,7 +274,7 @@ class GpuManifestValidationTests(unittest.TestCase):
                             for _, (red, green, blue, alpha) in colors))
 
     def test_existing_custom_caption_style_is_not_silently_dropped(self):
-        for field, value in (("fontFamily", "Unsupported family"), ("fontWeight", 333),
+        for field, value in (("fontFamily", 123), ("fontWeight", 901), ("italic", "yes"),
                              ("tracking", .01), ("background", "not-a-color")):
             with self.subTest(field=field):
                 document = minimal_project()
@@ -283,6 +283,55 @@ class GpuManifestValidationTests(unittest.TestCase):
                     validate_gpu_manifest(document)
                 with self.assertRaisesRegex(ValueError, rf"caption styling.*{field}.*caption1"):
                     load_fixture(document)
+
+    def test_portable_font_catalogue_covers_every_packaged_desktop_face(self):
+        from cloud_render.scenebuilder.hybrid.fonts import FACES, ITALIC_FACES, font_roots, resolve_font
+        expected = {p.name for root in font_roots() if root.is_dir()
+                    for p in root.iterdir() if p.suffix.lower() in (".ttf", ".otf")}
+        listed = {file for faces in (*FACES.values(), *ITALIC_FACES.values())
+                  for file in faces.values()}
+        self.assertTrue(expected)
+        self.assertEqual(expected, listed)
+        for family, faces in FACES.items():
+            for weight, filename in faces.items():
+                with self.subTest(family=family, weight=weight):
+                    self.assertEqual(resolve_font(family, weight).name, filename)
+            for weight in (100, 333, 500, 800, 900):
+                self.assertTrue(resolve_font(family, weight).is_file())
+        for family, faces in ITALIC_FACES.items():
+            for weight, filename in faces.items():
+                self.assertEqual(resolve_font(family, weight, True).name, filename)
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "caption glyph dependency unavailable")
+    def test_native_title_font_matrix_passes_validation_and_rasterizes(self):
+        from cloud_render.scenebuilder.hybrid.fonts import FACES
+        for family in (*FACES, "Arial", "Calibri", "Times New Roman", "Windows-only custom face"):
+            for italic in (False, True):
+                with self.subTest(family=family, italic=italic):
+                    document = minimal_project()
+                    clip = native_caption(document, content="FIRST WTA TITLE", fontFamily=family,
+                                          fontWeight=800, italic=italic, fontSize=.055,
+                                          color="#FFD84A", strokeColor="#111111", strokeWidth=.003,
+                                          maxWidth=.8, shadow=True)
+                    clip.update(offsetX=0, offsetY=-.33, keys=[
+                        {"property": "opacity", "at": 0, "value": 0},
+                        {"property": "opacity", "at": .12, "value": 1},
+                        {"property": "opacity", "at": .85, "value": 1},
+                        {"property": "opacity", "at": 1, "value": 0},
+                    ])
+                    validate_gpu_manifest(document)
+                    cue, style = load_fixture(document).captions[0]
+                    self.assertIsNotNone(style.motion)
+                    self.assertTrue(Path(style.font).is_file())
+                    tile = _glyph_texture(cue, None, style, 1920, 1080)
+                    self.assertIsNotNone(tile.getbbox())
+
+    def test_system_alias_and_unknown_family_are_deterministic(self):
+        from cloud_render.scenebuilder.hybrid.fonts import resolve_font
+        self.assertEqual(resolve_font(' "Arial" ', 800), resolve_font("Inter", 800))
+        self.assertEqual(resolve_font("WINDOWS-ONLY FACE", 333), resolve_font("Hanken Grotesk", 333))
+        self.assertEqual(resolve_font("Montserrat", 800).name, "Montserrat-ExtraBold.ttf")
+        self.assertEqual(resolve_font("Archivo Black", 900).name, "ArchivoBlack-Regular.ttf")
 
     def test_invalid_caption_alignment_is_rejected(self):
         document = minimal_project()

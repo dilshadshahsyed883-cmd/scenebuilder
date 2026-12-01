@@ -3,3 +3,5 @@ Synchronize standalone and embedded Windows GPU helpers after failed run 4634542
 No EXE rebuild, release tag, or Salad deployment.
 
 2026-11-30: Owner requests latest main GPU candidate after successful Windows EXE packaging (run 46361867319). GPU image only; no EXE rebuild, release or deployment.
+
+2026-12-01: Owner requests main-only GPU worker rebuild after portable title/caption font compatibility expansion and full packaged font regression coverage. No EXE rebuild or Salad deployment; development branch unchanged.
