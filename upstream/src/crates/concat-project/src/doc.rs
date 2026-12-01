@@ -184,7 +184,7 @@ pub fn from_document(document: &Value) -> Option<Project> {
 
 // Only opt-in compound timelines use this stricter admission check. Keep
 // legacy grouping-only documents and unresolved on-disk media paths readable.
-// Malformed appearance values remain in extra for the existing recovery path.
+// Malformed appearance values remain on disk; refuse a lossy open.
 fn compound_document_is_intact(document: &Map<String, Value>, project: &Project) -> bool {
     use crate::compound::{nodes, PARENT_STYLES_KEY};
     use crate::drag_edit::{GROUP_ANCESTORS_KEY, GROUP_KEY};
@@ -248,6 +248,20 @@ fn compound_document_is_intact(document: &Map<String, Value>, project: &Project)
         // Reuse the authoritative hierarchy checks (timing, depth, cycles,
         // and conflicting parents) rather than creating another graph.
         if nodes(timeline).is_err() {
+            return false;
+        }
+        // Refuse corrupt styles rather than letting a legacy flattening
+        // fallback silently remove parent appearance. The source stays intact.
+        let Ok(specs) = crate::compound::render_specs(timeline) else {
+            return false;
+        };
+        // Legacy grouping may be 17 levels; both compositors support only
+        // 16 active render surfaces. Count only explicitly styled parents.
+        if timeline.clips.iter().any(|clip| {
+            crate::drag_edit::group_ancestors(clip).into_iter()
+                .chain(crate::drag_edit::group_of(clip))
+                .filter(|id| specs.contains_key(*id)).count() > 16
+        }) {
             return false;
         }
     }
