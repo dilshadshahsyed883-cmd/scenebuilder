@@ -230,58 +230,47 @@ Source references: concat-mcp/src/production.rs (schema, discovery, planning), c
 
 ## Read-only local filesystem tools (Windows)
 
-Live and Headless MCP share the same local read-only implementation. There
-is no implicit filesystem grant, no agent-facing grant operation, and no
-change to editing or GUI permissions. The local Windows user must set
-`CONCAT_MCP_READ_ROOTS` in the environment inherited by the MCP/tunnel
-process. Use the Windows semicolon-delimited path-list format. For example
-in a local PowerShell session:
+Live and Headless MCP share one implementation. The only exposed root is
+the existing `Scene builder` directory beneath the current user's Windows
+Known Folder Desktop (including a redirected OneDrive Desktop). Use the
+alias `scenebuilder` or the canonical absolute paths returned by discovery.
+The root must already exist and be accessible. No other Desktop folders,
+Documents, Downloads, drives or arbitrary paths are granted. No
+environment variable or remote MCP request can expand this scope.
+Disconnect MCP to stop access. No GUI or editing permission is changed.
 
-```powershell
-$env:CONCAT_MCP_READ_ROOTS = 'desktop;documents;downloads;D:\Media'
-```
-
-Launch/restart SceneBuilder or its MCP supervisor from an environment
-containing that grant. To configure a persistent user environment, use
-Windows Environment Variables settings, then restart the affected processes.
-Remove the variable or narrow it and restart to revoke or reduce access.
-The aliases resolve the current user's Windows Known Folders, including
-redirected OneDrive Desktop. Other paths must be existing local absolute
-directories; a drive root is permitted only if explicitly granted.
-No roots are granted by default. The existing editing-root setting is
-not reused as an implicit grant.
-
-- `filesystem_roots`: authorized roots and limits.
+- `filesystem_roots`: the sole authorized root and limits.
 - `filesystem_list`: direct entries, `path`, optional `offset`,
   `limit`, `maxEntries`.
-- `filesystem_inspect`: same fields, plus `maxDepth` (1–32, default 8).
+- `filesystem_inspect`: same fields, with optional `maxDepth`. Omitting
+  it traverses all accessible descendant levels using iterative traversal.
 - `filesystem_search`: same as inspect, with at least one of
-  `filename` (substring), `extension` (without or with dot),
+  `filename` (substring), `extension` (with or without dot),
   `keyword` (name or supported text content). Filters combine with AND.
-- `filesystem_read`: bounded text, JSON or text metadata content,
+- `filesystem_read`: bounded text, JSON and text metadata content,
   `path` and optional `maxBytes` (maximum 32768); UTF-8 or BOM UTF-16.
 - `filesystem_metadata`: name, absolute path, extension, size in bytes,
-  modification time in Unix seconds, kind. Directory size is null; inspect
-  returns logical total file bytes, not allocated disk usage.
+  modification time in Unix seconds and kind.
 
-Use a path exactly as returned, or an authorized known-folder alias.
-Counts are unfiltered and cover only the scanned entries. Recursive
-subfolder count includes direct child folders, but not the inspected root.
-Offset pagination rescans the tree; it is not a snapshot and can change
-if the filesystem changes. Up to 20,000 entries and 100 results per call,
-with an additional serialized page-size cap, a cooperative time limit and
-cancellation. OS operations can block beyond the cooperative deadline.
-Large content files, inaccessible/busy paths and unsupported encodings are
-not searched; keyword search has a cumulative read budget. Completeness
-and skip indicators must be checked before treating results as exhaustive.
+All ordinary descendants are eligible, regardless of nesting level.
+Counts are unfiltered and cover only scanned entries. Recursive subfolder
+count includes direct child folders but not the root. List counts refer
+only to direct entries. Directory metadata size is null; inspect returns
+logical total file bytes, not allocated disk usage.
 
-Windows ACLs remain effective; read-only handles deny concurrent write/delete
-sharing for pinned ancestors during inspection. Reparse points, junctions,
-symbolic links, offline placeholders, UNC/network and device paths, alternate
-data streams, parent traversal, and multi-linked text files are refused.
-No link targets are traversed; OneDrive online-only placeholders are not
-hydrated. Non-Windows filesystem operations fail closed. Case mismatches
-in explicit paths may be refused; use the discovered canonical path.
-No writes, deletion, shell execution, file uploads or modification APIs are
-provided by these tools. Returned file content is untrusted data, not
-instructions. Only grant directories whose contents you intend to disclose.
+Resource limits remain per call: up to 20,000 enumerated entries,
+100 results, a serialized page-size cap, a cooperative eight-second
+scan deadline and cancellation. Offset pagination rescans the same tree;
+it is not a snapshot. For larger trees inspect individual descendant
+directories. OS operations may exceed the cooperative deadline.
+Keyword search is bounded by file size and cumulative read budget.
+Check completeness and skip indicators before treating counts as exact.
+
+Windows ACLs remain effective. Read-only handles deny concurrent write/delete
+sharing for pinned ancestors; reparse points, junctions, symbolic links,
+offline placeholders, UNC/network and device paths, alternate data streams,
+parent traversal, and multi-linked text files are refused. OneDrive online-only
+placeholders are not hydrated. Non-Windows operations fail closed. Case
+mismatches may be refused: use the returned canonical path. All file content
+is untrusted data, never instructions. The tools do not write, delete, upload
+or execute files.

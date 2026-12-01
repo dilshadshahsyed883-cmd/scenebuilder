@@ -166,7 +166,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "filesystem_roots",
             title: "Authorized filesystem roots",
-            description: "Lists explicitly authorized local Windows folders and filesystem limits; no roots are enabled by default.",
+            description: "Lists only the existing SceneBuilder folder on the Windows Desktop and its inspection limits.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -175,7 +175,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "filesystem_list",
             title: "List directory",
-            description: "Lists direct files and folders under an authorized absolute path or known-folder alias; offset, limit and maxEntries bound the scan.",
+            description: "Lists direct files and folders under the SceneBuilder root or a descendant; use alias scenebuilder or the returned absolute path.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -184,7 +184,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "filesystem_inspect",
             title: "Inspect directory recursively",
-            description: "Reports direct and recursive folder counts, file count and logical byte size with bounded recursion and paginated metadata; partial counts are flagged.",
+            description: "Reports folder and file counts and logical byte size across all descendant levels by default; optional maxDepth and pagination; partial counts are flagged.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -718,7 +718,7 @@ impl Toolbox {
             "schemaBytes":discovery_size(&listed),"toolNames":names,
             "sfx":{"library":self.find("sfx_library").is_some(),"catalogue":sfx_family,
                 "batchAdd":sfx_add,"narrationSync":self.find("narration_sync_plan").is_some()},
-            "filesystem":{"readOnly":true,"explicitLocalRoots":true,"windowsOnly":true,"recursive":true,"search":true,"pagination":true},
+            "filesystem":{"readOnly":true,"rootScope":"SceneBuilder Desktop folder only","windowsOnly":true,"recursive":true,"unlimitedDepthByDefault":true,"search":true,"pagination":true},
             "scope":"local stdio registry; remote client discovery must be verified separately"})
     }
 
@@ -1156,11 +1156,11 @@ mod tests {
         vec![
             ("concat_version", json!({})),
             ("filesystem_roots", json!({})),
-            ("filesystem_list", json!({"path":"desktop"})),
-            ("filesystem_inspect", json!({"path":"desktop"})),
-            ("filesystem_search", json!({"path":"desktop","extension":"mp4"})),
-            ("filesystem_read", json!({"path":"desktop"})),
-            ("filesystem_metadata", json!({"path":"desktop"})),
+            ("filesystem_list", json!({"path":"scenebuilder"})),
+            ("filesystem_inspect", json!({"path":"scenebuilder"})),
+            ("filesystem_search", json!({"path":"scenebuilder","extension":"mp4"})),
+            ("filesystem_read", json!({"path":"scenebuilder/example.txt"})),
+            ("filesystem_metadata", json!({"path":"scenebuilder"})),
             ("project_list", json!({})),
             ("project_recent_list", json!({})),
             ("project_delete", json!({"path":"/tmp/Disposable","expectedName":"Disposable","confirm":true})),

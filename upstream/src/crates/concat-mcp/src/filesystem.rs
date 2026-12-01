@@ -6,8 +6,7 @@ use concat_api::{ApiError, ErrorCode};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
-const ROOTS_ENV: &str = "CONCAT_MCP_READ_ROOTS";
-const MAX_DEPTH: u64 = 32;
+const ROOT_FOLDER: &str = "Scene builder";
 const MAX_ENTRIES: u64 = 20_000;
 const MAX_TEXT: u64 = 32_768;
 const MAX_PAGE: u64 = 100;
@@ -26,7 +25,7 @@ pub(crate) fn schema(action: &str) -> Value {
         properties["limit"] = number(1,MAX_PAGE,50);
         properties["maxEntries"] = number(1,MAX_ENTRIES,MAX_ENTRIES);
         if action != "filesystem_list" {
-            properties["maxDepth"] = number(1,MAX_DEPTH,8);
+            properties["maxDepth"] = json!({"type":"integer","minimum":1,"description":"Optional depth restriction; omitted scans all accessible descendant levels."});
         }
     }
     if action == "filesystem_search" {
@@ -76,7 +75,6 @@ mod windows {
     use std::sync::atomic::Ordering;
     use std::time::{Duration,Instant,UNIX_EPOCH};
 
-    const MAX_ROOTS: usize = 16;
     const PAGE_BYTES: usize = 40_000;
     const KEYWORD_BYTES: usize = 2_000_000;
     const REPARSE: u32 = 0x400;
@@ -99,8 +97,6 @@ mod windows {
     fn known_folder(alias: &str) -> Option<PathBuf> {
         let id = match alias {
             "desktop" => Guid(0xb4bfcc3a,0xdb2c,0x424c,[0xb0,0x29,0x7f,0xe9,0x9a,0x87,0xc6,0x41]),
-            "documents" => Guid(0xfdd39ad0,0x238f,0x46af,[0xad,0xb4,0x6c,0x85,0x48,0x03,0x69,0xc7]),
-            "downloads" => Guid(0x374de290,0x123f,0x4565,[0x91,0x64,0x39,0xc4,0x92,0x5e,0x46,0x7b]),
             _ => return None,
         };
         let mut raw = std::ptr::null_mut();
@@ -190,21 +186,14 @@ mod windows {
 
     struct Root { alias: Option<String>, path: PathBuf }
     fn roots() -> (Vec<Root>,usize) {
-        let mut result=Vec::new();
-        let mut unavailable=0;
-        if let Some(config)=std::env::var_os(ROOTS_ENV) {
-            for (i,raw) in std::env::split_paths(&config).enumerate() {
-                if i>=MAX_ROOTS { unavailable+=1; break; }
-                let alias=raw.to_str().map(str::to_ascii_lowercase)
-                    .filter(|s|matches!(s.as_str(),"desktop"|"documents"|"downloads"));
-                let candidate=if let Some(alias)=&alias {known_folder(alias)} else {Some(raw)};
-                match candidate.and_then(|p|pin(&p).ok()).filter(|p|p.metadata.is_dir()) {
-                    Some(p) => result.push(Root{alias,path:p.path}),
-                    None => unavailable+=1,
-                }
-            }
+        // The only grant is the product's existing Desktop/Scene builder
+        // directory. Neither environment variables nor remote callers can
+        // expand the boundary. Do not create it if it is missing.
+        match known_folder("desktop").and_then(|p|pin(&p.join(ROOT_FOLDER)).ok())
+            .filter(|p|p.metadata.is_dir()) {
+            Some(p)=>(vec![Root{alias:Some("scenebuilder".into()),path:p.path}],0),
+            None=>(Vec::new(),1),
         }
-        (result,unavailable)
     }
     fn authorized(raw: &str,roots: &[Root]) -> Result<Pinned,ApiError> {
         let path=if let Some(root)=roots.iter().find(|r|r.alias.as_deref().is_some_and(|a|a.eq_ignore_ascii_case(raw))) {
@@ -259,7 +248,7 @@ mod windows {
     fn number(args:&Value,key:&str,default:u64)->usize {args[key].as_u64().unwrap_or(default) as usize}
     struct Scan<'a> {
         root: &'a Path, roots: &'a [Root], cancelled: &'a AtomicBool, started: Instant,
-        depth:usize, budget:usize, offset:usize, limit:usize,
+        depth:Option<u64>, budget:usize, offset:usize, limit:usize,
         filename:Option<String>, extension:Option<String>, keyword:Option<String>,
         visited:usize, enumerated:usize, folders:usize, direct:usize, files:usize, bytes:u64,
         skipped:usize, inaccessible:usize, keyword_skipped:usize, keyword_bytes:usize,
@@ -291,7 +280,7 @@ mod windows {
                 _=>{self.keyword_skipped+=1;false}
             }
         }
-        fn walk(&mut self,dir:&Pinned,level:usize) {
+        fn scan_directory(&mut self,dir:&Pinned,level:u64,pending:&mut Vec<(PathBuf,u64)>) {
             if self.stop(){return;}
             let iter=match fs::read_dir(&dir.path){Ok(i)=>i,Err(_)=>{self.inaccessible+=1;return;}};
             // Sort one bounded directory at a time for repeatable offsets on
@@ -328,13 +317,22 @@ mod windows {
                     self.matched+=1;
                 }
                 if m.is_dir() {
-                    if level>=self.depth {self.depth_limited=true;}
-                    else if !self.stopped {
-                        match authorized(path.to_str().unwrap_or(""),self.roots) {
-                            Ok(child) if child.metadata.is_dir()&&child.path.starts_with(self.root)=>self.walk(&child,level+1),
-                            _=>self.inaccessible+=1,
-                        }
-                    }
+                    if self.depth.is_some_and(|depth|level>=depth) {self.depth_limited=true;}
+                    else if !self.stopped {pending.push((path,level+1));}
+                }
+            }
+        }
+        fn walk(&mut self,root:&Pinned) {
+            // Iterative traversal: nesting depth does not grow the Rust call
+            // stack. Pending paths are bounded by the global entry budget.
+            let mut pending=Vec::new();
+            self.scan_directory(root,1,&mut pending);
+            while let Some((path,level))=pending.pop() {
+                if self.stop(){break;}
+                match authorized(path.to_str().unwrap_or(""),self.roots) {
+                    Ok(child) if child.metadata.is_dir()&&child.path.starts_with(self.root)=>
+                        self.scan_directory(&child,level,&mut pending),
+                    _=>self.inaccessible+=1,
                 }
             }
         }
@@ -344,9 +342,9 @@ mod windows {
         let (roots,unavailable)=roots();
         if action=="filesystem_roots" {
             let listed:Vec<_>=roots.iter().map(|r|json!({"alias":r.alias,"path":r.path.to_string_lossy()})).collect();
-            return Ok(json!({"roots":listed,"unavailableGrants":unavailable,"configuration":ROOTS_ENV,
-                "readOnly":true,"defaultAccess":"none","localDrivesOnly":true,"followsLinks":false,
-                "maxDepth":MAX_DEPTH,"maxEntries":MAX_ENTRIES,"maxPage":MAX_PAGE,"maxTextBytes":MAX_TEXT}));
+            return Ok(json!({"roots":listed,"unavailableGrants":unavailable,"scope":"Desktop/Scene builder only",
+                "readOnly":true,"defaultAccess":"SceneBuilder directory and descendants only","localDrivesOnly":true,"followsLinks":false,
+                "maxDepth":null,"maxEntries":MAX_ENTRIES,"maxPage":MAX_PAGE,"maxTextBytes":MAX_TEXT}));
         }
         let raw=args["path"].as_str().ok_or_else(||ApiError::invalid("path required"))?;
         let pinned=authorized(raw,&roots)?;
@@ -365,12 +363,13 @@ mod windows {
             return Err(ApiError::invalid("Provide filename, extension or keyword"));
         }
         let mut s=Scan{root:&pinned.path,roots:&roots,cancelled,started:Instant::now(),
-            depth:if action=="filesystem_list"{1}else{number(args,"maxDepth",8)},
+            depth:if action=="filesystem_list"{Some(1)}else{args["maxDepth"].as_u64()},
             budget:number(args,"maxEntries",MAX_ENTRIES),offset:number(args,"offset",0),limit:number(args,"limit",50),
             filename,extension,keyword,visited:0,enumerated:0,folders:0,direct:0,files:0,bytes:0,
             skipped:0,inaccessible:0,keyword_skipped:0,keyword_bytes:0,depth_limited:false,
             stopped:false,matched:0,page_bytes:0,page_full:false,page:Vec::new()};
-        s.walk(&pinned,1);
+        s.walk(&pinned);
+        if action=="filesystem_list" {s.depth_limited=false;}
         let next=s.offset+s.page.len();
         let more=next<s.matched&&!s.page.is_empty();
         let complete=!s.stopped&&!s.depth_limited&&s.skipped==0&&s.inaccessible==0;
@@ -380,6 +379,6 @@ mod windows {
             "countsComplete":complete,"depthLimited":s.depth_limited,"scanLimited":s.stopped,
             "skippedLinksOrSpecial":s.skipped,"inaccessibleEntries":s.inaccessible,"keywordSkippedFiles":s.keyword_skipped,
             "searchComplete":complete&&s.keyword_skipped==0,"maxDepth":s.depth,
-            "pagination":"Repeat the same arguments with nextOffset; pages are not snapshots. Counts are scoped to the scanned entries and may be partial."}))
+            "recursive":action!="filesystem_list","pagination":"Repeat the same arguments with nextOffset; pages are not snapshots. Counts are scoped to the scanned entries and may be partial."}))
     }
 }
