@@ -1153,7 +1153,8 @@ def _plan_project(document, timeline, resolve_media):
             if compound_cut:
                 ident = {"cross-fade": "concat.cross-dissolve",
                          "fade-black": "concat.fade-black",
-                         "fade-white": "concat.fade-white"}.get(ident, ident)
+                         "fade-white": "concat.fade-white",
+                         "push": "concat.push"}.get(ident, ident)
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
             intensity = (None if "intensity" not in spec else
