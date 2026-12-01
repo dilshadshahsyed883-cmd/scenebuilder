@@ -18,8 +18,8 @@ PHYSICS = (
 )
 TABS = (
     '"common.media"', '"common.text"',
-    '"mediaPane.transitions"', '"Animations"', '"mediaPane.filters"',
-    '"common.effects"', '"Adjustment"',
+    '"mediaPane.transitions"', '"Animations"',
+    '"common.effects"', '"Adjustment"', '"Templates"',
 )
 
 
@@ -28,8 +28,11 @@ class DesktopUiContractTests(unittest.TestCase):
         start = MEDIA.index("                        LibraryTab {")
         end = MEDIA.index("// The end buttons", start)
         strip = MEDIA[start:end]
-        indices = [strip.index(tab) for tab in TABS]
+        gpu_strip = strip.split('// Legacy non-GPU editing features remain reachable.', 1)[0]
+        indices = [gpu_strip.index(tab) for tab in TABS]
         self.assertEqual(indices, sorted(indices))
+        self.assertEqual(gpu_strip.count('LibraryTab {'), len(TABS))
+        self.assertNotIn('label: I18n.t("mediaPane.filters");', gpu_strip)
         self.assertNotIn('label: I18n.t("common.audio");', strip)
         self.assertNotIn('label: "C Builder";', strip)
         self.assertNotIn('CBuilderPane', MEDIA)
@@ -134,7 +137,13 @@ class DesktopUiContractTests(unittest.TestCase):
         project = (ROOT.parent / "concat-project/src/motion_preset.rs").read_text()
         properties = (ROOT.parent / "concat-project/src/commands/properties.rs").read_text()
 
-        self.assertIn('Keyframes.inspect(-1);', MEDIA)
+        self.assertIn('clicked => { root.pick-motion(-1); }', MEDIA)
+        pick = MEDIA.split("function pick-motion(index: int) {", 1)[1].split("property <int> animation-filter", 1)[0]
+        for phase, slot in enumerate(("full", "in", "out")):
+            self.assertIn(f"if Keyframes.animation-phase == {phase} {{ Keyframes.animation-{slot}-index = index; }}", pick)
+        self.assertIn("Keyframes.inspect(index);", pick)
+        self.assertNotIn("Keyframes.clear-generated-motion(", pick)
+        self.assertNotIn("Keyframes.apply", pick)
         self.assertIn('Keyframes.animation-selected == -1', actions)
         self.assertIn('Keyframes.clear-generated-motion(', actions)
         self.assertIn('callback clear-generated-motion(', model)
