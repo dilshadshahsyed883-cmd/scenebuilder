@@ -3909,9 +3909,100 @@ impl WgpuCompositor {
     pub fn resolve_compound_layers(
         &mut self, base:&FramePlan, tree:&[crate::plan::CompoundLayer],
     )->Option<Vec<PlannedLayer>>{
+        use crate::plan::CompoundLayer;
+        use std::sync::Arc;
+
+        // Only share effect-free child surfaces between variants of this
+        // frame. A plan with treatments or shaders is deliberately not
+        // memoized. Arc identity avoids comparing or copying pixel buffers.
+        fn same_source(a:&Option<Arc<Frame>>,b:&Option<Arc<Frame>>)->bool{
+            match (a,b){
+                (Some(a),Some(b))=>Arc::ptr_eq(a,b),
+                (None,None)=>true,
+                _=>false,
+            }
+        }
+        fn same_layer(a:&PlannedLayer,b:&PlannedLayer)->bool{
+            a.clip==b.clip && a.clip_start==b.clip_start && a.track==b.track
+                && a.media==b.media && a.source_time==b.source_time
+                && a.speed==b.speed && a.paced==b.paced
+                && same_source(&a.source,&b.source) && a.warp==b.warp
+                && a.crop==b.crop && a.flip_h==b.flip_h && a.flip_v==b.flip_v
+                && a.transform==b.transform && a.effects.is_empty() && b.effects.is_empty()
+                && a.effects_are_local==b.effects_are_local && same_source(&a.mask,&b.mask)
+                && a.shape==b.shape && a.aperture==b.aperture
+                && a.transitions==b.transitions && a.blend==b.blend && a.opacity==b.opacity
+        }
+
+        // Count even invisible branches against the existing hierarchy
+        // bounds. An iterative walk avoids recursive calls for hidden cuts.
+        fn account_hidden(tree:&[CompoundLayer],depth:usize,budget:&mut usize)->Option<()>{
+            let mut pending=vec![(tree,depth)];
+            while let Some((nodes,level))=pending.pop(){
+                if level>16{return None;}
+                for node in nodes{
+                    *budget=budget.checked_sub(1)?;
+                    match node{
+                        CompoundLayer::Group{parent,children}=>{
+                            if parent.source.is_some(){return None;}
+                            pending.push((children.as_slice(),level+1));
+                        }
+                        CompoundLayer::BoundaryTransition{from,to,..}=>{
+                            pending.push((from.as_slice(),level));
+                            pending.push((to.as_slice(),level));
+                        }
+                        _=>{}
+                    }
+                }
+            }
+            Some(())
+        }
+
+        struct ScopeCache {
+            entries:Vec<(FramePlan,Arc<Frame>,u64)>,
+            bytes:u64,
+        }
+        impl ScopeCache {
+            fn render(&mut self,gpu:&mut WgpuCompositor,plan:FramePlan,eligible:bool)->Option<Arc<Frame>>{
+                const BUDGET:u64=64*1024*1024;
+                const CAP:usize=4;
+                let eligible=eligible && plan.treatments.is_empty()
+                    && plan.layers.iter().all(|layer|layer.effects.is_empty());
+                if eligible {
+                    if let Some(i)=self.entries.iter().position(|(key,_,_)|
+                        key.time==plan.time && key.width==plan.width && key.height==plan.height
+                        && key.output==plan.output && key.layers.len()==plan.layers.len()
+                        && key.layers.iter().zip(&plan.layers).all(|(a,b)|same_layer(a,b))) {
+                        let entry=self.entries.remove(i);
+                        let surface=Arc::clone(&entry.1);
+                        self.entries.push(entry);
+                        return Some(surface);
+                    }
+                }
+                let surface=Arc::new(gpu.render_isolated_rgba(&plan)?);
+                if eligible {
+                    // Include retained input/mask frames, conservatively
+                    // allowing eight bytes per pixel for deep HDR sources.
+                    let mut bytes=u64::from(plan.width).saturating_mul(u64::from(plan.height)).saturating_mul(8);
+                    for frame in plan.layers.iter().flat_map(|layer|layer.source.iter().chain(layer.mask.iter())){
+                        bytes=bytes.saturating_add(u64::from(frame.width()).saturating_mul(u64::from(frame.height())).saturating_mul(8));
+                    }
+                    if bytes<=BUDGET {
+                        while self.entries.len()>=CAP || self.bytes.saturating_add(bytes)>BUDGET {
+                            let (_,_,old)=self.entries.remove(0);
+                            self.bytes-=old;
+                        }
+                        self.bytes+=bytes;
+                        self.entries.push((plan,Arc::clone(&surface),bytes));
+                    }
+                }
+                Some(surface)
+            }
+        }
+
         fn descend(
             gpu:&mut WgpuCompositor,base:&FramePlan,tree:&[crate::plan::CompoundLayer],
-            depth:usize,budget:&mut usize,
+            depth:usize,budget:&mut usize,cache:&mut ScopeCache,variant:bool,
         )->Option<(Vec<PlannedLayer>,Vec<PlannedTreatment>)>{
             if depth>16{return None;}
             let mut layers=Vec::with_capacity(tree.len());
@@ -3929,8 +4020,8 @@ impl WgpuCompositor {
                         // Transition variants do not introduce a new
                         // compound nesting level; the shared node budget
                         // still bounds their extra work.
-                        let (from_layers,from_treatments)=descend(gpu,base,from,depth,budget)?;
-                        let (to_layers,to_treatments)=descend(gpu,base,to,depth,budget)?;
+                        let (from_layers,from_treatments)=descend(gpu,base,from,depth,budget,cache,true)?;
+                        let (to_layers,to_treatments)=descend(gpu,base,to,depth,budget,cache,true)?;
                         let mut a=FramePlan::empty(base.width,base.height);
                         a.time=base.time;a.output=base.output;
                         a.layers=from_layers;a.treatments=from_treatments;
@@ -3944,12 +4035,20 @@ impl WgpuCompositor {
                     },
                     crate::plan::CompoundLayer::Group{parent,children}=>{
                         if parent.source.is_some(){return None;}
-                        let (child_layers,child_treatments)=descend(gpu,base,children,depth+1,budget)?;
+                        // Root packaged transitions are resolved later;
+                        // inside a scope, a same-track cut may force the
+                        // parent opacity to one. Neither case may be culled.
+                        if depth>0 && parent.weight()<=0.0 && !tree.iter().any(|node|
+                            matches!(node,CompoundLayer::ScopedTransition{track,..} if *track==parent.track)){
+                            account_hidden(children,depth+1,budget)?;
+                            continue;
+                        }
+                        let (child_layers,child_treatments)=descend(gpu,base,children,depth+1,budget,cache,variant)?;
                         let mut sub=FramePlan::empty(base.width,base.height);
                         sub.time=base.time;sub.output=base.output;sub.layers=child_layers;sub.treatments=child_treatments;
-                        let surface=gpu.render_isolated_rgba(&sub)?;
+                        let surface=cache.render(gpu,sub,variant)?;
                         let mut layer=parent.clone();
-                        layer.source=Some(std::sync::Arc::new(surface));
+                        layer.source=Some(surface);
                         layers.push(layer);
                     }
                 }
@@ -3962,7 +4061,8 @@ impl WgpuCompositor {
             Some((layers,treatments))
         }
         let mut budget=4096usize;
-        let (layers,treatments)=descend(self,base,tree,0,&mut budget)?;
+        let mut cache=ScopeCache{entries:Vec::new(),bytes:0};
+        let (layers,treatments)=descend(self,base,tree,0,&mut budget,&mut cache,false)?;
         treatments.is_empty().then_some(layers)
     }
 
