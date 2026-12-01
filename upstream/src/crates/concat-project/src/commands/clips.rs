@@ -455,7 +455,10 @@ pub(super) fn apply_with_locks(
         }
 
         Command::SplitClips { clip_ids, time } => {
-            let timeline = project.active_mut();
+            let roots=crate::compound::split_roots(project.active(),&clip_ids,time)?;
+            let mut staged=project.clone();
+            let mut next=mint.clone();
+            let timeline = staged.active_mut();
             let requested: HashSet<_> = clip_ids.iter().cloned().collect();
             let mut expanded = clip_ids;
             for piece in &timeline.clips {
@@ -494,7 +497,7 @@ pub(super) fn apply_with_locks(
                 let untouched = crate::canvas_preset::untouched_companion(clip)
                     && clip.extra.get("canvasOwner").and_then(serde_json::Value::as_str).is_some_and(|owner|requested.contains(owner));
                 let mut tail = clip.clone();
-                tail.id = mint.next("c");
+                tail.id = next.next("c");
                 tail.start = clip.start + offset;
                 tail.duration = clip.duration - offset;
                 tail.source_start = tail_source;
@@ -531,13 +534,12 @@ pub(super) fn apply_with_locks(
                     tail.extra.insert("canvasOwner".into(),serde_json::json!(owner));
                 }
             }
-            // A split always mints the tail, so "minted anything" and
-            // "changed anything" are the same fact here.
+            if let Some(right)=crate::compound::finish_split(project.active(),timeline,&mut next,&roots,time)?{
+                created=Some(right);
+            }
             let applied = created.is_some();
-            Ok(Outcome {
-                created_id: created,
-                applied,
-            })
+            if applied{*project=staged;*mint=next;}
+            Ok(Outcome { created_id: created, applied })
         }
 
         Command::ReplaceClipMedia {
