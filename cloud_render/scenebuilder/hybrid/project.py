@@ -373,6 +373,8 @@ class Picture:
         if right in (0, len(points)):
             return points[0 if right == 0 else -1][1]
         left, after = points[right - 1], points[right]
+        if fraction == left[0]:
+            return left[1]
         weight = ease((fraction - left[0]) / (after[0] - left[0]), after[2])
         return left[1] + (after[1] - left[1]) * weight
 
@@ -454,19 +456,26 @@ def _compound_plan(timeline, track_order):
     members (including audio/hidden clips), rank from visual members, and
     activate only explicitly styled parents. No source media is synthesized.
     """
-    styles = timeline.get("concatCompoundStylesV1", {})
+    if "concatCompoundStylesV1" not in timeline:
+        return {}, {}
+    styles = timeline["concatCompoundStylesV1"]
     if not isinstance(styles, dict) or len(styles) > 512:
         raise ValueError("Invalid compound parent styles")
-    if not styles:
-        return {}, {}
     nodes, paths = {}, {}
     for clip in timeline["clips"]:
         inner = clip.get("concatClipGroupAncestors", [])
-        # Match native readers, which ignore empty and non-string IDs.
-        ids = [g for g in inner if isinstance(g, str) and g] if isinstance(inner, list) else []
-        outer = clip.get("concatClipGroup")
-        if isinstance(outer, str) and outer:
+        # Match strict native admission for explicit compound documents.
+        # Malformed paths must not silently render as ungrouped children.
+        if not isinstance(inner, list) or any(not isinstance(g, str) or not g for g in inner):
+            raise ValueError(f"Invalid compound ancestor references on {clip['id']}")
+        ids = list(inner)
+        if "concatClipGroup" in clip:
+            outer = clip["concatClipGroup"]
+            if not isinstance(outer, str) or not outer:
+                raise ValueError(f"Invalid compound parent ID on {clip['id']}")
             ids.append(outer)
+        elif ids:
+            raise ValueError(f"Missing outer compound parent on {clip['id']}")
         if len(ids) > 17 or any(len(g) > 128 for g in ids) or len(set(ids)) != len(ids):
             raise ValueError("Invalid or cyclic compound hierarchy")
         paths[clip["id"]] = ids
