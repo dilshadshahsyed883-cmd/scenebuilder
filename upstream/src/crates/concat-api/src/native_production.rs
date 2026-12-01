@@ -925,7 +925,7 @@ pub fn overlay_catalogue(settings: bool) -> Value {
     json!(defs.iter().map(|(id,name)| {
         let mut row=json!({"id":id,"name":name,"family":"overlay","category":if id.starts_with("shape-") {"Shapes"} else {"Editorial"},
             "tool":"batch_edit","action":"overlay_add","editable":true});
-        if settings { row["layers"]=overlay_preset_layers(id).unwrap_or_default(); }
+        if settings { row["layers"] = serde_json::Value::Array(overlay_preset_layers(id).unwrap_or_default()); }
         row
     }).collect::<Vec<_>>())
 }
