@@ -649,6 +649,12 @@ fn calculate(
         selected_ids.push(clip.id.clone());
         staged.active_mut().clips.push(Arc::new(clip));
     }
+    // Copy the appearance through the same native helper as clipboard copies.
+    // Use the original hierarchy, including all complete nested groups, and
+    // keep preview and committed drag identical.
+    if request.duplicate {
+        crate::compound::copy_parent_styles(timeline, staged.active_mut(), &copied_groups, &remap)?;
+    }
     let mut touched = destination_tracks.clone();
     if !request.duplicate {
         touched.extend(moving.iter().map(|c| c.track_id.clone()));
