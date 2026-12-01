@@ -4355,6 +4355,7 @@ impl Studio {
 
     /// Compose a canvas from native editable media, rectangle and title clips.
     pub fn apply_canvas_preset(&mut self, json: &str, all: bool, images:bool, videos:bool) {
+        if !all&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
         let config = match concat_project::canvas_preset::Config::from_json(json) {
             Ok(config) => config, Err(e) => { self.notify(&e, true); return; }
         };
@@ -4371,6 +4372,7 @@ impl Studio {
     }
 
     pub fn apply_canvas_favourites_randomly(&mut self, images:bool,videos:bool,selected_only:bool) {
+        if selected_only&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
         if !images && !videos {self.notify("Choose Images or Video Clips first.",true);return;}
         let pool:Vec<_>=concat_project::canvas_preset::ACTIVE_PRESETS.into_iter().filter(|preset|self.prefs.canvas_preset_favourites.contains(&format!("canvas:{preset}")))
             .filter_map(concat_project::canvas_preset::Config::editor_default).collect();
@@ -4387,6 +4389,7 @@ impl Studio {
     }
 
     pub fn clear_canvas_presets(&mut self, selected_only:bool, images:bool, videos:bool) {
+        if selected_only&&self.selected_parent_id().is_some(){self.notify("Canvas layout presets are child-only; open the compound to edit its layout.",true);return;}
         if !images && !videos { self.notify("Choose Images or Video Clips first.",true);return; }
         self.flush_commit();
         let locked_tracks:Vec<_>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
@@ -5185,6 +5188,7 @@ impl Studio {
     /// One AddLayerClip command means one undo step and one independent layer.
     pub fn place_filter_layer(&mut self, id: &str, label: &str) {
         self.audition = None;
+        if self.selected_parent_id().is_some(){self.apply_catalogue(id,true);return;}
         if cfg!(windows) && !gpu_catalogue_has("filters", id) {
             self.notify(&t("studio.unsupportedGpuControl"), true);
             return;
@@ -5372,6 +5376,7 @@ impl Studio {
 
     /// A catalogue filter or effect, applied to the selected clip's chain.
     pub fn apply_catalogue_targeted(&mut self,id:&str,video:bool,images:bool,videos:bool) {
+        if self.selected_parent_id().is_some()&&video&&!images&&!videos{return;}
         if video && self.sole_selection().and_then(|id|self.clip(&id)).is_some_and(|clip|
             (clip.kind==model::ClipKind::Image && !images)||(clip.kind==model::ClipKind::Video && !videos)) {
             self.notify("This media type is disabled in the shared targeting controls.",true);return;
@@ -5381,7 +5386,7 @@ impl Studio {
 
     pub fn apply_catalogue(&mut self, id: &str, video: bool) {
         if self.selected_parent_id().is_some(){
-            if !video||Catalogue::builtin().get(id).is_none_or(|p|p.kind()!=PackageKind::Effect)||(cfg!(windows)&&!gpu_catalogue_has("video_effects",id)){
+            if !video||Catalogue::builtin().get(id).is_none_or(|p|p.kind()!=PackageKind::Effect)||(cfg!(windows)&&id!=ADJUST_ID&&!gpu_catalogue_has("video_effects",id)&&!gpu_catalogue_has("filters",id)){
                 self.notify("This effect cannot be applied to a compound parent.",true);return;
             }
             self.flush_commit();
@@ -11823,10 +11828,7 @@ impl Studio {
         };
         self.flush_commit();
         if self.selected_parent_id().is_some(){
-            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
-            let Some(base)=concat_project::motion_preset::preset_base(&clip,std::iter::empty())else{self.notify("Clear authored parent keys before applying this preset.",true);return;};
-            if let Ok((keys,preview))=preset.keys(&base,self.frame_seconds()){clip.keys=keys.to_vec();self.stage_parent_clip(group,clip);self.flush_commit();self.seek(preview as f32);}
-            else{self.notify("Motion preset cannot be applied to this parent.",true);}
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetId":preset.id()}));
             return;
         }
         let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
@@ -11870,11 +11872,7 @@ impl Studio {
         let Some(preset) = PhysicsPreset::from_index(index) else { return };
         self.flush_commit();
         if self.selected_parent_id().is_some(){
-            let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
-            let Some(base)=concat_project::motion_preset::preset_base(&clip,std::iter::empty())else{self.notify("Clear authored parent keys before applying this preset.",true);return;};
-            let controls=PhysicsControls{strength:strength as f64,duration:if auto_fit{1.0}else{duration as f64},speed:speed as f64,intensity:intensity as f64};
-            if let Ok((keys,preview))=preset.keys_with(&base,self.frame_seconds(),controls){clip.keys=keys;self.stage_parent_clip(group,clip);self.flush_commit();self.seek(preview as f32);}
-            else{self.notify("Motion preset cannot be applied to this parent.",true);}
+            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetId":preset.id(),"settings":{"strength":strength,"duration":duration,"speed":speed,"intensity":intensity,"auto_fit":auto_fit}}));
             return;
         }
         let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
