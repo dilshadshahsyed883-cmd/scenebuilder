@@ -264,18 +264,9 @@ fn check_compound_document(document: &Map<String, Value>, project: &Project) -> 
         }
         // Refuse corrupt styles rather than letting a legacy flattening
         // fallback silently remove parent appearance. The source stays intact.
-        let Ok(specs) = crate::compound::render_specs(timeline) else {
-            return Err("Invalid compound parent style".into());
-        };
-        // Legacy grouping may be 17 levels; both compositors support only
-        // 16 active render surfaces. Count only explicitly styled parents.
-        if timeline.clips.iter().any(|clip| {
-            crate::drag_edit::group_ancestors(clip).into_iter()
-                .chain(crate::drag_edit::group_of(clip))
-                .filter(|id| specs.contains_key(*id)).count() > 16
-        }) {
-            return Err("Compound render depth exceeds 16 active parents".into());
-        }
+        // The shared render descriptor builder also enforces active depth.
+        // Preserve its specific diagnostic for recovery rather than masking it.
+        crate::compound::render_specs(timeline).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
