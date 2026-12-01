@@ -1,3 +1,5 @@
 Windows x64 artifact-only build requested 2026-11-30 after verified PR #233.
 Merged development commit: e40324e6de222626d97772156420e53f9fa75d37.
 Package SceneBuilder.exe; run targeted regressions and executable smoke checks. No GPU image build, tag, or GitHub Release.
+
+2026-12-02: Owner requests Windows x64 artifact-only EXE build from main after PR #236 (merge 38e5a64ac9a76a08e2ade849da7e2e2a609b6ffa). No GPU image build, tag, release or deployment.
