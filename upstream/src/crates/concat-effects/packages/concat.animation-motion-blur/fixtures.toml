@@ -1,0 +1,32 @@
+# Constant RGBA surfaces remain constant under symmetric shutter sampling.
+# Derived motion uniforms are tested at all bounds and with nonzero motion.
+
+[[probe]]
+name = "default static placement"
+at = "default"
+input = [0.5, 0.25, 0.125, 0.5]
+expect = [0.5, 0.25, 0.125, 0.5]
+tolerance = 0.02
+
+[[probe]]
+name = "minimum shutter parameters"
+at = "min"
+input = [0.5, 0.25, 0.125, 0.5]
+expect = [0.5, 0.25, 0.125, 0.5]
+tolerance = 0.02
+
+[[probe]]
+name = "maximum shutter parameters"
+at = "max"
+input = [0.5, 0.25, 0.125, 0.5]
+expect = [0.5, 0.25, 0.125, 0.5]
+tolerance = 0.02
+
+[[probe]]
+name = "nonzero translation zoom rotation preserves uniform RGBA"
+at = "default"
+params = { strength = 100, motion_x = 0.2, motion_y = -0.1, motion_zoom = 0.3, motion_angle = 15, canvas_aspect = 1.7777777778 }
+input = [0.5, 0.25, 0.125, 0.5]
+expect = [0.5, 0.25, 0.125, 0.5]
+tolerance = 0.02
+
