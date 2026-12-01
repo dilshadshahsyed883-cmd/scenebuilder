@@ -243,6 +243,15 @@ pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::coll
     if styles.len()>512{return Err(refused("Too many compound parent styles"));}
     write_styles(after,&styles)
 }
+/// Copying a child from an open parent does not copy that enclosing parent.
+pub fn detach_copy_scope(clip:&mut Clip,group:&str){
+    let mut ids=path(clip);
+    if let Some(at)=ids.iter().position(|id|id==group){
+        ids.truncate(at);
+        let collapsed=drag_edit::collapsed_group_ids(clip);
+        set_path(clip,ids,collapsed);
+    }
+}
 /// Transient clipboard-only metadata. Never persist it on a pasted clip.
 pub const CLIPBOARD_STYLES_KEY:&str="concatCompoundClipboardStylesV1";
 /// Capture appearance at copy time, even if the source is later edited or deleted.
@@ -250,9 +259,9 @@ pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),Comm
     let selected:HashSet<_>=copies.iter().map(|c|c.id.clone()).collect();
     let mut styles=parent_styles(t)?;
     let hierarchy=nodes(t)?;
-    styles.retain(|id,_|hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
+    styles.retain(|id,_|copies.iter().any(|c|contains(c,id))&&hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
     let snapshot=serde_json::to_value(styles).map_err(|_|refused("Cannot serialize compound clipboard"))?;
-    for clip in copies.iter_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot.clone());}
+    if let Some(clip)=copies.first_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot);}
     Ok(())
 }
 /// Restore only remapped groups present in the copied snapshots, keeping
@@ -442,7 +451,7 @@ fn allowed(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed),
         Command::DragClips{request}=>!request.magnetic,
-        Command::InsertMedia{linked_audio:false,..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
+        Command::InsertMedia{linked_audio:false,..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
         Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
         Command::ClearClipKeys{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..}|
         Command::ApplyGeneratedMotion{..}|Command::ClearGeneratedMotion{..}|Command::SetClipSpeed{..}|Command::SetClipSpeedCurve{..}|Command::FrameClip{..}=>true,
@@ -453,7 +462,7 @@ fn allowed(command:&Command)->bool{
 fn requires_isolation(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>commands.iter().any(requires_isolation),
-        Command::InsertMedia{..}|Command::ReplaceMediaInSlot{..}|Command::TrimClip{ripple:true,..}|Command::RemoveClips{ripple:true,..}=>true,
+        Command::InsertMedia{..}|Command::ReplaceMediaInSlot{..}|Command::CopyClips{..}|Command::TrimClip{ripple:true,..}|Command::RemoveClips{ripple:true,..}=>true,
         Command::DragClips{request}=>request.mode==drag_edit::DragMode::Ripple,
         _=>false,
     }
@@ -536,12 +545,12 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
     if old_styles.iter().any(|(id,style)|new_styles.get(id)!=Some(style)){
         return Err(refused("Scoped child edit changed an existing parent appearance"));
     }
-    // A complete nested duplicate may mint a fresh parent style. Only a
-    // newly minted all-new child group with an existing source style can
-    // extend the table; outside and ancestor appearance remain untouched.
+    // A complete duplicate or clipboard paste may mint a fresh parent style.
+    // Only newly minted all-new child groups may extend the table; outside
+    // and ancestor appearance remain untouched.
     let old_nodes=nodes(before.active())?;
-    for (id,style) in new_styles.iter().filter(|(id,_)|!old_styles.contains_key(*id)){
-        if old_nodes.contains_key(id)||!old_styles.values().any(|old|old==style)
+    for (id,_) in new_styles.iter().filter(|(id,_)|!old_styles.contains_key(*id)){
+        if old_nodes.contains_key(id)
             ||!hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|child|touched.contains(child)&&before.active().clip(child).is_none())){
             return Err(refused("Scoped edit created an invalid compound parent appearance"));
         }
