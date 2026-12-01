@@ -71,7 +71,7 @@ use crate::format::{
 };
 use crate::grading;
 use crate::host::{
-    CachedStrip, Host, MediaArt, WindowArt, cached_media_art, cached_window_art, image_at,
+    Host, MediaArt, WindowArt, image_at,
     image_of, media_art, on_ui_in_project, spawn, spawn_art, spawn_in_project, spawn_strip,
     strip_window, window_art, window_span, window_start,
 };
@@ -174,17 +174,6 @@ impl EnhancePreview {
                 strength,
             ));
             self.after_percent = percent;
-        }
-    }
-}
-
-impl From<CachedStrip> for Strip {
-    fn from(strip: CachedStrip) -> Self {
-        Self {
-            image: strip.image,
-            frames: strip.frames as i32,
-            frame_width: strip.frame_width as i32,
-            height: strip.height as i32,
         }
     }
 }
@@ -3888,24 +3877,12 @@ impl Studio {
                 has_audio,
                 duration,
                 stream,
-                mut pictures,
+                pictures,
                 range,
             } = want;
 
-            // Restore pictures from the project's JPEG artwork cache before
-            // starting a decoder. Peaks already have their own disk cache in
-            // concat-media; thumbnails and filmstrips are what used to be
-            // recreated on every project open.
-            if stream.is_none() && kind != model::MediaKind::Audio {
-                let cached = cached_media_art(&project_path, &id, &path, kind);
-                if let Some(image) = cached.thumbnail {
-                    self.media.thumbs.insert(id.clone(), image);
-                }
-                if let Some(strip) = cached.strip {
-                    self.strips.insert(id.clone(), strip.into());
-                }
-                pictures = !self.media.thumbs.contains_key(&id) || !self.strips.contains_key(&id);
-            }
+            // The worker restores cached pictures before decoding missing art.
+            // Never scan cache directories or read JPEGs on the event loop.
 
             let needs_peaks =
                 (kind == model::MediaKind::Audio || has_audio) && !self.peaks.contains_key(&key);
@@ -4013,10 +3990,6 @@ impl Studio {
                 cell,
                 duration,
             } = want;
-            if let Some(strip) = cached_window_art(&project_path, &id, &path, level, cell) {
-                self.windows.insert(key, strip.into());
-                continue;
-            }
             self.window_pending.insert(key);
             let project = project_path.clone();
             spawn_strip(

@@ -23,10 +23,48 @@ pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
             .map(|word|json!({"text":word["text"],"startMs":word["startMs"],"endMs":word["endMs"]})).collect();
         json!({"startMs":cue["startMs"],"endMs":cue["endMs"],"text":cue["text"],"words":words})
     }).collect();
-    Ok(json!({"version":1,"timing":"imported-word-timestamps","cues":cues}))
+    let mut imported=json!({"version":1,"timing":"imported-word-timestamps","cues":cues});
+    // Preserve report and original segment metadata from generated sidecars.
+    if let Some(segments)=value.get("sourceSegments").filter(|v|v.is_array()) {
+        imported["sourceSegments"]=segments.clone();
+    }
+    // A portable file can carry a historical report, but never echo arbitrary
+    // caller-controlled objects or errors into MCP diagnostic responses.
+    if let Some(report)=value.get("normalization").filter(|v|v.is_object()) {
+        let mut bounded=json!({"remainingValidationErrors":[],"normalizationReady":true,
+            "timelineTimingReady":true,"historicalReport":true});
+        for key in ["originalWordCount","overlapCount","backwardTimestampCount","invalidDurationCount",
+                    "outOfBoundsTimestampCount","correctedTimestampCount","maximumTimingAdjustmentMs","repairLimitMs"] {
+            if let Some(n)=report.get(key).filter(|v|v.as_f64().is_some_and(|n|n.is_finite()&&n>=0.0)) {
+                bounded[key]=n.clone();
+            }
+        }
+        imported["normalization"]=bounded;
+    }
+    Ok(imported)
 }
 
 pub use crate::groq_timing::import_raw_words;
+
+/// Produce a bounded diagnostic-only response; never return the full source
+/// transcript or claim a failed parse is ready for timeline timing.
+pub fn normalization_preview(result:Result<Value,String>)->Value {
+    match result {
+        Ok(value)=>{
+            let word_count=value["cues"].as_array().map(|cues|cues.iter().map(|c|
+                c["words"].as_array().map_or(0,Vec::len)).sum::<usize>()).unwrap_or(0);
+            let report=value.get("normalization").cloned().unwrap_or_else(||json!({
+                "originalWordCount":word_count,"overlapCount":0,"backwardTimestampCount":0,
+                "invalidDurationCount":0,"outOfBoundsTimestampCount":0,
+                "correctedTimestampCount":0,"maximumTimingAdjustmentMs":0,
+                "remainingValidationErrors":[],"normalizationReady":true,"timelineTimingReady":true
+            }));
+            json!({"preview":true,"normalizationReady":true,"timelineTimingReady":true,"normalization":report})
+        }
+        Err(error)=>json!({"preview":true,"normalizationReady":false,"timelineTimingReady":false,
+            "remainingValidationErrors":[error]})
+    }
+}
 
 /// Wrap already validated cues for the existing native editable caption engine.
 pub fn local_caption_artifact(transcript:&Value,source:&str,start:u64,preset:Option<&str>)->Value{
@@ -42,10 +80,11 @@ mod import_tests {
         let raw=json!({"duration":2.0,"words":[{"word":"Hello","start":0.0,"end":0.8},
             {"word":"world.","start":0.32,"end":1.2}]});
         let imported=import_transcript(&raw,2000).unwrap();
-        assert_eq!(imported["cues"][0]["words"][1]["startMs"],800);
+        assert_eq!(imported["cues"][0]["words"][1]["startMs"],560);
         assert_eq!(imported["cues"][0]["words"][1]["endMs"],1200);
         assert!(import_transcript(&raw,1000).is_err());
-        assert!(import_transcript(&json!({"words":[{"word":"A","start":0.0,"end":1.0},{"word":"B","start":0.1,"end":1.2}]}),2000).is_err());
+        assert!(import_transcript(&json!({"words":[{"word":"A","start":0.0,"end":1.0},{"word":"B","start":0.1,"end":1.2}]}),2000).is_ok());
+        assert!(import_transcript(&json!({"words":[{"word":"A","start":0.0,"end":10.0}]}),2000).is_err());
     }
     #[test]
     fn portable_caption_import_is_bounded_and_strips_unneeded_metadata(){

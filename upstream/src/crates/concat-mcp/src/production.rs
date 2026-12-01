@@ -15,8 +15,8 @@ pub fn revision(project: &Value) -> String {
     format!("{:016x}", hash.finish())
 }
 fn zip_action(name:&str)->bool{matches!(name,"gpu_zip_prepare"|"gpu_zip_status"|"gpu_zip_cancel")}
-fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import")}
-fn read_only(name:&str)->bool{matches!(name,"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"gpu_zip_status")}
+fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import"|"narration_normalization_preview")}
+fn read_only(name:&str)->bool{matches!(name,"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"narration_normalization_preview"|"gpu_zip_status")}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
@@ -223,7 +223,7 @@ pub fn schema(name:&str)->Value{
     if narration_action(name) {
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
         let mut required=vec!["path"];
-        if matches!(name,"narration_transcribe"|"narration_read"|"narration_export"|"narration_import") {
+        if matches!(name,"narration_transcribe"|"narration_read"|"narration_export"|"narration_import"|"narration_normalization_preview") {
             props["sourceClipId"]=json!({"type":"string","minLength":1,"maxLength":128});
             required.push("sourceClipId");
         }
@@ -232,6 +232,9 @@ pub fn schema(name:&str)->Value{
             props["applyCaptions"]=json!({"type":"boolean","description":"Default false: only prepare narration for analysis; true also inserts editable captions."});
             props["expectedRevision"]=json!({"type":"string"});
             required.push("confirmUpload");
+        }
+        if name=="narration_normalization_preview" {
+            props["filename"]=json!({"type":"string","minLength":1,"maxLength":240,"description":"Optional project-local JSON filename; otherwise detect matching sidecar."});
         }
         if name=="narration_import" {
             props["confirmImport"]=json!({"type":"boolean","enum":[true]});

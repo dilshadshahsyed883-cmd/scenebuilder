@@ -156,10 +156,81 @@ impl Scratch {
 }
 impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 
+
+ // Use the same portable conversion and source-bound sidecar writer in GUI
+ // and shared-folder headless C Builder.
+ fn portable_narration(value:Value,duration:f64)->Result<Value,String>{
+            let portable=if value["timeBase"].is_null() && value.get("words").is_some(){
+                let duration_ms=(duration*1000.0).round() as u64;
+                let mut converted=narration_timing::import_raw_words(&value,duration_ms)?;
+                converted["timeBase"]=json!("source-clip-playback-ms");
+                converted["durationMs"]=json!(duration_ms);
+                converted
+            }else if value["timeBase"].is_null(){
+                let rows=value.get("segments").or_else(||value.get("cues")).or_else(||value.is_array().then_some(&value))
+                    .and_then(Value::as_array).ok_or("Expected timed narration segments")?;
+                if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
+                let duration_ms=(duration*1000.0).round() as u64;
+                let mut cues=Vec::with_capacity(rows.len());let mut previous=0;
+                for row in rows{
+                    let time=|s:&str,ms:&str|row[ms].as_u64().or_else(||row[s].as_f64().filter(|v|v.is_finite()&&*v>=0.0&&*v*1000.0<=duration_ms as f64+0.5).map(|v|(v*1000.0).round() as u64));
+                    let start=time("start","startMs").ok_or("Missing segment start")?;
+                    let end=time("end","endMs").ok_or("Missing segment end")?;
+                    let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
+                    if start<previous||end<=start||end>duration_ms{return Err("Invalid segment timings".into());}
+                    previous=end;cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
+                }
+                json!({"version":1,"timeBase":"source-clip-playback-ms","timing":"segment-timestamps","durationMs":duration_ms,"cues":cues})
+            }else{value};
+
+    Ok(portable)
+ }
+ pub(crate) struct PreparedNarration {
+    audio_stamp:(u64,u64),
+    portable:Value,
+ }
+ impl PreparedNarration {
+    pub(crate) fn optional_for_audio(audio:&Path,duration:f64)->Result<Option<Self>,String>{
+        let path=audio.with_extension("json");
+        if path==audio {return Ok(None);}
+        let meta=match fs::symlink_metadata(&path){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(err(e)),Ok(m)=>m,
+        };
+        if !meta.is_file()||meta.file_type().is_symlink(){
+            return Err("Narration sidecar must be a regular JSON file".into());
+        }
+        let audio_stamp=file_stamp(audio)?;
+        let (value,_)=transcript(&path)?;
+        let portable=portable_narration(value,duration)?;
+        if file_stamp(audio)?!=audio_stamp{return Err("Narration audio changed during preparation".into());}
+        Ok(Some(Self{audio_stamp,portable}))
+    }
+    pub(crate) fn write(self,audio:&Path,project:&Path,source_clip_id:&str)->Result<(),String>{
+        if file_stamp(audio)?!=self.audio_stamp{return Err("Narration audio changed during generation".into());}
+        write_bound_sidecar(self.portable,self.audio_stamp,project,source_clip_id)
+    }
+ }
+ fn write_bound_sidecar(mut portable:Value,audio_stamp:(u64,u64),project:&Path,source_clip_id:&str)->Result<(),String>{
+            let fields=portable.as_object_mut().ok_or("Expected portable narration object")?;
+            fields.remove("sourceBinding");
+            fields.insert("sourceClipId".into(),json!(source_clip_id));
+            fields.insert("builderAudioStamp".into(),json!({"bytes":audio_stamp.0,"modifiedNs":audio_stamp.1}));
+            let bytes=serde_json::to_vec(&portable).map_err(err)?;
+            let destination=project.join("narration.captions.json");
+            let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&destination).map_err(err)?;
+            use std::io::Write;
+            if let Err(e)=file.write_all(&bytes).and_then(|_|file.sync_all()){
+                drop(file);let _=fs::remove_file(&destination);return Err(err(e));
+            }
+
+    Ok(())
+ }
+
 pub struct Snapshot {
     desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, narration:PathBuf,
     json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
-    duration:f64, opening:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
+    duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
 }
 impl Snapshot {
@@ -181,7 +252,11 @@ impl Snapshot {
         let duration=c_builder::narration_seconds(&narration)?;
         if duration>86400.0 {return Err("Narration exceeds 24 hours".into());}
         let (transcript,transcript_hash)=transcript(&json_path)?;
-        let opening=opening(&transcript,duration)?;
+        let normalized=if transcript["timeBase"].is_null() && transcript.get("words").is_some() {
+            Some(narration_timing::import_raw_words(&transcript,(duration*1000.0).round() as u64)?)
+        } else { None };
+        let normalization=normalized.as_ref().map(|v|v["normalization"].clone()).unwrap_or(Value::Null);
+        let opening=opening(normalized.as_ref().unwrap_or(&transcript),duration)?;
         let intro=match fs::symlink_metadata(library.join("intro")) {
             Ok(_)=>Some(direct_dir(&library,"intro")?),
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
@@ -203,7 +278,7 @@ impl Snapshot {
             story,audio_stamp,transcript_hash,&normal.assets,&intros,c_builder::random_seed()
         ])).map_err(err)?));
         let profile=Profile::default();
-        let s=Self{desktop,media,intro,narration,json_path,audio_stamp,transcript_hash,story,duration,opening,
+        let s=Self{desktop,media,intro,narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
             assets:normal.assets,intros,revision,failures:failures+normal.failures.len(),profile};
         let page=s.page(0)?;Ok((Some(s),page))
     }
@@ -217,6 +292,7 @@ impl Snapshot {
         let next=offset+rows.len();
         Ok(json!({"revision":self.revision,"story":self.story,"durationSeconds":self.duration,
             "maxIntroSeconds":(self.duration/3.0).floor(),"opening":self.opening,
+            "normalization":self.normalization,"timelineGenerationReady":true,
             "introVideos":rows,"introCount":self.intros.len(),"nextOffset":if next<self.intros.len(){Some(next)}else{None},
             "normalImages":self.assets.iter().filter(|a|a.kind=="image").count(),
             "normalVideos":self.assets.iter().filter(|a|a.kind=="video").count(),
@@ -248,44 +324,9 @@ impl Snapshot {
         let copy=(||->Result<(),String>{
             let (value,hash)=transcript(&self.json_path)?;
             if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
-            let mut portable=if value["timeBase"].is_null() && value.get("words").is_some(){
-                let duration_ms=(self.duration*1000.0).round() as u64;
-                let mut converted=narration_timing::import_raw_words(&value,duration_ms)?;
-                converted["timeBase"]=json!("source-clip-playback-ms");
-                converted["durationMs"]=json!(duration_ms);
-                converted
-            }else if value["timeBase"].is_null(){
-                let rows=value.get("segments").or_else(||value.get("cues")).or_else(||value.is_array().then_some(&value))
-                    .and_then(Value::as_array).ok_or("Expected timed narration segments")?;
-                if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
-                let duration_ms=(self.duration*1000.0).round() as u64;
-                let mut cues=Vec::with_capacity(rows.len());let mut previous=0;
-                for row in rows{
-                    let time=|s:&str,ms:&str|row[ms].as_u64().or_else(||row[s].as_f64().filter(|v|v.is_finite()&&*v>=0.0&&*v*1000.0<=duration_ms as f64+0.5).map(|v|(v*1000.0).round() as u64));
-                    let start=time("start","startMs").ok_or("Missing segment start")?;
-                    let end=time("end","endMs").ok_or("Missing segment end")?;
-                    let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
-                    if start<previous||end<=start||end>duration_ms{return Err("Invalid segment timings".into());}
-                    previous=end;cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
-                }
-                json!({"version":1,"timeBase":"source-clip-playback-ms","timing":"segment-timestamps","durationMs":duration_ms,"cues":cues})
-            }else{value};
-            // Bind the portable sidecar to the exact generated narration clip
-            // and the source audio inspected during planning.
-            if file_stamp(&self.narration)?!=self.audio_stamp{
-                return Err("Narration audio changed during generation".into());
-            }
-            let fields=portable.as_object_mut().ok_or("Expected portable narration object")?;
-            fields.remove("sourceBinding");
-            fields.insert("sourceClipId".into(),json!(format!("c{}",shots.len()+1)));
-            fields.insert("builderAudioStamp".into(),json!({"bytes":self.audio_stamp.0,"modifiedNs":self.audio_stamp.1}));
-            let bytes=serde_json::to_vec(&portable).map_err(err)?;
-            let destination=project.join(json_name);
-            let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&destination).map_err(err)?;
-            use std::io::Write;
-            if let Err(e)=file.write_all(&bytes).and_then(|_|file.sync_all()){
-                drop(file);let _=fs::remove_file(&destination);return Err(err(e));
-            }
+            let portable=portable_narration(value,self.duration)?;
+            PreparedNarration{audio_stamp:self.audio_stamp,portable}.write(
+                &self.narration,&project,&format!("c{}",shots.len()+1))?;
             Ok(())
         })();
         let ready=copy.is_ok();

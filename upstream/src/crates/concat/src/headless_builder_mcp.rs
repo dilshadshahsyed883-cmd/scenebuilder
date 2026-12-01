@@ -72,7 +72,7 @@ impl Backend for SharedBuilder{
             },
             Request::LiveInspect{path,action,args} if path=="c-builder-shared"&&action=="c_builder_headless_inspect"=>self.inspect(args),
             Request::LiveBulk{path,spec} if path=="c-builder-shared"&&spec["action"]=="c_builder_headless_generate"=>self.generate(spec),
-            Request::LiveInspect{path,action,args} if matches!(action.as_str(),"narration_status"|"narration_read")=>self.local_narration(&path,&action,args),
+            Request::LiveInspect{path,action,args} if matches!(action.as_str(),"narration_status"|"narration_read"|"narration_normalization_preview")=>self.local_narration(&path,&action,args),
             Request::LiveBulk{path,spec} if matches!(spec["action"].as_str(),Some("narration_import"|"narration_export"|"narration_transcribe"|"narration_cancel"))=>{
                 let action=spec["action"].as_str().expect("matched action").to_owned();
                 self.local_narration(&path,&action,spec)
@@ -388,9 +388,10 @@ impl SharedBuilder {
             }
             return self.start_groq(dir,source,fingerprint,&args,&revision);
         }
-        if action=="narration_import"{
-            if self.groq.is_some(){return Err(denied("Finish or cancel the active narration job before importing"));}
-            if args["confirmImport"]!=true{return Err(denied("Confirm local narration import"));}
+        if matches!(action,"narration_import"|"narration_normalization_preview"){
+            let preview=action=="narration_normalization_preview";
+            if !preview && self.groq.is_some(){return Err(denied("Finish or cancel the active narration job before importing"));}
+            if !preview && args["confirmImport"]!=true{return Err(denied("Confirm local narration import"));}
             let filename=args["filename"].as_str().unwrap_or(&default_name);
             if filename.len()>240||filename.starts_with('.')||!filename.to_ascii_lowercase().ends_with(".json")||
                 filename.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|')){
@@ -445,21 +446,24 @@ impl SharedBuilder {
             if self.narration_source(&dir,&view,source)?.0!=fingerprint {
                 return Err(denied("Narration changed during import; retry with the current audio"));
             }
-            let transcript=if value["timeBase"].is_null() {
+            let result:Result<Value,String>=if value["timeBase"].is_null() {
                 // The builder copies the original sidecar into the project.
                 // Phrase timing refers to the entire original normal-speed audio.
                 if fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
                     return Err(denied("Raw narration JSON requires untrimmed normal-speed narration"));
                 }
-                if value.get("words").is_some(){concat_speech::groq::import_raw_words(&value,duration).map_err(ApiError::invalid)?}
-                else{shared_segments(&value,duration).map_err(ApiError::invalid)?}
+                if value.get("words").is_some(){concat_speech::groq::import_raw_words(&value,duration)}
+                else{shared_segments(&value,duration)}
             }else if value["timing"]=="segment-timestamps"{
                 if value["timeBase"]!="source-clip-playback-ms"||value["durationMs"].as_u64()!=Some(duration){
                     return Err(ApiError::invalid("Segment JSON does not match narration duration"));
                 }
-                shared_segments(&value,duration).map_err(ApiError::invalid)?
-            }else{concat_speech::groq::import_transcript(&value,duration).map_err(ApiError::invalid)?};
+                shared_segments(&value,duration)
+            }else{concat_speech::groq::import_transcript(&value,duration)};
+            if preview {return Ok(concat_speech::groq::normalization_preview(result));}
+            let transcript=result.map_err(ApiError::invalid)?;
             let count=transcript["cues"].as_array().map_or(0,Vec::len);
+            let normalization=transcript["normalization"].clone();
             let apply=args["applyCaptions"]==true;
             if apply{
                 let artifact=concat_speech::groq::local_caption_artifact(&transcript,source,start,args["presetId"].as_str());
@@ -469,7 +473,7 @@ impl SharedBuilder {
             self.groq_terminal=None;
             self.narration=Some(LocalNarration{dir,source:source.to_owned(),fingerprint,transcript});
             return Ok(json!({"imported":true,"transcriptReady":true,"cueCount":count,"sourceClipId":source,
-                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"captionsApplied":apply,"revision":revision}));
+                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"captionsApplied":apply,"revision":revision,"normalization":normalization}));
         }
         let n=self.narration.as_ref().filter(|n|n.dir==dir&&n.source==source&&n.fingerprint==fingerprint)
             .ok_or_else(||denied("Import narration JSON again; no matching local transcript"))?;

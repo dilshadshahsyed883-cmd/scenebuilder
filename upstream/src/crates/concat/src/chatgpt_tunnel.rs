@@ -288,6 +288,29 @@ impl Tunnel {
         self.stop();
     }
 
+    /// Stop the current transport and wait for Windows to release the
+    /// old tunnel claim before starting the opposite mode. Never overlap
+    /// the detached supervisor and the new Live runtime.
+    pub fn stop_for_switch(&mut self) -> Result<(), String> {
+        let id = self.saved_id().to_owned();
+        self.disconnect();
+        #[cfg(windows)]
+        {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if !self.status().active && windows_process::claim(&id).is_ok() {
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err("Previous ChatGPT tunnel is still stopping; retry the mode switch".into());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        #[cfg(not(windows))]
+        { let _ = id; Ok(()) }
+    }
+
     pub fn stop(&mut self) {
         if let Some(stop) = self.stop.take() { let _ = stop.send(()); }
         if let Some(worker) = self.worker.take() { let _ = worker.join(); }

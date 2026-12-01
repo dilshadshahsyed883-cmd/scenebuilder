@@ -319,6 +319,12 @@ impl Studio {
             if !args.as_object().is_some_and(|o|o.keys().all(|k|k=="path")) {return Err(invalid("Unexpected narration status field"));}
             return Ok(Reply::Document(self.captions.narration_status(self)));
         }
+        if action == "narration_normalization_preview" {
+            if !args.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"path"|"sourceClipId"|"filename"))) {return Err(invalid("Unexpected narration preview field"));}
+            let source=args["sourceClipId"].as_str().ok_or_else(||invalid("Specify sourceClipId"))?;
+            let filename=match args.get("filename"){Some(v)=>Some(v.as_str().ok_or_else(||invalid("Invalid filename"))?),None=>None};
+            return self.captions.narration_normalization_preview(self,source,filename).map(Reply::Document).map_err(ApiError::failed);
+        }
         if action == "narration_read" {
             if !args.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"path"|"sourceClipId"|"offset"|"limit"|"includeWords"))) {return Err(invalid("Unexpected narration read field"));}
             let source=args["sourceClipId"].as_str().ok_or_else(||invalid("Specify sourceClipId"))?;

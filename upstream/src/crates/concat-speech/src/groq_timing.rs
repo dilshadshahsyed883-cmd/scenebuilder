@@ -137,9 +137,41 @@ pub fn valid_transcript(value: &Value, limit: u64) -> bool {
     true
 }
 
-/// Raw verbose ASR JSON: word timings are seconds from the original,
-/// untrimmed audio. Normalize bounded timing artifacts without dropping words.
-/// Allow the existing duration rounding tolerance.
+/// Maximum individual endpoint repair for raw ASR, in milliseconds.
+/// Beyond this bound the transcript needs review rather than speculative alignment.
+const MAX_RAW_REPAIR_MS: f64 = 1000.0;
+
+/// Normalize the raw endpoint sequence by bounded least-squares isotonic
+/// regression. Subtract the mandatory one-ms word durations so a monotone
+/// solution enforces nonoverlap and positive duration. Pool only conflicting
+/// neighbors; already valid integral timings stay unchanged. O(n) space/time.
+fn repair_raw_endpoints(raw: &[f64], limit: u64) -> Vec<u64> {
+    struct Block { first: usize, last: usize, sum: f64, count: usize }
+    let mut blocks: Vec<Block> = Vec::new();
+    for (i, &v) in raw.iter().enumerate() {
+        let offset = (i + 1) / 2;
+        blocks.push(Block { first: i, last: i, sum: v - offset as f64, count: 1 });
+        while blocks.len() > 1 {
+            let n = blocks.len();
+            if blocks[n-2].sum / blocks[n-2].count as f64
+                <= blocks[n-1].sum / blocks[n-1].count as f64 { break; }
+            let b = blocks.pop().expect("nonempty");
+            let a = blocks.last_mut().expect("preceding block");
+            a.last = b.last; a.sum += b.sum; a.count += b.count;
+        }
+    }
+    let upper = (limit - (raw.len()/2) as u64) as f64;
+    let mut result = vec![0; raw.len()];
+    for b in blocks {
+        let level = (b.sum / b.count as f64).round().clamp(0.0, upper) as u64;
+        for i in b.first..=b.last { result[i] = level + ((i+1)/2) as u64; }
+    }
+    result
+}
+
+/// Raw verbose ASR word timestamps are seconds from the original untrimmed
+/// audio. Repair numeric artifacts before strict validation. The input is
+/// borrowed, never rewritten; the same deterministic result feeds every importer.
 pub fn import_raw_words(value:&Value,limit:u64)->Result<Value,String>{
     if limit==0 || limit>14_400_000 {return Err("Invalid narration duration".into());}
     if let Some(duration)=value.get("duration") {
@@ -151,20 +183,60 @@ pub fn import_raw_words(value:&Value,limit:u64)->Result<Value,String>{
     }
     let raw=value["words"].as_array().filter(|w|!w.is_empty()&&w.len()<=100_000)
         .ok_or("Raw narration requires actual word timestamps")?;
-    let mut words=Vec::with_capacity(raw.len());
-    for word in raw {
-        let text=word["word"].as_str().or_else(||word["text"].as_str())
-            .map(str::trim).filter(|t|!t.is_empty()&&t.len()<=1024).ok_or("Missing word text")?;
-        let start=word["start"].as_f64().filter(|v|v.is_finite()&&*v>=0.0).ok_or("Invalid word start")?;
-        let end=word["end"].as_f64().filter(|v|v.is_finite()&&*v>start&&*v*1000.0<=limit as f64+50.0).ok_or("Invalid word end")?;
-        if start*1000.0 >= limit as f64 {return Err("Invalid word start".into());}
-        let (a,z)=rounded_interval(start*1000.0,end*1000.0,limit);
-        append_normalized(&mut words,text,a,z,limit,500)
-            .map_err(|_|"Raw word timing overlaps excessively or has no remaining duration")?;
+    if raw.len() as u64 > limit {
+        return Err("Narration has insufficient milliseconds for its word count".into());
     }
+    let mut endpoints=Vec::with_capacity(raw.len()*2);
+    let mut texts=Vec::with_capacity(raw.len());
+    let (mut overlaps,mut backwards,mut invalid,mut bounds)=(0usize,0usize,0usize,0usize);
+    let mut previous: Option<(f64,f64)>=None;
+    for (i,word) in raw.iter().enumerate() {
+        let text=word["word"].as_str().or_else(||word["text"].as_str())
+            .filter(|t|!t.trim().is_empty()&&t.len()<=1024)
+            .ok_or_else(||format!("Missing or invalid word text at index {i}"))?;
+        let read=|key:&str|word[key].as_f64().map(|v|v*1000.0).filter(|v|v.is_finite())
+            .ok_or_else(||format!("Missing or nonfinite {key} at word index {i}"));
+        let a=read("start")?; let z=read("end")?;
+        if let Some((pa,pz))=previous {
+            if a<pz {overlaps+=1;}
+            if a<pa || z<pz {backwards+=1;}
+        }
+        if z<=a {invalid+=1;}
+        for v in [a,z] {
+            if v<0.0 || v>limit as f64 {bounds+=1;}
+            if v < -MAX_RAW_REPAIR_MS || v > limit as f64 + MAX_RAW_REPAIR_MS {
+                return Err(format!("Unrecoverable word {i}: timestamp {v} ms outside audio repair bound"));
+            }
+        }
+        previous=Some((a,z));
+        endpoints.extend([a,z]); texts.push(text);
+    }
+    let repaired=repair_raw_endpoints(&endpoints,limit);
+    let mut max_adjustment=0.0f64;
+    let mut corrected=0usize;
+    for (i,(&before,&after)) in endpoints.iter().zip(&repaired).enumerate() {
+        let delta=(before-after as f64).abs();
+        max_adjustment=max_adjustment.max(delta);
+        if delta>0.000001 {corrected+=1;}
+        if delta>MAX_RAW_REPAIR_MS {
+            return Err(format!("Unrecoverable word {}: requires {:.3} ms timing adjustment (maximum {} ms); overlaps={overlaps}, backward={backwards}, invalidDuration={invalid}, outOfBounds={bounds}",i/2,delta,MAX_RAW_REPAIR_MS));
+        }
+    }
+    let words:Vec<_>=texts.iter().enumerate().map(|(i,text)|
+        json!({"text":text,"startMs":repaired[2*i],"endMs":repaired[2*i+1]})).collect();
     let mut transcript=make_transcript(&words)?;
     transcript["timing"]=json!("imported-word-timestamps");
-    if !valid_transcript(&transcript,limit){return Err("Invalid normalized word timings".into());}
+    if !valid_transcript(&transcript,limit){return Err("Invalid normalized word timings after repair".into());}
+    // Keep provider segment information for planning/audit without treating
+    // potentially raw nested word timings as normalized karaoke cues.
+    if let Some(segments)=value.get("segments") {transcript["sourceSegments"]=segments.clone();}
+    transcript["normalization"]=json!({
+        "originalWordCount":raw.len(),"overlapCount":overlaps,"backwardTimestampCount":backwards,
+        "invalidDurationCount":invalid,"outOfBoundsTimestampCount":bounds,
+        "correctedTimestampCount":corrected,"maximumTimingAdjustmentMs":max_adjustment,
+        "remainingValidationErrors":[],"normalizationReady":true,"timelineTimingReady":true,
+        "repairLimitMs":MAX_RAW_REPAIR_MS
+    });
     Ok(transcript)
 }
 
@@ -200,8 +272,8 @@ mod tests {
         assert_eq!(words[3]["startMs"],650);
         assert!(valid_transcript(&make_transcript(&words).unwrap(),1000));
         let imported=import_raw_words(&json!({"words":raw}),1000).unwrap();
-        assert_eq!(imported["cues"][0]["words"][0]["endMs"],190);
-        assert_eq!(imported["cues"][0]["words"][1]["startMs"],190);
+        assert_eq!(imported["cues"][0]["words"][0]["endMs"],195);
+        assert_eq!(imported["cues"][0]["words"][1]["startMs"],195);
     }
     #[test]
     fn centisecond_slack_never_collapses_a_short_word() {
@@ -245,6 +317,29 @@ mod tests {
         assert!(append_words(&json!(null),0.0,2.0,1.0,2000,&mut vec![]).is_err());
         assert!(append_words(&json!([{"word":"x","start":1.0,"end":1.0}]),0.0,2.0,1.0,2000,&mut vec![]).is_err());
         assert!(!valid_transcript(&json!({"version":1,"cues":[{"startMs":0,"endMs":500,"text":"x","words":[]}]}),2000));
+    }
+    #[test]
+    fn raw_repair_recovers_overlaps_backwards_collapsed_and_audio_boundary() {
+        let raw=json!({"duration":4.0,"segments":[{"start":0.0,"end":4.0,"text":"example"}],
+            "words":[{"word":"a","start":0.1,"end":1.0},
+            {"word":"b","start":0.28,"end":1.3},{"word":"c","start":0.25,"end":0.25},
+            {"word":"d","start":1.8,"end":1.7},{"word":"e","start":3.8,"end":4.1}]});
+        let before=raw.clone();
+        let repaired=import_raw_words(&raw,4000).unwrap();
+        assert_eq!(raw,before);
+        assert!(valid_transcript(&repaired,4000));
+        assert_eq!(repaired["sourceSegments"],raw["segments"]);
+        assert_eq!(repaired["normalization"]["originalWordCount"],5);
+        assert_eq!(repaired["normalization"]["invalidDurationCount"],2);
+        assert_eq!(repaired["normalization"]["outOfBoundsTimestampCount"],1);
+        assert_eq!(repaired,import_raw_words(&raw,4000).unwrap());
+        let words:Vec<Value>=repaired["cues"].as_array().unwrap().iter().flat_map(|c|
+            c["words"].as_array().unwrap().iter()).map(|w|json!({
+                "word":w["text"],"start":w["startMs"].as_u64().unwrap() as f64/1000.0,
+                "end":w["endMs"].as_u64().unwrap() as f64/1000.0})).collect();
+        let again=import_raw_words(&json!({"words":words}),4000).unwrap();
+        assert_eq!(again["cues"],repaired["cues"]);
+        assert_eq!(again["normalization"]["correctedTimestampCount"],0);
     }
     #[test]
     fn rejects_words_outside_source_or_overlapping() {
