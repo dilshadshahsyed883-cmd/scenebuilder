@@ -397,11 +397,11 @@ def timeline_frames(plan, temporary, log, profiler=None):
         captions_by_rank = (captions_by_scope.get(scope, {}) if selected_captions is None
                             else selected_captions)
         overrides = {} if overrides is None else overrides
-        entries = list(entries_by_scope.get(scope, ()) if selected_entries is None else selected_entries)
-        # Retain the original list for scope-wide particle passes. A segment
-        # variant only runs the endpoint's own full-canvas effect; unchanged
-        # direct children are still handled once on the final scope surface.
-        full_canvas_entries = entries.copy()
+        # The scope's rows are read-only. Boundary variants build a new
+        # prefix/suffix list below, so no per-scope defensive copy is needed.
+        entries = entries_by_scope.get(scope, ()) if selected_entries is None else selected_entries
+        # Retain the original rows for scope-wide particle passes.
+        full_canvas_entries = entries
         segments = {}
         active_boundaries = (boundaries.get(scope, ()) if selected_boundaries is None
                              else selected_boundaries)
@@ -582,19 +582,37 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     canvas = apply_particles(canvas, settings, index)
         return canvas
 
+    # The hierarchy and ranks are immutable for this export invocation.
+    # Cache only lightweight rows, lazily for paths actually encountered.
+    # Active membership and the per-frame node bound remain frame-local.
+    ancestor_rows = {}
+    def ancestors(path):
+        cached = ancestor_rows.get(path)
+        if cached is not None:
+            return cached
+        if len(path) > 16:
+            raise ValueError("CUDA compound render hierarchy exceeds supported bounds")
+        rows = []
+        for depth, ident in enumerate(path):
+            child = path[:depth+1]
+            rank, parent = plan.compound_parents[ident]
+            rows.append((child[:-1], (rank, parent.span.start, None, child)))
+        result = tuple(rows)
+        ancestor_rows[path] = result
+        return result
+
     def frame_entries(active, index, active_cuts):
         entries, boundaries = {}, {}
         seen = set()
         def activate(path):
-            for depth, ident in enumerate(path):
-                child = path[:depth+1]
+            for owner, row in ancestors(path):
+                child = row[3]
                 if child in seen:
                     continue
                 seen.add(child)
-                if depth >= 16 or len(seen) > 512:
+                if len(seen) > 512:
                     raise ValueError("CUDA compound render hierarchy exceeds supported bounds")
-                rank, parent = plan.compound_parents[ident]
-                entries.setdefault(child[:-1], []).append((rank, parent.span.start, None, child))
+                entries.setdefault(owner, []).append(row)
         # Centered native cuts may begin before the incoming nominal clip.
         # Schedule the cut owner through pre-roll, suppressing both endpoints.
         endpoints = {clip.id for cut in active_cuts.values()
