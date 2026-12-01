@@ -149,7 +149,11 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('callback clear-generated-motion(', model)
         self.assertIn('keys.on_clear_generated_motion(', LIB)
         self.assertIn('clear_generated_motion_bulk(', BULK)
-        self.assertIn('generated_ownership(clip).is_some()', BULK)
+        clear = BULK.split("pub fn clear_generated_motion_bulk(", 1)[1].split("pub fn apply_animation_favourites(", 1)[0]
+        self.assertIn("generated_ownership(clip).is_some_and(|owned|", clear)
+        self.assertIn('!owned.recipe.as_ref().is_some_and(|recipe|recipe.get("slotSettings").is_some())', clear)
+        self.assertIn("expected_keys: clip.keys.clone()", clear)
+        self.assertIn("(!selected_only || selected.contains(&clip.id))", clear)
         self.assertIn('pub fn clear_generated(', project)
         self.assertIn('Command::ClearGeneratedMotion', properties)
 
