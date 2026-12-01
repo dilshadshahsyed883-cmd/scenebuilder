@@ -137,6 +137,17 @@ jobs:
             rustfmt --edition 2024 --emit stdout "$module" > /dev/null
           done
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio/caption_preview.rs > /dev/null
+      - name: Regenerate native worker fixtures when earlier stages were skipped
+        if: steps.resume.outputs.worker == 'true' && steps.scope.outputs.ui_only != 'true' && (steps.resume.outputs.project != 'true' || steps.resume.outputs.builder != 'true')
+        run: |
+          if [ "${{ steps.resume.outputs.project }}" != true ]; then
+            for fixture in generated_canvas_documents_reopen_with_editable_layers content_keyframes_compose_inside_fixed_aperture_and_survive_reapply shaped_apertures_cover_original_and_match_cross_renderer_samples dense_generated_keys_survive_application_and_document_io write_native_caption_requests_for_worker_zip_integration; do
+              cargo test --locked --manifest-path upstream/src/Cargo.toml -p concat-project --features schema --lib "$fixture"
+            done
+          fi
+          if [ "${{ steps.resume.outputs.builder }}" != true ]; then
+            cargo test --locked --manifest-path tools/cbuilder-source-check/Cargo.toml write_real_duration_edit_for_worker_zip_regression
+          fi
       - name: Build shared animation generator for CUDA manifest parity
         if: steps.resume.outputs.worker == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src

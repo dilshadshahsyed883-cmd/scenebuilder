@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from cloud_render.scenebuilder.hybrid.contract import FrameSpan, cuda
-from cloud_render.scenebuilder.hybrid.project import NativeCut
+from cloud_render.scenebuilder.hybrid.project import NativeCut, Picture
 from cloud_render.scenebuilder.hybrid.render import native_transition_frame
 from cloud_render.scenebuilder.hybrid.transitions import (Transition, render_transition,
     PROFESSIONAL_IDS, professional_controls, NATIVE_TRANSITIONS)
@@ -40,8 +40,8 @@ class TransitionTimingTests(unittest.TestCase):
                 Transition(kind, FrameSpan(10, 14), params=tuple(controls.items()))
 
     def test_native_stage_composites_both_stacks_and_holds_the_outgoing_source(self):
-        outgoing = SimpleNamespace(span=FrameSpan(0, 10))
-        incoming = SimpleNamespace(span=FrameSpan(10, 20))
+        outgoing = Picture("old", "image", None, FrameSpan(0, 10), 0., 1., {})
+        incoming = Picture("new", "image", None, FrameSpan(10, 20), 0., 1., {})
         cut = NativeCut(0, Transition("native-fade-white", FrameSpan(8, 14)),
                         outgoing, incoming, True)
         with (

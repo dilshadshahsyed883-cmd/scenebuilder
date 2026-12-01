@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cloud_render.scenebuilder.gpu.worker import RenderWorker
-from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION
+from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION
 from cloud_render.scenebuilder.project_bundle import TransferError, pack, restore
 
 
@@ -48,7 +48,7 @@ class RenderContractTests(unittest.TestCase):
         pack(self.project, source)
         for name, change in (
             ("wrong-id", lambda c: c.update(render_contract={"id": "wrong", "version": 1})),
-            ("wrong-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": RENDER_CONTRACT_VERSION + 1})),
+            ("wrong-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": max(RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION) + 1})),
             ("boolean-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": True})),
             ("string-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": "1"})),
             ("float-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": 1.0})),
@@ -108,7 +108,8 @@ class RenderContractTests(unittest.TestCase):
             status = worker.status("mismatch")
             self.assertEqual(status["state"], "failed")
             self.assertIn("contract does not match", status["error"])
-            self.assertNotIn("output_sha256", status)
+            self.assertEqual(status["output_sha256"], "")
+            self.assertEqual(status["output_size"], 0)
             self.assertEqual((worker.inputs / "mismatch/project.zip").read_bytes(), data)
             data = source.read_bytes()
             worker.accept("following", io.BytesIO(data), len(data), hashlib.sha256(data).hexdigest(),

@@ -49,9 +49,9 @@ class TransitionInspectorUiTests(unittest.TestCase):
         labels = re.findall(r'label: (?:I18n.t\("([^"]+)"\)|"([^"]+)");', strip)
         self.assertEqual([left or right for left, right in labels][:7], [
             "common.media", "common.text", "mediaPane.transitions", "Animations",
-            "mediaPane.filters", "common.effects", "Adjustment"])
-        for label, index in (("common.effects",4),):
-            self.assertRegex(strip, rf'label: I18n.t\("{re.escape(label)}"\);\s*current: root.tab == {index};\s*clicked => \{{ root.tab = {index}; \}}')
+            "common.effects", "Adjustment", "Templates"])
+        self.assertRegex(strip, r'label: I18n.t\("common.effects"\);\s*current: root.tab == 4 \|\| root.tab == 5;\s*clicked => \{ root.tab = 4; root.audio-shelf = false; \}')
+        self.assertRegex(strip, r'label: "Templates";\s*current: root.tab == 8;\s*clicked => \{ root.tab = 8; \}')
         self.assertRegex(strip,r'label: "Adjustment";\s*current: root.tab == 6;\s*clicked => \{ root.tab = 6; \}')
         self.assertNotIn("C Builder", strip)
         self.assertNotIn("CBuilderPane", text)

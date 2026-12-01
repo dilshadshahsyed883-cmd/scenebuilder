@@ -51,7 +51,7 @@ def fixture_bytes(count):
     return json.dumps(project_fixture(count), separators=(",", ":")).encode("utf-8")
 
 
-def bundle_fixture(manifest, media_bytes=0):
+def bundle_fixture(manifest, media_bytes=1):
     buffer = io.BytesIO()
     member = "media/" + "b" * 32 + ".jpg"
     media = b"x" * media_bytes
