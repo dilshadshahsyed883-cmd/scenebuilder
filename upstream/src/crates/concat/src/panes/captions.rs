@@ -414,6 +414,7 @@ impl CaptionsPane {
                     studio.notify("Project changed; import cancelled",true);return;
                 }
                 match self.narration_import_path(studio,&source,&path) {
+                    Ok(result) if result["wordTimingAvailable"]==false=>studio.notify("Segment narration imported for timeline analysis (no karaoke word timestamps)",false),
                     Ok(_)=>match self.apply_imported_captions(studio,&source,None) {
                         Ok(_)=>studio.notify("Local JSON imported — editable karaoke captions created",false),
                         Err(error)=>studio.notify(&error,true),
@@ -710,6 +711,7 @@ impl CaptionsPane {
         page["sourceClipId"]=serde_json::json!(source);
         page["timelineStartMs"]=serde_json::json!((studio.clip(source).ok_or("Narration clip removed")?.start*1000.0).round() as u64);
         page["durationMs"]=serde_json::json!((request.duration*1000.0).round() as u64);
+        page["wordTimingAvailable"]=serde_json::json!(concat_speech::groq::word_timing_available(transcript));
         Ok(page)
     }
 
@@ -733,7 +735,7 @@ impl CaptionsPane {
             "timelineStartMs":(clip.start*1000.0).round() as u64,
             "durationMs":(request.duration*1000.0).round() as u64,
             "timeBase":"source-clip-playback-ms","model":if self.groq_state.imported {"imported-json"}else{concat_speech::groq::MODEL},
-            "cues":cues
+            "timing":transcript["timing"],"cues":cues
         });
         let bytes=serde_json::to_vec_pretty(&document).map_err(|e|e.to_string())?;
         if bytes.len()>32*1024*1024 {return Err("Narration JSON exceeds 32 MiB".into());}
@@ -805,10 +807,11 @@ impl CaptionsPane {
         let stamp=media_stamp(&request.path).ok_or("Narration source file is unavailable")?;
         let count=transcript["cues"].as_array().map_or(0,Vec::len);
         let normalization=transcript["normalization"].clone();
+        let word_timing=concat_speech::groq::word_timing_available(&transcript);
         self.groq_state=GroqState{request:Some(request),stamp:Some(stamp),transcript:Some(transcript),
             imported:true,..GroqState::default()};
         Ok(serde_json::json!({"imported":true,"filename":filename,"sourceClipId":source,
-            "cueCount":count,"transcriptReady":true,"normalization":normalization,"apiCalled":false,"gpuCacheWritten":false}))
+            "cueCount":count,"transcriptReady":true,"normalization":normalization,"wordTimingAvailable":word_timing,"apiCalled":false,"gpuCacheWritten":false}))
     }
 
     fn read_narration_import(studio:&Studio,source:&str,path:&Path)->Result<serde_json::Value,String>{
@@ -835,7 +838,7 @@ impl CaptionsPane {
         if value["timeBase"].is_null() && (clip.source_start!=0.0 || clip.speed!=1.0) {
             return Err("Raw JSON requires untrimmed normal-speed audio".into());
         }
-        concat_speech::groq::import_transcript(&value,(clip.duration*1000.0).round() as u64)
+        concat_speech::groq::import_narration(&value,(clip.duration*1000.0).round() as u64)
     }
 
     /// Only project-local sidecars and the exact narration media sibling in
@@ -876,6 +879,7 @@ impl CaptionsPane {
         if !self.groq_source_matches(studio,request){return Err("Narration changed after import".into());}
         let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
         let start=(studio.clip(source).ok_or("Narration clip missing")?.start*1000.0).round() as u64;
+        if !concat_speech::groq::word_timing_available(transcript){return Err("Segment-only narration is ready for analysis, but karaoke requires word timestamps".into());}
         let artifact=concat_speech::groq::local_caption_artifact(transcript,source,start,preset);
         studio.apply_result(Command::ImportGpuCaptions{artifact})?;
         self.groq_state.apply_captions=true;
