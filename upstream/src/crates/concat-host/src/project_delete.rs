@@ -411,26 +411,34 @@ mod native_recycle {
         }
         let volume: Vec<u16> = local[..3].encode_utf16().chain(Some(0)).collect();
         let wide: Vec<u16> = std::ffi::OsStr::new(local).encode_wide().chain(Some(0)).collect();
-        let error = |e: windows::core::Error| format!("Native Windows Recycle Bin refused the operation: {e}");
+        // Preserve the exact failing shell stage. Source-access failures can
+        // come from an open file handle or an ACL; do not bypass the project
+        // lock or retry as a permanent delete.
+        let error = |stage: &'static str| move |e: windows::core::Error| {
+            let detail = if e.code().0 as u32 == 0x8027_0021 {
+                " (source access denied; check open handles and folder permissions)"
+            } else { "" };
+            format!("Native Windows Recycle Bin failed during {stage}: {e}{detail}")
+        };
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
-                .ok().map_err(error)?;
+                .ok().map_err(error("COM initialization"))?;
             let _apartment = Apartment;
             if GetDriveTypeW(PCWSTR(volume.as_ptr())) != 3 {
                 return Err("Project is not on a local fixed drive; no delete attempted".into());
             }
             let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
                 ..Default::default() };
-            SHQueryRecycleBinW(PCWSTR(volume.as_ptr()), &mut info).map_err(error)?;
-            let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER).map_err(error)?;
-            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).map_err(error)?;
+            SHQueryRecycleBinW(PCWSTR(volume.as_ptr()), &mut info).map_err(error("volume Recycle Bin query"))?;
+            let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER).map_err(error("create shell file operation"))?;
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).map_err(error("resolve source item"))?;
             operation.SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE
-                | FOF_NOERRORUI | FOF_SILENT).map_err(error)?;
+                | FOF_NOERRORUI | FOF_SILENT).map_err(error("set recycle-only flags"))?;
             let recycled = Arc::new(AtomicBool::new(false));
             let sink: IFileOperationProgressSink = RecycleSink { recycled: recycled.clone() }.into();
-            operation.DeleteItem(&item, &sink).map_err(error)?;
-            operation.PerformOperations().map_err(error)?;
-            if operation.GetAnyOperationsAborted().map_err(error)?.as_bool()
+            operation.DeleteItem(&item, &sink).map_err(error("queue source item"))?;
+            operation.PerformOperations().map_err(error("perform recycle"))?;
+            if operation.GetAnyOperationsAborted().map_err(error("verify completion"))?.as_bool()
                 || !recycled.load(Ordering::Acquire) {
                 return Err("Windows did not confirm a Recycle Bin item; Recent entry retained".into());
             }
