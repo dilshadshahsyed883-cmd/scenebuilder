@@ -1,6 +1,11 @@
 name: Concat MCP focused source tests (no editor EXE)
 on:
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: 'Skip already verified Linux tunnel and Canvas checks'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,7 +34,7 @@ jobs:
         run: python3 tools/select_mcp_checks.py
   tunnel-health-and-canvas:
     needs: scope
-    if: needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: inputs.windows_only != true && needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

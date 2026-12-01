@@ -3,6 +3,14 @@ name: C Builder source verification (no EXE)
 on:
   workflow_dispatch:
     inputs:
+      native_only:
+        description: 'Skip already verified focused planner and UI source jobs'
+        type: boolean
+        default: false
+      native_stages:
+        description: 'Comma-separated native stages: compile,mcp,builder'
+        type: string
+        default: 'compile,mcp,builder'
       full_native_check:
         description: Optional full native Rust/Slint typecheck and GUI regression tests (normally deferred to final EXE build)
         type: boolean
@@ -13,6 +21,7 @@ permissions:
 
 jobs:
   syntax-and-contract:
+    if: inputs.native_only != true
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
@@ -82,7 +91,7 @@ jobs:
 
   rust-and-slint-typecheck:
     needs: syntax-and-contract
-    if: github.event_name == 'workflow_dispatch' && inputs.full_native_check == true
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.full_native_check == true && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -100,6 +109,21 @@ jobs:
         with:
           workspaces: upstream/src
           cache-on-failure: true
+      - name: Validate selected native stages
+        id: native
+        env:
+          NATIVE_STAGES: ${{ inputs.native_stages }}
+        run: |
+          python3 - <<'PY'
+          import os
+          allowed = {"compile", "mcp", "builder"}
+          selected = set(os.environ["NATIVE_STAGES"].split(","))
+          if not selected or not selected <= allowed:
+              raise SystemExit("Invalid native stage selection")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for stage in sorted(allowed):
+                  print(f"{stage}={str(stage in selected).lower()}", file=out)
+          PY
       - name: System development libraries
         run: |
           sudo apt-get update
@@ -137,9 +161,11 @@ jobs:
           stem="sherpa-onnx-v$version-linux-x64-static-lib"
           echo "SHERPA_ONNX_LIB_DIR=$PWD/sherpa/$stem/lib" >> "$GITHUB_ENV"
       - name: Check Concat application/library + Slint bindings (no EXE artifact)
+        if: steps.native.outputs.compile == 'true'
         working-directory: upstream/src
         run: cargo check -p concat --lib --locked -j 2
       - name: Run MCP production and transaction regressions (manual full native check)
+        if: steps.native.outputs.mcp == 'true'
         working-directory: upstream/src
         run: |
           cargo test --locked -j 2 -p concat-project --lib transaction_tests
@@ -147,6 +173,7 @@ jobs:
           cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
           cargo test --locked -j 2 -p concat --lib host::live_access_tests
       - name: Run native C Builder mixed-media and bulk editor regression tests
+        if: steps.native.outputs.builder == 'true'
         working-directory: upstream/src
         run: |
           cargo test -p concat-project --lib --locked -j 2 keyword_budget_tests
@@ -160,7 +187,7 @@ jobs:
 
   focused-cbuilder-source:
     needs: syntax-and-contract
-    if: needs.syntax-and-contract.outputs.ui_only != 'true'
+    if: inputs.native_only != true && needs.syntax-and-contract.outputs.ui_only != 'true'
     name: C Builder planner tests + Slint source typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
