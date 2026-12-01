@@ -243,6 +243,34 @@ pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::coll
     if styles.len()>512{return Err(refused("Too many compound parent styles"));}
     write_styles(after,&styles)
 }
+/// Transient clipboard-only metadata. Never persist it on a pasted clip.
+pub const CLIPBOARD_STYLES_KEY:&str="concatCompoundClipboardStylesV1";
+/// Capture appearance at copy time, even if the source is later edited or deleted.
+pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),CommandError>{
+    let selected:HashSet<_>=copies.iter().map(|c|c.id.clone()).collect();
+    let mut styles=parent_styles(t)?;
+    let hierarchy=nodes(t)?;
+    styles.retain(|id,_|hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
+    let snapshot=serde_json::to_value(styles).map_err(|_|refused("Cannot serialize compound clipboard"))?;
+    for clip in copies.iter_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot.clone());}
+    Ok(())
+}
+/// Restore only remapped groups present in the copied snapshots, keeping
+/// destination parent records intact.
+pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
+    let snapshot:BTreeMap<String,CompoundStyle>=serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?;
+    if snapshot.len()>512{return Err(refused("Too many compound clipboard styles"));}
+    let mut styles=parent_styles(t)?;
+    let hierarchy=nodes(t)?;
+    for (old,style) in snapshot{
+        style.validate()?;
+        let Some(id)=groups.get(&old) else{continue;};
+        if !hierarchy.get(id).is_some_and(|node|node.member_ids.len()>=2&&node.member_ids.len()<=512){return Err(refused("Incomplete compound clipboard group"));}
+        styles.insert(id.clone(),style);
+    }
+    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    write_styles(t,&styles)
+}
 /// Remove records whose last member disappeared, only after a committed
 /// outer editor operation. Never prune inside temporary detached scopes.
 pub fn prune_orphan_styles(t:&mut Timeline){
