@@ -52,7 +52,7 @@ pub fn compound_anchor<'a>(timeline: &'a crate::model::Timeline, group: &str) ->
         .filter(|c|!timeline.clips.iter().any(|other|other.track_id==c.track_id&&!clip_in_group(other,group)
             &&other.start<end-EPS&&other.start+other.duration>start+EPS))
         .max_by_key(|c|timeline.tracks.iter().position(|t|t.id==c.track_id).unwrap_or(0))?;
-    Some((anchor.as_ref(),start,end-start,members.len()))
+    Some(((*anchor).as_ref(),start,end-start,members.len()))
 }
 pub fn group_of(clip: &Clip) -> Option<&str> {
     clip.extra.get(GROUP_KEY).and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
