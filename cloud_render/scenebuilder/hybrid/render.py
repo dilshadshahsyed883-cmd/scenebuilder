@@ -385,7 +385,14 @@ def timeline_frames(plan, temporary, log, profiler=None):
 
     def render_scope(scope, index, active_cuts, entries_by_scope, boundaries,
                      *, selected_entries=None, overrides=None, initial_layers=(),
-                     selected_captions=None, selected_boundaries=None):
+                     selected_captions=None, selected_boundaries=None,
+                     effect_endpoint=None, budget=None):
+        # Bound recursive per-frame variant work without retiming cuts.
+        if budget is None:
+            budget = [4096]
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise ValueError("CUDA compound transition planning budget exceeded")
         background = (0,0,0,0) if scope else (0,0,0,1)
         captions_by_rank = (captions_by_scope.get(scope, {}) if selected_captions is None
                             else selected_captions)
@@ -453,7 +460,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                             selected_entries=sorted(rows,key=lambda item:(item[0],item[1])),
                                             overrides=variant_overrides, initial_layers=layers,
                                             selected_captions=segment_captions,
-                                            selected_boundaries=remaining)
+                                            selected_boundaries=remaining,
+                                            effect_endpoint=endpoint.id, budget=budget)
                     outgoing_stack = variant(cut.outgoing,old_path,True)
                     incoming_stack = variant(cut.incoming,new_path,False)
                     layers = [Layer(render_transition(outgoing_stack,incoming_stack,cut.transition,index))]
@@ -464,7 +472,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                     transform = parent.transform(index)
                     if transform.opacity <= 0:
                         continue
-                    pixels = render_scope(child_path, index, active_cuts, entries_by_scope, boundaries, overrides=overrides)
+                    pixels = render_scope(child_path, index, active_cuts, entries_by_scope, boundaries,
+                                          overrides=overrides, budget=budget)
                     mask = parent.mask_at(index)
                     if mask is not None:
                         pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
@@ -566,7 +575,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
         for _, _, clip, child_path in full_canvas_entries:
             if child_path is not None or isinstance(clip, NativeCut) or clip.kind not in ("image", "video") or clip.transform(index).opacity <= 0:
                 continue
-            if selected_entries is not None and clip.id not in overrides:
+            if selected_entries is not None and clip.id != effect_endpoint:
                 continue
             for settings in clip.filters:
                 if isinstance(settings, ParticleEffect) and settings.full_canvas:
