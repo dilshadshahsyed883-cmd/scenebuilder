@@ -7,6 +7,12 @@ on:
       - 'upstream/src/crates/concat-project/tests/narration_page.rs'
       - '.github/workflows/concat-groq-mcp-source.yml'
   workflow_dispatch:
+    inputs:
+      resume_from:
+        description: 'Resume at syntax after transcript tests passed'
+        type: choice
+        default: full
+        options: [full, syntax]
 permissions:
   contents: read
 concurrency:
@@ -25,6 +31,7 @@ jobs:
           toolchain: "1.93.0"
           components: rustfmt
       - name: Actual paginated transcript contract
+        if: inputs.resume_from != 'syntax'
         working-directory: upstream/src
         run: cargo test --locked -p concat-project --test narration_page
       - name: Parse modified MCP and native Rust sources without EXE
