@@ -271,11 +271,31 @@ impl Editor {
             return apply(&mut self.project, &mut self.mint, command);
         }
         let before = self.project.clone();
-        let outcome = apply(&mut self.project, &mut self.mint, command)?;
+        let before_mint = self.mint.clone();
+        let outcome = match apply(&mut self.project, &mut self.mint, command) {
+            Ok(outcome) => outcome,
+            Err(error) => { self.project = before; self.mint = before_mint; return Err(error); }
+        };
         if !outcome.applied {
             return Ok(outcome);
         }
         self.tidy_touched(&before);
+        // A styled parent needs at least two members to remain selectable.
+        // Do not silently strand its appearance on an inaccessible singleton.
+        // Full deletion and explicit ungrouping remain valid (zero members).
+        let stranded = self.project.timelines.iter().any(|timeline| {
+            let Some(old) = before.timelines.iter().find(|t| t.id == timeline.id) else { return false; };
+            let Ok(styles) = crate::compound::parent_styles(timeline) else { return false; };
+            styles.keys().any(|id| {
+                old.clips.iter().filter(|c| crate::compound::contains(c,id)).take(2).count() == 2
+                    && timeline.clips.iter().filter(|c| crate::compound::contains(c,id)).take(2).count() == 1
+            })
+        });
+        if stranded {
+            self.project = before;
+            self.mint = before_mint;
+            return Err(CommandError::UnsafeEdit { reason: "Keep at least two members in a styled compound; ungroup it first".into() });
+        }
         for timeline in &mut self.project.timelines {
             if timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY) {
                 crate::compound::prune_orphan_styles(std::sync::Arc::make_mut(timeline));
