@@ -381,7 +381,18 @@ pub fn extract_audio_stream(source: &Path, wanted: Option<usize>, destination: &
                 stream.parameters().medium() == ffmpeg::media::Type::Audio
             }),
         }.ok_or_else(|| Error::NoAudioStream { path: source.to_path_buf() })?;
-        (stream.index(), stream.time_base(), stream.parameters().clone())
+        let mut parameters = ffmpeg::codec::Parameters::new();
+        // SAFETY: both codec parameter pointers are valid and the destination is owned.
+        let result = unsafe {
+            ffmpeg::ffi::avcodec_parameters_copy(
+                parameters.as_mut_ptr(),
+                stream.parameters().as_ptr(),
+            )
+        };
+        if result < 0 {
+            return Err(ffi::fail("copy audio parameters", source, ffmpeg::Error::from(result)));
+        }
+        (stream.index(), stream.time_base(), parameters)
     };
     // Container-specific codec tags (e.g. MP4 tags) do not belong in MKA.
     // SAFETY: parameters is an owned copy, not the input stream's parameters.
