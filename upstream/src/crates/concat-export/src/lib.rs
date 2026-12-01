@@ -808,10 +808,15 @@ fn resolve_transitions_at(
                 else {
                     continue;
                 };
+                let compound_cut = !clips[cut.outgoing].compound_path.is_empty()
+                    || !clips[incoming].compound_path.is_empty();
                 let b = &mut clips[incoming];
-                // The dissolve a GPU-less path shows; the shader's own blend
-                // overrides it where a GPU runs the transition.
-                b.video_fade_in = d;
+                // Compound cuts use two independent RGBA variants. Do not
+                // bake a fallback fade into the authored child opacity.
+                // Preserve the old fallback for flat timelines.
+                if !compound_cut {
+                    b.video_fade_in = d;
+                }
                 let start = quantise_at(b.start, rate, origin);
                 let end = start + quantise(d, rate);
                 spans.push(TransitionSpan {
@@ -2059,6 +2064,20 @@ fn partition_compound_transitions(
                 boundary=Some(range);
                 common
             },
+            (Some(a),Some(b)) if !a.is_empty() && a==b=>{
+                // A sibling cut is also a two-variant composition: retaining
+                // the outgoing leaf under the incoming leaf would fill holes
+                // in its alpha and cause a pop at the end of the transition.
+                let from=outgoing.ok_or("Missing outgoing compound child")?;
+                let to=incoming.ok_or("Missing incoming compound child")?;
+                let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,
+                    low:from.track.min(to.track),high:from.track.max(to.track)};
+                if scoped.iter().any(|t|t.path.as_slice()==a&&t.boundary.as_ref().is_some_and(|other|range.low<=other.high&&other.low<=range.high)){
+                    return Err("Simultaneous compound transitions overlap in layer order".into());
+                }
+                boundary=Some(range);
+                a
+            },
             (Some(a),_)=>a,
             (_,Some(b))=>b,
             _=>&[],
@@ -2147,21 +2166,10 @@ fn resolve_compound_plan(
             }
             // The two variants differ only in which endpoint is present.
             // Other children and intervening adjustment lanes are identical.
-            let progress=cut.span.progress(local_time) as f32;
             let from:Vec<_>=prefix.iter().copied().filter(|row|!matches!(row.leaf,Leaf::Picture(l,_) if l.clip==b.incoming)).collect();
-            let to:Vec<_>=prefix.iter().copied().filter_map(|mut row|{
-                if let Leaf::Picture(l,old)=row.leaf{
-                    if l.clip==b.outgoing{return None;}
-                    if l.clip==b.incoming{
-                        let opacity=old.unwrap_or(l.opacity);
-                        // Remove only the transition's linear fade, not
-                        // the clip's independent opacity or parent opacity.
-                        let opacity=if progress>0.0{(opacity/progress).clamp(0.0,1.0)}else{opacity};
-                        row.leaf=Leaf::Picture(l,Some(opacity));
-                    }
-                }
-                Some(row)
-            }).collect();
+            // The transition resolver leaves authored opacity intact for
+            // compound cuts; no inverse fade or forced opacity is needed.
+            let to:Vec<_>=prefix.iter().copied().filter(|row|!matches!(row.leaf,Leaf::Picture(l,_) if l.clip==b.outgoing)).collect();
             let pass=Catalogue::builtin().transition_pass(&cut.span.id,&cut.span.params,cut.span.progress(local_time))
                 .ok_or("Unsupported compound boundary transition")?;
             let from=descend(&from,depth,time,local_time,budget)?;
