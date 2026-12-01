@@ -7,3 +7,5 @@ No EXE rebuild, release tag, or Salad deployment.
 2026-12-01: Owner requests main-only GPU worker rebuild after portable title/caption font compatibility expansion and full packaged font regression coverage. No EXE rebuild or Salad deployment; development branch unchanged.
 
 2026-12-01: Rebuild main GPU candidate with bundled grapheme glyph fallback after CJK subset blank-glyph regression. Preserve all existing project ZIPs and improvement branch.
+
+2026-12-02: Rebuild GPU candidate after truncated package-index JSON failure; bounded whole-pip retries and dependency consistency check, unchanged dependency pins. Main only, no EXE or deployment.

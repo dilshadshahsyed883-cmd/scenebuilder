@@ -28,12 +28,24 @@ COPY --from=motion-generator /src/target/release/concat-motion-expand /usr/local
 COPY cloud_render/scenebuilder/hybrid/ /opt/app/cloud_render/scenebuilder/hybrid/
 COPY upstream/src/crates/concat-text/fonts/HankenGrotesk-SemiBold.ttf /opt/app/cloud_render/scenebuilder/hybrid/HankenGrotesk-SemiBold.ttf
 COPY upstream/src/crates/concat-text/fonts/ /opt/app/cloud_render/scenebuilder/hybrid/fonts/
-RUN python3 -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir --only-binary=:all: \
-       -r /opt/app/cloud_render/scenebuilder/hybrid/requirements-codec.txt \
-       -r /opt/app/cloud_render/scenebuilder/hybrid/requirements-captions.txt \
-       -r /opt/app/cloud_render/scenebuilder/hybrid/requirements-asr.txt \
-       nvidia-cuda-runtime-cu12==12.8.90 nvidia-cuda-nvrtc-cu12==12.8.93
+# Retry the entire resolver/download invocation: pip's HTTP retry alone
+# does not cover a truncated but successful JSON package-index response.
+# Keep all existing pins and the binary-only policy; never mask final failure.
+RUN set -eu; \
+    python3 -m venv /opt/venv; \
+    for attempt in 1 2 3 4; do \
+      if /opt/venv/bin/python -m pip install --no-cache-dir --only-binary=:all: --retries 5 --timeout 60 \
+         -r /opt/app/cloud_render/scenebuilder/hybrid/requirements-codec.txt \
+         -r /opt/app/cloud_render/scenebuilder/hybrid/requirements-captions.txt \
+         -r /opt/app/cloud_render/scenebuilder/hybrid/requirements-asr.txt \
+         nvidia-cuda-runtime-cu12==12.8.90 nvidia-cuda-nvrtc-cu12==12.8.93; then \
+        break; \
+      fi; \
+      if [ "$attempt" -eq 4 ]; then echo "GPU dependency installation failed after four attempts" >&2; exit 1; fi; \
+      echo "GPU dependency installation failed on attempt $attempt; retrying" >&2; \
+      sleep "$((attempt * 10))"; \
+    done; \
+    /opt/venv/bin/python -m pip check
 # Preseed the desktop's default small ASR model; other explicitly selected
 # sizes may still download into this writable cache when requested.
 RUN /opt/venv/bin/python -c "from faster_whisper import download_model; download_model('small', cache_dir='/worker/asr-models')" \
