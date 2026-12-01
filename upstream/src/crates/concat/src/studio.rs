@@ -5098,6 +5098,17 @@ impl Studio {
         }
     }
 
+    // Discrete inspector edits (keys, effect stack actions) are distinct undo steps.
+    fn commit_parent_clip(&mut self,id:String,clip:Clip){
+        self.flush_commit();
+        self.last_commit=None;
+        if let Some(session)=self.session.as_mut(){session.end_gesture();}
+        self.stage_parent_clip(id,clip);
+        self.flush_commit();
+        self.last_commit=None;
+        if let Some(session)=self.session.as_mut(){session.end_gesture();}
+    }
+
     fn inspector_clip(&self)->Option<Clip>{
         if self.selected_parent_id().is_some(){return self.parent_inspector_clip().map(|(_,clip)|clip);}
         self.sole_selection().and_then(|id|self.clip(&id)).cloned()
@@ -5144,7 +5155,7 @@ impl Studio {
                 }
             }
             if commands.into_iter().all(|c|apply_to(&mut clip,c)){
-                self.stage_parent_clip(id,clip);self.flush_commit();
+                self.commit_parent_clip(id,clip);
             }else{self.notify("Unsupported compound keyframe edit.",true);}
         }else if self.selected_parent_id().is_none(){
             self.apply_in(gesture,Command::Batch{commands});
@@ -5392,6 +5403,7 @@ impl Studio {
 
     /// A catalogue filter or effect, applied to the selected clip's chain.
     pub fn apply_catalogue_targeted(&mut self,id:&str,video:bool,images:bool,videos:bool) {
+        if video&&self.selected_parent_id().is_some()&&!images&&!videos{self.notify("Choose Images or Video Clips first.",true);return;}
         if self.selected_parent_id().is_some()&&video&&!images&&!videos{return;}
         if video && self.sole_selection().and_then(|id|self.clip(&id)).is_some_and(|clip|
             (clip.kind==model::ClipKind::Image && !images)||(clip.kind==model::ClipKind::Video && !videos)) {
@@ -5408,7 +5420,7 @@ impl Studio {
             self.flush_commit();
             let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
             model::upsert_effect(&mut clip.video_effects,self.effect_application(id));
-            self.stage_parent_clip(group,clip);self.flush_commit();return;
+            self.commit_parent_clip(group,clip);return;
         }
         let Some(clip_id) = self.sole_selection() else {
             self.notify(&t("studio.selectClipTimelineFirst"), true);
@@ -5788,7 +5800,7 @@ impl Studio {
             if audio{return;}
             self.flush_commit();
             let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
-            if edit(&mut clip.video_effects){self.stage_parent_clip(group,clip);self.flush_commit();}
+            if edit(&mut clip.video_effects){self.commit_parent_clip(group,clip);}
             return;
         }
         let Some(clip_id) = self.sole_selection() else {
@@ -6132,6 +6144,9 @@ impl Studio {
     /// A press resolves the selection before anything moves, so a drag that
     /// starts on an already-selected clip carries the whole set.
     pub fn clip_cancelled(&mut self) {
+        // A pending parent property edit is not a timeline drag preview.
+        // Preserve it when a selection or drag cancellation discards the echo.
+        if self.commit_pending&&self.selected_parent_id().is_some(){self.flush_commit();}
         self.echo=None; self.gesture=Gesture::None; self.drag_request=None;
         self.drag_feedback=Default::default();self.drag_click_deselect=None;self.drag_copy=false;self.drag_copy_held=false;
     }
@@ -6165,8 +6180,15 @@ impl Studio {
     }
     fn exit_compound_scope(&mut self){
         self.flush_commit();self.clip_cancelled();
-        let parent=self.compound_edit_scope.as_ref().and_then(|g|concat_project::compound::nodes(self.timeline()).ok()?.get(g)?.parent_id.clone());
+        let previous=self.compound_edit_scope.clone();
+        let parent=previous.as_ref().and_then(|g|concat_project::compound::nodes(self.timeline()).ok()?.get(g)?.parent_id.clone());
         self.compound_edit_scope=parent;self.selection.clear();self.transition_selected=None;
+        // On returning, inspect the just-closed compound if it is a visible
+        // collapsed parent in this scope. Never select individual children.
+        if let Some(group)=previous{
+            let members:Vec<String>=self.timeline().clips.iter().filter(|c|concat_project::compound::contains(c,&group)).map(|c|c.id.clone()).collect();
+            if members.len()>=2&&members.iter().all(|id|self.clip(id).is_some_and(|c|self.scoped_collapsed(c)==Some(group.as_str()))){self.selection=members;}
+        }
         if let Some((start,end))=self.compound_view_bounds(){self.lanes.scroll_left=start;self.seek(self.playhead.clamp(start,end));}
     }
     pub fn expand_timeline_groups(&mut self) {
@@ -11793,7 +11815,7 @@ impl Studio {
                 let ease=clip.keys_on(property).rfind(|k|k.at<at).map_or(model::KeyEase::LINEAR,|k|k.ease);
                 clip.set_key(property,at,value,ease);
             }
-            self.stage_parent_clip(group,clip);self.flush_commit();return;
+            self.commit_parent_clip(group,clip);return;
         }
         let Some(property) = Self::key_property_of(field) else {
             return;
@@ -11954,7 +11976,7 @@ impl Studio {
         if self.selected_parent_id().is_some(){
             self.flush_commit();
             let Some((group,mut clip))=self.parent_inspector_clip() else{return;};
-            if let Some(property)=Self::key_property_of(field){clip.clear_keys(property);self.stage_parent_clip(group,clip);self.flush_commit();}
+            if let Some(property)=Self::key_property_of(field){clip.clear_keys(property);self.commit_parent_clip(group,clip);}
             return;
         }
         let Some(property) = Self::key_property_of(field) else {
