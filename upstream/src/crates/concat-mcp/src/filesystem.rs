@@ -24,6 +24,9 @@ pub(crate) fn schema(action: &str) -> Value {
         properties["offset"] = number(0,MAX_ENTRIES,0);
         properties["limit"] = number(1,MAX_PAGE,50);
         properties["maxEntries"] = number(1,MAX_ENTRIES,MAX_ENTRIES);
+        properties["resume"] = json!({"type":"boolean","default":false,"description":"Start a bounded continuation scan; repeat the same arguments with nextScanCursor until complete."});
+        properties["scanCursor"] = json!({"type":"string","minLength":1,"maxLength":128,"description":"Continuation from the previous response; requires resume:true, no offset."});
+        properties["countsOnly"] = json!({"type":"boolean","default":false,"description":"With resume:true, scan and accumulate counts without returning individual entries."});
         if action != "filesystem_list" {
             properties["maxDepth"] = json!({"type":"integer","minimum":1,"description":"Optional depth restriction; omitted scans all accessible descendant levels."});
         }
@@ -72,7 +75,8 @@ mod windows {
     use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
     use std::path::{Component,Path,PathBuf,Prefix};
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{Ordering,AtomicU64};
+    use std::sync::{Mutex,OnceLock};
     use std::time::{Duration,Instant,UNIX_EPOCH};
 
     const PAGE_BYTES: usize = 40_000;
@@ -338,13 +342,196 @@ mod windows {
         }
     }
 
+
+    // One bounded continuation per stdio process. No directory handles that
+    // deny writes/deletes are held between requests; only the ReadDir iterator
+    // is retained. Reauthorize and check directory identity on every batch.
+    struct Frame {
+        path:PathBuf, identity:[u32;3], level:u64, iter:fs::ReadDir,
+    }
+    fn identity(p:&Pinned)->Result<[u32;3],ApiError>{
+        let mut info=[0u32;13];
+        if unsafe {GetFileInformationByHandle(p.file().as_raw_handle(),info.as_mut_ptr())}==0{
+            return Err(refused("Directory identity unavailable"));
+        }
+        Ok([info[7],info[11],info[12]])
+    }
+    impl Frame {
+        fn new(p:&Pinned,level:u64)->Result<Self,ApiError>{
+            Ok(Self{path:p.path.clone(),identity:identity(p)?,level,
+                iter:fs::read_dir(&p.path).map_err(io_error)?})
+        }
+    }
+    #[derive(Default)]
+    struct Totals {
+        visited:usize,enumerated:usize,folders:usize,direct:usize,files:usize,bytes:u64,
+        skipped:usize,inaccessible:usize,keyword_skipped:usize,matched:usize,depth_limited:bool,
+    }
+    struct Resume {
+        token:String,request:Value,action:String,root:PathBuf,root_identity:[u32;3],
+        touched:Instant,frames:Vec<Frame>,totals:Totals,pending_result:Option<Value>,
+    }
+    static RESUME:OnceLock<Mutex<Option<Resume>>>=OnceLock::new();
+    static CURSOR_SEQUENCE:AtomicU64=AtomicU64::new(1);
+    fn new_cursor()->String{
+        // Cursor identifies state only; authorization and identity checks are
+        // independent. Include process ID and time to avoid stale reuse.
+        format!("{:x}-{:x}-{:x}",std::process::id(),
+            std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
+            CURSOR_SEQUENCE.fetch_add(1,Ordering::Relaxed))
+    }
+    fn resume_scan(action:&str,args:&Value,roots:&[Root],root:&Pinned,cancelled:&AtomicBool)->Result<Value,ApiError>{
+        if args["offset"].as_u64().unwrap_or(0)!=0{return Err(ApiError::invalid("Use either offset pagination or continuation scanning, not both"));}
+        let mut request=args.clone();
+        if let Some(o)=request.as_object_mut(){o.remove("scanCursor");}
+        let mut slot=RESUME.get_or_init(||Mutex::new(None)).lock().map_err(|_|refused("Scan continuation unavailable"))?;
+        if slot.as_ref().is_some_and(|s|s.touched.elapsed()>Duration::from_secs(120)){*slot=None;}
+        let mut state=if let Some(token)=args["scanCursor"].as_str(){
+            let valid=slot.as_ref().is_some_and(|s|s.token==token&&s.request==request&&s.action==action&&s.root==root.path);
+            if !valid{return Err(refused("Invalid, expired or mismatched scan cursor; start a new scan"));}
+            slot.take().expect("validated continuation")
+        }else{
+            // A new scan supersedes any earlier cursor in this MCP process.
+            *slot=None;
+            Resume{token:new_cursor(),request,action:action.to_owned(),root:root.path.clone(),
+                root_identity:identity(root)?,touched:Instant::now(),frames:vec![Frame::new(root,1)?],
+                totals:Totals::default(),pending_result:None}
+        };
+        if identity(root)?!=state.root_identity{return Err(refused("Scan root changed; restart inspection"));}
+        let lower=|k:&str|args[k].as_str().map(str::to_lowercase);
+        let depth=if action=="filesystem_list"{Some(1)}else{args["maxDepth"].as_u64()};
+        let counts_only=args["countsOnly"]==true;
+        let mut scan=Scan{root:&root.path,roots,cancelled,started:Instant::now(),depth,
+            budget:number(args,"maxEntries",MAX_ENTRIES),offset:0,limit:number(args,"limit",50),
+            filename:lower("filename"),extension:lower("extension").map(|s|s.trim_start_matches('.').to_owned()),keyword:lower("keyword"),
+            visited:0,enumerated:0,folders:0,direct:0,files:0,bytes:0,skipped:0,inaccessible:0,
+            keyword_skipped:0,keyword_bytes:0,depth_limited:false,stopped:false,matched:0,page_bytes:0,page_full:false,page:Vec::new()};
+        if let Some(v)=state.pending_result.take(){
+            scan.page_bytes=v.to_string().len()+1;
+            scan.page.push(v);
+        }
+        let mut current:Option<Pinned>=None;
+        while !state.frames.is_empty(){
+            if scan.stop()||scan.enumerated>=scan.budget||(!counts_only&&scan.page.len()>=scan.limit){break;}
+            // Yield before exhausting the content budget instead of skipping
+            // otherwise searchable small files because of a batch boundary.
+            if scan.keyword.is_some()&&scan.keyword_bytes+MAX_TEXT as usize>KEYWORD_BYTES{break;}
+            let frame=state.frames.last_mut().expect("nonempty frames");
+            if current.as_ref().is_none_or(|p|p.path!=frame.path){
+                let p=authorized(frame.path.to_str().ok_or_else(||refused("Invalid scan path"))?,roots)?;
+                if !p.metadata.is_dir()||identity(&p)?!=frame.identity{
+                    return Err(refused("Directory changed during continuation; restart inspection"));
+                }
+                current=Some(p);
+            }
+            let level=frame.level;
+            let directory=frame.path.clone();
+            let item=match frame.iter.next(){
+                Some(item)=>item,
+                None=>{state.frames.pop();current=None;continue;}
+            };
+            scan.enumerated+=1;
+            let name=match item{
+                Ok(e) if e.file_name().to_str().is_some()=>e.file_name(),
+                _=>{scan.inaccessible+=1;continue;}
+            };
+            let path=directory.join(name);
+            if !path.starts_with(&state.root)||normalize(&path).is_err(){scan.skipped+=1;continue;}
+            let m=match fs::symlink_metadata(&path){Ok(m)=>m,Err(_)=>{scan.inaccessible+=1;continue;}};
+            if !safe_metadata(&m){scan.skipped+=1;continue;}
+            scan.visited+=1;
+            if m.is_dir(){scan.folders+=1;if level==1{scan.direct+=1;}}
+            else{scan.files+=1;scan.bytes=scan.bytes.saturating_add(m.len());}
+            let matched=scan.matches(&path,&m);
+            if matched{
+                scan.matched+=1;
+                if !counts_only{
+                    let v=entry(&path,&m);
+                    let bytes=v.to_string().len()+1;
+                    if scan.page_bytes+bytes<=PAGE_BYTES{scan.page_bytes+=bytes;scan.page.push(v);}
+                    else{state.pending_result=Some(v);}
+                }
+            }
+            if m.is_dir(){
+                if depth.is_some_and(|max|level>=max){if action!="filesystem_list"{scan.depth_limited=true;}}
+                else{
+                    match authorized(path.to_str().unwrap_or(""),roots).and_then(|p|{
+                        if !p.metadata.is_dir()||!p.path.starts_with(&state.root){return Err(refused("Directory changed"));}
+                        Frame::new(&p,level+1)
+                    }){
+                        Ok(child)=>{state.frames.push(child);current=None;},
+                        Err(_)=>scan.inaccessible+=1,
+                    }
+                }
+            }
+            if state.pending_result.is_some(){break;}
+        }
+        if cancelled.load(Ordering::Relaxed){return Err(refused("Filesystem scan cancelled; restart inspection"));}
+        let t=&mut state.totals;
+        t.visited+=scan.visited;t.enumerated+=scan.enumerated;t.folders+=scan.folders;t.direct+=scan.direct;
+        t.files+=scan.files;t.bytes=t.bytes.saturating_add(scan.bytes);t.skipped+=scan.skipped;
+        t.inaccessible+=scan.inaccessible;t.keyword_skipped+=scan.keyword_skipped;t.matched+=scan.matched;
+        t.depth_limited|=scan.depth_limited;
+        let more=!state.frames.is_empty()||state.pending_result.is_some();
+        let complete=!more&&!t.depth_limited&&t.skipped==0&&t.inaccessible==0;
+        state.token=new_cursor();
+        state.touched=Instant::now();
+        let response=json!({"path":root.path.to_string_lossy(),"entries":scan.page,
+            "nextScanCursor":if more{Some(state.token.clone())}else{None},
+            "nextOffset":null,"scanInProgress":more,"countsOnly":counts_only,
+            "batchVisited":scan.visited,"enumerated":t.enumerated,"visited":t.visited,"matchedWithinScan":t.matched,
+            "directFolderCount":t.direct,"recursiveSubfolderCount":t.folders,"fileCount":t.files,"totalSizeBytes":t.bytes,
+            "countsComplete":complete,"searchComplete":complete&&t.keyword_skipped==0,
+            "depthLimited":t.depth_limited,"scanLimited":more,"skippedLinksOrSpecial":t.skipped,
+            "inaccessibleEntries":t.inaccessible,"keywordSkippedFiles":t.keyword_skipped,"maxDepth":depth,
+            "recursive":action!="filesystem_list",
+            "pagination":"Repeat identical arguments with scanCursor until nextScanCursor is null; counts are cumulative, not a filesystem snapshot."});
+        if more{*slot=Some(state);}
+        Ok(response)
+    }
+
+    #[cfg(test)]
+    mod continuation_tests{
+        use super::*;
+        #[test]
+        fn small_batches_continue_without_recounting(){
+            let temp=tempfile::tempdir().unwrap();
+            let root=pin(temp.path()).unwrap();
+            let roots=vec![Root{alias:None,path:root.path.clone()}];
+            fs::create_dir(temp.path().join("nested")).unwrap();
+            for i in 0..5{
+                fs::write(temp.path().join("nested").join(format!("{i}.txt")),b"abc").unwrap();
+            }
+            fs::write(temp.path().join("root.txt"),b"z").unwrap();
+            let cancel=AtomicBool::new(false);
+            let mut args=json!({"path":root.path,"resume":true,"countsOnly":true,"maxEntries":2});
+            let mut batches=0;
+            loop{
+                let result=resume_scan("filesystem_inspect",&args,&roots,&root,&cancel).unwrap();
+                batches+=1;
+                if let Some(cursor)=result["nextScanCursor"].as_str(){
+                    args["scanCursor"]=json!(cursor);
+                    assert!(batches<20);
+                }else{
+                    assert_eq!(result["fileCount"],6);
+                    assert_eq!(result["recursiveSubfolderCount"],1);
+                    assert_eq!(result["totalSizeBytes"],16);
+                    assert_eq!(result["countsComplete"],true);
+                    break;
+                }
+            }
+            assert!(batches>1);
+        }
+    }
+
     pub(super) fn run(action:&str,args:&Value,cancelled:&AtomicBool)->Result<Value,ApiError>{
         let (roots,unavailable)=roots();
         if action=="filesystem_roots" {
             let listed:Vec<_>=roots.iter().map(|r|json!({"alias":r.alias,"path":r.path.to_string_lossy()})).collect();
             return Ok(json!({"roots":listed,"unavailableGrants":unavailable,"scope":"Desktop/Scene builder only",
                 "readOnly":true,"defaultAccess":"SceneBuilder directory and descendants only","localDrivesOnly":true,"followsLinks":false,
-                "maxDepth":null,"maxEntries":MAX_ENTRIES,"maxPage":MAX_PAGE,"maxTextBytes":MAX_TEXT}));
+                "maxDepth":null,"maxEntries":MAX_ENTRIES,"maxPage":MAX_PAGE,"maxTextBytes":MAX_TEXT,
+                "resumable":true,"cursorIdleSeconds":120}));
         }
         let raw=args["path"].as_str().ok_or_else(||ApiError::invalid("path required"))?;
         let pinned=authorized(raw,&roots)?;
@@ -362,6 +549,8 @@ mod windows {
         if action=="filesystem_search"&&filename.is_none()&&extension.is_none()&&keyword.is_none(){
             return Err(ApiError::invalid("Provide filename, extension or keyword"));
         }
+        if args["resume"]==true{return resume_scan(action,args,&roots,&pinned,cancelled);}
+        if args.get("scanCursor").is_some()||args["countsOnly"]==true{return Err(ApiError::invalid("scanCursor and countsOnly require resume:true"));}
         let mut s=Scan{root:&pinned.path,roots:&roots,cancelled,started:Instant::now(),
             depth:if action=="filesystem_list"{Some(1)}else{args["maxDepth"].as_u64()},
             budget:number(args,"maxEntries",MAX_ENTRIES),offset:number(args,"offset",0),limit:number(args,"limit",50),
