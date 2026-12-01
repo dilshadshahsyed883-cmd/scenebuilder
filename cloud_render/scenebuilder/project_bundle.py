@@ -158,11 +158,29 @@ def restore(archive: Path, destination: Path) -> dict:
             project = json.loads(original.decode("utf-8-sig"))
             if not isinstance(project, dict) or not isinstance(project.get("media", []), list):
                 raise TransferError("Invalid project document")
+            # Every non-placeholder media record must resolve to exactly one
+            # verified archive member. Otherwise a compound's leaf can silently
+            # retain its original desktop path or be relinked to the wrong file.
+            # Multiple media records may still share the same archive member.
+            expected_indices = set()
+            for index, entry in enumerate(project.get("media", [])):
+                if not isinstance(entry, dict):
+                    raise TransferError("Invalid media record")
+                raw = entry.get("path")
+                if raw is None or raw == "":
+                    continue
+                if not isinstance(raw, str):
+                    raise TransferError("Invalid media path")
+                expected_indices.add(index)
+            restored_indices = set()
             for ref in refs:
                 index = ref["index"]
-                if index < 0 or index >= len(project["media"]) or not isinstance(project["media"][index], dict):
-                    raise TransferError("Invalid media index")
+                if index not in expected_indices or index in restored_indices:
+                    raise TransferError("Unexpected or duplicate media index")
+                restored_indices.add(index)
                 project["media"][index]["path"] = str(destination / ref["member"])
+            if restored_indices != expected_indices:
+                raise TransferError("Missing bundled media reference")
             for member, (digest, size) in members.items():
                 target = staging / member
                 target.parent.mkdir(parents=True, exist_ok=True)
