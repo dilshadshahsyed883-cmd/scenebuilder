@@ -1,12 +1,19 @@
 name: Concat Home project management tests (source only)
 on:
   workflow_dispatch:
+    inputs:
+      group:
+        description: 'Select missing Home platform check'
+        type: choice
+        default: all
+        options: [all, linux, windows]
 
 permissions:
   contents: read
 
 jobs:
   rust-filesystem-and-ui:
+    if: inputs.group != 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
@@ -50,7 +57,7 @@ jobs:
 
   windows-recycle-bin:
     needs: rust-filesystem-and-ui
-    if: needs.rust-filesystem-and-ui.outputs.ui_only != 'true'
+    if: always() && inputs.group != 'linux' && ((needs.rust-filesystem-and-ui.result == 'success' && needs.rust-filesystem-and-ui.outputs.ui_only != 'true') || (inputs.group == 'windows' && needs.rust-filesystem-and-ui.result == 'skipped'))
     runs-on: windows-2022
     timeout-minutes: 35
     steps:

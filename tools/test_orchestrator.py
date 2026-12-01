@@ -98,6 +98,10 @@ GATES += [
     gate("groq_desktop", GROQ_DESKTOP, "groq-timing", "groq-timing",
          ("Actual timing conversion and rejection tests (no desktop build)",
           "Parse touched Rust sources"), desktop_inputs),
+    gate("groq_zip", "concat-groq-targeted.yml", "groq-zip-contract", "groq-zip-contract",
+         "Test existing ZIP contract and Groq transcript reuse",
+         (DESKTOP + "src/concat_gpu_client.ps1", DESKTOP + "tests/test_groq_zip_reuse.ps1",
+          DESKTOP + "tests/test_offline_zip_only.ps1", "scenebuilder_gpu/")),
     gate("offline_zip", "concat-offline-zip-tests.yml", "offline-zip-contract",
          "offline-zip-contract", (
              "Verify both bundled clients are identical and parse correctly",
@@ -160,7 +164,11 @@ def relevant(g, path):
     # All workspace manifests, lockfiles, toolchain/build helpers and
     # unclassified paths invalidate rather than silently certifying a pass.
     if path.startswith(CRATES):
-        return path.endswith("/Cargo.toml") or path.endswith("/build.rs")
+        known = {"concat", "concat-api", "concat-core", "concat-effects", "concat-export",
+                 "concat-host", "concat-mcp", "concat-media", "concat-project", "concat-render",
+                 "concat-server", "concat-speech", "concat-text", "concat-vision"}
+        crate = path[len(CRATES):].split("/", 1)[0]
+        return crate not in known or path.endswith("/Cargo.toml") or path.endswith("/build.rs")
     if path.startswith(("cloud_render/", "scenebuilder_gpu/")):
         return False
     return True
@@ -188,8 +196,9 @@ def signature(g, document, legacy=False):
         selected[0]["name"] = g.steps[0]
         selected[0]["run"] = command
     setup = [normalize_step(s) for s in steps
-             if s.get("name") not in KNOWN_STEPS or
-             (g.key == "worker" and s.get("name") in WORKER_PREREQS)]
+             if not str(s.get("uses", "")).startswith("Swatinem/rust-cache@") and
+             (s.get("name") not in KNOWN_STEPS or
+              (g.key == "worker" and s.get("name") in WORKER_PREREQS))]
     config = {k: job[k] for k in ("runs-on", "env", "container", "services",
               "defaults", "strategy") if k in job}
     return (document.get("env"), document.get("defaults"), config, setup, selected)
@@ -257,7 +266,7 @@ class History:
                 step_results = {s["name"]: s["conclusion"] for s in job.get("steps", [])}
                 legacy = g.key == "text" and LEGACY_GLYPH in step_results and g.steps[0] not in step_results
                 outcomes = [step_results.get(s) for s in g.steps]
-                if not legacy and any(x not in ("success", "failure") for x in outcomes):
+                if not legacy and not any(x in ("success", "failure") for x in outcomes):
                     continue
                 paths = self.changes(run["head_sha"])
                 if paths is None:
@@ -276,7 +285,7 @@ class History:
                     continue
                 if all(x == "success" for x in outcomes):
                     return "passed", run, "unchanged execution inputs and successful steps"
-                return "pending", run, "latest applicable execution failed"
+                return "pending", run, "latest applicable execution failed or did not finish every required step"
         return "pending", None, changed or "no applicable successful evidence"
 
 
@@ -298,13 +307,19 @@ def dispatch_plan(states):
     if "windows_mcp_full" in pending:
         calls.append((MCP, {"windows_only": "true"}))
     if pending & {"groq_transcript", "groq_mcp_syntax"} and not running & {"groq_transcript", "groq_mcp_syntax"}:
-        calls.append((GROQ_MCP, {"resume_from": "syntax"} if "groq_transcript" not in pending else {}))
+        selection = pending & {"groq_transcript", "groq_mcp_syntax"}
+        mode = "syntax" if selection == {"groq_mcp_syntax"} else "transcript" if selection == {"groq_transcript"} else "full"
+        calls.append((GROQ_MCP, {"resume_from": mode}))
     if "groq_desktop" in pending:
         calls.append((GROQ_DESKTOP, {}))
+    if "groq_zip" in pending:
+        calls.append(("concat-groq-targeted.yml", {}))
     if "offline_zip" in pending:
         calls.append(("concat-offline-zip-tests.yml", {}))
     if pending & {"home_linux", "home_windows"} and not running & {"home_linux", "home_windows"}:
-        calls.append(("concat-home-project-management-tests.yml", {}))
+        selection = pending & {"home_linux", "home_windows"}
+        mode = "linux" if selection == {"home_linux"} else "windows" if selection == {"home_windows"} else "all"
+        calls.append(("concat-home-project-management-tests.yml", {"group": mode}))
     return calls
 
 
@@ -322,6 +337,11 @@ def self_test():
     assert not relevant(worker, CRATES + "concat-mcp/src/production.rs")
     assert not relevant(worker, DESKTOP + "tests/test_caption_preset_ui_71.py")
     assert relevant(worker, "upstream/src/Cargo.lock")
+    assert relevant(worker, CRATES + "unknown-new-crate/src/lib.rs")
+    assert dispatch_plan({"home_windows": "passed", "home_linux": "pending"}) == [
+        ("concat-home-project-management-tests.yml", {"group": "linux"})]
+    assert dispatch_plan({"groq_transcript": "pending", "groq_mcp_syntax": "passed"}) == [
+        (GROQ_MCP, {"resume_from": "transcript"})]
 
 
 def main():

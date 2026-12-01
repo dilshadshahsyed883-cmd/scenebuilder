@@ -12,7 +12,7 @@ on:
         description: 'Resume at syntax after transcript tests passed'
         type: choice
         default: full
-        options: [full, syntax]
+        options: [full, syntax, transcript]
 permissions:
   contents: read
 concurrency:
@@ -35,6 +35,7 @@ jobs:
         working-directory: upstream/src
         run: cargo test --locked -p concat-project --test narration_page
       - name: Parse modified MCP and native Rust sources without EXE
+        if: inputs.resume_from != 'transcript'
         run: |
           for file in upstream/src/crates/concat-mcp/src/{production,tools,narration_page}.rs upstream/src/crates/concat/src/{panes/captions,studio/live_production,studio}.rs; do
             rustfmt --edition 2024 --emit stdout "$file" > /dev/null
