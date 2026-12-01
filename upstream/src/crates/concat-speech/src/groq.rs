@@ -23,7 +23,12 @@ pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
             .map(|word|json!({"text":word["text"],"startMs":word["startMs"],"endMs":word["endMs"]})).collect();
         json!({"startMs":cue["startMs"],"endMs":cue["endMs"],"text":cue["text"],"words":words})
     }).collect();
-    Ok(json!({"version":1,"timing":"imported-word-timestamps","cues":cues}))
+    let mut imported=json!({"version":1,"timing":"imported-word-timestamps","cues":cues});
+    // Preserve report and original segment metadata from generated sidecars.
+    for key in ["normalization","sourceSegments"] {
+        if let Some(field)=value.get(key) { imported[key]=field.clone(); }
+    }
+    Ok(imported)
 }
 
 pub use crate::groq_timing::import_raw_words;
@@ -42,10 +47,11 @@ mod import_tests {
         let raw=json!({"duration":2.0,"words":[{"word":"Hello","start":0.0,"end":0.8},
             {"word":"world.","start":0.32,"end":1.2}]});
         let imported=import_transcript(&raw,2000).unwrap();
-        assert_eq!(imported["cues"][0]["words"][1]["startMs"],800);
+        assert_eq!(imported["cues"][0]["words"][1]["startMs"],560);
         assert_eq!(imported["cues"][0]["words"][1]["endMs"],1200);
         assert!(import_transcript(&raw,1000).is_err());
-        assert!(import_transcript(&json!({"words":[{"word":"A","start":0.0,"end":1.0},{"word":"B","start":0.1,"end":1.2}]}),2000).is_err());
+        assert!(import_transcript(&json!({"words":[{"word":"A","start":0.0,"end":1.0},{"word":"B","start":0.1,"end":1.2}]}),2000).is_ok());
+        assert!(import_transcript(&json!({"words":[{"word":"A","start":0.0,"end":10.0}]}),2000).is_err());
     }
     #[test]
     fn portable_caption_import_is_bounded_and_strips_unneeded_metadata(){

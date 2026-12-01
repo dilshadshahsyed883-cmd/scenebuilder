@@ -64,7 +64,8 @@ fn opening(v:&Value, duration:f64)->Result<Value,String>{
         normalized=narration_timing::import_raw_words(v,(duration*1000.0).round() as u64)?;
         &normalized
     }else{v};
-    let rows=v.get("segments").and_then(Value::as_array)
+    let rows=v.get("sourceSegments").and_then(Value::as_array).filter(|r|!r.is_empty())
+        .or_else(||v.get("segments").and_then(Value::as_array))
         .or_else(||v.get("cues").and_then(Value::as_array))
         .or_else(||v.as_array()).ok_or("Expected timestamped narration segments or cues")?;
     let max=(duration/3.0).floor().min(120.0);
@@ -159,7 +160,7 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 pub struct Snapshot {
     desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, narration:PathBuf,
     json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
-    duration:f64, opening:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
+    duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
 }
 impl Snapshot {
@@ -181,6 +182,9 @@ impl Snapshot {
         let duration=c_builder::narration_seconds(&narration)?;
         if duration>86400.0 {return Err("Narration exceeds 24 hours".into());}
         let (transcript,transcript_hash)=transcript(&json_path)?;
+        let normalization=if transcript["timeBase"].is_null() && transcript.get("words").is_some() {
+            narration_timing::import_raw_words(&transcript,(duration*1000.0).round() as u64)?["normalization"].clone()
+        } else { Value::Null };
         let opening=opening(&transcript,duration)?;
         let intro=match fs::symlink_metadata(library.join("intro")) {
             Ok(_)=>Some(direct_dir(&library,"intro")?),
@@ -203,7 +207,7 @@ impl Snapshot {
             story,audio_stamp,transcript_hash,&normal.assets,&intros,c_builder::random_seed()
         ])).map_err(err)?));
         let profile=Profile::default();
-        let s=Self{desktop,media,intro,narration,json_path,audio_stamp,transcript_hash,story,duration,opening,
+        let s=Self{desktop,media,intro,narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
             assets:normal.assets,intros,revision,failures:failures+normal.failures.len(),profile};
         let page=s.page(0)?;Ok((Some(s),page))
     }
@@ -217,6 +221,7 @@ impl Snapshot {
         let next=offset+rows.len();
         Ok(json!({"revision":self.revision,"story":self.story,"durationSeconds":self.duration,
             "maxIntroSeconds":(self.duration/3.0).floor(),"opening":self.opening,
+            "normalization":self.normalization,"timelineGenerationReady":true,
             "introVideos":rows,"introCount":self.intros.len(),"nextOffset":if next<self.intros.len(){Some(next)}else{None},
             "normalImages":self.assets.iter().filter(|a|a.kind=="image").count(),
             "normalVideos":self.assets.iter().filter(|a|a.kind=="video").count(),

@@ -815,10 +815,11 @@ impl CaptionsPane {
         };
         let stamp=media_stamp(&request.path).ok_or("Narration source file is unavailable")?;
         let count=transcript["cues"].as_array().map_or(0,Vec::len);
+        let normalization=transcript["normalization"].clone();
         self.groq_state=GroqState{request:Some(request),stamp:Some(stamp),transcript:Some(transcript),
             imported:true,..GroqState::default()};
         Ok(serde_json::json!({"imported":true,"filename":filename,"sourceClipId":source,
-            "cueCount":count,"transcriptReady":true,"apiCalled":false,"gpuCacheWritten":false}))
+            "cueCount":count,"transcriptReady":true,"normalization":normalization,"apiCalled":false,"gpuCacheWritten":false}))
     }
 
     /// Only project-local sidecars and the exact narration media sibling in

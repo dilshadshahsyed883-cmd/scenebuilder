@@ -460,6 +460,7 @@ impl SharedBuilder {
                 shared_segments(&value,duration).map_err(ApiError::invalid)?
             }else{concat_speech::groq::import_transcript(&value,duration).map_err(ApiError::invalid)?};
             let count=transcript["cues"].as_array().map_or(0,Vec::len);
+            let normalization=transcript["normalization"].clone();
             let apply=args["applyCaptions"]==true;
             if apply{
                 let artifact=concat_speech::groq::local_caption_artifact(&transcript,source,start,args["presetId"].as_str());
@@ -469,7 +470,7 @@ impl SharedBuilder {
             self.groq_terminal=None;
             self.narration=Some(LocalNarration{dir,source:source.to_owned(),fingerprint,transcript});
             return Ok(json!({"imported":true,"transcriptReady":true,"cueCount":count,"sourceClipId":source,
-                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"captionsApplied":apply,"revision":revision}));
+                "apiCalled":false,"gpuCacheWritten":false,"sharedSidecar":shared,"captionsApplied":apply,"revision":revision,"normalization":normalization}));
         }
         let n=self.narration.as_ref().filter(|n|n.dir==dir&&n.source==source&&n.fingerprint==fingerprint)
             .ok_or_else(||denied("Import narration JSON again; no matching local transcript"))?;
