@@ -366,13 +366,22 @@ def timeline_frames(plan, temporary, log, profiler=None):
             for renderer in active_renderers:
                 canvas = renderer.apply(canvas, index, RATE)
         return [Layer(canvas)]
+    # This plan is fixed for the export. Keep only immutable path metadata,
+    # never a rendered surface or a frame-dependent transition parameter.
+    boundary_paths = {}
     def boundary_scope(cut):
+        key = id(cut)
+        cached = boundary_paths.get(key)
+        if cached is not None:
+            return cached
         old = plan.compound_paths.get(cut.outgoing.id, ())
         new = plan.compound_paths.get(cut.incoming.id, ())
         common = 0
         while common < min(len(old), len(new)) and old[common] == new[common]:
             common += 1
-        return old[:common], old, new
+        result = old[:common], old, new
+        boundary_paths[key] = result
+        return result
 
     def render_scope(scope, index, active_cuts, entries_by_scope, boundaries,
                      *, selected_entries=None, overrides=None, initial_layers=(),
@@ -479,6 +488,13 @@ def timeline_frames(plan, temporary, log, profiler=None):
                 if clip.kind == "layer":
                     if clip.filters and layers:
                         below = composite(layers, width=WIDTH, height=HEIGHT, background=background)
+                        opacity = clip.transform(index).opacity
+                        # A fully transparent treatment cannot alter an
+                        # isolated stack. Keep the same resolved lower canvas
+                        # without allocating or launching its effect chain.
+                        if background[3] == 0 and opacity <= 0:
+                            layers = [Layer(below)]
+                            continue
                         effect = below
                         for settings in clip.filters:
                             if isinstance(settings, Adjust):
@@ -491,7 +507,6 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                 effect=filter_picture(effect, FilterSettings(gaussian_radius=settings.radius.at_frame(index)))
                             else:
                                 effect=filter_picture(effect,settings)
-                        opacity = clip.transform(index).opacity
                         if background[3] == 0:
                             # A treatment replaces/mixes the isolated stack;
                             # source-over of the same translucent content
