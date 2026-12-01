@@ -332,6 +332,12 @@ pub fn write_native(shots: &[Shot], narration: &Path, duration: f64,
 }
 pub fn write_native_with_profile(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
     profile:Option<&concat_project::planning::Profile>)->Result<PathBuf,String>{
+    write_native_with_profile_and_sidecars(shots,narration,duration,parent,name,profile,|_|Ok(()))
+}
+/// Publish concat.json last, only after all required companion files succeed.
+pub fn write_native_with_profile_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
     if let Some(profile)=profile {profile.validate()?;}
 
     let base_name=concat_project::naming::basename(name);
@@ -364,6 +370,7 @@ pub fn write_native_with_profile(shots:&[Shot],narration:&Path,duration:f64,pare
         let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&pending).map_err(|e|e.to_string())?;
         file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
         drop(file);
+        sidecars(&root)?;
         fs::rename(&pending,root.join("concat.json")).map_err(|e|e.to_string())?;
         Ok(())
     })();
