@@ -3919,8 +3919,11 @@ impl WgpuCompositor {
                     crate::plan::CompoundLayer::BoundaryTransition{track,from,to,pass}=>{
                         // The planner has put the complete prefix into each
                         // variant. Resolve the branch parents before mixing.
-                        let (from_layers,from_treatments)=descend(gpu,base,from,depth+1,budget)?;
-                        let (to_layers,to_treatments)=descend(gpu,base,to,depth+1,budget)?;
+                        // Transition variants do not introduce a new
+                        // compound nesting level; the shared node budget
+                        // still bounds their extra work.
+                        let (from_layers,from_treatments)=descend(gpu,base,from,depth,budget)?;
+                        let (to_layers,to_treatments)=descend(gpu,base,to,depth,budget)?;
                         let mut a=FramePlan::empty(base.width,base.height);
                         a.time=base.time;a.output=base.output;
                         a.layers=from_layers;a.treatments=from_treatments;
