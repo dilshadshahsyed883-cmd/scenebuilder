@@ -1147,6 +1147,12 @@ def _plan_project(document, timeline, resolve_media):
                 continue
             ident = spec["id"]
             compound_cut = bool(compound_paths.get(previous.id, ()) or compound_paths.get(incoming.id, ()))
+            # Use the same exact native package equivalents as desktop for
+            # explicitly styled compounds, including handle-aware timing.
+            if compound_cut:
+                ident = {"cross-fade": "concat.cross-dissolve",
+                         "fade-black": "concat.fade-black",
+                         "fade-white": "concat.fade-white"}.get(ident, ident)
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
             intensity = (None if "intensity" not in spec else
