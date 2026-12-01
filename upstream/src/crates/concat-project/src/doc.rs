@@ -171,8 +171,87 @@ const WRITER_OWNED: &[&str] = &[
 /// build, or one with no timeline that has a lane.
 pub fn from_document(document: &Value) -> Option<Project> {
     let document = migrate(document)?;
-    let project: Project = serde_json::from_value(Value::Object(document)).ok()?;
+    let project: Project = serde_json::from_value(Value::Object(document.clone())).ok()?;
+    // The ordinary reader intentionally tolerates damaged legacy records.
+    // A compound, however, derives its origin, duration and appearance from
+    // its children: silently dropping one can destroy the edit on autosave.
+    // Check before settling, while the original records are still available.
+    if !compound_document_is_intact(&document, &project) {
+        return None;
+    }
     settle(project)
+}
+
+// Only opt-in compound timelines use this stricter admission check. Keep
+// legacy grouping-only documents and unresolved on-disk media paths readable.
+// Malformed appearance values remain in extra for the existing recovery path.
+fn compound_document_is_intact(document: &Map<String, Value>, project: &Project) -> bool {
+    use crate::compound::{nodes, PARENT_STYLES_KEY};
+    use crate::drag_edit::{GROUP_ANCESTORS_KEY, GROUP_KEY};
+    use crate::model::ClipKind;
+
+    let Some(timelines) = document.get("timelines").and_then(Value::as_array) else {
+        return true;
+    };
+    for raw in timelines.iter().filter(|t| t.get(PARENT_STYLES_KEY).is_some()) {
+        let Some(id) = raw.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        // Reject an ambiguous timeline identity before the tolerant reader
+        // deduplicates it. It must not pick a different timeline to save.
+        if timelines.iter().filter(|t| t.get("id").and_then(Value::as_str) == Some(id)).count() != 1 {
+            return false;
+        }
+        let Some(timeline) = project.timelines.iter().find(|t| t.id == id) else {
+            return false;
+        };
+        // wire::list can omit malformed records during deserialization.
+        if raw.get("clips").and_then(Value::as_array).map(Vec::len) != Some(timeline.clips.len())
+            || raw.get("tracks").and_then(Value::as_array).map(Vec::len) != Some(timeline.tracks.len())
+            || timeline.tracks.is_empty()
+        {
+            return false;
+        }
+        let mut track_ids = HashSet::new();
+        if timeline.tracks.iter().any(|t| t.id.is_empty() || !track_ids.insert(t.id.as_str())) {
+            return false;
+        }
+        let mut clip_ids = HashSet::new();
+        for clip in &timeline.clips {
+            if clip.id.is_empty() || !clip_ids.insert(clip.id.as_str())
+                || !track_ids.contains(clip.track_id.as_str())
+            {
+                return false;
+            }
+            if matches!(clip.kind, ClipKind::Video | ClipKind::Audio | ClipKind::Image)
+                && (clip.media_id.is_empty()
+                    || project.media.iter().filter(|m| m.id == clip.media_id).count() != 1)
+            {
+                return false;
+            }
+            // The hierarchy helpers intentionally filter invalid JSON values.
+            // Do not let malformed saved paths masquerade as ungrouped clips.
+            if let Some(group) = clip.extra.get(GROUP_KEY) {
+                if !group.as_str().is_some_and(|s| !s.is_empty()) {
+                    return false;
+                }
+            }
+            if let Some(ancestors) = clip.extra.get(GROUP_ANCESTORS_KEY) {
+                let Some(ancestors) = ancestors.as_array() else { return false; };
+                if ancestors.iter().any(|v| !v.as_str().is_some_and(|s| !s.is_empty()))
+                    || (!ancestors.is_empty() && !clip.extra.contains_key(GROUP_KEY))
+                {
+                    return false;
+                }
+            }
+        }
+        // Reuse the authoritative hierarchy checks (timing, depth, cycles,
+        // and conflicting parents) rather than creating another graph.
+        if nodes(timeline).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Everything the derives cannot decide about a freshly parsed project;
