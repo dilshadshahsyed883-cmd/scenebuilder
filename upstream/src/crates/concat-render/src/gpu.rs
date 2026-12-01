@@ -3865,10 +3865,17 @@ impl WgpuCompositor {
     /// Draw the existing packaged transition on two transparent stages of
     /// one compound scope, then keep its RGBA result as an ordinary layer.
     fn scoped_transition(&mut self,base:&FramePlan,layers:&mut Vec<PlannedLayer>,treatments:&mut Vec<PlannedTreatment>,track:usize,pass:&TransitionPass)->Option<()>{
-        let mut from=base.clone();
+        // Only copy the scope prefix actually used by each transition variant.
+        // The root plan may hold unrelated decoded frames and effect chains.
+        let mut from=FramePlan::empty(base.width,base.height);
+        from.time=base.time;
+        from.output=base.output;
         from.layers=layers.iter().filter(|l|l.track<track).cloned().collect();
         from.treatments=treatments.iter().filter(|t|t.track<track).cloned().collect();
-        let mut to=from.clone();
+        let mut to=FramePlan::empty(base.width,base.height);
+        to.time=base.time;
+        to.output=base.output;
+        to.layers=from.layers.clone();
         to.layers.extend(layers.iter().filter(|l|l.track==track).cloned().map(|mut l|{l.opacity=1.0;l}));
         to.treatments=treatments.iter().filter(|t|t.track<=track).cloned().collect();
         let surface=self.combine_scoped_surfaces(base,&from,&to,pass)?;
@@ -3968,15 +3975,21 @@ impl WgpuCompositor {
         self.composites+=1;
         let (w,h)=(plan.width,plan.height);
         let seconds=plan.seconds();
-        let mut scoped=plan.clone();
+        // Borrow the evaluated plan unless non-local particles need moving
+        // to the scope canvas. Most groups require no plan or effect clones.
+        let mut scoped=std::borrow::Cow::Borrowed(plan);
         let mut canvas_effects=Vec::new();
-        let mut seen=std::collections::HashSet::new();
-        for layer in &mut scoped.layers{
-            if layer.effects_are_local{continue;}
-            let collect=layer.source.is_some()&&layer.weight()>0.0
-                &&layer.effects.iter().any(ShaderPass::is_canvas_particle)&&seen.insert(layer.clip.clone());
-            layer.effects.retain(|pass|{if pass.is_canvas_particle(){if collect{canvas_effects.push(pass.clone());}false}else{true}});
+        if plan.layers.iter().any(|layer| !layer.effects_are_local
+            && layer.effects.iter().any(ShaderPass::is_canvas_particle)) {
+            let mut seen=std::collections::HashSet::new();
+            for layer in &mut scoped.to_mut().layers{
+                if layer.effects_are_local{continue;}
+                let collect=layer.source.is_some()&&layer.weight()>0.0
+                    &&layer.effects.iter().any(ShaderPass::is_canvas_particle)&&seen.insert(layer.clip.clone());
+                layer.effects.retain(|pass|{if pass.is_canvas_particle(){if collect{canvas_effects.push(pass.clone());}false}else{true}});
+            }
         }
+        let scoped=scoped.as_ref();
         let mut treatments:Vec<_>=scoped.treatments.iter().collect();
         treatments.sort_by_key(|t|t.track);
         let mut ground=None;
@@ -3985,7 +3998,7 @@ impl WgpuCompositor {
             let mut draws=Vec::new();let mut vertices=Vec::new();
             if let Some(index)=ground{self.push_pooled(&mut draws,&mut vertices,w,h,index,1.0);}
             while next<scoped.layers.len()&&scoped.layers[next].track<treatment.track{
-                self.push_layer(&mut draws,&mut vertices,&scoped,&scoped.layers[next],true);next+=1;
+                self.push_layer(&mut draws,&mut vertices,scoped,&scoped.layers[next],true);next+=1;
             }
             let premult=self.render_pooled(w,h,&draws,&vertices,wgpu::Color::TRANSPARENT);
             let below=self.straighten_pooled(w,h,premult);
