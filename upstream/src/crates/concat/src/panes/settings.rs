@@ -277,6 +277,16 @@ impl SettingsPane {
                 self.download_source = Self::download_source(studio).0;
                 self.download_base = studio.prefs.download_base.clone().unwrap_or_default();
                 Self::apply_download_source(studio);
+                // On Windows the built-in mode/connection owns the live grant.
+                // Never restore a stale grant while Headless is selected or after Disconnect.
+                if cfg!(windows) && (studio.host.chatgpt_tunnel.saved_headless()
+                    || !studio.prefs.reconnect_chatgpt_live || !studio.prefs.server.enabled) {
+                    self.revoke_remembered_live(studio);
+                    studio.prefs.save(&studio.host.dirs);
+                } else if cfg!(windows) && studio.prefs.reconnect_chatgpt_live {
+                    studio.prefs.remember_live_access = true;
+                    studio.prefs.remember_live_edit = true;
+                }
                 self.live_enabled = studio.prefs.remember_live_access;
                 self.apply_server(studio);
                 if studio.prefs.reconnect_chatgpt_live && !studio.host.chatgpt_tunnel.saved_headless() {
@@ -738,6 +748,9 @@ impl SettingsPane {
     /// takes effect; a bind that fails turns the switch back off and says
     /// why on the page.
     fn revoke_remembered_live(&mut self, studio: &mut Studio) {
+        if let Some(grant) = self.live_grant.as_ref() {
+            crate::host::set_live_access(grant, crate::host::LIVE_REVOKED);
+        }
         self.live_enabled = false;
         self.live_edit = false;
         studio.prefs.remember_live_access = false;
@@ -773,13 +786,12 @@ impl SettingsPane {
             return;
         }
         if headless {
-            match studio.host.chatgpt_tunnel.start_detached(&binary, &id, key) {
-                Ok(()) => {
-                    self.revoke_remembered_live(studio);
-                    studio.prefs.save(&studio.host.dirs);
-                    self.apply_server(studio);
-                }
-                Err(error) => self.tunnel_error = error,
+            // Revoke before starting Headless, even if the new launch fails.
+            self.revoke_remembered_live(studio);
+            studio.prefs.save(&studio.host.dirs);
+            self.apply_server(studio);
+            if let Err(error) = studio.host.chatgpt_tunnel.start_detached(&binary, &id, key) {
+                self.tunnel_error = error;
             }
             return;
         }
@@ -801,22 +813,20 @@ impl SettingsPane {
             let grant = self.live_grant.clone().ok_or("Live AI permission is unavailable")?;
             let dir = studio.host.dirs.config.clone();
             studio.host.chatgpt_tunnel.start(&binary, &id, key, address, &token, &dir, grant.clone())?;
-            if explicit {
-                crate::host::set_live_access(&grant, crate::host::LIVE_EDIT);
-                self.live_edit = true;
-                studio.prefs.remember_live_access = true;
-                studio.prefs.remember_live_edit = true;
-                studio.prefs.reconnect_chatgpt_live = true;
-                studio.prefs.save(&studio.host.dirs);
-            }
+            // A successful explicit Live connection or authorized reconnect
+            // enables both hidden permissions together.
+            crate::host::set_live_access(&grant, crate::host::LIVE_EDIT);
+            self.live_edit = true;
+            studio.prefs.remember_live_access = true;
+            studio.prefs.remember_live_edit = true;
+            studio.prefs.reconnect_chatgpt_live = true;
+            studio.prefs.save(&studio.host.dirs);
             Ok::<(), String>(())
         })();
         if let Err(error) = result {
-            if explicit {
-                self.revoke_remembered_live(studio);
-                studio.prefs.save(&studio.host.dirs);
-                self.apply_server(studio);
-            }
+            self.revoke_remembered_live(studio);
+            studio.prefs.save(&studio.host.dirs);
+            self.apply_server(studio);
             self.tunnel_error = error;
         }
     }

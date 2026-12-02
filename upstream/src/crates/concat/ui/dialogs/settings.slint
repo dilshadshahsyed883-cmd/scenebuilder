@@ -1335,7 +1335,9 @@ export component SettingsDialog inherits Modal {
                     }
                 }
 
-                if root.data.server-state == 1 && root.data.server-local: DialogSection {
+                // On Windows, Live/Headless owns both permissions. Keep the
+                // standalone local MCP controls on platforms without the tunnel.
+                if !root.data.tunnel-supported && root.data.server-state == 1 && root.data.server-local: DialogSection {
                     ruled: false;
                     title: I18n.t("settings.liveAiEditing");
                     switchable: true;
@@ -1349,7 +1351,7 @@ export component SettingsDialog inherits Modal {
                     }
                 }
 
-                if root.data.server-live: DialogSection {
+                if !root.data.tunnel-supported && root.data.server-live: DialogSection {
                     ruled: false;
                     title: "Allow AI editing";
                     hint: "Off: read-only access. On: allow timeline changes, media import, undo, redo and save. Remembered until you disable access or change the local endpoint.";
@@ -1455,7 +1457,7 @@ export component SettingsDialog inherits Modal {
                         }
                     }
                     Text {
-                        text: (root.data.tunnel-active ? root.data.tunnel-headless : root.tunnel-headless) ? "Headless creates and edits separate projects, even after the editor closes." : "Live connects to the open editor and authorizes editing. This choice is remembered.";
+                        text: (root.data.tunnel-active ? root.data.tunnel-headless : root.tunnel-headless) ? "Headless creates and edits separate projects, even after the editor closes." : "Live connects to the open editor and automatically authorizes editing. Headless and Disconnect revoke live access.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
