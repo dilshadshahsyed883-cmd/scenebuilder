@@ -298,8 +298,10 @@ class CloudRender:
                                (obj[key] and not SLUG.fullmatch(obj[key]))):
                 raise HTTPException(400, "Use valid Salad organization, project and group slugs")
         with self.lock, self.connection() as con:
-            if obj.get('auto_start') and self.get(con, 'salad_manual_action'):
-                raise HTTPException(409, "Wait for the manual worker action to finish before enabling Automatic mode")
+            if 'auto_start' in obj:
+                self.put(con, 'salad_manual_action', '')
+                self.put(con, 'salad_mode_explicit', '1')
+                self.put(con, 'salad_observed_poll_after', 0)
             for key in FPS_SETTINGS:
                 if key in obj:
                     self.put(con, key, obj[key])

@@ -413,6 +413,8 @@ class ProductionQueue:
                 try:
                     while not self.stop.is_set():
                         try:
+                            self.media.salad_worker.observe()
+                            self.recover_stopped_reservations()
                             delay = self.tick()
                         except Exception:
                             LOG.exception("Cloud Render Production scheduler failed")
@@ -624,11 +626,24 @@ class ProductionQueue:
         if directory.exists():
             shutil.rmtree(directory)
 
+    def recover_stopped_reservations(self):
+        """A settled external stop invalidates only unsent GPU reservations."""
+        with self.media.lock, self.media.connection() as con:
+            if (self.transfers or self.media.get(con, 'salad_observed_status') != 'stopped'
+                    or self.media.get(con, 'production_queue') != 'running'):
+                return
+            if con.execute("""SELECT 1 FROM production_jobs WHERE submitted_at>0
+                    AND state IN ('Waiting for Worker','Uploading to GPU','GPU Ready','Rendering','Delivering') LIMIT 1""").fetchone():
+                return  # Never reset a possibly submitted render or its output.
+            for row in con.execute("""SELECT id FROM production_jobs WHERE submitted_at=0
+                    AND cancel_requested=0 AND state IN ('Waiting for Worker','Uploading to GPU')""").fetchall():
+                con.execute("UPDATE production_jobs SET state='Ready for GPU',error='' WHERE id=?", (row['id'],))
+                self.media.metrics.state(con, row['id'], 'Ready for GPU')
+
     def tick(self):
         if self.pipeline_enabled or self.transfers:
             return self.tick_pipeline()
         with self.media.lock, self.media.connection() as con:
-            manual_pending = self.media.salad_worker.tick_manual(con)
             # A cancellation must not power on an otherwise unused GPU.
             con.execute("""UPDATE production_jobs SET state='Cancelled',error=''
                 WHERE cancel_requested=1 AND submitted_at=0
@@ -644,7 +659,7 @@ class ProductionQueue:
             pending_intake = con.execute("""SELECT 1 FROM production_jobs
                 WHERE state IN ('Queued','Downloading','Verifying ZIP','Retrying Drive') LIMIT 1""").fetchone()
             intake_blocks = bool(pending_intake and not self.media.salad_worker.can_dispatch_during_intake(con))
-            if (not manual_pending and not intake_blocks and len(active) < limit
+            if (not intake_blocks and len(active) < limit
                     and self.media.get(con, "production_queue") == "running"):
                 ready = con.execute("SELECT 1 FROM production_jobs WHERE state='Ready for GPU' LIMIT 1").fetchone()
                 permitted = not ready or self.media.salad_worker.ensure_ready(con)
@@ -658,10 +673,11 @@ class ProductionQueue:
                     con.execute("UPDATE production_jobs SET state='Waiting for Worker' WHERE id=?", (row["id"],))
                     self.media.metrics.state(con, row['id'], 'Waiting for Worker')
             if row is None and active:
-                row = active[self.observation_cursor % len(active)]
+                observable = [r for r in active if r["submitted_at"] or self.media.salad_worker.manual_dispatch_ready(con)]
+                row = observable[self.observation_cursor % len(observable)] if observable else None
                 self.observation_cursor += 1
             if con.execute("SELECT 1 FROM production_jobs WHERE state='Ready for GPU' LIMIT 1").fetchone():
-                reason = ('drive_intake' if intake_blocks else 'manual_action' if manual_pending else
+                reason = ('drive_intake' if intake_blocks else
                           'render_capacity' if len(active) >= limit else
                           'queue_paused' if self.media.get(con, 'production_queue') != 'running' else
                           'worker_not_ready' if row is None else 'dispatch_or_observe')
@@ -736,7 +752,6 @@ class ProductionQueue:
             return 1 if self.transfers else self.tick()
         in_flight = {job for job, _ in self.transfers.values()}
         with self.media.lock, self.media.connection() as con:
-            manual_pending = self.media.salad_worker.tick_manual(con)
             # Do not publish cancellation while a transfer may still be writing.
             for row in con.execute("""SELECT id FROM production_jobs WHERE cancel_requested=1
                 AND submitted_at=0 AND state IN ('Ready for GPU','Waiting for Worker','Uploading to GPU')"""):
@@ -758,7 +773,7 @@ class ProductionQueue:
         if "upload" in self.transfers or self.stop.is_set():
             return 1
         with self.media.lock, self.media.connection() as con:
-            running = not manual_pending and self.media.get(con, "production_queue") == "running"
+            running = self.media.get(con, "production_queue") == "running"
             active = con.execute("""SELECT * FROM production_jobs WHERE state IN
                 ('Waiting for Worker','Uploading to GPU','GPU Ready','Rendering','Delivering')
                 ORDER BY id""").fetchall()
@@ -779,6 +794,8 @@ class ProductionQueue:
             # uploaded ZIP counts as GPU Ready until remote running is observed.
             row = next((r for r in active if r["state"] in ("Waiting for Worker", "Uploading to GPU")
                         and r["id"] not in {job for job, _ in self.transfers.values()}), None)
+            if row is not None and not self.media.salad_worker.manual_dispatch_ready(con):
+                return 1
             if row is None:
                 pending_intake = con.execute("""SELECT 1 FROM production_jobs WHERE state IN
                     ('Queued','Downloading','Verifying ZIP','Retrying Drive') LIMIT 1""").fetchone()

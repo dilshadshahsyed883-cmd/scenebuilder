@@ -1,6 +1,6 @@
 """Opt-in, fail-closed SaladCloud idle stop for a dedicated Concat worker group.
 
-Only the VPS production scheduler can request a stop. It must see no pending
+The VPS production scheduler can request an automatic stop. It must see no pending
 queue, delivery or Drive intake, and a reachable worker with zero active renders.
 External jobs submitted outside Concat Web are NOT discoverable from this worker API;
 only use this with a dedicated group.
@@ -63,9 +63,10 @@ class SaladIdleStop:
         # The dispatcher has a cross-process flock; the manager lock additionally
         # serializes a final stop decision against job scans/retries/config saves.
         now = int(time.time())
-        with self.manager.lock, self.manager.connection() as con:
+        with self.manager.lock, self.manager.salad_worker.lifecycle_lock(), self.manager.connection() as con:
             automatic = self.manager.get(con, "auto_start") == "1"
-            enabled = automatic or self.manager.get(con, "auto_shutdown") == "1"
+            enabled = automatic or (not self.manager.get(con, "salad_mode_explicit")
+                                    and self.manager.get(con, "auto_shutdown") == "1")
             if not enabled:
                 self._set(con, "disabled", idle=0)
                 return

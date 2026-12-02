@@ -59,9 +59,14 @@
     input.value=String(Math.min(Number(input.max),Math.max(Number(input.min),Number(input.value||input.min)+step)));
     updateAutomation();
   };
-  const workerLabel=worker=>(worker.salad_worker_status||"disabled").replaceAll("_"," ")
-    +(worker.salad_worker_progress==null?"":" · image "+worker.salad_worker_progress+"%")
-    +" · reallocations "+(worker.salad_reallocations||0)+"/3";
+  const workerLabel=worker=>{
+    const actual=worker.salad_observed_status;
+    const cached=worker.salad_worker_status||"disconnected";
+    const status=actual||(/^(manual_(start|stop)_queued)$/.test(cached)?"disconnected":cached);
+    const label=({stopped:"Stopped",starting:"Starting",deploying:"Deploying",ready:"Ready",stopping:"Stopping",disconnected:"Disconnected",not_configured:"Not configured"})[status]||status.replaceAll("_"," ");
+    return label+((!actual||actual==="deploying")&&worker.salad_worker_progress!=null?" · image "+worker.salad_worker_progress+"%":"")
+      +(worker.auto_start&&(!actual||actual==="deploying")?" · reallocations "+(worker.salad_reallocations||0)+"/3":"");
+  };
   async function loadConfig(){
     config = await api("/config");
     configured=true;
@@ -176,7 +181,7 @@
       + " · VPS Ready " + (data.ready_for_gpu || 0);
     const worker=data.worker||{};
     $("cr-auto-worker-status").textContent=(worker.auto_start?"Automatic · ":"Manual · ")+workerLabel(worker)
-      +" · shutdown "+(worker.salad_idle_status||"waiting").replaceAll("_"," ");
+      +(worker.auto_start?" · shutdown "+(worker.salad_idle_status||"waiting").replaceAll("_"," "):"");
     $("cr-automation-status").textContent=workerLabel(worker);
     for (const [action, state] of [["start","stopped"],["pause","running"],["resume","paused"]]) {
       $("cr-"+action+"-queue").disabled = data.state !== state;
@@ -451,7 +456,7 @@
     await loadConfig();
     await loadProduction();
   });
-  for(const action of ["start","stop"]) $("cr-manual-"+action).onclick=()=>operations("Worker "+action+" queued",async()=>{
+  for(const action of ["start","stop"]) $("cr-manual-"+action).onclick=()=>operations("Worker "+action+" request",async()=>{
     await send("/gpu/worker/"+action);
     await loadProduction();
   });

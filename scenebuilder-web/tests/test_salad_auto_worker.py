@@ -136,21 +136,16 @@ class LifecycleTests(unittest.TestCase):
                 stop.assert_called_once()
         self.assertEqual(len(self.posts()), 1)
 
-    def test_manual_start_is_queued_and_uses_same_download_gate(self):
+    def test_manual_start_is_direct_and_independent_of_drive_intake(self):
         self.manager.save({'auto_start': False})
         self.group['current_state']['status'] = 'stopped'
         self.job('Queued')
         self.manager.salad_worker.manual('start')
-        self.assertEqual(self.requests, [])
-        self.manager.production.tick()
-        self.assertEqual(self.requests, [])
-        with self.manager.connection() as con:
-            con.execute("UPDATE production_jobs SET state='Cancelled'")
-        with patch('app.modules.concat.engine.salad_worker.time.time', return_value=1000):
-            self.manager.production.tick()
         self.assertEqual(len(self.posts()), 1)
-        self.manager.production.tick()
+        self.assertEqual(self.manager.config()['salad_manual_action'], '')
+        self.manager.salad_worker.manual('start')
         self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.manager.config()['salad_observed_status'], 'starting')
 
     def test_manual_controls_require_manual_mode(self):
         for action in ('start', 'stop'):
@@ -158,26 +153,21 @@ class LifecycleTests(unittest.TestCase):
                 self.manager.salad_worker.manual(action)
         self.assertEqual(self.requests, [])
 
-    def test_manual_stop_waits_for_active_work_and_is_durable(self):
+    def test_manual_stop_rejects_active_work_and_is_not_queued(self):
         self.manager.save({'auto_start': False})
         self.job('Rendering')
-        self.manager.salad_worker.manual('stop')
-        with self.manager.connection() as con:
-            self.manager.salad_worker.tick_manual(con)
-        self.assertEqual(self.requests, [])
-        self.assertEqual(self.manager.production.snapshot()['state'], 'paused')
+        with self.assertRaises(HTTPException):
+            self.manager.salad_worker.manual('stop')
+        self.assertEqual(self.posts(), [])
+        self.assertEqual(self.manager.config()['salad_manual_action'], '')
         with self.manager.connection() as con:
             con.execute("UPDATE production_jobs SET state='Completed'")
         self.worker.request.return_value = {'active_renders': 0}
-        with patch('app.modules.concat.engine.salad_idle.requests.get', return_value=Mock(status_code=200, json=lambda: self.group)), patch(
-                'app.modules.concat.engine.salad_idle.requests.post', return_value=Mock(status_code=202)) as stop:
-            with self.manager.connection() as con:
-                self.manager.salad_worker.tick_manual(con)
-            self.manager.salad_worker.manual('stop')
-            with patch('app.modules.concat.engine.salad_idle.time.time', return_value=9999999999):
-                with self.manager.connection() as con:
-                    self.manager.salad_worker.tick_manual(con)
-            self.assertEqual(stop.call_count, 1)
+        self.manager.salad_worker.manual('stop')
+        self.manager.salad_worker.manual('stop')
+        self.assertEqual(len(self.posts()), 1)
+        self.assertTrue(self.posts()[0].endswith('/stop'))
+        self.assertEqual(self.manager.config()['salad_manual_action'], '')
 
     def test_stale_http_progress_is_rejected_without_mutation(self):
         response = Mock(status_code=200, headers={'Age': '60'}, json=lambda: self.group)
@@ -374,14 +364,9 @@ class LifecycleTests(unittest.TestCase):
     def test_manual_stop_rejects_multiple_replicas(self):
         self.manager.save({'auto_start': False})
         self.group['replicas'] = 2
-        self.worker.request.return_value = {'active_renders': 0}
-        self.manager.salad_worker.manual('stop')
-        with patch('app.modules.concat.engine.salad_idle.requests.get', return_value=Mock(status_code=200, json=lambda: self.group)), patch(
-                'app.modules.concat.engine.salad_idle.requests.post') as stop:
-            with self.manager.connection() as con:
-                self.manager.salad_worker.tick_manual(con)
-            stop.assert_not_called()
-        self.assertEqual(self.manager.config()['salad_idle_status'], 'requires_one_replica')
+        with self.assertRaises(HTTPException):
+            self.manager.salad_worker.manual('stop')
+        self.assertEqual(self.posts(), [])
 
     def test_download_barrier_includes_retry_and_verification(self):
         for state in ('Queued', 'Downloading', 'Verifying ZIP', 'Retrying Drive'):
@@ -422,31 +407,35 @@ class LifecycleTests(unittest.TestCase):
         self.check(1010)
         self.assertEqual(len(self.posts()), 2)
 
-    def test_manual_stop_closes_old_start_only_after_settled_stop(self):
-        self.group['current_state']['status'] = 'stopped'
-        self.check(1000)
+    def test_external_changes_reconcile_and_mode_switch_never_queues(self):
         self.manager.save({'auto_start': False})
-        self.manager.salad_worker.manual('stop')
-        self.group['current_state']['status'] = 'stopping'
-        with patch('app.modules.concat.engine.salad_idle.requests.get',
-                   return_value=Mock(status_code=200, json=lambda: self.group)):
-            with self.manager.connection() as con:
-                self.manager.salad_worker.tick_manual(con)
-            self.assertEqual(self.manager.config()['salad_manual_action'], 'stop')
-            with self.assertRaises(HTTPException):
-                self.manager.save({'auto_start': True})
+        self.group['current_state']['status'] = 'stopped'
+        self.manager.salad_worker.manual('start')
+        with patch('app.modules.concat.engine.salad_worker.time.time', return_value=10000000000):
+            self.group['current_state']['status'] = 'running'
+            self.instance.update(state='running', ready=True)
+            self.manager.salad_worker.observe()
+            self.assertEqual(self.manager.config()['salad_observed_status'], 'ready')
+        with patch('app.modules.concat.engine.salad_worker.time.time', return_value=10000000005):
             self.group['current_state']['status'] = 'stopped'
-            self.group['pending_change'] = True
-            with self.manager.connection() as con:
-                self.manager.salad_worker.tick_manual(con)
-            self.assertEqual(self.manager.config()['salad_manual_action'], 'stop')
-            self.group['pending_change'] = False
-            with self.manager.connection() as con:
-                self.manager.salad_worker.tick_manual(con)
-            self.assertEqual(self.manager.config()['salad_manual_action'], '')
+            self.manager.salad_worker.observe()
+            self.assertEqual(self.manager.config()['salad_observed_status'], 'stopped')
         self.manager.save({'auto_start': True})
-        self.check(1010)
-        self.assertEqual(len(self.posts()), 2)
+        self.manager.save({'auto_start': False})
+        self.assertEqual(self.manager.config()['salad_manual_action'], '')
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_external_stop_recovers_only_unsubmitted_reservations(self):
+        self.manager.production.control('start')
+        self.job('Waiting for Worker')
+        with self.manager.connection() as con:
+            self.manager.put(con, 'salad_observed_status', 'stopped')
+        self.manager.production.recover_stopped_reservations()
+        self.assertEqual(self.manager.production.snapshot()['items'][0]['state'], 'Ready for GPU')
+        with self.manager.connection() as con:
+            con.execute("UPDATE production_jobs SET state='Waiting for Worker',submitted_at=100")
+        self.manager.production.recover_stopped_reservations()
+        self.assertEqual(self.manager.production.snapshot()['items'][0]['state'], 'Waiting for Worker')
 
     def test_pending_stop_blocks_dispatch_until_confirmed_then_restarts_once(self):
         self.group['current_state']['status'] = 'stopped'

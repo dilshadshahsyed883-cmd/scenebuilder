@@ -1,12 +1,14 @@
 """VPS-only Salad lifecycle controller; no GPU image/worker protocol changes.
 
-Called only under the production dispatcher's cross-process flock. Journals are
-committed before mutations: ambiguous HTTP responses cannot duplicate actions.
+Manual and automatic controls share a lifecycle lock. Journals are committed
+before mutations; observation reconciles external Salad changes.
 A dedicated single-replica group is required.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime
+import fcntl
 from email.utils import parsedate_to_datetime
 import json
 import math
@@ -62,35 +64,191 @@ class SaladAutoWorker:
         self.manager.production.wake.set()
         return {'ok': True}
 
+    @contextmanager
+    def lifecycle_lock(self):
+        with (self.manager.root / '.salad-lifecycle.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def configured(self, con):
+        m = self.manager
+        return bool(m.salad_group_path(con) and all(
+            m.get(con, k) for k in ('salad_key', 'endpoint', 'worker_key')))
+
     def manual(self, action):
+        """Issue a provider command immediately, never a production queue intent."""
         from fastapi import HTTPException
         if action not in ('start', 'stop'):
             raise HTTPException(404, "Unknown worker action")
-        with self.manager.lock, self.manager.connection() as con:
-            if self.manager.get(con, 'auto_start') == '1':
+        m = self.manager
+        error = None
+        with m.lock, self.lifecycle_lock(), m.connection() as con:
+            if m.get(con, 'auto_start') == '1':
                 raise HTTPException(409, "Select Manual mode before using worker controls")
-            pending = self.manager.get(con, 'salad_manual_action')
-            if pending and pending != action:
-                raise HTTPException(409, "Wait for the pending worker action to finish")
-            self.manager.put(con, 'salad_manual_action', action)
-            if action == 'stop':
-                self.manager.put(con, 'production_queue', 'paused')
-            self.manager.put(con, 'salad_worker_status', 'manual_' + action + '_queued')
-        self.manager.production.wake.set()
-        return {'ok': True, 'action': action}
+            if not self.configured(con):
+                raise HTTPException(409, "Configure Salad worker first")
+            m.put(con, 'salad_manual_action', '')
+            path = m.salad_group_path(con)
+            try:
+                group = self._request(con, 'GET', path)
+                if type(group.get('replicas')) is not int or group['replicas'] != 1:
+                    raise HTTPException(409, "A dedicated single-replica worker is required")
+                if group.get('autostart_policy') is not False:
+                    raise HTTPException(409, "Disable Salad provider autostart first")
+                state = group.get('current_state', {}).get('status')
+                record = self.reconcile_group(con, path, group)
+                if group.get('pending_change') or state in ('starting', 'stopping'):
+                    result = 'stopping' if state == 'stopping' or m.get(con, 'salad_stop_record') == path else 'starting'
+                elif action == 'start' and state in ('running', 'deploying'):
+                    result = 'already_started'
+                elif action == 'stop' and state == 'stopped':
+                    result = 'already_stopped'
+                elif action == 'start' and state == 'stopped':
+                    if not record.get('start_requested'):
+                        record = {'group': path, 'start_requested': True}
+                        self._save(con, record, 'start_requested')
+                        m.put(con, 'salad_observed_status', 'starting')
+                        con.commit()
+                        self._request(con, 'POST', path + '/start')
+                    result = 'starting'
+                elif action == 'stop' and state == 'running':
+                    if m.get(con, 'salad_stop_record') != path:
+                        # Unsafe stops fail immediately rather than waiting in a queue.
+                        active = con.execute("""SELECT 1 FROM production_jobs WHERE state IN
+                            ('Waiting for Worker','Uploading to GPU','GPU Ready','Rendering','Delivering')
+                            OR (state='Failed' AND submitted_at>0 AND rerender=0 AND output_sha='') LIMIT 1""").fetchone()
+                        transferring = con.execute("""SELECT 1 FROM files
+                            WHERE state IN ('receiving','queued','uploading') LIMIT 1""").fetchone()
+                        if active or transferring:
+                            raise HTTPException(409, "Worker busy; finish active jobs before stopping")
+                        worker = m.production_worker('', require_enabled=False)
+                        worker.timeout = min(worker.timeout, 7)
+                        data = worker.request('GET', '/api/config/concurrency')
+                        jobs = data.get('active_jobs') if data.get('pipeline_version') == 1 else data.get('active_renders')
+                        if (type(data.get('active_renders')) is not int or data['active_renders'] != 0
+                                or type(jobs) is not int or jobs != 0):
+                            raise HTTPException(409, "Worker busy; finish active jobs before stopping")
+                        fresh = self._request(con, 'GET', path)
+                        if (fresh.get('current_state', {}).get('status') != 'running'
+                                or fresh.get('pending_change') or type(fresh.get('replicas')) is not int
+                                or fresh['replicas'] != 1 or fresh.get('autostart_policy') is not False):
+                            raise HTTPException(409, "Worker state changed; try again")
+                        m.put(con, 'salad_stop_record', path)
+                        m.put(con, 'salad_worker_status', 'stop_requested')
+                        m.put(con, 'salad_observed_status', 'stopping')
+                        con.commit()
+                        self._request(con, 'POST', path + '/stop')
+                    result = 'stopping'
+                else:
+                    raise HTTPException(409, "Worker is not in a settled state; try again")
+                if result in ('starting', 'stopping'):
+                    m.put(con, 'salad_observed_status', result)
+                elif result == 'already_stopped':
+                    m.put(con, 'salad_observed_status', 'stopped')
+                m.put(con, 'salad_observed_poll_after', 0)
+            except (requests.RequestException, ValueError, TypeError, KeyError,
+                    AttributeError, WorkerWait, JobError):
+                m.put(con, 'salad_observed_status', 'disconnected')
+                m.put(con, 'salad_observed_poll_after', 0)
+                error = HTTPException(503, "Worker request could not be confirmed; checking Salad state")
+        m.production.wake.set()
+        if error:
+            raise error
+        return {'ok': True, 'action': action, 'status': result}
 
-    def tick_manual(self, con):
-        action = self.manager.get(con, 'salad_manual_action')
-        if action == 'start':
-            if self.ensure_ready(con, manual=True):
-                self.manager.put(con, 'salad_manual_action', '')
-        elif action == 'stop':
-            self.manager.salad_idle.request_stop(con, int(time.time()), manual=True)
-            state = self.manager.get(con, 'salad_idle_status')
-            self.manager.put(con, 'salad_worker_status', state)
-            if state == 'stopped':
-                self.manager.put(con, 'salad_manual_action', '')
-        return bool(action)
+    def reconcile_group(self, con, path, group):
+        """Close old journals only on fresh, settled provider evidence."""
+        m = self.manager
+        record = self._record(con)
+        if record.get('group') != path:
+            record = {'group': path}
+        current = group.get('current_state', {})
+        state = current.get('status')
+        pending = bool(group.get('pending_change'))
+        same_group = m.get(con, 'salad_observed_group') == path
+        previous = m.get(con, 'salad_observed_group_state') if same_group else ''
+        previous_stamp = m.get(con, 'salad_observed_group_stamp') if same_group else ''
+        stamp = str(current.get('finish_time') or current.get('start_time') or current.get('update_time') or '')
+        changed = bool(previous and (state != previous or (stamp and previous_stamp and stamp != previous_stamp)))
+        m.put(con, 'salad_observed_group', path)
+        m.put(con, 'salad_observed_group_state', state or '')
+        m.put(con, 'salad_observed_group_stamp', stamp)
+        if state in ('running', 'deploying'):
+            record['start_requested'] = False
+            if m.get(con, 'salad_idle_status') == 'stopped':
+                m.put(con, 'salad_idle_status', 'waiting')
+        if state == 'stopped' and not pending:
+            if changed or not record.get('start_requested') or m.get(con, 'salad_stop_record') == path:
+                record = {'group': path}
+            if m.get(con, 'salad_stop_record') == path:
+                m.salad_idle.confirm_stopped(con, path)
+            if changed:
+                m.put(con, CANDIDATE_KEY, '')
+                m.put(con, RECORD_KEY, '')
+            if not record.get('start_requested'):
+                m.put(con, 'salad_idle_status', 'stopped')
+            m.put(con, 'salad_idle_since', 0)
+        elif state == 'running' and not pending and changed and previous == 'running':
+            # A new provider lifecycle timestamp proves the previous stop
+            # journal no longer describes this running worker.
+            m.put(con, 'salad_stop_record', '')
+            m.put(con, 'salad_idle_status', 'waiting')
+            m.put(con, 'salad_idle_attempt', 0)
+        m.put(con, 'salad_worker_record', json.dumps(record))
+        return record
+
+    def observe(self):
+        """Read-only status synchronization, including paused/empty queues."""
+        m = self.manager
+        with m.lock, self.lifecycle_lock(), m.connection() as con:
+            if m.get(con, 'salad_manual_action'):
+                m.put(con, 'salad_manual_action', '')
+                m.put(con, 'salad_worker_status', 'disconnected')
+            if not self.configured(con):
+                m.put(con, 'salad_observed_status', 'not_configured')
+                return
+            now = time.time()
+            if now < float(m.get(con, 'salad_observed_poll_after') or 0):
+                return
+            m.put(con, 'salad_observed_poll_after', now + 3)
+            path = m.salad_group_path(con)
+            try:
+                group = self._request(con, 'GET', path)
+                if (type(group.get('replicas')) is not int or group['replicas'] != 1
+                        or group.get('autostart_policy') is not False):
+                    m.put(con, 'salad_observed_status', 'not_configured')
+                    return
+                state = group.get('current_state', {}).get('status')
+                record = self.reconcile_group(con, path, group)
+                if state == 'stopped' and not group.get('pending_change'):
+                    status = 'starting' if record.get('start_requested') else 'stopped'
+                elif state == 'stopping' or m.get(con, 'salad_stop_record') == path:
+                    status = 'stopping'
+                elif state == 'starting' or group.get('pending_change'):
+                    status = 'deploying' if state in ('running', 'deploying') else 'starting'
+                elif state in ('running', 'deploying'):
+                    instances = self._request(con, 'GET', path + '/instances').get('instances')
+                    status = 'deploying'
+                    if isinstance(instances, list) and len(instances) == 1:
+                        instance = instances[0]
+                        if instance.get('state') == 'running' and instance.get('ready') is True:
+                            worker = m.production_worker('', require_enabled=False)
+                            worker.timeout = min(worker.timeout, 7)
+                            worker.request('GET', worker.health)
+                            m.put(con, 'enabled', '1')
+                            status = 'ready'
+                else:
+                    status = 'disconnected'
+                m.put(con, 'salad_observed_status', status)
+            except (requests.RequestException, ValueError, TypeError, KeyError,
+                    AttributeError, WorkerWait, JobError):
+                m.put(con, 'salad_observed_status', 'disconnected')
+
+    def manual_dispatch_ready(self, con):
+        m = self.manager
+        # Standalone gateway configurations retain their existing behavior.
+        return (m.get(con, 'auto_start') == '1' or not self.configured(con)
+                or m.get(con, 'salad_observed_status') == 'ready')
 
     def snapshot(self, con):
         m = self.manager
@@ -101,7 +259,8 @@ class SaladAutoWorker:
                 'salad_worker_progress': self._record(con).get('progress'),
                 'salad_reallocations': self._record(con).get('attempts', 0),
                 'salad_idle_status': m.get(con, 'salad_idle_status') or 'disabled',
-                'salad_manual_action': m.get(con, 'salad_manual_action')}
+                'salad_manual_action': '',
+                'salad_observed_status': m.get(con, 'salad_observed_status')}
 
     def _record(self, con):
         return json.loads(self.manager.get(con, 'salad_worker_record') or '{}')
@@ -151,12 +310,16 @@ class SaladAutoWorker:
 
     def ensure_ready(self, con, *, manual=False):
         """Return permission for a *new* dispatch; never touch active renders."""
+        with self.lifecycle_lock():
+            return self._ensure_ready(con, manual=manual)
+
+    def _ensure_ready(self, con, *, manual=False):
         m, now = self.manager, time.time()
         # Reconcile a committed FPS replacement before admitting another job.
         if not fps_before_dispatch(self, con, manual=manual, now=now):
             return False
         if m.get(con, 'auto_start') != '1' and not manual:
-            return True
+            return self.manual_dispatch_ready(con)
         record = self._record(con)
         def status(value):
             self._save(con, record, value)
