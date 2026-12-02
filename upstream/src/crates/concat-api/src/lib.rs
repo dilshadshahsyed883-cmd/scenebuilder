@@ -1174,7 +1174,11 @@ fn composite_session_pixels(session: &Session, titles: &Titles, monitor: &Monito
     let (width, height) = size.unwrap_or((settings.width, settings.height));
     let (width, height) = checked_size(width, height)?;
     let mut clips = session.flattened_clips();
-    clips.extend(titles.clips(session.project(), width, height).into_iter().map(|title| title.clip));
+    // A single-frame inspection must never rasterize every caption in the
+    // project. Use the same title engine and exact requested time in both
+    // live and headless mode; full-timeline export remains unchanged.
+    clips.extend(titles.clips_in_range(session.project(), width, height, time, time, &|| false)
+        .into_iter().map(|title| title.clip));
     let pixels = monitor.frame(Arc::new(clips), &settings, FrameSpec {
         time, width, height, moving:false, proxy:false, color_space:session.video().color_space,
     }).map_err(ApiError::failed)?;
