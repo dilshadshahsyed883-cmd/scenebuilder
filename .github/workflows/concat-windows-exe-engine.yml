@@ -1,0 +1,204 @@
+name: SceneBuilder reusable Windows EXE engine
+
+# Shared native compile, package, smoke and artifact upload. Never builds a GPU image.
+on:
+  workflow_call:
+    inputs:
+      build_gpu:
+        description: Request matching compatibility metadata for the caller
+        type: boolean
+        default: false
+      exe_only:
+        description: Force EXE-only operation, regardless of caller event
+        type: boolean
+        default: false
+    outputs:
+      matching:
+        description: Whether the caller should build the matching GPU candidate
+        value: ${{ jobs.native-editor-windows.outputs.matching }}
+
+permissions:
+  contents: read
+
+jobs:
+  native-editor-windows:
+    outputs:
+      matching: ${{ steps.matching.outputs.required }}
+    runs-on: windows-2022
+    timeout-minutes: 170
+    env:
+      ORT_VERSION: 1.28.0
+      CONCAT_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      GGML_NATIVE: "OFF"
+      GGML_AVX2: "OFF"
+      GGML_FMA: "OFF"
+      GGML_F16C: "OFF"
+      GGML_BMI2: "OFF"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Select automatic matched GPU build (explicit EXE-only opt-out)
+        id: matching
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_GPU: ${{ inputs.build_gpu }}
+          EXE_ONLY: ${{ inputs.exe_only }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=false
+          if [[ "$EXE_ONLY" == "true" ]]; then
+            required=false
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            required="$BUILD_GPU"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$PUSH_BEFORE...$GITHUB_SHA?per_page=100" --jq '.files[]?.filename')"
+            if grep -Eq '^\.github/release-requests/(windows-and-gpu|concat-final-20261108|issue-109-build)\.txt$' <<< "$files"; then
+              required=true
+            fi
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Exact Rust 1.93 toolchain
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+          targets: x86_64-pc-windows-msvc
+      - name: Windows pinned LLVM + FFmpeg development runtime
+        working-directory: upstream
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bash = "$env:ProgramFiles\Git\bin\bash.exe"
+          & $bash scripts/ci/fetch.sh llvm-win64 llvm.exe
+          if ($LASTEXITCODE -ne 0) { throw "Pinned LLVM fetch failed" }
+          Start-Process -Wait -FilePath .\llvm.exe -ArgumentList "/S", "/D=C:\llvm"
+          if (-not (Test-Path "C:\llvm\bin\libclang.dll")) { throw "LLVM install missing libclang" }
+          "C:\llvm\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "LIBCLANG_PATH=C:\llvm\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          & $bash scripts/ci/fetch.sh ffmpeg-win64 ffmpeg-win.zip
+          if ($LASTEXITCODE -ne 0) { throw "Pinned FFmpeg fetch failed" }
+          Expand-Archive ffmpeg-win.zip -DestinationPath ffdl
+          $dir=(Get-ChildItem ffdl -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path "$dir\bin")) { throw "FFmpeg dev binary path missing" }
+          "FFMPEG_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Windows pinned ONNX shared runtime
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir="$PWD\onnxruntime-win-x64-$env:ORT_VERSION"
+          & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh onnxruntime-win-x64 onnxruntime.zip
+          if ($LASTEXITCODE -eq 0) {
+            Expand-Archive onnxruntime.zip -DestinationPath .
+          } else {
+            Write-Host "Pinned release ZIP unavailable; using same-version SHA-256-pinned official Microsoft NuGet native SDK"
+            & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh onnxruntime-nuget-1.28.0 onnxruntime.nupkg
+            if ($LASTEXITCODE -ne 0) { throw "Pinned ONNX NuGet download failed" }
+            python ../tools/prepare_ort_nuget.py onnxruntime.nupkg $dir
+            if ($LASTEXITCODE -ne 0) { throw "ONNX native SDK validation failed" }
+          }
+          if (-not (Test-Path "$dir\lib\onnxruntime.lib")) { throw "Missing ONNX import library" }
+          "ORT_LIB_LOCATION=$dir\lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir\lib" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Windows pinned sherpa-onnx shared libraries
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version=(Select-String -Path src\Cargo.lock -Pattern 'name = "sherpa-onnx-sys"' -Context 0,1).Context.PostContext[0] -replace '.*"(.*)".*', '$1'
+          $name="sherpa-onnx-win-x64-shared-MT-Release-lib"
+          $stem="sherpa-onnx-v$version-win-x64-shared-MT-Release-lib"
+          $bash="$env:ProgramFiles\Git\bin\bash.exe"
+          & $bash scripts/ci/fetch.sh $name sherpa.tar.bz2
+          if ($LASTEXITCODE -ne 0) { throw "sherpa download failed" }
+          python -c "import tarfile; t=tarfile.open('sherpa.tar.bz2'); t.extractall(**({'filter':'data'} if hasattr(tarfile,'data_filter') else {}))"
+          if (-not (Test-Path "$stem\lib")) { throw "sherpa shared libs missing" }
+          New-Item -ItemType Directory -Force sherpa-libs, sherpa-dlls | Out-Null
+          Copy-Item "$stem\lib\sherpa-onnx-*.lib" sherpa-libs\
+          Copy-Item "$stem\lib\sherpa-onnx-*.dll" sherpa-dlls\
+          "SHERPA_ONNX_LIB_DIR=$PWD\sherpa-libs" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SHERPA_DLL_DIR=$PWD\sherpa-dlls" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: upstream/src
+          key: windows-concat-quick-v028
+          cache-on-failure: true
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
+      # Mandatory full native type verification is performed by this actual
+      # EXE compilation. Do not duplicate it with a separate cargo check.
+      - name: Compile and typecheck modified original Concat GUI from source
+        env:
+          # ffmpeg-sys-the-third's libclang binding generator repeatedly
+          # terminated with Windows 0xc0000005 under unconstrained parallel
+          # dependency builds. Limit simultaneous builds and incremental
+          # memory usage; retain the pinned FFmpeg and LLVM versions.
+          # The generated Slint GUI exhausted LLVM memory with 2 jobs and 256
+          # codegen units. Trial 2 jobs with the lower GUI cap of 64 units;
+          # keep incremental disabled and revert to 1 job if memory crashes recur.
+          CARGO_BUILD_JOBS: '2'
+          CARGO_INCREMENTAL: '0'
+          # The unoptimized GUI retains Whisper symbols only present in its static CPU library.
+          GGML_BACKEND_DL: "OFF"
+          GGML_CPU_ALL_VARIANTS: "OFF"
+        working-directory: upstream/src
+        timeout-minutes: 95
+        shell: pwsh
+        run: |
+          cargo --config 'profile.quick.package.concat.codegen-units=64' build --locked --profile quick -p concat --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "Native Concat GUI build failed" }
+      - name: Package portable edited Concat EXE and required DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out="dist\SceneBuilder-0.2.8-GPU-Windows-x64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "upstream\src\target\x86_64-pc-windows-msvc\quick\concat.exe" "$out\SceneBuilder.exe"
+          Copy-Item "$env:FFMPEG_DIR\bin\*.dll" $out
+          Copy-Item "$env:SHERPA_DLL_DIR\*.dll" $out
+          Copy-Item "$env:ORT_DIR\lib\*.dll" $out
+          Copy-Item "upstream\LICENSE", "upstream\THIRD_PARTY_NOTICES.md" $out
+          Copy-Item "README.md" $out
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $crt) { throw "Visual C++ x64 redistributable missing" }
+          Copy-Item "$($crt.FullName)\*.dll" $out
+          $env:CONCAT_GPU = "software"
+          & ".\upstream\scripts\ci\smoke-windows.ps1" -Bundle $out
+          python tools/test_concat_mcp_exe.py "$out\SceneBuilder.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Concat MCP smoke failed" }
+          $hash = (Get-FileHash "$out\SceneBuilder.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  SceneBuilder.exe" | Set-Content -LiteralPath "$out\SHA256SUMS" -Encoding ascii
+          $revision = $env:CONCAT_BUILD_SHA
+          $binary = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$out\SceneBuilder.exe"))
+          if (-not $binary.Contains($revision)) { throw "EXE does not embed the exact source SHA" }
+          $metadata = [ordered]@{ source_sha=$revision; app_version="0.2.8"; executable_sha256=$hash; render_contract=[ordered]@{id="concat-cuda-hybrid-v1";version=2}; smoke="passed"; verification="development-artifact; detailed regressions are manual" }
+          $metadata | ConvertTo-Json -Depth 4 | Set-Content "$out\release-metadata.json" -Encoding UTF8
+          Copy-Item scenebuilder_gpu/concat_gpu_client.ps1 "$out\concat_gpu_client.ps1"
+          Get-ChildItem $out -File | Select-Object Name,Length | Format-Table
+      - name: Upload development EXE immediately after package smoke and SHA checks
+        uses: actions/upload-artifact@v4
+        with:
+          name: SceneBuilder-Windows-x64-dev
+          path: dist/SceneBuilder-0.2.8-GPU-Windows-x64/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Upload exact Windows compatibility metadata
+        if: steps.matching.outputs.required == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SceneBuilder-Windows-compatibility-metadata
+          path: dist/SceneBuilder-0.2.8-GPU-Windows-x64/release-metadata.json
+          if-no-files-found: error
+          retention-days: 3
