@@ -699,6 +699,8 @@ pub struct Context<'a> {
 pub struct Toolbox {
     tools: Vec<(Tool, Value)>,
     schemas: Schemas,
+    // Immutable, per-process catalogue shared by Live and Headless.
+    listed: Vec<Value>,
 }
 
 impl Toolbox {
@@ -707,7 +709,7 @@ impl Toolbox {
     /// test builds this, so the panic is a failed build, not a user's.
     pub fn new() -> Toolbox {
         let schemas = Schemas::generate();
-        let tools = catalogue()
+        let tools: Vec<(Tool, Value)> = catalogue()
             .into_iter()
             .map(|tool| {
                 let schema = input_schema(&schemas, &tool)
@@ -715,13 +717,17 @@ impl Toolbox {
                 (tool, schema)
             })
             .collect();
-        Toolbox { tools, schemas }
+        let listed = Self::advertise(&tools);
+        Toolbox { tools, schemas, listed }
     }
 
-    /// `tools/list`'s list.
+    /// `tools/list`'s complete list, independent of transport pagination.
     pub fn list(&self) -> Vec<Value> {
-        let listed: Vec<Value> = self.tools
-            .iter()
+        self.listed.clone()
+    }
+
+    fn advertise(tools: &[(Tool, Value)]) -> Vec<Value> {
+        tools.iter()
             .map(|(tool, schema)| {
                 // Keep the full internal schema for request validation.
                 // Production tools already have deliberately concise schemas;
@@ -731,6 +737,12 @@ impl Toolbox {
                 } else {
                     crate::schema::compact(schema.clone())
                 };
+                // Keep small, simple schemas inline for older clients.
+                // Large schemas already use local references; sharing exact
+                // repeated nodes is lossless and never changes request handling.
+                let discovery_schema = if discovery_schema.to_string().len() >= 4096 {
+                    crate::schema::share_discovery_nodes(discovery_schema)
+                } else { discovery_schema };
                 json!({
                     "name": tool.name,
                     "title": tool.title,
@@ -745,18 +757,15 @@ impl Toolbox {
                     },
                 })
             })
-            .collect();
-        listed
+            .collect()
     }
 
-    /// Optional pagination for clients that explicitly request it. Legacy
-    /// clients still receive the entire self-contained catalogue.
+    /// Standard MCP cursor pagination. A catalogue that fits the default
+    /// budget is returned in one response. An explicit byte target remains
+    /// supported for clients using the original extension.
     pub fn list_page(&self, params: &Value) -> Result<Value, String> {
         let target = params.pointer("/_meta/scenebuilder.toolsPageBytes");
         let cursor = params.get("cursor");
-        if target.is_none() && cursor.is_none() {
-            return Ok(json!({"tools": self.list()}));
-        }
         let (offset, budget) = if let Some(cursor) = cursor {
             let cursor = cursor.as_str().ok_or("tools/list cursor must be a string")?;
             let rest = cursor.strip_prefix("sb-tools-v1:")
@@ -774,12 +783,18 @@ impl Toolbox {
             }
             (offset, budget)
         } else {
-            let budget = target.and_then(Value::as_u64)
-                .filter(|n| (MIN_PAGE_BYTES as u64..=MAX_PAGE_BYTES as u64).contains(n))
-                .ok_or("tools/list page byte target must be an integer from 16384 to 262144")?;
-            (0, budget as usize)
+            let budget = match target {
+                Some(target) => target.as_u64()
+                    .filter(|n| (MIN_PAGE_BYTES as u64..=MAX_PAGE_BYTES as u64).contains(n))
+                    .ok_or("tools/list page byte target must be an integer from 16384 to 262144")? as usize,
+                None => DISCOVERY_WARNING_BYTES,
+            };
+            (0, budget)
         };
-        let listed = self.list();
+        let listed = &self.listed;
+        if offset == 0 && discovery_size(listed) <= budget {
+            return Ok(json!({"tools": listed}));
+        }
         if offset >= listed.len() && (offset != 0 || !listed.is_empty()) {
             return Err("tools/list cursor is outside the catalogue".into());
         }
@@ -820,18 +835,18 @@ impl Toolbox {
             .and_then(|s| s.pointer("/properties/family/enum"))
             .and_then(Value::as_array)
             .is_some_and(|values| values.contains(&json!("sfx")));
-        let sfx_add = schema("batch_edit")
-            .and_then(|s| s.pointer("/properties/operations/items/oneOf"))
-            .and_then(Value::as_array)
-            .is_some_and(|choices| choices.iter().any(|choice|
-                choice.pointer("/properties/action/const") == Some(&json!("sfx_add"))));
+        let sfx_add = schema("batch_edit").is_some_and(|s|
+            crate::schema::check(s, &json!({"path":"/tmp/Cut","operations":[
+                {"action":"sfx_add","mediaId":"m1","trackId":"t1","start":1.25,"volume":0.26}
+            ]}), s, "batch_edit").is_ok());
         json!({"fingerprint":format!("{fingerprint:016x}"),"toolCount":listed.len(),
             "schemaBytes":discovery_size(&listed),"toolNames":names,
             "schemaBudgetBytes":DISCOVERY_WARNING_BYTES,
             "schemaBudgetExceeded":discovery_size(&listed)>DISCOVERY_WARNING_BYTES,
             "largestToolBytes":listed.iter().map(|tool| tool.to_string().len()).max().unwrap_or(0),
             "toolSchemaBytes":listed.iter().map(|tool| (tool["name"].as_str().unwrap_or("").to_owned(), json!(tool.to_string().len()))).collect::<Map<String, Value>>(),
-            "toolPagination":{"optIn":true,"pageBytesMetaKey":"scenebuilder.toolsPageBytes",
+            "toolPagination":{"optIn":false,"automatic":true,"defaultPageBytes":DISCOVERY_WARNING_BYTES,
+                "pageBytesMetaKey":"scenebuilder.toolsPageBytes",
                 "minPageBytes":MIN_PAGE_BYTES,"maxPageBytes":MAX_PAGE_BYTES},
             "sfx":{"library":self.find("sfx_library").is_some(),"catalogue":sfx_family,
                 "batchAdd":sfx_add,"narrationSync":self.find("narration_sync_plan").is_some()},
@@ -1367,6 +1382,7 @@ mod tests {
             ("narration_transcribe", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmUpload":true})),
             ("narration_status", json!({"path":"/tmp/Cut"})),
             ("narration_read", json!({"path":"/tmp/Cut","sourceClipId":"voice","limit":10})),
+            ("narration_normalization_preview", json!({"path":"/tmp/Cut","sourceClipId":"voice"})),
             ("narration_cancel", json!({"path":"/tmp/Cut"})),
             ("gpu_zip_prepare", json!({"path":"/tmp/Cut","confirm":true,"expectedRevision":"r"})),
             ("gpu_zip_status", json!({"path":"/tmp/Cut"})),
@@ -1567,12 +1583,13 @@ mod tests {
             let schema = &advertised_tool["inputSchema"];
             check(schema, &sample, schema, name).unwrap_or_else(|why| panic!("{why}"));
             let (tool, internal) = toolbox.find(name).unwrap();
-            if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
-                assert_eq!(schema, internal, "{name}: production guidance changed");
-            } else {
-                let expected = crate::schema::compact(internal.clone());
-                assert_eq!(schema, &expected, "{name}: discovery contract or guidance changed");
-            }
+            let expected = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
+                internal.clone()
+            } else { crate::schema::compact(internal.clone()) };
+            let expected = if expected.to_string().len() >= 4096 {
+                crate::schema::share_discovery_nodes(expected)
+            } else { expected };
+            assert_eq!(schema, &expected, "{name}: discovery contract or guidance changed");
         }
     }
 
@@ -1601,23 +1618,33 @@ mod tests {
     fn paginated_discovery_preserves_full_legacy_catalogue() {
         let toolbox = Toolbox::new();
         let full = toolbox.list();
-        assert_eq!(toolbox.list_page(&json!({})).unwrap(), json!({"tools": full}));
-        let mut params = json!({"_meta":{"scenebuilder.toolsPageBytes":16384}});
-        let mut gathered = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        loop {
-            let result = toolbox.list_page(&params).unwrap();
-            let page = result["tools"].as_array().unwrap();
-            assert!(!page.is_empty());
-            gathered.extend(page.iter().cloned());
-            if let Some(cursor) = result["nextCursor"].as_str() {
-                assert!(seen.insert(cursor.to_owned()), "repeated cursor");
-                params = json!({"cursor":cursor});
-            } else {
-                break;
-            }
+        for name in ["filesystem_roots","filesystem_list","filesystem_inspect","filesystem_search",
+                     "filesystem_read","filesystem_metadata","narration_normalization_preview"] {
+            assert_eq!(full.iter().filter(|tool|tool["name"] == name).count(),1,"missing or duplicate {name}");
         }
-        assert_eq!(gathered, full);
+        for (mut params, budget) in [
+            (json!({}), DISCOVERY_WARNING_BYTES),
+            (json!({"_meta":{"scenebuilder.toolsPageBytes":16384}}), MIN_PAGE_BYTES),
+            (json!({"_meta":{"scenebuilder.toolsPageBytes":262144}}), MAX_PAGE_BYTES),
+        ] {
+            let mut gathered = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            loop {
+                let result = toolbox.list_page(&params).unwrap();
+                let page = result["tools"].as_array().unwrap();
+                assert!(!page.is_empty());
+                // A deliberately tiny explicit page target may be smaller
+                // than a single indivisible tool. Never drop that tool.
+                assert!(result.to_string().len() <= budget ||
+                    (page.len() == 1 && budget < DISCOVERY_WARNING_BYTES));
+                gathered.extend(page.iter().cloned());
+                if let Some(cursor) = result["nextCursor"].as_str() {
+                    assert!(seen.insert(cursor.to_owned()), "repeated cursor");
+                    params = json!({"cursor":cursor});
+                } else { break; }
+            }
+            assert_eq!(gathered, full);
+        }
         for invalid in [
             json!({"cursor":123}),
             json!({"cursor":"bad"}),
