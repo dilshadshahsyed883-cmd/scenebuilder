@@ -1017,6 +1017,11 @@ pub struct Studio {
         u32,
         std::sync::Arc<Vec<concat_export::ExportClip>>,
     )>,
+    /// Preview title plans are built for a small time window, never the
+    /// whole timeline. Only one cancellable preparation runs per project.
+    flat_window: i64,
+    flat_pending: Option<(u64, u32, u32, i64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    pending_frame_save: Option<(u64, f32)>,
     /// An inspector commit waiting to land: a knob being dragged commits
     /// on every move, and each commit was a command, an undo of the last,
     /// a rebuild of the mix and a full publish. The commit is held until
@@ -2497,6 +2502,9 @@ impl Studio {
             revision: 0,
             production_transaction: false,
             flat: None,
+            flat_window: -1,
+            flat_pending: None,
+            pending_frame_save: None,
             commit_pending: false,
             commit_targets: Vec::new(),
             commit_timer: slint::Timer::default(),
@@ -3293,6 +3301,105 @@ impl Studio {
         ));
     }
 
+    fn preview_window(time: f64) -> i64 {
+        (time.max(0.0) / 4.0).floor() as i64
+    }
+
+    fn preview_window_range(window: i64) -> (f64, f64) {
+        // Include a little history and enough look-ahead for the existing
+        // monitor's decode prefetch. The four-second bucket is the cache key.
+        let start = window as f64 * 4.0;
+        ((start - 1.0).max(0.0), start + 6.0)
+    }
+
+    fn invalidate_preview_plan(&mut self) {
+        use std::sync::atomic::Ordering;
+        if let Some((_, _, _, _, cancel)) = self.flat_pending.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.flat = None;
+        self.flat_window = -1;
+        self.pending_frame_save = None;
+        self.title_blocks.clear();
+    }
+
+    /// Flatten and paint a committed snapshot on the existing worker pool.
+    /// No Slint or window GPU objects leave the GUI thread. A newer revision,
+    /// seek or project invalidates pending work without blocking the event loop.
+    fn prepare_preview_plan(&mut self, time: f64, width: u32, height: u32) {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let revision = self.revision;
+        let window = Self::preview_window(time);
+        if let Some((r, w, h, old_window, cancel)) = &self.flat_pending {
+            if (*r, *w, *h, *old_window) != (revision, width, height, window) {
+                cancel.store(true, Ordering::Release);
+            }
+            // Do not enqueue hundreds of preparations during fast scrubbing.
+            // The outstanding worker will request the newest frame on delivery.
+            return;
+        }
+        let Some(session) = self.session.as_ref() else { return; };
+        let project = session.project().clone();
+        let dir = std::path::PathBuf::from(session.path());
+        let titles = Arc::clone(&self.host.titles);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        self.flat_pending = Some((revision, width, height, window, Arc::clone(&cancel)));
+        let (start, end) = Self::preview_window_range(window);
+        log::debug!("preview: preparing revision {revision}, window {window} ({start:.2}..{end:.2}s)");
+        spawn_in_project(
+            move || {
+                let began = std::time::Instant::now();
+                if worker_cancel.load(Ordering::Acquire) { return Ok(None); }
+                concat_project::compound::render_specs(project.active())?;
+                let mut clips = concat_export::flatten::flatten_timeline_in(&project, None, Some(&dir));
+                if worker_cancel.load(Ordering::Acquire) { return Ok(None); }
+                let mut blocks = Vec::new();
+                for title in titles.clips_in_range(&project, width, height, start, end,
+                    &|| worker_cancel.load(Ordering::Acquire))
+                {
+                    blocks.push((title.clip_id, (title.block, title.offset)));
+                    clips.push(title.clip);
+                }
+                if worker_cancel.load(Ordering::Acquire) { return Ok(None); }
+                log::debug!("preview: prepared revision {revision}, window {window} in {} ms", began.elapsed().as_millis());
+                Ok::<_, String>(Some((Arc::new(clips), blocks)))
+            },
+            move |studio, _, _, result| {
+                if !studio.flat_pending.as_ref().is_some_and(|(_, _, _, _, active)| Arc::ptr_eq(active, &cancel)) {
+                    return;
+                }
+                studio.flat_pending = None;
+                let current = studio.revision == revision && studio.output_size() == (width, height);
+                if current && !cancel.load(Ordering::Acquire) {
+                    match result {
+                        Ok(Some((clips, blocks))) => {
+                            studio.flat = Some((revision, width, height, clips));
+                            studio.flat_window = window;
+                            studio.title_blocks.extend(blocks);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            studio.pending_frame_save = None;
+                            log::warn!("Preview preparation refused: {error}");
+                            studio.notify(&format!("Preview refused: {error}"), true);
+                            return;
+                        }
+                    }
+                }
+                // Preserve an explicit Save Frame request if it arrived while
+                // the relevant title window was still being prepared.
+                if let Some((saved_revision, at)) = studio.pending_frame_save.take() {
+                    if saved_revision == studio.revision && at == studio.playhead && !studio.on_start {
+                        studio.save_frame_as();
+                        if studio.pending_frame_save.is_some() { return; }
+                    }
+                }
+                studio.request_preview();
+            },
+        );
+    }
+
     /// What the monitor draws at the playhead: the document flattened with
     /// its titles, plus the frame's own additions - a look being shown, a
     /// cutout being painted - and the session's settings. None without a
@@ -3303,10 +3410,18 @@ impl Studio {
         std::sync::Arc<Vec<concat_export::ExportClip>>,
         concat_project::DocumentSettings,
     )> {
+        self.preview_clips_at(f64::from(self.preview_time()))
+    }
+
+    fn preview_clips_at(&mut self, time: f64) -> Option<(
+        std::sync::Arc<Vec<concat_export::ExportClip>>,
+        concat_project::DocumentSettings,
+    )> {
         let session = self.session.as_ref()?;
+        let settings = session.settings();
         // A library file on the monitor: its clip alone, flattened once.
         if let Some(source) = self.source.as_ref() {
-            return Some((std::sync::Arc::clone(&source.clips), session.settings()));
+            return Some((std::sync::Arc::clone(&source.clips), settings));
         }
         // The echo when there is one: a picture being dragged on the stage
         // is drawn where the pointer has it, not where the document last
@@ -3319,13 +3434,20 @@ impl Studio {
         // frames of an unchanged document and handed over by pointer, so
         // playback and scrubbing neither flatten nor plan again. A gesture
         // in flight - the echo - is not the document, and flattens fresh.
+        let window = Self::preview_window(time);
         let cached = self.echo.is_none()
-            && self
-                .flat
-                .as_ref()
-                .is_some_and(|(at, w, h, _)| *at == self.revision && *w == width && *h == height);
+            && self.flat_window == window
+            && self.flat.as_ref().is_some_and(|(at, w, h, _)| *at == self.revision && *w == width && *h == height);
         let clips = if cached {
             std::sync::Arc::clone(&self.flat.as_ref().expect("checked").3)
+        } else if self.echo.is_none() {
+            // Save Frame has an explicit target; transient hover previews must
+            // not continuously cancel its preparation.
+            let target = self.pending_frame_save
+                .filter(|(revision, at)| *revision == self.revision && *at == self.playhead)
+                .map_or(time, |(_, at)| f64::from(at));
+            self.prepare_preview_plan(target, width, height);
+            return None;
         } else {
             // Do not cache a flattened, visually incorrect preview when the
             // saved compound appearance is malformed. Preserve the document.
@@ -3356,7 +3478,8 @@ impl Studio {
                 for title in self
                     .host
                     .titles
-                    .clips_live(self.project(), shown_w, shown_h)
+                    .clips_live_in_range(self.project(), shown_w, shown_h,
+                        Self::preview_window_range(window).0, Self::preview_window_range(window).1)
                 {
                     self.title_blocks.insert(
                         title.clip_id,
@@ -3372,18 +3495,8 @@ impl Studio {
                     }
                     clips.push(title.clip);
                 }
-            } else {
-                for title in self.host.titles.clips(self.project(), width, height) {
-                    self.title_blocks
-                        .insert(title.clip_id, (title.block, title.offset));
-                    clips.push(title.clip);
-                }
             }
-            let clips = std::sync::Arc::new(clips);
-            if self.echo.is_none() {
-                self.flat = Some((self.revision, width, height, std::sync::Arc::clone(&clips)));
-            }
-            clips
+            std::sync::Arc::new(clips)
         };
         // The frame's own additions - a look being shown, a cutout being
         // painted - go on a copy, so the kept list stays the document's.
@@ -3451,7 +3564,7 @@ impl Studio {
         }
         if let Some(preview)=self.caption_preview_overlay(own.as_deref().unwrap_or(clips.as_ref()),width,height) {own=Some(preview);}
         let clips = own.map(std::sync::Arc::new).unwrap_or(clips);
-        Some((clips, session.settings()))
+        Some((clips, settings))
     }
 
     // ── playback ──
@@ -9186,9 +9299,13 @@ impl Studio {
         if self.playing {
             self.pause();
         }
-        let Some((clips, settings)) = self.preview_clips() else {
+        let Some((clips, settings)) = self.preview_clips_at(f64::from(self.playhead)) else {
+            if self.flat_pending.is_some() {
+                self.pending_frame_save = Some((self.revision, self.playhead));
+            }
             return;
         };
+        self.pending_frame_save = None;
         let Some(project_dir) = self
             .session
             .as_ref()
@@ -9777,7 +9894,7 @@ impl Studio {
                 self.host.monitor.clear();
                 self.audition = None;
                 self.revision += 1;
-                self.flat = None;
+                self.invalidate_preview_plan();
                 self.sync_audio();
                 self.request_media_art();
                 self.request_preview();
@@ -9973,7 +10090,7 @@ impl Studio {
         self.host.monitor.clear();
         self.audition = None;
         self.revision += 1;
-        self.flat = None;
+        self.invalidate_preview_plan();
         self.host
             .playback
             .set_clips(std::path::PathBuf::new(), Vec::new());
