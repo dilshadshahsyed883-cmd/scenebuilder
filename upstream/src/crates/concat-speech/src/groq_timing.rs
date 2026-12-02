@@ -58,7 +58,7 @@ fn import_segments(value:&Value,duration:u64)->Result<Value,String>{
     let rows=value.get("segments").and_then(Value::as_array)
         .or_else(||value.get("cues").and_then(Value::as_array))
         .or_else(||value.as_array()).ok_or("No timed narration segments")?;
-    if rows.is_empty()||rows.len()>20_000{return Err("Invalid segment count".into());}
+    if rows.is_empty()||rows.len()>1_000_000{return Err("Invalid segment count".into());}
     let mut cues=Vec::new();
     let mut prev=0;
     for row in rows {
@@ -185,7 +185,7 @@ pub fn make_transcript(words: &[Value]) -> Result<Value, String> {
         group.push(word.clone());
     }
     if !group.is_empty() { cues.push(cue(&group)); }
-    if cues.len() > 20_000 { return Err("Too many Groq caption cues".into()); }
+    if cues.len() > 1_000_000 { return Err("Too many Groq caption cues".into()); }
     Ok(json!({"version":1,"timing":"provided-word-timestamps","cues":cues}))
 }
 
@@ -196,7 +196,7 @@ fn cue(words: &[Value]) -> Value {
 
 pub fn valid_transcript(value: &Value, limit: u64) -> bool {
     let Some(cues) = value["cues"].as_array() else { return false; };
-    if value["version"].as_u64()!=Some(1) || cues.is_empty() || cues.len()>20_000 { return false; }
+    if value["version"].as_u64()!=Some(1) || cues.is_empty() || cues.len()>1_000_000 { return false; }
     let mut prev=0;
     for cue in cues {
         let (Some(start),Some(end),Some(text),Some(words))=(cue["startMs"].as_u64(),cue["endMs"].as_u64(),cue["text"].as_str(),cue["words"].as_array()) else {return false;};

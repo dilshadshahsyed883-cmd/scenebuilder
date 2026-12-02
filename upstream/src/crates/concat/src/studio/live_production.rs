@@ -328,8 +328,8 @@ impl Studio {
         if action == "narration_read" {
             if !args.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"path"|"sourceClipId"|"offset"|"limit"|"includeWords"))) {return Err(invalid("Unexpected narration read field"));}
             let source=args["sourceClipId"].as_str().ok_or_else(||invalid("Specify sourceClipId"))?;
-            let offset=match args.get("offset"){Some(v)=>v.as_u64().filter(|n|*n<=20_000).ok_or_else(||invalid("Invalid offset"))? as usize,None=>0};
-            let limit=match args.get("limit"){Some(v)=>v.as_u64().filter(|n|(1..=100).contains(n)).ok_or_else(||invalid("Invalid limit"))? as usize,None=>50};
+            let offset=match args.get("offset"){Some(v)=>v.as_u64().filter(|n|*n<=concat_mcp::production::MAX_NARRATION_OFFSET as u64).ok_or_else(||invalid("Invalid offset"))? as usize,None=>0};
+            let limit=match args.get("limit"){Some(v)=>v.as_u64().filter(|n|(1..=concat_mcp::production::MAX_NARRATION_PAGE as u64).contains(n)).ok_or_else(||invalid("Invalid limit"))? as usize,None=>50};
             let words=match args.get("includeWords"){Some(v)=>v.as_bool().ok_or_else(||invalid("Invalid includeWords"))?,None=>false};
             let mut page=self.captions.narration_read(self,source,offset,limit,words).map_err(ApiError::failed)?;
             let project=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
@@ -427,7 +427,7 @@ impl Studio {
                 }
             }
             if native_work>concat_mcp::production::MAX_BATCH_NATIVE_COMMANDS {
-                return Err(invalid("Native command workload exceeds 2048; split the plan"));
+                return Err(invalid("Native command workload exceeds 8192; split the plan"));
             }
             if candidate_bound && !candidate_replay_mode(op) && !native_replay_random(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
@@ -502,8 +502,8 @@ impl Studio {
             if expected_candidate.is_some_and(|expected| expected != candidate_revision.as_str()) {
                 return Err(refused("Staged candidate changed; dry-run and validate again"));
             }
-            if include_candidate && serde_json::to_vec(&candidate).map_err(|e| ApiError::failed(e.to_string()))?.len() > 8 * 1024 * 1024 {
-                return Err(refused("Candidate manifest exceeds the 8 MiB response limit"));
+            if include_candidate && serde_json::to_vec(&candidate).map_err(|e| ApiError::failed(e.to_string()))?.len() > concat_mcp::production::MAX_CANDIDATE_BYTES {
+                return Err(refused("Candidate manifest exceeds the 64 MiB response limit"));
             }
             // Validate once on commit, before publishing the checkpoint.
             // Dry-run is fast and returns the candidate revision for replay.
@@ -587,7 +587,7 @@ impl Studio {
                 let id=spec["id"].as_str().ok_or_else(||invalid("Missing preset ID"))?;
                 let preset=concat_api::caption_presets::get(&self.host.dirs.config,id)?;
                 let mut ids=std::collections::HashSet::new();let mut commands=Vec::new();
-                for value in spec["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=1024).ok_or_else(||invalid("Specify caption clip IDs"))?{
+                for value in spec["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=concat_mcp::production::MAX_BULK_CLIPS).ok_or_else(||invalid("Specify caption clip IDs"))?{
                     let id=value.as_str().ok_or_else(||invalid("Invalid caption ID"))?;
                     if !ids.insert(id){return Err(invalid("Duplicate caption target"));}
                     let clip=self.clip(id).filter(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)).ok_or_else(||refused("Caption target missing, hidden or locked"))?;

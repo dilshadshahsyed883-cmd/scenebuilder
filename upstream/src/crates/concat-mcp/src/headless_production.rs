@@ -87,7 +87,7 @@ impl State{
                 let preset=concat_api::caption_presets::get(&config,id)?;
                 let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                 let mut ids=HashSet::new();let mut commands=Vec::new();
-                for value in args["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=1024).ok_or_else(||invalid("Specify caption clip IDs"))?{
+                for value in args["clipIds"].as_array().filter(|a|!a.is_empty()&&a.len()<=production::MAX_BULK_CLIPS).ok_or_else(||invalid("Specify caption clip IDs"))?{
                     let id=value.as_str().ok_or_else(||invalid("Invalid caption ID"))?;
                     if !ids.insert(id){return Err(invalid("Duplicate caption target"));}
                     let clip=project.active().clip(id).filter(|c|editable.contains(c.track_id.as_str())).ok_or_else(||refused("Caption target missing, hidden or locked"))?;
@@ -204,7 +204,7 @@ impl State{
                     op["clipIds"].as_array().map_or(1,Vec::len)*(2+op["keys"].as_array().map_or(0,Vec::len)+if op["replaceMotion"]==true{5}else{0})},
                 Some("bulk_color"|"bulk_adjustment"|"bulk_canvas"|"bulk_animation"|"bulk_transition"|"bulk_effects")=>{
                     if op["target"]["selectedOnly"]==true{return Err(refused("No GUI selection in headless mode"));}
-                    op["clipIds"].as_array().map_or(1024,Vec::len)
+                    op["clipIds"].as_array().map_or(production::MAX_BULK_CLIPS,Vec::len)
                 }
                 _=>return Err(refused("Preset operation has no headless implementation yet")),
             };
@@ -254,7 +254,7 @@ impl State{
             }});
             if let Some(receipt)=receipt{result["batchReport"]["gpuPreflight"]=receipt;}
             if include{
-                if serde_json::to_vec(&project).map_err(|e|ApiError::failed(e.to_string()))?.len()>8*1024*1024{return Err(refused("Candidate exceeds 8 MiB"));}
+                if serde_json::to_vec(&project).map_err(|e|ApiError::failed(e.to_string()))?.len()>production::MAX_CANDIDATE_BYTES{return Err(refused("Candidate exceeds 64 MiB"));}
                 result["batchReport"]["candidateManifest"]=project;
             }
             Ok(result)

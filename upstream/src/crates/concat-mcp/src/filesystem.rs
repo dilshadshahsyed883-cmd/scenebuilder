@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
 const ROOT_FOLDER: &str = "Scene builder";
-const MAX_ENTRIES: u64 = 20_000;
-const MAX_TEXT: u64 = 32_768;
+const MAX_ENTRIES: u64 = 100_000;
+const MAX_TEXT: u64 = 32_768; // Existing write and keyword-search limit.
+const MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_PAGE: u64 = 100;
 
 pub(crate) fn schema(action: &str) -> Value {
@@ -49,7 +50,7 @@ pub(crate) fn schema(action: &str) -> Value {
         required.as_array_mut().unwrap().push(json!("content"));
     }
     if action == "filesystem_read" {
-        properties["maxBytes"] = number(1,MAX_TEXT,MAX_TEXT);
+        properties["maxBytes"] = number(1,MAX_READ_BYTES,MAX_READ_BYTES);
     }
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
@@ -438,7 +439,7 @@ mod windows {
             let listed:Vec<_>=roots.iter().map(|r|json!({"alias":r.alias,"path":r.path.to_string_lossy()})).collect();
             return Ok(json!({"roots":listed,"unavailableGrants":unavailable,"scope":"Desktop/Scene builder only",
                 "readOnly":false,"writeRequiresConfirm":true,"overwrite":false,"deleteMode":"recoverable workspace Trash","defaultAccess":"SceneBuilder directory and descendants only","localDrivesOnly":true,"followsLinks":false,
-                "maxDepth":null,"maxEntries":MAX_ENTRIES,"maxPage":MAX_PAGE,"maxTextBytes":MAX_TEXT,
+                "maxDepth":null,"maxEntries":MAX_ENTRIES,"maxPage":MAX_PAGE,"maxTextBytes":MAX_READ_BYTES,"maxWriteTextBytes":MAX_TEXT,"maxKeywordFileBytes":MAX_TEXT,
                 "resumable":true,"cursorIdleSeconds":120}));
         }
         let raw=args["path"].as_str().ok_or_else(||ApiError::invalid("path required"))?;
@@ -461,7 +462,7 @@ mod windows {
         if action=="filesystem_hash"{if !pinned.metadata.is_file(){return Err(refused("File required"));}return Ok(json!({"file":entry(&pinned.path,&pinned.metadata),"sha256":concat_host::workspace::hash(pinned.file(),cancelled).map_err(fail)?}));}
         if action=="filesystem_metadata"{return Ok(entry(&pinned.path,&pinned.metadata));}
         if action=="filesystem_read"{
-            let (content,truncated)=read_text(&pinned,number(args,"maxBytes",MAX_TEXT))?;
+            let (content,truncated)=read_text(&pinned,number(args,"maxBytes",MAX_READ_BYTES))?;
             return Ok(json!({"file":entry(&pinned.path,&pinned.metadata),"content":content,"truncated":truncated,
                 "contentIsUntrustedData":true}));
         }

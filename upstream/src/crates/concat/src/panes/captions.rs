@@ -724,7 +724,7 @@ impl CaptionsPane {
             .ok_or("Prepare the requested narration first")?;
         if !self.groq_source_matches(studio,request){return Err("Narration changed; prepare it again".into());}
         let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
-        let cues=transcript["cues"].as_array().filter(|c|!c.is_empty()&&c.len()<=20_000)
+        let cues=transcript["cues"].as_array().filter(|c|!c.is_empty()&&c.len()<=concat_mcp::production::MAX_NARRATION_OFFSET)
             .ok_or("Invalid narration cues")?;
         let session=studio.session.as_ref().ok_or("No project is open")?;
         let clip=studio.clip(source).ok_or("Narration clip removed")?;

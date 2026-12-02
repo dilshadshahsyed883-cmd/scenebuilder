@@ -8,6 +8,8 @@ use concat_project::{Command,commands::{ClipMove,ClipPatch,TrimEdge},model::{sel
 use concat_effects::manifest::ParamType;
 use serde_json::{Value,json};
 pub mod grading;
+/// Maximum original clip IDs in a scoped bulk edit or selection.
+pub const MAX_BULK_CLIPS: usize = 8192;
 fn invalid(message:&str)->ApiError{ApiError::invalid(message)}
 fn refused(message:&str)->ApiError{ApiError::new(ErrorCode::Refused,message)}
 pub fn target_args(target: &Value) -> Result<Value, ApiError> {
@@ -24,7 +26,7 @@ pub fn target_args(target: &Value) -> Result<Value, ApiError> {
     }
     let mut args=target.clone();
     args["editableOnly"]=json!(true);
-    args["limit"]=json!(1024);
+    args["limit"]=json!(MAX_BULK_CLIPS);
     Ok(args)
 }
 fn target_index<'a>(project: &'a Value, timeline_id: &Value, targets: &std::collections::HashSet<&str>) -> std::collections::BTreeMap<&'a str, Vec<&'a Value>> {
@@ -82,8 +84,8 @@ pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], 
     };
     match (spec.get("clipIds"), spec.get("target")) {
         (Some(ids), None) => {
-            let ids = ids.as_array().filter(|a| !a.is_empty() && a.len() <= 1024)
-                .ok_or_else(|| invalid("Supply 1 to 1024 eligible original image/video clip IDs"))?;
+            let ids = ids.as_array().filter(|a| !a.is_empty() && a.len() <= MAX_BULK_CLIPS)
+                .ok_or_else(|| invalid("Supply 1 to 8192 eligible original image/video clip IDs"))?;
             let mut by_id = HashMap::with_capacity(timeline.clips.len());
             for clip in &timeline.clips {
                 if by_id.insert(clip.id.as_str(), clip.as_ref()).is_some() {
@@ -122,10 +124,10 @@ pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], 
                     && selected.as_ref().is_none_or(|ids| ids.contains(clip.id.as_str()))
                     && clip.start < end && clip.start + clip.duration > start {
                     matches.push(clip);
-                    if matches.len() > 1024 { return Err(refused("Target exceeds 1024 eligible clips; narrow the scope")); }
+                    if matches.len() > MAX_BULK_CLIPS { return Err(refused("Target exceeds 8192 eligible clips; narrow the scope")); }
                 }
             }
-            if matches.is_empty() { return Err(invalid("Supply 1 to 1024 eligible original image/video clip IDs")); }
+            if matches.is_empty() { return Err(invalid("Supply 1 to 8192 eligible original image/video clip IDs")); }
             matches.sort_by(|a,b| a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
             Ok(matches.into_iter().map(|clip| clip.id.clone()).collect())
         }
@@ -152,7 +154,7 @@ fn native_ids(commands:&Value)->Result<Vec<String>,ApiError>{
             for value in list{let id=value.as_str().ok_or_else(||invalid("Missing clip ID"))?;if !seen.insert(id){return Err(invalid("Duplicate clip ID"));}ids.insert(id.to_owned());}
         }else{ids.insert(command["clipId"].as_str().ok_or_else(||invalid("Missing clip ID"))?.to_owned());}
     }
-    if ids.len()>1024{return Err(invalid("Invalid native target count"));}
+    if ids.len()>MAX_BULK_CLIPS{return Err(invalid("Invalid native target count"));}
     Ok(ids.into_iter().collect())
 }
 fn number(v:&Value,min:f64,max:f64)->Result<f64,ApiError>{

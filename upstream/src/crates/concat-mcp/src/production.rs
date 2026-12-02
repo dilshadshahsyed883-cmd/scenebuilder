@@ -24,9 +24,12 @@ pub use narration_page::page as narration_page;
 mod narration_sync;
 fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
 fn project_home_action(name:&str)->bool{matches!(name,"project_home_list"|"project_home_open"|"project_home_create")}
-pub const MAX_BATCH_OPERATIONS: usize = 128;
+pub const MAX_BATCH_OPERATIONS: usize = 1024;
+pub const MAX_CANDIDATE_BYTES: usize = 64 * 1024 * 1024;
+pub use concat_api::native_production::MAX_BULK_CLIPS;
+pub use narration_page::{MAX_NARRATION_OFFSET, MAX_NARRATION_PAGE};
 pub const MAX_NATIVE_COMMANDS: usize = 512;
-pub const MAX_BATCH_NATIVE_COMMANDS: usize = 2048;
+pub const MAX_BATCH_NATIVE_COMMANDS: usize = 8192;
 
 /// Narrow allowlist, rather than arbitrary legacy edit_apply.
 fn native_commands_schema() -> Value {
@@ -45,7 +48,7 @@ fn native_commands_schema() -> Value {
         {"type":"object","properties":{"op":{"const":"clearEffectKeys"},"clipId":clip,"entry":{"type":"integer","minimum":0,"maximum":255},"key":clip},"required":["op","clipId","entry","key"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"setClipTransform"},"clipId":clip,"scale":{"type":"number","minimum":0.05,"maximum":8},"offsetX":{"type":"number","minimum":-3,"maximum":3},"offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180},"stretchX":{"type":"number","minimum":0.1,"maximum":10},"stretchY":{"type":"number","minimum":0.1,"maximum":10}},"required":["op","clipId"],"minProperties":3,"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"setClipSpeed"},"clipId":clip,"speed":{"type":"number","minimum":0.0625,"maximum":16}},"required":["op","clipId","speed"],"additionalProperties":false},
-        {"type":"object","properties":{"op":{"const":"moveClips"},"moves":{"type":"array","minItems":1,"maxItems":1024,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}}},"required":["op","moves"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"const":"moveClips"},"moves":{"type":"array","minItems":1,"maxItems":MAX_BULK_CLIPS,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}}},"required":["op","moves"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"insertMedia"},"mediaId":clip,"trackId":clip,"tracks":{"type":"array","minItems":1,"maxItems":128,"items":clip},"lockedTracks":{"type":"array","maxItems":128,"items":clip},"time":{"type":"number","minimum":0},"overwrite":{"type":"boolean"},"linkedAudio":{"const":false}},"required":["op","mediaId","trackId","tracks","lockedTracks","time","overwrite"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"dragClips"},"request":{"type":"object","properties":{"moves":moves,"mode":{"enum":["free","ripple"]},"duplicate":{"const":true},"magnetic":{"const":false},"lockedTracks":{"type":"array","maxItems":128,"items":clip}},"required":["moves","mode","duplicate"],"additionalProperties":false}},"required":["op","request"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"splitClips"},"clipIds":{"type":"array","minItems":1,"maxItems":512,"items":clip},"time":{"type":"number","minimum":0}},"required":["op","clipIds","time"],"additionalProperties":false},
@@ -86,7 +89,7 @@ pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
             ids.insert(command["clipId"].as_str().ok_or_else(||ApiError::invalid("Invalid clip ID"))?.to_owned());
         }
     }
-    if ids.len()>1024 {return Err(ApiError::invalid("Native command group exceeds 1024 targets"));}
+    if ids.len()>MAX_BULK_CLIPS {return Err(ApiError::invalid("Native command group exceeds 8192 targets"));}
     Ok(ids.into_iter().collect())
 }
 
@@ -131,7 +134,7 @@ fn text_operation_schema()->Value {
         "lineHeight":{"type":"number","minimum":0.5,"maximum":10},"tracking":{"type":"number","minimum":-1,"maximum":1},
         "maxWidth":{"type":"number","minimum":0,"maximum":1},"maxHeight":{"type":"number","minimum":0,"maximum":1}
     },"additionalProperties":false});
-    let ids=json!({"type":"array","minItems":1,"maxItems":1024,"items":{"type":"string","minLength":1,"maxLength":128}});
+    let ids=json!({"type":"array","minItems":1,"maxItems":MAX_BULK_CLIPS,"items":{"type":"string","minLength":1,"maxLength":128}});
     let transform=json!({"type":"object","minProperties":1,"properties":{
         "scale":{"type":"number","minimum":0.05,"maximum":8},"offsetX":{"type":"number","minimum":-3,"maximum":3},
         "offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180}
@@ -263,8 +266,8 @@ pub fn schema(name:&str)->Value{
             required.push("confirmExport");
         }
         if name=="narration_read" {
-            props["offset"]=json!({"type":"integer","minimum":0,"maximum":20000});
-            props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});
+            props["offset"]=json!({"type":"integer","minimum":0,"maximum":MAX_NARRATION_OFFSET});
+            props["limit"]=json!({"type":"integer","minimum":1,"maximum":MAX_NARRATION_PAGE});
             props["includeWords"]=json!({"type":"boolean","description":"Default false: return timed phrases; true includes word intervals."});
         }
         return json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
@@ -327,7 +330,7 @@ pub fn schema(name:&str)->Value{
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["name"]=json!({"type":"string","minLength":1,"maxLength":80});
             props["sourceClipId"]=json!({"type":"string","minLength":1,"maxLength":128});
-            props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":1024,"items":{"type":"string","minLength":1,"maxLength":128}});
+            props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":MAX_BULK_CLIPS,"items":{"type":"string","minLength":1,"maxLength":128}});
             props["confirm"]=json!({"type":"boolean","enum":[true]});
             props["expectedRevision"]=json!({"type":"string","minLength":1,"maxLength":64});
             required.extend(["mode","confirm","expectedRevision"]);
@@ -351,7 +354,7 @@ pub fn schema(name:&str)->Value{
             props["confirm"]=json!({"const":true});required.push("confirm");},
         "sfx_library"=>{props["mode"]=json!({"type":"string","enum":["prepare","favorite"]});props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["favorite"]=json!({"type":"boolean"});props["confirm"]=json!({"type":"boolean","enum":[true]});required.extend(["mode","id","confirm"]);},
         "project_summary"=>{props["groupOffset"]=json!({"type":"integer","minimum":0});props["groupLimit"]=json!({"type":"integer","minimum":1,"maximum":128});},
-        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text","audio","shape","layer","overlay","any"]});props["compoundGroupId"]=json!({"type":"string","minLength":1,"maxLength":128});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":1024});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
+        "clips_select"=>{props["kind"]=json!({"type":"string","enum":["image","video","both","text","audio","shape","layer","overlay","any"]});props["compoundGroupId"]=json!({"type":"string","minLength":1,"maxLength":128});props["trackId"]=json!({"type":"string"});props["start"]=json!({"type":"number","minimum":0});props["end"]=json!({"type":"number","minimum":0});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":MAX_BULK_CLIPS});props["selectedOnly"]=json!({"type":"boolean"});props["editableOnly"]=json!({"type":"boolean"});}
         "editing_capabilities"=>{},
         "editing_quality"=>{},
         "text_placement_plan"=>{
@@ -386,7 +389,7 @@ pub fn schema(name:&str)->Value{
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
             props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
-            props["includeCandidate"]=json!({"type":"boolean","description":"Dry-run only, explicitly return staged project manifest (up to 8 MiB; contains project data) for worker preflight."});
+            props["includeCandidate"]=json!({"type":"boolean","description":"Dry-run only, explicitly return staged project manifest (up to 64 MiB; contains project data) for worker preflight."});
             props["requireGpuPreflight"]=json!({"type":"boolean","description":"Commit only after local pinned worker manifest validation. Requires both revisions."});
             props["expectedCandidateRevision"]=json!({"type":"string","description":"Reject if staged project does not match the candidate revision from dry-run."});
             required.push("operations");
@@ -394,7 +397,7 @@ pub fn schema(name:&str)->Value{
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
         "c_builder_plan"=>{props["profile"]=json!({"type":"object"});required.push("profile");}
         n if !read_only(n)=>{
-            props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":1024,"items":{"type":"string"}});
+            props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":MAX_BULK_CLIPS,"items":{"type":"string"}});
             props["target"]=json!({"type":"object","properties":{
                 "kind":{"type":"string","enum":["image","video","both"]},
                 "trackId":{"type":"string"},
@@ -496,7 +499,7 @@ fn select_with_scope(view:&Value,args:&Value,visible_only:bool)->Result<Value,Ap
     if !matches!(kind,"image"|"video"|"both"|"text"|"audio"|"shape"|"layer"|"overlay"|"any"){return Err(ApiError::invalid("Invalid media kind"));}
     let start=args["start"].as_f64().unwrap_or(0.0);let end=args["end"].as_f64().unwrap_or(f64::MAX);
     if start<0.0||end<=start{return Err(ApiError::invalid("Invalid time range"));}
-    let offset=args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["limit"].as_u64().unwrap_or(500).clamp(1,1024) as usize;
+    let offset=args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;let limit=args["limit"].as_u64().unwrap_or(500).clamp(1,MAX_BULK_CLIPS as u64) as usize;
     let selection = if args["selectedOnly"].as_bool()==Some(true) {
         Some(view["guiSelection"].as_array().ok_or_else(||ApiError::invalid("selectedOnly requires live GUI inspection"))?.iter().filter_map(Value::as_str).collect::<HashSet<_>>())
     } else { None };
@@ -531,7 +534,7 @@ pub fn target_args(target: &Value) -> Result<Value, ApiError> {
     }
     let mut args=target.clone();
     args["editableOnly"]=json!(true);
-    args["limit"]=json!(1024);
+    args["limit"]=json!(MAX_BULK_CLIPS);
     Ok(args)
 }
 fn validate(view:&Value)->Result<Value,ApiError>{
@@ -746,7 +749,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             if let Some(group)=op.get("compoundGroupId"){filter["compoundGroupId"]=group.clone();}
             let page = select_with_scope(view,&filter,true)?;
             if page["nextOffset"] != Value::Null {
-                return Err(ApiError::invalid("Recipe target exceeds 1024 original clips"));
+                return Err(ApiError::invalid("Recipe target exceeds 8192 original clips"));
             }
             page["clipIds"].as_array().ok_or_else(|| ApiError::invalid("Missing target IDs"))?.iter()
                 .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| ApiError::invalid("Invalid clip ID"))).collect::<Result<_,_>>()?
@@ -1137,7 +1140,7 @@ mod tests{
         assert!(crate::schema::check(&export,&json!({"path":"/p","sourceClipId":"voice","confirmExport":true}),&export,"export").is_ok());
         assert!(crate::schema::check(&export,&json!({"path":"/p","sourceClipId":"voice","confirmExport":false}),&export,"export").is_err());
         let read=schema("narration_read");
-        assert!(crate::schema::check(&read,&json!({"path":"/p","sourceClipId":"voice","limit":101}),&read,"read").is_err());
+        assert!(crate::schema::check(&read,&json!({"path":"/p","sourceClipId":"voice","limit":501}),&read,"read").is_err());
         assert!(matches!(build_request("narration_transcribe",json!({"path":"/p","sourceClipId":"voice","confirmUpload":true})).unwrap(),Request::LiveBulk{path,spec} if path=="/p" && spec["action"]=="narration_transcribe"));
         assert!(matches!(build_request("narration_read",json!({"path":"/p","sourceClipId":"voice"})).unwrap(),Request::ProjectGet{path} if path=="/p"));
     }
@@ -1256,7 +1259,7 @@ mod tests{
         assert!(target_args(&json!({"limit":1})).is_err());
         let args=target_args(&json!({"kind":"both"})).unwrap();
         assert_eq!(args["editableOnly"],true);
-        assert_eq!(args["limit"],1024);
+        assert_eq!(args["limit"],MAX_BULK_CLIPS);
     }
     #[test]
     fn validation_detects_orphan_canvas_and_broken_structure(){

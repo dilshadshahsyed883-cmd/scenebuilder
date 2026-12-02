@@ -639,7 +639,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "preview_frames",
             title: "Preview sequential frames",
-            description: "Live and Headless. Return ordered composited PNG samples at explicit timeline seconds. Up to eight frames per call, each at most 640 pixels per side; bounded payload. Read-only, no playback or file output.",
+            description: "Live and Headless. Return ordered composited PNG samples at explicit timeline seconds. Up to 32 frames per call, each at most 1280 pixels per side; bounded payload. Read-only, no playback or file output.",
             read_only: true,
             destructive: false,
             idempotent: true,
@@ -927,8 +927,8 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
             "type": "object", "additionalProperties": false,
             "properties": {
                 "path": schemas.method("project.get")?.pointer("/properties/path")?.clone(),
-                "times": {"type":"array","minItems":1,"maxItems":8,"items":{"type":"number","minimum":0}},
-                "maxSide": {"type":"integer","minimum":64,"maximum":640,"default":480}
+                "times": {"type":"array","minItems":1,"maxItems":SAMPLE_MAX_FRAMES,"items":{"type":"number","minimum":0}},
+                "maxSide": {"type":"integer","minimum":64,"maximum":SAMPLE_MAX_SIDE,"default":480}
             }, "required":["path","times"]
         })),
         Action::Mask => {
@@ -1262,7 +1262,9 @@ fn preview(mut arguments: Value, backend: &mut dyn Backend) -> Result<Outcome, A
 }
 
 
-const SAMPLE_MAX_BYTES: usize = 4 * 1024 * 1024;
+const SAMPLE_MAX_FRAMES: usize = 32;
+const SAMPLE_MAX_SIDE: u32 = 1280;
+const SAMPLE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 fn preview_frame_samples(arguments: &Value) -> Result<(&str, Vec<f64>, u32), ApiError> {
     let fields = arguments.as_object().ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
@@ -1272,8 +1274,8 @@ fn preview_frame_samples(arguments: &Value) -> Result<(&str, Vec<f64>, u32), Api
     let path = fields.get("path").and_then(Value::as_str).filter(|p| !p.is_empty())
         .ok_or_else(|| ApiError::invalid("path is required"))?;
     let input = fields.get("times").and_then(Value::as_array)
-        .filter(|v| (1..=8).contains(&v.len()))
-        .ok_or_else(|| ApiError::invalid("times must contain one to eight timestamps"))?;
+        .filter(|v| (1..=SAMPLE_MAX_FRAMES).contains(&v.len()))
+        .ok_or_else(|| ApiError::invalid("times must contain one to 32 timestamps"))?;
     let mut times = Vec::with_capacity(input.len());
     for entry in input {
         let time = entry.as_f64().filter(|t| t.is_finite() && *t >= 0.0)
@@ -1285,8 +1287,8 @@ fn preview_frame_samples(arguments: &Value) -> Result<(&str, Vec<f64>, u32), Api
     }
     let side = match fields.get("maxSide") {
         None => 480,
-        Some(value) => value.as_u64().filter(|v| (64..=640).contains(v))
-            .ok_or_else(|| ApiError::invalid("maxSide must be an integer between 64 and 640"))? as u32,
+        Some(value) => value.as_u64().filter(|v| (64..=u64::from(SAMPLE_MAX_SIDE)).contains(v))
+            .ok_or_else(|| ApiError::invalid("maxSide must be an integer between 64 and 1280"))? as u32,
     };
     Ok((path, times, side))
 }
@@ -1705,14 +1707,18 @@ mod tests {
         let (_, times, side) = preview_frame_samples(&valid).unwrap();
         assert_eq!(times, vec![0.0,0.5,1.0]);
         assert_eq!(side, 480);
+        let full = json!({"path":"/p","times":(0..32).collect::<Vec<_>>(),"maxSide":1280});
+        let (_, times, side) = preview_frame_samples(&full).unwrap();
+        assert_eq!(times.len(),32);
+        assert_eq!(side,1280);
         for invalid in [
             json!({"path":"/p","times":[]}),
             json!({"path":"/p","times":[1,0]}),
             json!({"path":"/p","times":[1,1]}),
             json!({"path":"/p","times":[-1]}),
-            json!({"path":"/p","times":[0],"maxSide":641}),
+            json!({"path":"/p","times":[0],"maxSide":1281}),
             json!({"path":"/p","times":[0],"output":"/tmp/file"}),
-            json!({"path":"/p","times":[0,1,2,3,4,5,6,7,8]}),
+            json!({"path":"/p","times":(0..33).collect::<Vec<_>>()}),
         ] {
             assert!(preview_frame_samples(&invalid).is_err(), "{invalid}");
         }

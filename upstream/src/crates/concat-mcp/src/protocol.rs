@@ -41,7 +41,7 @@ const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 /// The longest line read: a tool call's arguments are small.
-const MAX_LINE: u64 = 16 * 1024 * 1024;
+const MAX_LINE: u64 = 64 * 1024 * 1024;
 /// How many cancellations of requests not yet begun are remembered.
 const EARLY_CANCELS: usize = 1024;
 
