@@ -192,7 +192,26 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/cloud-render/gpu/worker/start", headers=token).status_code, 409)
         self.client.post(path, headers=token, json={"auto_start": False})
         self.assertEqual(self.client.post("/api/cloud-render/gpu/worker/start").status_code, 403)
-        self.assertEqual(self.client.post("/api/cloud-render/gpu/worker/start", headers=token).status_code, 200)
+        # Direct control must fail closed without a configured provider.
+        start = "/api/cloud-render/gpu/worker/start"
+        self.assertEqual(self.client.post(start, headers=token).status_code, 409)
+        group = {"replicas": 1, "autostart_policy": False,
+                 "current_state": {"status": "stopped"}, "pending_change": False}
+        with patch("app.modules.concat.engine.salad_worker.requests.request") as provider:
+            provider.side_effect = lambda method, url, **kwargs: Mock(
+                status_code=202 if method == "POST" else 200, json=lambda: group)
+            configured = self.client.post(path, headers=token, json={
+                "endpoint": "https://worker.salad.cloud", "salad_key": "test-salad",
+                "worker_key": "test-worker"})
+            self.assertEqual(configured.status_code, 200, configured.text)
+            started = self.client.post(start, headers=token)
+            self.assertEqual(started.status_code, 200, started.text)
+            self.assertEqual(started.json()["status"], "starting")
+            self.assertEqual(self.client.post(start, headers=token).status_code, 200)
+            posts = [call for call in provider.call_args_list if call.args[0] == "POST"]
+            self.assertEqual(len(posts), 1)
+            self.assertTrue(posts[0].args[1].endswith("/owner-group/start"))
+            self.assertEqual(self.client.get(path).json()["salad_manual_action"], "")
         self.owner = "bob"
         cfg = self.client.get(path).json()
         self.assertFalse(cfg["auto_start"])
