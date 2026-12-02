@@ -3351,7 +3351,7 @@ impl Studio {
             move || {
                 let began = std::time::Instant::now();
                 if worker_cancel.load(Ordering::Acquire) { return Ok(None); }
-                concat_project::compound::render_specs(project.active())?;
+                concat_project::compound::render_specs(project.active()).map_err(|error| error.to_string())?;
                 let mut clips = concat_export::flatten::flatten_timeline_in(&project, None, Some(&dir));
                 if worker_cancel.load(Ordering::Acquire) { return Ok(None); }
                 let mut blocks = Vec::new();
