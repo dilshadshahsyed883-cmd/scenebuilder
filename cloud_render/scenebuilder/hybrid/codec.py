@@ -3,10 +3,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 from pathlib import Path
 import subprocess
 
 from .contract import FrameRate, cuda, rgba
+
+
+LOG = logging.getLogger(__name__)
+# A seek failure is not proof of EOF. Replay a bounded GPU-only window
+# before shortening a source; never hide a missing interior frame.
+_EOF_REPLAY_FRAMES = 32
+_EOF_REPLAY_FROM_START = 512
+
+
+def _is_seek_eof(error: Exception) -> bool:
+    message = str(error).lower()
+    return ("end of stream reached" in message
+            or "seeking to or beyond the end of the stream" in message)
 
 
 def _sdk():
@@ -66,14 +80,23 @@ class Nvdec:
         _check_sdr_input(path)
         cp = cuda()
         self._gpu = cp.cuda.Device().id
+        self._path = path
+        self._decoder = self._open_decoder(cp)
+        # With stream scanning enabled, len() waits for the scanned count
+        # rather than trusting the container's duration-derived estimate.
+        self._frame_count = len(self._decoder)
+        self._recovered_tail = None
+
+    def _open_decoder(self, cp):
         nvc = _sdk()
-        self._decoder = nvc.SimpleDecoder(
-            path, gpu_id=self._gpu, cuda_context=_context(cp),
+        return nvc.SimpleDecoder(
+            str(self._path), gpu_id=self._gpu, cuda_context=_context(cp),
             use_device_memory=True, output_color_type=nvc.OutputColorType.RGBP,
+            need_scanned_stream_metadata=True,
         )
 
     def __len__(self):
-        return len(self._decoder)
+        return self._frame_count
 
     def decode(self, frame_index: int) -> DecodedFrame:
         if type(frame_index) is not int or not 0 <= frame_index < len(self):
@@ -81,7 +104,64 @@ class Nvdec:
         cp = cuda()
         if cp.cuda.Device().id != self._gpu:
             raise ValueError("NVDEC session belongs to a different CUDA device")
-        decoded = self._decoder[frame_index]
+        if self._recovered_tail is not None and frame_index == self._recovered_tail.index:
+            return self._recovered_tail
+        try:
+            decoded = self._decoder[frame_index]
+        except Exception as error:
+            if not _is_seek_eof(error):
+                raise
+            return self._recover_seek_eof(cp, frame_index, error)
+        return self._as_rgba(cp, decoded, frame_index)
+
+    def _recover_seek_eof(self, cp, requested: int, original: Exception) -> DecodedFrame:
+        # Reset the failed native seek state. A fresh sequential GPU decode
+        # can retrieve frames that indexed seeking misses (e.g. delayed
+        # output at the end of a GOP). Do not reuse a stale surface.
+        advertised = self._frame_count
+        start = (0 if requested < _EOF_REPLAY_FROM_START
+                 else max(0, requested - _EOF_REPLAY_FRAMES))
+        LOG.warning("NVDEC seek EOF: source=%s requested=%d scanned_frames=%d replay_start=%d",
+                    self._path, requested, advertised, start)
+        self._decoder = None
+        self._decoder = self._open_decoder(cp)
+        if start:
+            self._decoder.seek_to_index(start)
+        last = None
+        for index in range(start, requested + 1):
+            try:
+                frames = self._decoder.get_batch_frames(1)
+            except Exception as error:
+                if not _is_seek_eof(error):
+                    raise
+                break
+            if not frames:
+                break
+            # Only retain independently owned CUDA pixels near the target.
+            # Native frame memory may be recycled by the following call.
+            if index >= requested - _EOF_REPLAY_FRAMES:
+                last = self._as_rgba(cp, frames[0], index)
+            del frames
+            if index == requested:
+                LOG.info("NVDEC sequential recovery succeeded: source=%s frame=%d",
+                         self._path, requested)
+                return last
+        # A bounded replay must actually reach a real frame near the scanned
+        # stream tail. Do not mask a broken decoder or an interior failure.
+        if last is None or advertised - 1 - last.index > _EOF_REPLAY_FRAMES:
+            raise RuntimeError(
+                f"NVDEC unrecoverable seek EOF: source={self._path} "
+                f"requested={requested} scanned_frames={advertised} "
+                f"last_decoded={None if last is None else last.index}"
+            ) from original
+        self._frame_count = last.index + 1
+        self._recovered_tail = last
+        LOG.warning("NVDEC verified early EOF: source=%s requested=%d "
+                    "scanned_frames=%d decodable_frames=%d holding_frame=%d",
+                    self._path, requested, advertised, self._frame_count, last.index)
+        return last
+
+    def _as_rgba(self, cp, decoded, frame_index: int) -> DecodedFrame:
         if decoded.__dlpack_device__() != (2, self._gpu):
             raise RuntimeError("NVDEC did not return a CUDA DLPack surface")
         rgb = cp.from_dlpack(decoded)

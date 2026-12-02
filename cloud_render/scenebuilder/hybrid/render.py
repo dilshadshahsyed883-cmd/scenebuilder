@@ -208,7 +208,23 @@ class Sources:
             return cached
         self.profiler.count("video_frame_cache_miss")
         with self.profiler.stage("nvdec_and_fit", index):
-            pixels = fitted(crop_source(decoder.frame(source), crop))
+            try:
+                decoded = decoder.frame(source)
+            except Exception as error:
+                raise RuntimeError(
+                    f"NVDEC decode failed: clip={clip.id} source={path} "
+                    f"timeline_frame={index} requested_source_frame={source} "
+                    f"source_frames={frame_count}: {error}"
+                ) from error
+            # Native EOF recovery may have tightened the source boundary.
+            # Cache the recovered actual frame, not the failed requested key.
+            actual_source = min(source, len(decoder) - 1)
+            if actual_source != source:
+                LOG.warning("Holding recovered GPU frame: clip=%s source=%s "
+                            "timeline_frame=%d requested=%d actual=%d",
+                            clip.id, path.name, index, source, actual_source)
+                key = (path, actual_source) if crop is None else (path, actual_source, crop)
+            pixels = fitted(crop_source(decoded, crop))
         if len(self.video_frames) >= 2:
             self.video_frames.popitem(last=False)
         self.video_frames[key] = pixels
