@@ -27,7 +27,7 @@ dom['cloud-render'].dataset={csrf:'offline-test',initialTab:'production'};
 dom['cr-sync-drive'].textContent='Sync Drive';
 const tabs=['production','media','gpu'].map(tab=>{const element=new Element(tab);element.dataset.tab=tab;return element;});
 let config={auto_start:false,auto_shutdown:false,idle_timeout_minutes:5,concurrency:1,image_pull_threshold:8,image_pull_seconds:20,salad_max_reallocations:3,salad_reallocate_cooldown:30};
-let saved=null, retryCalls=0;
+let saved=null, retryCalls=0, observed="", idleStatus="busy", activeCounts={rendering:1,uploading:1,gpu_ready:1,delivering:1};
 let driveSource='', syncCalls=0, releaseSync=null, holdSync=false, failSync=false;
 const context={
  document:{hidden:false,getElementById:id=>dom[id],createElement:tag=>new Element(tag),querySelectorAll:()=>tabs},
@@ -38,7 +38,7 @@ const context={
    if(options.method==='POST'){saved=JSON.parse(options.body); config={...config,...saved};}
    data=config;
   }else if(url.endsWith('/media'))data={items:[]};
-  else if(url.endsWith('/production'))data={state:'running',active:4,concurrency:1,rendering:1,uploading:1,gpu_ready:1,delivering:1,items:[],worker:{...config,salad_worker_status:'checking_download',salad_worker_progress:5,salad_reallocations:0,salad_idle_status:'busy'}};
+  else if(url.endsWith('/production'))data={state:'running',active:4,concurrency:1,...activeCounts,items:[],worker:{...config,salad_worker_status:'checking_download',salad_observed_status:observed,salad_worker_progress:5,salad_reallocations:0,salad_idle_status:idleStatus}};
   else if(url.endsWith('/auto-retry'))retryCalls++;
   else if(url.includes('/gpu/worker/'))data={ok:true};
   else if(url.endsWith('/production/drive-source')) {
@@ -96,6 +96,16 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  await flush();
  assert.match(dom['cr-auto-worker-status'].textContent,/checking download.*image 5%.*reallocations 0\/3/);
  assert.match(dom['cr-queue-state'].textContent,/Rendering 1\/1.*Uploading 1.*GPU Ready 1.*Delivering 1/);
+ idleStatus="countdown";
+ activeCounts={rendering:0,uploading:0,gpu_ready:0,delivering:0};
+ for(const [state,label] of [["stopped","Stopped"],["starting","Starting"],["stopping","Stopping"],["disconnected","Disconnected"]]){
+  observed=state;tabs[0].events.click();await flush();
+  assert.equal(dom['cr-auto-worker-status'].textContent,"Automatic · "+label);
+ }
+ observed="ready";tabs[0].events.click();await flush();
+ assert.equal(dom['cr-auto-worker-status'].textContent,"Automatic · Ready · Shutdown countdown");
+ activeCounts.rendering=1;tabs[0].events.click();await flush();
+ assert.equal(dom['cr-auto-worker-status'].textContent,"Automatic · Ready · Processing");
  dom['cr-auto-start'].value='manual';
  dom['cr-auto-start'].events.change();
  assert.equal(dom['cr-manual-start'].disabled,false);

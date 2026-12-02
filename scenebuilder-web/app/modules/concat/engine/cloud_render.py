@@ -201,6 +201,10 @@ class CloudRender:
             con.execute("INSERT OR IGNORE INTO config(key,val) VALUES('salad_idle_attempt','0')")
             # A restarted web service must observe a fresh full idle timeout.
             self.put(con, "salad_idle_since", 0)
+            if self.get(con, "salad_observed_status"):
+                self.put(con, "salad_observed_status", "disconnected")
+                self.put(con, "salad_idle_status", "waiting_for_worker")
+            self.put(con, "salad_observed_poll_after", 0)
             con.execute("INSERT OR IGNORE INTO config(key,val) VALUES('receiver_token',?)",
                         (secrets.token_urlsafe(48),))
             con.execute("UPDATE files SET state='failed',error='Interrupted Drive transfer; retry' WHERE state='uploading'")
@@ -323,7 +327,7 @@ class CloudRender:
             if "auto_shutdown" in obj or "idle_timeout_minutes" in obj:
                 self.put(con, "salad_idle_since", 0)
                 self.put(con, "salad_idle_attempt", 0)
-                self.put(con, "salad_idle_status", "countdown" if self.get(con, "auto_shutdown") == "1" else "disabled")
+                self.put(con, "salad_idle_status", "waiting_for_worker" if self.get(con, "auto_shutdown") == "1" or self.get(con, "auto_start") == "1" else "disabled")
             if "concurrency" in obj:
                 if type(obj["concurrency"]) is not int or obj["concurrency"] not in (1, 2):
                     raise HTTPException(400, "Render concurrency must be exactly 1 or 2")

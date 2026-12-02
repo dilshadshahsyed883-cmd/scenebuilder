@@ -269,6 +269,7 @@ class LifecycleTests(unittest.TestCase):
     def test_new_job_cancels_shutdown_and_requires_fresh_full_idle_window(self):
         with self.manager.connection() as con:
             self.manager.put(con, 'enabled', '1')
+            self.manager.put(con, 'salad_observed_status', 'ready')
         self.worker.request.return_value = {'active_renders': 0}
         with patch('app.modules.concat.engine.salad_idle.time.time', return_value=1000) as clock, patch(
                 'app.modules.concat.engine.salad_idle.requests.get', return_value=Mock(status_code=200, json=lambda: self.group)), patch(
@@ -341,6 +342,7 @@ class LifecycleTests(unittest.TestCase):
     def test_ambiguous_stop_is_not_repeated_and_failed_delivery_blocks_stop(self):
         with self.manager.connection() as con:
             self.manager.put(con, 'enabled', '1')
+            self.manager.put(con, 'salad_observed_status', 'ready')
         self.worker.request.return_value = {'active_renders': 0}
         with patch('app.modules.concat.engine.salad_idle.requests.get', return_value=Mock(status_code=200, json=lambda: self.group)), patch(
                 'app.modules.concat.engine.salad_idle.requests.post', side_effect=requests.Timeout('ambiguous')) as stop, patch(
@@ -744,10 +746,41 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn('test-management', str(self.manager.config()))
         self.assertNotIn('test-worker', str(self.manager.config()))
 
+    def test_idle_countdown_requires_ready_and_zero_remote_work(self):
+        self.worker.request.return_value = {'active_renders': 0}
+        with self.manager.connection() as con:
+            self.manager.put(con, 'enabled', '1')
+        with patch('app.modules.concat.engine.salad_idle.time.time', return_value=1000) as clock, patch(
+                'app.modules.concat.engine.salad_idle.requests.post') as stop:
+            for state in ('stopped', 'starting', 'deploying', 'stopping', 'disconnected'):
+                with self.manager.connection() as con:
+                    self.manager.put(con, 'salad_observed_status', state)
+                    self.manager.put(con, 'salad_idle_since', 900)
+                    self.manager.put(con, 'salad_idle_status', 'countdown')
+                self.manager.salad_idle.check()
+                cfg = self.manager.config()
+                self.assertEqual(cfg['salad_idle_since'], 0, state)
+                self.assertNotEqual(cfg['salad_idle_status'], 'countdown', state)
+            with self.manager.connection() as con:
+                self.manager.put(con, 'salad_observed_status', 'ready')
+            self.worker.request.return_value = {'active_renders': 1}
+            self.manager.salad_idle.check()
+            self.assertEqual(self.manager.config()['salad_idle_status'], 'worker_busy')
+            self.worker.request.return_value = {'active_renders': 0}
+            clock.return_value = 1010
+            self.manager.salad_idle.check()
+            self.assertEqual(self.manager.config()['salad_idle_status'], 'countdown')
+            self.assertEqual(self.manager.config()['salad_idle_since'], 1010)
+            self.worker.request.return_value = {}
+            self.manager.salad_idle.check()
+            self.assertEqual(self.manager.config()['salad_idle_since'], 0)
+            stop.assert_not_called()
+
     def test_idle_auto_worker_stops_at_60_seconds_and_waits_for_deliveries(self):
         self.manager.save({'idle_timeout_minutes': 10, 'auto_shutdown': False})
         with self.manager.connection() as con:
             self.manager.put(con, 'enabled', '1')
+            self.manager.put(con, 'salad_observed_status', 'ready')
         self.worker.request.return_value = {'active_renders': 0}
         group = Mock(status_code=200, json=lambda: self.group)
         with patch('app.modules.concat.engine.salad_idle.requests.get', return_value=group), patch(

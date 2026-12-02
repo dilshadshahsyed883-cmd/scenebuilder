@@ -180,8 +180,13 @@
       + " · Drive " + (data.intake_active || 0) + " downloading/verifying"
       + " · VPS Ready " + (data.ready_for_gpu || 0);
     const worker=data.worker||{};
-    $("cr-auto-worker-status").textContent=(worker.auto_start?"Automatic · ":"Manual · ")+workerLabel(worker)
-      +(worker.auto_start?" · shutdown "+(worker.salad_idle_status||"waiting").replaceAll("_"," "):"");
+    const actual=worker.salad_observed_status||worker.salad_worker_status;
+    const processing=(data.rendering||0)+(data.uploading||0)+(data.gpu_ready||0)+(data.delivering||0)>0;
+    const idle=worker.salad_idle_status;
+    const suffix=actual==="ready"
+      ?(processing?" · Processing":worker.auto_start&&idle==="countdown"?" · Shutdown countdown":"")
+      :"";
+    $("cr-auto-worker-status").textContent=(worker.auto_start?"Automatic · ":"Manual · ")+workerLabel(worker)+suffix;
     $("cr-automation-status").textContent=workerLabel(worker);
     for (const [action, state] of [["start","stopped"],["pause","running"],["resume","paused"]]) {
       $("cr-"+action+"-queue").disabled = data.state !== state;

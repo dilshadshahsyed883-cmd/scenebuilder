@@ -57,6 +57,7 @@ class SaladIdleStop:
         if record.get('group') == path:
             self.manager.salad_worker._save(con, {'group': path}, 'stopped')
         self.manager.put(con, 'salad_stop_record', '')
+        self.manager.put(con, 'salad_observed_status', 'stopped')
         self._set(con, 'stopped', idle=0, attempt=0)
 
     def check(self):
@@ -69,6 +70,10 @@ class SaladIdleStop:
                                     and self.manager.get(con, "auto_shutdown") == "1")
             if not enabled:
                 self._set(con, "disabled", idle=0)
+                return
+            observed = self.manager.get(con, "salad_observed_status")
+            if observed == "stopped":
+                self._set(con, "stopped", idle=0, attempt=0)
                 return
             # Do NOT treat snapshot.active == 0 as idle: queued/Drive/retry
             # and waiting submissions must block shutdown too.
@@ -83,7 +88,31 @@ class SaladIdleStop:
             if not self.ready(con) or self.manager.get(con, "enabled") != "1":
                 self._set(con, "not_configured", idle=0)
                 return
+            # A connected flag survives worker shutdown. Only fresh observed
+            # readiness permits the automatic idle window; transitional or
+            # unavailable workers must never show a shutdown countdown.
+            if self.manager.get(con, "salad_stop_record") == self.manager.salad_group_path(con):
+                self._set(con, "stop_pending_confirmation", idle=0)
+                return
+            if (automatic or observed) and observed != "ready":
+                self._set(con, "waiting_for_worker", idle=0, attempt=0)
+                return
             idle_since = int(self.manager.get(con, "salad_idle_since") or "0")
+            if automatic or observed:
+                # Authenticate and verify zero remote work throughout the idle
+                # window. Unknown or nonzero counts reset the entire window.
+                try:
+                    worker = self.manager.production_worker("")
+                    worker.timeout = min(worker.timeout, 7)
+                    data = worker.request("GET", "/api/config/concurrency")
+                    jobs = data.get("active_jobs") if data.get("pipeline_version") == 1 else data.get("active_renders")
+                    if (type(data.get("active_renders")) is not int or data["active_renders"] != 0
+                            or type(jobs) is not int or jobs != 0):
+                        self._set(con, "worker_busy", idle=0)
+                        return
+                except Exception:
+                    self._set(con, "worker_unreachable", idle=0)
+                    return
             if not idle_since:
                 self._set(con, "countdown", idle=now)
                 return
@@ -185,6 +214,7 @@ class SaladIdleStop:
                 return
             # Journal before POST so timeouts/restarts cannot repeat a stop.
             self.manager.put(con, 'salad_stop_record', path)
+            self.manager.put(con, 'salad_observed_status', 'stopping')
             self._set(con, 'stop_requested', idle=0)
             con.commit()
             # The manager lock remains held from final queue checks through

@@ -365,6 +365,9 @@ class SaladAutoWorker:
                 record = {'group': path, 'start_requested': True, 'poll_after': now + 3}
                 m.put(con, 'salad_stop_record', '')
                 self._save(con, record, 'start_requested')
+                m.put(con, 'salad_observed_status', 'starting')
+                m.put(con, 'salad_idle_status', 'waiting_for_worker')
+                m.put(con, 'salad_idle_since', 0)
                 con.commit()
                 self._request(con, 'POST', path + '/start')
                 return False
@@ -419,6 +422,7 @@ class SaladAutoWorker:
                 record.pop('retry_cycle_after', None)
                 m.put(con, 'salad_stop_record', '')
                 self._save(con, record, 'ready')
+                m.put(con, 'salad_observed_status', 'ready')
                 return True
             if record.get('health_passed'):
                 return status('health_check_passed')
