@@ -578,6 +578,16 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
     Ok(())
 }
 pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],command:Command)->Result<Outcome,CommandError>{
+    // Independent extraction is deliberately not a normal isolated child
+    // transaction: the audio belongs on the main timeline and may need a new
+    // lane. Stage only this exact native operation, and preserve the hierarchy.
+    if matches!(&command,Command::ExtractAudio{..}) {
+        let mut staged=project.clone();let mut next=mint.clone();
+        let outcome=commands::audio::apply_with_scope(&mut staged,&mut next,command,locked,Some(group))?;
+        nodes(staged.active())?;render_specs(staged.active())?;
+        if outcome.applied{*project=staged;*mint=next;}
+        return Ok(outcome);
+    }
     if !allowed(&command){return Err(refused("This edit is not available inside a compound; exit the compound first"));}
     let mut staged=project.clone();let scope=detach(&mut staged,group,locked)?;
     if !scoped_targets(&scope,&command){return Err(refused("Edit source is outside the compound"));}

@@ -19,7 +19,7 @@ use crate::model::{
     Transition, VideoSettings,
 };
 
-mod audio;
+pub(crate) mod audio;
 mod clips;
 mod editing;
 pub use clips::{PlayheadSide, consolidation_clips, delete_to_playhead, why_not_merge};
@@ -1379,6 +1379,10 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
             | Command::AddTextClip {..} | Command::AddShapeClip {..} | Command::AddLayerClip {..}) =>
             clips::apply_with_locks(project, mint, command, locked),
         command @ (Command::DetachAudio {..} | Command::ExtractAudio {..}) => audio::apply_with_locks(project, mint, command, locked),
+        Command::EditCompoundChildren{group_id,locked_tracks,command} => {
+            let mut all=locked_tracks;all.extend_from_slice(locked);
+            apply(project,mint,Command::EditCompoundChildren{group_id,locked_tracks:all,command})
+        },
         command => apply(project, mint, command),
     }
 }

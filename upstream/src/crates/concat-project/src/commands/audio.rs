@@ -20,6 +20,14 @@ pub(super) fn apply(
 pub(super) fn apply_with_locks(
     project: &mut Project, mint: &mut IdMint, command: Command, locked: &[String],
 ) -> Result<Outcome, CommandError> {
+    apply_with_scope(project,mint,command,locked,None)
+}
+
+/// Explicit child extraction creates independent audio outside the visual
+/// compound, without flattening or changing any parent appearance.
+pub(crate) fn apply_with_scope(
+    project:&mut Project,mint:&mut IdMint,command:Command,locked:&[String],scope:Option<&str>,
+)->Result<Outcome,CommandError>{
     let independent=matches!(&command,Command::ExtractAudio{..});
     match command {
         Command::DetachAudio { clip_id } | Command::ExtractAudio { clip_id } => {
@@ -30,13 +38,16 @@ pub(super) fn apply_with_locks(
             let sounds: Vec<(Option<u32>, String)> = {
                 let timeline = project.active();
                 let Some(clip) = timeline.clip(&clip_id) else {
+                    if independent {return Err(CommandError::MediaGone);}
                     return Ok(Outcome::default());
                 };
-                // A collapsed parent selection is not an audio source. Physical
-                // extraction creates a new independent lane and is not admitted
-                // by scoped child transactions; refuse before materializing files.
-                if independent && crate::drag_edit::visible_compound_group(clip).is_some() {
-                    return Err(CommandError::UnsafeEdit{reason:"Expand the compound before extracting audio from an explicit video child".into()});
+                if let Some(group)=scope {
+                    if !independent || !crate::compound::nodes(timeline)?.contains_key(group)
+                        || !crate::compound::contains(clip,group) {
+                        return Err(CommandError::UnsafeEdit{reason:"Choose an explicit video child in the requested compound".into()});
+                    }
+                }else if independent && crate::drag_edit::visible_compound_group(clip).is_some() {
+                    return Err(CommandError::UnsafeEdit{reason:"Use an explicit compound scope or expand the compound before extracting audio".into()});
                 }
                 let media = project.media_by_id(&clip.media_id);
                 if independent && (
@@ -89,6 +100,7 @@ pub(super) fn apply_with_locks(
                     let free = timeline.tracks.iter().find(|track| {
                         !locked.contains(&track.id)
                             && (!independent || track.visible && !track.muted
+                                && track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)
                                 && timeline.clips.iter().filter(|c|c.track_id==track.id).all(|c|c.kind==ClipKind::Audio))
                             && !timeline.clips.iter().any(|other| {
                             other.track_id == track.id

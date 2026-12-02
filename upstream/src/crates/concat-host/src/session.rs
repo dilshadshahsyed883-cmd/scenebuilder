@@ -72,6 +72,7 @@ fn contains_audio_detach(command: &Command) -> bool {
     match command {
         Command::DetachAudio { .. } | Command::ExtractAudio { .. } => true,
         Command::Batch { commands } => commands.iter().any(contains_audio_detach),
+        Command::EditCompoundChildren { command, .. } => contains_audio_detach(command),
         Command::ProtectTrackLocks { command, .. } | Command::ProtectCanvasTracks { command, .. } =>
             contains_audio_detach(command),
         _ => false,
@@ -82,6 +83,7 @@ fn safe_detach_batch(command: &Command) -> bool {
     match command {
         Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::UpdateClip { .. } => true,
         Command::Batch { commands } => commands.iter().all(safe_detach_batch),
+        Command::EditCompoundChildren { command, .. } => matches!(command.as_ref(),Command::ExtractAudio { .. }),
         Command::ProtectTrackLocks { command, .. } | Command::ProtectCanvasTracks { command, .. } =>
             safe_detach_batch(command),
         _ => false,
