@@ -21,6 +21,52 @@ def run(exe, args, env, messages):
     )
 
 
+# Budgets are advisory: actual release gates are contract and protocol validity.
+CATALOGUE_WARNING_BYTES = 160_000
+TOOL_WARNING_BYTES = 64_000
+
+
+def validate_schema(schema, root=None):
+    """Check generated schema structure and every local reference."""
+    if root is None:
+        root = schema
+        assert isinstance(schema, dict) and schema.get("type") == "object", schema
+    if isinstance(schema, bool):
+        return
+    assert isinstance(schema, dict), schema
+    if "$ref" in schema:
+        ref = schema["$ref"]
+        assert isinstance(ref, str) and ref.startswith("#/"), ref
+        target = root
+        for part in ref[2:].split("/"):
+            key = part.replace("~1", "/").replace("~0", "~")
+            assert isinstance(target, dict) and key in target, ref
+            target = target[key]
+        assert isinstance(target, (dict, bool)), ref
+    if "type" in schema:
+        types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        assert types and all(t in ("object", "array", "string", "number", "integer", "boolean", "null")
+                             for t in types), types
+    if "required" in schema:
+        required = schema["required"]
+        assert isinstance(required, list) and all(isinstance(k, str) for k in required), required
+        assert len(required) == len(set(required)), required
+    for key in ("properties", "patternProperties", "$defs", "dependentSchemas"):
+        if key in schema:
+            assert isinstance(schema[key], dict), key
+            for child in schema[key].values():
+                validate_schema(child, root)
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        if key in schema:
+            assert isinstance(schema[key], list) and schema[key], key
+            for child in schema[key]:
+                validate_schema(child, root)
+    for key in ("items", "additionalProperties", "unevaluatedProperties", "unevaluatedItems",
+                "propertyNames", "contains", "not", "if", "then", "else"):
+        if key in schema:
+            validate_schema(schema[key], root)
+
+
 def main():
     exe = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="concat-mcp-smoke-") as root:
@@ -54,6 +100,9 @@ def main():
             {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {
                 "name": "project_home_create", "arguments": {
                     "location": root, "name": "ForbiddenHomeSmoke", "confirm": True}}},
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/list",
+             "params": {"_meta": {"scenebuilder.toolsPageBytes": 16384}}},
+            {"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {"cursor": "invalid"}},
         ])
         assert result.returncode == 0, result.stderr
         replies = {item["id"]: item for item in map(json.loads, result.stdout.splitlines())
@@ -69,14 +118,27 @@ def main():
                 "project_home_list", "project_home_open", "project_home_create"} <= names, names
         listed = replies[2]["result"]["tools"]
         assert len(listed) == len(names), "Duplicate tool names"
+        assert "nextCursor" not in replies[2]["result"], "Legacy discovery must remain complete"
+        page = replies[9]["result"]
+        assert page["tools"] and page["tools"] == listed[:len(page["tools"])], page
+        assert ("nextCursor" in page) == (len(page["tools"]) < len(listed)), page
+        assert replies[10]["error"]["code"] == -32602, replies[10]
         assert {"c_builder_headless_inspect", "c_builder_headless_generate", "narration_import",
                 "narration_status", "narration_read", "narration_export", "narration_transcribe",
                 "narration_cancel", "recipe_plan", "batch_edit"} <= names, names
         sizes = {tool["name"]: len(json.dumps(tool, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
                  for tool in listed}
-        assert sum(sizes.values()) < 160_000, sizes
-        assert max(sizes.values()) < 64_000, sizes
-        print(f"MCP_DISCOVERY={len(names)} tools; schema catalogue={sum(sizes.values())} bytes")
+        for tool in listed:
+            validate_schema(tool["inputSchema"])
+        total = sum(sizes.values())
+        print(f"MCP_DISCOVERY={len(names)} tools; schema catalogue={total} bytes")
+        print("MCP_SCHEMA_SIZES=" + json.dumps(sizes, sort_keys=True))
+        print("MCP_LARGEST_TOOLS=" + json.dumps(sorted(sizes.items(), key=lambda item: -item[1])[:10]))
+        if total > CATALOGUE_WARNING_BYTES:
+            print(f"::warning::MCP catalogue {total} bytes exceeds advisory {CATALOGUE_WARNING_BYTES}")
+        for name, size in sizes.items():
+            if size > TOOL_WARNING_BYTES:
+                print(f"::warning::MCP tool {name} is {size} bytes; review schema growth")
         tools = {tool["name"]: tool for tool in listed}
         assert {"sfx_library", "narration_sync_plan"} <= names, names
         assert "sfx" in tools["preset_catalogue"]["inputSchema"]["properties"]["family"]["enum"]

@@ -13,3 +13,13 @@ The user's previously approved desktop UI is the authoritative design baseline. 
 - Keep all approved current work on the existing consolidated branch; do not create additional branches or merge into main without approval.
 
 These rules govern future changes; they do not certify that the current branch is visually identical or automatically revert intentional approved features.
+
+## Permanent MCP scalability and release validation rules
+- Use one shared tool registry and schema generation/validation engine across Live and Headless MCP. Preserve tool names, required properties, enums, defaults, constraints, authorization, and complete discovery. Do not introduce parallel engines or remove features to meet a size target.
+- Aggregate catalogue size and individual tool size are diagnostic budgets, not arbitrary build gates. Report total UTF-8 bytes, tool count, largest tools, and per-tool sizes on each release smoke run; compare the report with prior releases when available. Review excessive growth, but do not fail a release solely because a valid catalogue grows.
+- Keep schemas self-contained. Reuse exact repeated definitions within a schema only when it reduces size and preserves validation and client compatibility. Preserve essential field guidance; never strip it dynamically to satisfy an aggregate budget. Do not share references across independent tool schemas.
+- Preserve the full unpaginated tools/list response for existing clients. Support explicit opt-in cursor pagination on the same registry; return every tool exactly once, in stable order, without truncating schemas. Treat cursor and page-size errors as invalid parameters. Document the extension and retain backwards compatibility.
+- Release smoke tests must still fail on missing/duplicate tools, invalid schemas or unresolved references, broken required fields, contract or authorization regressions, invalid pagination, or a failed packaged MCP handshake. Keep source contract/sample coverage and safety tests intact.
+- Do not trigger a test workflow, EXE build, GPU image rebuild or unrelated UI change without user authorization.
+
+MCP discovery extension: clients that support paging may start tools/list with params._meta["scenebuilder.toolsPageBytes"] set to an integer from 16,384 to 262,144. Follow the returned nextCursor in params.cursor until absent. The byte target is soft for a single indivisible tool. Ordinary tools/list requests return the entire catalogue, with no cursor.

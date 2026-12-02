@@ -646,7 +646,7 @@ impl Toolbox {
 
     /// `tools/list`'s list.
     pub fn list(&self) -> Vec<Value> {
-        let mut listed: Vec<Value> = self.tools
+        let listed: Vec<Value> = self.tools
             .iter()
             .map(|(tool, schema)| {
                 // Keep the full internal schema for request validation.
@@ -672,24 +672,60 @@ impl Toolbox {
                 })
             })
             .collect();
-        // Prefer the annotated catalogue. If it grows past the discovery
-        // budget, remove only generated schema prose, largest schemas first.
-        // Production guidance, tool descriptions and validation rules stay.
-        if discovery_size(&listed) > DISCOVERY_BUDGET_BYTES {
-            let mut legacy: Vec<usize> = self.tools.iter().enumerate()
-                .filter_map(|(index, (tool, _))| {
-                    (!matches!(&tool.action, Action::Production(_) | Action::Filesystem(_))).then_some(index)
-                }).collect();
-            legacy.sort_by_key(|&index| std::cmp::Reverse(
-                listed[index]["inputSchema"].to_string().len()));
-            for index in legacy {
-                strip_schema_descriptions(&mut listed[index]["inputSchema"]);
-                if discovery_size(&listed) <= DISCOVERY_BUDGET_BYTES {
-                    break;
+        listed
+    }
+
+    /// Optional pagination for clients that explicitly request it. Legacy
+    /// clients still receive the entire self-contained catalogue.
+    pub fn list_page(&self, params: &Value) -> Result<Value, String> {
+        let target = params.pointer("/_meta/scenebuilder.toolsPageBytes");
+        let cursor = params.get("cursor");
+        if target.is_none() && cursor.is_none() {
+            return Ok(json!({"tools": self.list()}));
+        }
+        let (offset, budget) = if let Some(cursor) = cursor {
+            let cursor = cursor.as_str().ok_or("tools/list cursor must be a string")?;
+            let rest = cursor.strip_prefix("sb-tools-v1:")
+                .ok_or("invalid tools/list cursor")?;
+            let (offset, budget) = rest.split_once(':').ok_or("invalid tools/list cursor")?;
+            let offset = offset.parse::<usize>().map_err(|_| "invalid tools/list cursor offset")?;
+            let budget = budget.parse::<usize>().map_err(|_| "invalid tools/list cursor budget")?;
+            if offset == 0 || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&budget) {
+                return Err("invalid tools/list cursor".into());
+            }
+            if let Some(target) = target {
+                if target.as_u64() != Some(budget as u64) {
+                    return Err("tools/list page budget cannot change within a cursor sequence".into());
                 }
             }
+            (offset, budget)
+        } else {
+            let budget = target.and_then(Value::as_u64)
+                .filter(|n| (MIN_PAGE_BYTES as u64..=MAX_PAGE_BYTES as u64).contains(n))
+                .ok_or("tools/list page byte target must be an integer from 16384 to 262144")?;
+            (0, budget as usize)
+        };
+        let listed = self.list();
+        if offset >= listed.len() && (offset != 0 || !listed.is_empty()) {
+            return Err("tools/list cursor is outside the catalogue".into());
         }
-        listed
+        let mut page = Vec::new();
+        // Include envelope/cursor headroom; never split an individual schema.
+        let mut bytes = 128usize;
+        for tool in listed.iter().skip(offset) {
+            let size = tool.to_string().len() + 1;
+            if !page.is_empty() && bytes.saturating_add(size) > budget {
+                break;
+            }
+            bytes = bytes.saturating_add(size);
+            page.push(tool.clone());
+        }
+        let end = offset + page.len();
+        let mut result = json!({"tools": page});
+        if end < listed.len() {
+            result["nextCursor"] = json!(format!("sb-tools-v1:{end}:{budget}"));
+        }
+        Ok(result)
     }
 
     /// A read-only fingerprint of exactly what this stdio process advertises.
@@ -717,6 +753,12 @@ impl Toolbox {
                 choice.pointer("/properties/action/const") == Some(&json!("sfx_add"))));
         json!({"fingerprint":format!("{fingerprint:016x}"),"toolCount":listed.len(),
             "schemaBytes":discovery_size(&listed),"toolNames":names,
+            "schemaBudgetBytes":DISCOVERY_WARNING_BYTES,
+            "schemaBudgetExceeded":discovery_size(&listed)>DISCOVERY_WARNING_BYTES,
+            "largestToolBytes":listed.iter().map(|tool| tool.to_string().len()).max().unwrap_or(0),
+            "toolSchemaBytes":listed.iter().map(|tool| (tool["name"].as_str().unwrap_or("").to_owned(), json!(tool.to_string().len()))).collect::<Map<String, Value>>(),
+            "toolPagination":{"optIn":true,"pageBytesMetaKey":"scenebuilder.toolsPageBytes",
+                "minPageBytes":MIN_PAGE_BYTES,"maxPageBytes":MAX_PAGE_BYTES},
             "sfx":{"library":self.find("sfx_library").is_some(),"catalogue":sfx_family,
                 "batchAdd":sfx_add,"narrationSync":self.find("narration_sync_plan").is_some()},
             "filesystem":{"readOnly":true,"rootScope":"SceneBuilder Desktop folder only","windowsOnly":true,"recursive":true,"unlimitedDepthByDefault":true,"search":true,"pagination":true,"resumable":true},
@@ -761,40 +803,13 @@ impl Default for Toolbox {
     }
 }
 
-/// Serialized tools/list result budget (bytes, not a tokenizer estimate).
-const DISCOVERY_BUDGET_BYTES: usize = 160_000;
+/// Advisory telemetry threshold; not a validity or build limit.
+const DISCOVERY_WARNING_BYTES: usize = 160_000;
+const MIN_PAGE_BYTES: usize = 16_384;
+const MAX_PAGE_BYTES: usize = 262_144;
 
 fn discovery_size(tools: &[Value]) -> usize {
     serde_json::to_vec(&json!({"tools": tools})).expect("serializable tools").len()
-}
-
-/// Remove annotations only from schema nodes. Property names, defaults,
-/// enum/const values and required keys are literal data, not schemas.
-fn strip_schema_descriptions(schema: &mut Value) {
-    let Some(fields) = schema.as_object_mut() else { return };
-    fields.remove("description");
-    for (key, child) in fields {
-        match key.as_str() {
-            "properties" | "patternProperties" | "$defs" | "dependentSchemas" => {
-                if let Some(children) = child.as_object_mut() {
-                    for value in children.values_mut() {
-                        strip_schema_descriptions(value);
-                    }
-                }
-            }
-            "oneOf" | "anyOf" | "allOf" | "prefixItems" => {
-                if let Some(items) = child.as_array_mut() {
-                    for item in items {
-                        strip_schema_descriptions(item);
-                    }
-                }
-            }
-            "items" | "additionalProperties" | "unevaluatedProperties" |
-            "unevaluatedItems" | "propertyNames" | "contains" | "not" |
-            "if" | "then" | "else" => strip_schema_descriptions(child),
-            _ => {}
-        }
-    }
 }
 
 /// The schema a tool's arguments follow.
@@ -1357,12 +1372,14 @@ mod tests {
     }
 
     #[test]
-    fn combined_discovery_fits_budget_and_preserves_tool_contracts() {
+    fn combined_discovery_reports_size_and_preserves_tool_contracts() {
         let toolbox = Toolbox::new();
         let listed = toolbox.list();
         let size = discovery_size(&listed);
         eprintln!("Combined MCP tools/list: {} tools, {} bytes", listed.len(), size);
-        assert!(size <= DISCOVERY_BUDGET_BYTES, "tools/list: {size} bytes exceeds {DISCOVERY_BUDGET_BYTES}");
+        if size > DISCOVERY_WARNING_BYTES {
+            eprintln!("MCP discovery size warning: {size} bytes exceeds advisory {DISCOVERY_WARNING_BYTES}");
+        }
         let advertised: std::collections::BTreeSet<_> =
             listed.iter().map(|tool| tool["name"].as_str().expect("named")).collect();
         let samples = samples();
@@ -1378,11 +1395,8 @@ mod tests {
             if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
                 assert_eq!(schema, internal, "{name}: production guidance changed");
             } else {
-                let mut expected = crate::schema::compact(internal.clone());
-                let mut actual = schema.clone();
-                strip_schema_descriptions(&mut expected);
-                strip_schema_descriptions(&mut actual);
-                assert_eq!(actual, expected, "{name}: validation rules changed");
+                let expected = crate::schema::compact(internal.clone());
+                assert_eq!(schema, &expected, "{name}: discovery contract or guidance changed");
             }
         }
     }
@@ -1409,21 +1423,36 @@ mod tests {
     }
 
     #[test]
-    fn discovery_compaction_preserves_literal_description_keys() {
-        let mut schema = json!({
-            "type":"object", "description":"schema prose",
-            "properties":{"description":{"type":"string","description":"field prose",
-                "enum":["description","other"]}},
-            "required":["description"], "additionalProperties":false,
-            "const":{"description":"literal"}
-        });
-        strip_schema_descriptions(&mut schema);
-        assert_eq!(schema, json!({
-            "type":"object",
-            "properties":{"description":{"type":"string","enum":["description","other"]}},
-            "required":["description"], "additionalProperties":false,
-            "const":{"description":"literal"}
-        }));
+    fn paginated_discovery_preserves_full_legacy_catalogue() {
+        let toolbox = Toolbox::new();
+        let full = toolbox.list();
+        assert_eq!(toolbox.list_page(&json!({})).unwrap(), json!({"tools": full}));
+        let mut params = json!({"_meta":{"scenebuilder.toolsPageBytes":16384}});
+        let mut gathered = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let result = toolbox.list_page(&params).unwrap();
+            let page = result["tools"].as_array().unwrap();
+            assert!(!page.is_empty());
+            gathered.extend(page.iter().cloned());
+            if let Some(cursor) = result["nextCursor"].as_str() {
+                assert!(seen.insert(cursor.to_owned()), "repeated cursor");
+                params = json!({"cursor":cursor});
+            } else {
+                break;
+            }
+        }
+        assert_eq!(gathered, full);
+        for invalid in [
+            json!({"cursor":123}),
+            json!({"cursor":"bad"}),
+            json!({"cursor":"sb-tools-v1:0:16384"}),
+            json!({"cursor":"sb-tools-v1:999999:16384"}),
+            json!({"_meta":{"scenebuilder.toolsPageBytes":1}}),
+            json!({"cursor":"sb-tools-v1:1:16384","_meta":{"scenebuilder.toolsPageBytes":32768}}),
+        ] {
+            assert!(toolbox.list_page(&invalid).is_err(), "{invalid}");
+        }
     }
 
     /// The round trip: what each tool's schema accepts is what its Rust

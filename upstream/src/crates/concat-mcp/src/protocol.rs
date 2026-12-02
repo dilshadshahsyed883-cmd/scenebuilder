@@ -363,7 +363,10 @@ impl Server {
                 reply["result"]["resultType"] = json!("complete");
                 reply
             }
-            "tools/list" => success(id, json!({ "tools": self.toolbox.list() }), params),
+            "tools/list" => match self.toolbox.list_page(params) {
+                Ok(result) => success(id, result, params),
+                Err(why) => failure(id.clone(), code::INVALID_PARAMS, &why, None),
+            },
             "tools/call" => self.call(id, params, backend, cancelled),
             _ => failure(
                 id.clone(),
