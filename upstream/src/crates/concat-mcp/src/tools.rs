@@ -892,8 +892,9 @@ impl Default for Toolbox {
     }
 }
 
-/// Advisory telemetry threshold; not a validity or build limit.
-const DISCOVERY_WARNING_BYTES: usize = 160_000;
+/// Default discovery budget uses the existing maximum supported page target.
+/// Also serves as an advisory aggregate telemetry threshold, not a validity limit.
+pub(crate) const DISCOVERY_WARNING_BYTES: usize = MAX_PAGE_BYTES;
 const MIN_PAGE_BYTES: usize = 16_384;
 const MAX_PAGE_BYTES: usize = 262_144;
 

@@ -724,14 +724,14 @@ mod tests {
         }
         // The aggregate may grow as tools are added. The actual wire page
         // is the bounded contract; do not silently drop catalogue entries.
-        if total >= 160_000 {
+        if total >= crate::tools::DISCOVERY_WARNING_BYTES {
             eprintln!("MCP aggregate exceeds one page: {total} bytes");
         }
         let mut params = json!({});
         let mut gathered = Vec::new();
         loop {
             let page = toolbox.list_page(&params).expect("valid discovery page");
-            assert!(page.to_string().len() <= 160_000, "default discovery page exceeds budget");
+            assert!(page.to_string().len() <= crate::tools::DISCOVERY_WARNING_BYTES, "default discovery page exceeds budget");
             gathered.extend(page["tools"].as_array().unwrap().iter().cloned());
             if let Some(cursor) = page["nextCursor"].as_str() {
                 params = json!({"cursor":cursor});
@@ -739,7 +739,7 @@ mod tests {
         }
         assert_eq!(gathered, listed);
         for (name, size) in &sizes {
-            assert!(*size + 128 <= 160_000, "{name}: {size}");
+            assert!(*size + 128 <= crate::tools::DISCOVERY_WARNING_BYTES, "{name}: {size}");
         }
     }
 
