@@ -1586,10 +1586,11 @@ mod tests {
             let expected = if matches!(&tool.action, Action::Production(_) | Action::Filesystem(_)) {
                 internal.clone()
             } else { crate::schema::compact(internal.clone()) };
-            let expected = if expected.to_string().len() >= 4096 {
-                crate::schema::share_discovery_nodes(expected)
-            } else { expected };
-            assert_eq!(schema, &expected, "{name}: discovery contract or guidance changed");
+            assert_eq!(
+                crate::schema::expand_discovery_nodes(&expected, schema.clone()),
+                expected,
+                "{name}: discovery contract or guidance changed"
+            );
         }
     }
 
