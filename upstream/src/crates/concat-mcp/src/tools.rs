@@ -67,6 +67,8 @@ pub enum Action {
     Mask,
     /// `preview.frame`, as an image.
     PreviewFrame,
+    /// Bounded, ordered native composited frame samples.
+    PreviewFrames,
 }
 
 /// How a reply is shown to the agent.
@@ -634,6 +636,15 @@ pub fn catalogue() -> Vec<Tool> {
             idempotent: true,
             action: Action::PreviewFrame,
         },
+        Tool {
+            name: "preview_frames",
+            title: "Preview sequential frames",
+            description: "Live and Headless. Return ordered composited PNG samples at explicit timeline seconds. Up to eight frames per call, each at most 640 pixels per side; bounded payload. Read-only, no playback or file output.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            action: Action::PreviewFrames,
+        },
     ]
 }
 
@@ -896,6 +907,14 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
             Some(schema)
         }
         Action::PreviewFrame => schemas.method("preview.frame"),
+        Action::PreviewFrames => Some(json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "path": schemas.method("project.get")?.pointer("/properties/path")?.clone(),
+                "times": {"type":"array","minItems":1,"maxItems":8,"items":{"type":"number","minimum":0}},
+                "maxSide": {"type":"integer","minimum":64,"maximum":640,"default":480}
+            }, "required":["path","times"]
+        })),
         Action::Mask => {
             let update = schemas.command("updateClip")?;
             let mut mask = schemas.def("ClipMask")?;
@@ -1007,6 +1026,7 @@ fn run(tool: &Tool, arguments: Value, context: Context<'_>) -> Result<Outcome, A
         }
         Action::ExportWait => export_wait(arguments, backend, context.cancelled, context.progress),
         Action::PreviewFrame => preview(arguments, backend),
+        Action::PreviewFrames => preview_frames(arguments, backend, context.cancelled, context.progress),
         Action::Mask => {
             let result = backend.call(mask(arguments)?)?;
             Ok(Outcome::json(summary::view(&result)))
@@ -1225,6 +1245,90 @@ fn preview(mut arguments: Value, backend: &mut dyn Backend) -> Result<Outcome, A
     })
 }
 
+
+const SAMPLE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn preview_frame_samples(arguments: &Value) -> Result<(&str, Vec<f64>, u32), ApiError> {
+    let fields = arguments.as_object().ok_or_else(|| ApiError::invalid("arguments must be an object"))?;
+    if fields.keys().any(|key| !matches!(key.as_str(), "path" | "times" | "maxSide")) {
+        return Err(ApiError::invalid("unknown preview_frames argument"));
+    }
+    let path = fields.get("path").and_then(Value::as_str).filter(|p| !p.is_empty())
+        .ok_or_else(|| ApiError::invalid("path is required"))?;
+    let input = fields.get("times").and_then(Value::as_array)
+        .filter(|v| (1..=8).contains(&v.len()))
+        .ok_or_else(|| ApiError::invalid("times must contain one to eight timestamps"))?;
+    let mut times = Vec::with_capacity(input.len());
+    for entry in input {
+        let time = entry.as_f64().filter(|t| t.is_finite() && *t >= 0.0)
+            .ok_or_else(|| ApiError::invalid("timestamps must be finite and nonnegative"))?;
+        if times.last().is_some_and(|last| time <= *last) {
+            return Err(ApiError::invalid("timestamps must be strictly increasing"));
+        }
+        times.push(time);
+    }
+    let side = match fields.get("maxSide") {
+        None => 480,
+        Some(value) => value.as_u64().filter(|v| (64..=640).contains(v))
+            .ok_or_else(|| ApiError::invalid("maxSide must be an integer between 64 and 640"))? as u32,
+    };
+    Ok((path, times, side))
+}
+
+/// Reuse the same native frame path and permissions for both backends.
+fn preview_frames(
+    arguments: Value,
+    backend: &mut dyn Backend,
+    cancelled: &AtomicBool,
+    progress: Option<&dyn Fn(f64, f64, String)>,
+) -> Result<Outcome, ApiError> {
+    let (path, times, side) = preview_frame_samples(&arguments)?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(ApiError::failed("preview cancelled"));
+    }
+    let view = backend.call(request("project.get", json!({"path":path}))?)?;
+    let width = view.pointer("/settings/width").and_then(Value::as_f64)
+        .filter(|v| *v > 0.0).unwrap_or(1920.0);
+    let height = view.pointer("/settings/height").and_then(Value::as_f64)
+        .filter(|v| *v > 0.0).unwrap_or(1080.0);
+    let scale = (f64::from(side) / width.max(height)).min(1.0);
+    let width = ((width * scale).round() as u32).max(1);
+    let height = ((height * scale).round() as u32).max(1);
+    let mut content = Vec::new();
+    let mut frames = Vec::new();
+    let mut bytes = 0usize;
+    for (index, time) in times.iter().enumerate() {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(ApiError::failed("preview cancelled"));
+        }
+        let result = backend.call(request("preview.frame", json!({
+            "path":path,"time":time,"width":width,"height":height
+        }))?)?;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(ApiError::failed("preview cancelled"));
+        }
+        let png = result.get("png").and_then(Value::as_str)
+            .ok_or_else(|| ApiError::failed("native preview did not return an inline PNG"))?;
+        bytes = bytes.saturating_add(png.len());
+        if bytes > SAMPLE_MAX_BYTES {
+            if frames.is_empty() {
+                return Err(ApiError::failed("preview exceeds response budget; reduce maxSide"));
+            }
+            break;
+        }
+        frames.push(json!({"index":index,"time":time,"width":result["width"],"height":result["height"]}));
+        content.push(json!({"type":"text","text":format!("Frame {} at {:.3} s",index,time)}));
+        content.push(json!({"type":"image","data":png,"mimeType":"image/png"}));
+        if let Some(report) = progress {
+            report(frames.len() as f64, times.len() as f64, format!("Preview frame {}",frames.len()));
+        }
+    }
+    let remaining = &times[frames.len()..];
+    let summary = json!({"frames":frames,"remainingTimes":remaining,"complete":remaining.is_empty()});
+    content.push(json!({"type":"text","text":summary.to_string()}));
+    Ok(Outcome { content, structured: Some(summary), is_error: false })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1409,6 +1513,7 @@ mod tests {
                 "preview_frame",
                 json!({ "path": "/tmp/Cut", "time": 1.5, "width": 320, "height": 180 }),
             ),
+            ("preview_frames", json!({"path":"/tmp/Cut","times":[0.0,0.5,1.0],"maxSide":320})),
         ]
     }
 
@@ -1550,6 +1655,10 @@ mod tests {
                     request("export.status", sample)
                 }
                 Action::PreviewFrame => request("preview.frame", sample.clone()),
+                Action::PreviewFrames => {
+                    let (path, times, _) = preview_frame_samples(&sample).expect("valid frame sample");
+                    request("preview.frame", json!({"path":path,"time":times[0],"width":320,"height":180}))
+                }
                 Action::Mask => mask(sample.clone()),
             };
             let built = built.unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -1558,6 +1667,25 @@ mod tests {
             let written = serde_json::to_value(&built).expect("writes");
             let root = concat_api::request_schema();
             check(&root, &written, &root, name).unwrap_or_else(|why| panic!("{why}"));
+        }
+    }
+
+    #[test]
+    fn sequential_preview_validates_bounds_and_order() {
+        let valid = json!({"path":"/p","times":[0.0,0.5,1.0]});
+        let (_, times, side) = preview_frame_samples(&valid).unwrap();
+        assert_eq!(times, vec![0.0,0.5,1.0]);
+        assert_eq!(side, 480);
+        for invalid in [
+            json!({"path":"/p","times":[]}),
+            json!({"path":"/p","times":[1,0]}),
+            json!({"path":"/p","times":[1,1]}),
+            json!({"path":"/p","times":[-1]}),
+            json!({"path":"/p","times":[0],"maxSide":641}),
+            json!({"path":"/p","times":[0],"output":"/tmp/file"}),
+            json!({"path":"/p","times":[0,1,2,3,4,5,6,7,8]}),
+        ] {
+            assert!(preview_frame_samples(&invalid).is_err(), "{invalid}");
         }
     }
 
