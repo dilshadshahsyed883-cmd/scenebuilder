@@ -413,7 +413,7 @@ fn protected(c:&Clip)->bool{
     ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))||c.detached_from.is_some()
 }
 struct Scope{members:HashSet<String>,suffix:Vec<String>,collapsed:Vec<String>,start:f64,end:f64}
-fn detach(project:&mut Project,group:&str,locked:&[String])->Result<Scope,CommandError>{
+fn detach(project:&mut Project,group:&str,locked:&[String],linked_insert:bool)->Result<Scope,CommandError>{
     let nodes=nodes(project.active())?;
     let node=nodes.get(group).ok_or_else(||refused("Compound no longer exists"))?;
     if node.member_ids.len()<2||node.member_ids.len()>512{return Err(refused("Compound must contain 2–512 clips"));}
@@ -423,7 +423,9 @@ fn detach(project:&mut Project,group:&str,locked:&[String])->Result<Scope,Comman
     let suffix=first_path[at..].to_vec();
     let collapsed=drag_edit::collapsed_group_ids(first).into_iter().filter(|g|suffix.contains(g)).collect::<Vec<_>>();
     for c in project.active().clips.iter().filter(|c|members.contains(&c.id)){
-        if protected(c)||locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible){
+        let safe_link=linked_insert&&c.kind==crate::model::ClipKind::Audio&&c.detached_from.as_ref().is_some_and(|id|members.contains(id))
+            &&["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().all(|k|!c.extra.contains_key(*k));
+        if (protected(c)&&!safe_link)||locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
             return Err(refused("Compound contains locked, hidden or linked clips"));
         }
         let p=path(c);let at=p.iter().position(|g|g==group).ok_or(CommandError::MediaGone)?;
@@ -463,7 +465,7 @@ fn allowed(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed),
         Command::DragClips{request}=>!request.magnetic,
-        Command::InsertMedia{linked_audio:false,..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::ReplaceMediaFromFile{linked_audio:false,..}|Command::ReplaceClipMedia{..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
+        Command::InsertMedia{..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::ReplaceMediaFromFile{linked_audio:false,..}|Command::ReplaceClipMedia{..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
         Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
         Command::ClearClipKeys{..}|Command::SetEffectKey{..}|Command::ClearEffectKey{..}|Command::ClearEffectKeys{..}|
         Command::ApplyGeneratedMotion{..}|Command::ClearGeneratedMotion{..}|Command::SetClipSpeed{..}|Command::SetClipSpeedCurve{..}|Command::FrameClip{..}=>true,
@@ -479,6 +481,39 @@ fn requires_isolation(command:&Command)->bool{
         _=>false,
     }
 }
+// Linked insertion is a single explicitly opted-in native ripple operation.
+// It does not create a new detached soundtrack or shift unrelated narration.
+fn linked_insert(command:&Command)->bool{
+    match command{
+        Command::InsertMedia{linked_audio:true,..}=>true,
+        Command::Batch{commands} if commands.len()==1=>linked_insert(&commands[0]),
+        _=>false,
+    }
+}
+fn contains_linked_insert(command:&Command)->bool{
+    match command{
+        Command::InsertMedia{linked_audio:true,..}=>true,
+        Command::Batch{commands}=>commands.iter().any(contains_linked_insert),
+        _=>false,
+    }
+}
+fn validate_audio_links(t:&crate::model::Timeline,scope:Option<&Scope>)->Result<(),CommandError>{
+    for sound in &t.clips{
+        if scope.is_some_and(|s|!s.members.contains(&sound.id)){continue;}
+        if let Some(id)=&sound.detached_from{
+            let video=t.clip(id).ok_or_else(||refused("Linked video source missing"))?;
+            if sound.kind!=crate::model::ClipKind::Audio||video.kind!=crate::model::ClipKind::Video
+                ||scope.is_some_and(|s|!s.members.contains(id))
+                ||path(sound)!=path(video)||sound.track_id==video.track_id
+                ||(sound.start-video.start).abs()>1e-6||(sound.duration-video.duration).abs()>1e-6
+                ||(sound.source_start-video.source_start).abs()>1e-6||(sound.speed-video.speed).abs()>1e-6
+                ||sound.speed_curve.is_some()||video.speed_curve.is_some(){
+                return Err(refused("Linked insert requires aligned audio/video children in the same compound"));
+            }
+        }
+    }
+    Ok(())
+}
 fn validate_insert(project:&Project,scope:&Scope,locked:&[String],command:&Command)->Result<(),CommandError>{
     match command{
         Command::Batch{commands}=>{for c in commands{validate_insert(project,scope,locked,c)?;}},
@@ -488,13 +523,24 @@ fn validate_insert(project:&Project,scope:&Scope,locked:&[String],command:&Comma
                 if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible){return Err(refused("Replacement lane is hidden or locked"));}
             }
         },
-        Command::InsertMedia{media_id,track_id,tracks,time,..}=>{
+        Command::InsertMedia{media_id,track_id,tracks,time,linked_audio,overwrite,..}=>{
             let media=project.media_by_id(media_id).ok_or(CommandError::MediaGone)?;
             if !time.is_finite()||*time<scope.start-1e-6||*time>=scope.end{return Err(refused("Insert position is outside the compound span"));}
             for id in tracks.iter().chain(std::iter::once(track_id)){
                 if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible){return Err(refused("Insert lane is hidden or locked"));}
             }
             if media.kind!=crate::model::MediaKind::Audio&&project.active().clips.iter().any(|c|c.track_id==*track_id&&c.kind==crate::model::ClipKind::Audio){return Err(refused("Cannot insert visual media onto a narration lane"));}
+            if *linked_audio{
+                if *overwrite||media.kind==crate::model::MediaKind::Audio{return Err(refused("Linked compound insertion requires visual media and ripple mode"));}
+                validate_audio_links(project.active(),Some(scope))?;
+                let fps=project.active().video.rate();
+                let cut=(*time*fps).round()/fps;
+                for c in project.active().clips.iter().filter(|c|scope.members.contains(&c.id)&&c.start+c.duration>cut&&tracks.contains(&c.track_id)){
+                    if c.kind==crate::model::ClipKind::Audio&&c.detached_from.is_none(){
+                        return Err(refused("Linked insert cannot shift independent narration"));
+                    }
+                }
+            }
         },
         _=>{}
     }
@@ -589,13 +635,16 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
         return Ok(outcome);
     }
     if !allowed(&command){return Err(refused("This edit is not available inside a compound; exit the compound first"));}
-    let mut staged=project.clone();let scope=detach(&mut staged,group,locked)?;
+    let linked=linked_insert(&command);
+    if contains_linked_insert(&command)&&!linked{return Err(refused("Linked insert must be a separate scoped operation"));}
+    let mut staged=project.clone();let scope=detach(&mut staged,group,locked,linked)?;
     if !scoped_targets(&scope,&command){return Err(refused("Edit source is outside the compound"));}
     validate_insert(project,&scope,locked,&command)?;
     let isolated=requires_isolation(&command);
     if isolated{isolate(&mut staged,&scope);}
     let original_children=staged.clone();
     let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
+    if linked{validate_audio_links(staged.active(),None)?;}
     if isolated{
         let touched:HashSet<String>=original_children.active().clips.iter().chain(staged.active().clips.iter()).map(|c|c.track_id.clone()).collect();
         drag_edit::validate_exact_geometry(&original_children,&staged,&touched)?;
@@ -607,7 +656,7 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
 }
 pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragPreview,CommandError>{
     if request.magnetic{return Err(refused("Global magnetic editing is not available inside a compound"));}
-    let mut staged=project.clone();let scope=detach(&mut staged,group,&request.locked_tracks)?;
+    let mut staged=project.clone();let scope=detach(&mut staged,group,&request.locked_tracks,false)?;
     if !drag_in_scope(&scope,request){return Err(refused("Drag source is outside the compound"));}
     let mut mint=IdMint::default();mint.adopt_project(project);
     let isolated=request.mode==drag_edit::DragMode::Ripple;

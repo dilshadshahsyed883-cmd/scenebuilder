@@ -2098,8 +2098,8 @@ pub trait NativeEditor {
                 if let Command::DragClips{request}=&command{
                     if !request.duplicate||request.magnetic||request.moves.is_empty()||request.moves.iter().any(|m|!editable.contains(m.track_id.as_str())){return Err(refused("Compound duplication requires editable destination lanes and explicit copy mode"));}
                 }
-                if let Command::InsertMedia{track_id,tracks,linked_audio,..}=&command{
-                    if *linked_audio||!editable.contains(track_id.as_str())||tracks.iter().any(|t|!editable.contains(t.as_str())){return Err(refused("Compound insert requires visible unlocked lanes"));}
+                if let Command::InsertMedia{track_id,tracks,linked_audio,overwrite,..}=&command{
+                    if (*linked_audio&&*overwrite)||!editable.contains(track_id.as_str())||tracks.iter().any(|t|!editable.contains(t.as_str())){return Err(refused("Compound insert requires visible unlocked lanes; linked audio requires ripple mode"));}
                 }
                 if let Command::SetEffectKey{clip_id,entry,key,value,..}=&command{
                     let link=timeline.clip(clip_id).and_then(|c|c.video_effects.get(*entry)).ok_or_else(||invalid("Effect entry not found"))?;
