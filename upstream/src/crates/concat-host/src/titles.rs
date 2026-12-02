@@ -207,7 +207,7 @@ impl Titles {
     /// each, for a `width` × `height` frame. One that fails to paint is left
     /// out and said once on stderr; the rest of the edit still renders.
     pub fn clips(&self, project: &Project, width: u32, height: u32) -> Vec<TitleClip> {
-        self.clips_with(project, width, height, false)
+        self.clips_with(project, width, height, false, None, &|| false)
     }
 
     /// [`Titles::clips`] for a monitor showing a change as it is made:
@@ -217,10 +217,25 @@ impl Titles {
     /// touches the disk, which is what makes a drag smooth: a PNG per
     /// pointer step, encoded, written and decoded again, was the lag.
     pub fn clips_live(&self, project: &Project, width: u32, height: u32) -> Vec<TitleClip> {
-        self.clips_with(project, width, height, true)
+        self.clips_with(project, width, height, true, None, &|| false)
     }
 
-    fn clips_with(&self, project: &Project, width: u32, height: u32, live: bool) -> Vec<TitleClip> {
+    /// Prepare only titles intersecting a preview window. The full timeline
+    /// remains available for compound geometry and the ordinary export path.
+    /// The caller discards a cancelled result; cache entries already completed
+    /// remain reusable.
+    pub fn clips_in_range(&self, project: &Project, width: u32, height: u32,
+        start: f64, end: f64, cancelled: &dyn Fn() -> bool) -> Vec<TitleClip> {
+        self.clips_with(project, width, height, false, Some((start, end)), cancelled)
+    }
+
+    pub fn clips_live_in_range(&self, project: &Project, width: u32, height: u32,
+        start: f64, end: f64) -> Vec<TitleClip> {
+        self.clips_with(project, width, height, true, Some((start, end)), &|| false)
+    }
+
+    fn clips_with(&self, project: &Project, width: u32, height: u32, live: bool,
+        range: Option<(f64, f64)>, cancelled: &dyn Fn() -> bool) -> Vec<TitleClip> {
         if live {
             self.live.lock().unwrap_or_else(|e| e.into_inner()).begin();
         }
@@ -228,6 +243,14 @@ impl Titles {
         let compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
         let mut out = Vec::new();
         for original in &timeline.clips {
+            if cancelled() { break; }
+            // Do not clone media clips or expand captions outside the preview window.
+            if !matches!(original.kind, ModelClipKind::Text | ModelClipKind::Shape) {
+                continue;
+            }
+            if range.is_some_and(|(start, end)| original.start > end || original.start + original.duration < start) {
+                continue;
+            }
             let segments = match concat_project::gpu_captions::render_segments(original) {
                 Ok(segments) => segments,
                 Err(error) => {
@@ -243,6 +266,10 @@ impl Titles {
                 }
             };
             for clip in &segments {
+            if cancelled() { return out; }
+            if range.is_some_and(|(start, end)| clip.start > end || clip.start + clip.duration < start) {
+                continue;
+            }
             let (text, shape);
             let painting = match clip.kind {
                 ModelClipKind::Text => {
