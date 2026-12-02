@@ -297,6 +297,15 @@ pub fn save_ordered(
     document: &serde_json::Value,
     ticket: Ticket,
 ) -> Result<Saved, String> {
+    save_ordered_impl(path,document,ticket,false)
+}
+
+/// Explicit project finalization: save the canonical manifest and collect its
+/// exact bytes in Desktop/Scene builder/Data. Background autosaves stay unchanged.
+pub fn save_finalized_ordered(path:&str,document:&serde_json::Value,ticket:Ticket)->Result<Saved,String>{
+    save_ordered_impl(path,document,ticket,true)
+}
+fn save_ordered_impl(path:&str,document:&serde_json::Value,ticket:Ticket,finalized:bool)->Result<Saved,String>{
     let root = PathBuf::from(path);
     std::fs::create_dir_all(&root)
         .map_err(|error| format!("could not create {}: {error}", root.display()))?;
@@ -317,6 +326,16 @@ pub fn save_ordered(
         .map_err(|error| format!("could not encode the project: {error}"))?;
     write_manifest(&root, &encoded)?;
     state.written.store(ticket.0, Ordering::Release);
+    #[cfg(windows)]
+    if finalized && !is_settings_only(document) {
+        if let Err(error)=crate::workspace::snapshot_finalized(&root,&encoded){
+            // The project was saved successfully. Never report that as a failed
+            // save or roll it back because an auxiliary dataset is unavailable.
+            log::warn!("Finalized project dataset copy failed for {}: {error}",root.display());
+        }
+    }
+    #[cfg(not(windows))]
+    let _=finalized;
     Ok(Saved::Written)
 }
 

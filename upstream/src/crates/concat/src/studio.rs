@@ -3085,7 +3085,7 @@ impl Studio {
                 let (path, document) = session.prepare_save(name.as_deref());
                 self.autosave.stop();
                 let ticket = projects::ticket();
-                match projects::save_ordered(&path, &document, ticket) {
+                match projects::save_finalized_ordered(&path, &document, ticket) {
                     Ok(_) => {
                         self.dirty = false;
                         Ok(Reply::Done(concat_api::Done {}))
@@ -3237,7 +3237,7 @@ impl Studio {
         let ticket = projects::ticket();
         self.dirty = false;
         spawn_in_project(
-            move || projects::save_ordered(&path, &document, ticket),
+            move || if announce {projects::save_finalized_ordered(&path,&document,ticket)}else{projects::save_ordered(&path,&document,ticket)},
             move |studio, _, _, result| match result {
                 Ok(_) if announce => studio.notify(&t("studio.projectSaved"), false),
                 Ok(_) => {}
@@ -3262,7 +3262,7 @@ impl Studio {
         let (path, document) = session.prepare_save(None);
         self.autosave.stop();
         let ticket = projects::ticket();
-        match projects::save_ordered(&path, &document, ticket) {
+        match projects::save_finalized_ordered(&path, &document, ticket) {
             Ok(_) => {
                 self.dirty = false;
                 Some(path)
@@ -10013,7 +10013,7 @@ impl Studio {
         if let Some(session) = self.session.as_mut() {
             let (path, document) = session.prepare_save(None);
             let ticket = projects::ticket();
-            if let Err(error) = projects::save_ordered(&path, &document, ticket) {
+            if let Err(error) = projects::save_finalized_ordered(&path, &document, ticket) {
                 log::warn!("project: could not be saved, not closing: {error}");
                 self.notify(&tf("studio.couldNotSave", &[&error]), true);
                 return Err(error);

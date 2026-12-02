@@ -660,7 +660,7 @@ impl Api {
         let revision=bytes_revision(&encoded);
         // Same ordered atomic save as Session::save, but record the bytes
         // we actually intended to publish instead of rereading after rename.
-        if !matches!(projects::save_ordered(&folder,&document,projects::ticket()).map_err(ApiError::failed)?,projects::Saved::Written){
+        if !matches!(projects::save_finalized_ordered(&folder,&document,projects::ticket()).map_err(ApiError::failed)?,projects::Saved::Written){
             return Err(ApiError::new(ErrorCode::Refused,"Save superseded; reopen project before retrying"));
         }
         self.disk_revisions.insert(key_of(path),revision);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Read-only, explicitly granted local filesystem inspection for both MCP modes.
+//! Explicitly granted workspace filesystem operations for both MCP modes.
 //! Windows only: pin every ancestor with a read-only, no-write/no-delete share
 //! handle, and refuse all reparse points. Never resolve an agent-supplied link.
 use concat_api::{ApiError, ErrorCode};
@@ -36,6 +36,18 @@ pub(crate) fn schema(action: &str) -> Value {
             properties[key] = json!({"type":"string","minLength":1,"maxLength":256});
         }
     }
+    if matches!(action,"filesystem_mkdir"|"filesystem_copy"|"filesystem_move"|"filesystem_rename"|"filesystem_write"|"filesystem_delete") {
+        properties["confirm"]=json!({"type":"boolean","const":true});
+        required.as_array_mut().unwrap().push(json!("confirm"));
+    }
+    if matches!(action,"filesystem_copy"|"filesystem_move"|"filesystem_rename") {
+        properties["destination"]=json!({"type":"string","minLength":1,"maxLength":4096});
+        required.as_array_mut().unwrap().push(json!("destination"));
+    }
+    if action=="filesystem_write"{
+        properties["content"]=json!({"type":"string","maxLength":32768});
+        required.as_array_mut().unwrap().push(json!("content"));
+    }
     if action == "filesystem_read" {
         properties["maxBytes"] = number(1,MAX_TEXT,MAX_TEXT);
     }
@@ -68,125 +80,22 @@ pub(crate) fn run(action: &str,args: Value,backend: &mut dyn crate::Backend,canc
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use std::ffi::{OsString,c_void};
-    use std::fs::{self,File,Metadata,OpenOptions};
+    use std::fs::{self,Metadata};
     use std::io::Read;
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
-    use std::path::{Component,Path,PathBuf,Prefix};
+    use std::path::{Path,PathBuf};
     use std::sync::atomic::{Ordering,AtomicU64};
     use std::sync::{Mutex,OnceLock};
     use std::time::{Duration,Instant,UNIX_EPOCH};
 
     const PAGE_BYTES: usize = 40_000;
     const KEYWORD_BYTES: usize = 2_000_000;
-    const REPARSE: u32 = 0x400;
-    const OFFLINE: u32 = 0x1000;
     const TIME_BUDGET: Duration = Duration::from_secs(8);
 
-    #[repr(C)]
-    struct Guid(u32,u16,u16,[u8;8]);
-    #[link(name="shell32")]
-    unsafe extern "system" {
-        fn SHGetKnownFolderPath(id: *const Guid,flags: u32,token: *mut c_void,path: *mut *mut u16) -> i32;
-    }
-    #[link(name="ole32")]
-    unsafe extern "system" { fn CoTaskMemFree(ptr: *mut c_void); }
-    #[link(name="kernel32")]
-    unsafe extern "system" {
-        fn GetDriveTypeW(root: *const u16) -> u32;
-        fn GetFileInformationByHandle(file: *mut c_void,info: *mut u32) -> i32;
-    }
-    fn known_folder(alias: &str) -> Option<PathBuf> {
-        let id = match alias {
-            "desktop" => Guid(0xb4bfcc3a,0xdb2c,0x424c,[0xb0,0x29,0x7f,0xe9,0x9a,0x87,0xc6,0x41]),
-            _ => return None,
-        };
-        let mut raw = std::ptr::null_mut();
-        // DONT_VERIFY resolves the configured known folder without creating it.
-        let hr = unsafe { SHGetKnownFolderPath(&id,0x4000,std::ptr::null_mut(),&mut raw) };
-        if raw.is_null() { return None; }
-        let path = if hr >= 0 {
-            let mut n = 0;
-            // SAFETY: Shell returns a NUL-terminated CoTaskMem string.
-            unsafe {
-                while n < 32768 && *raw.add(n) != 0 { n += 1; }
-                (n < 32768).then(||PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(raw,n))))
-            }
-        } else { None };
-        unsafe { CoTaskMemFree(raw.cast()); }
-        path
-    }
-
-    // Only local drive-letter paths; never UNC, devices, ADS, drive-relative
-    // paths or parent traversal. Use verbatim syntax to avoid Win32 aliasing.
-    fn normalize(path: &Path) -> Result<PathBuf,ApiError> {
-        let mut parts = path.components();
-        let disk = match parts.next() {
-            Some(Component::Prefix(p)) => match p.kind() {
-                Prefix::Disk(d)|Prefix::VerbatimDisk(d) => d,
-                _ => return Err(refused("Only local drive-letter paths are supported")),
-            },
-            _ => return Err(refused("An absolute local drive path is required")),
-        };
-        if !matches!(parts.next(),Some(Component::RootDir)) { return Err(refused("An absolute local drive path is required")); }
-        let drive = format!("{}:\\",disk as char);
-        let wide: Vec<u16> = drive.encode_utf16().chain(std::iter::once(0)).collect();
-        if !matches!(unsafe {GetDriveTypeW(wide.as_ptr())},2|3|5|6) {
-            return Err(refused("Network and unavailable drives are not supported"));
-        }
-        let mut out = PathBuf::from(format!("\\\\?\\{}:\\",disk as char));
-        for part in parts {
-            let Component::Normal(name) = part else { return Err(refused("Parent traversal and relative components are refused")); };
-            let s = name.to_str().ok_or_else(||refused("Non-Unicode path"))?;
-            if s.is_empty() || s=="." || s==".." || s.ends_with(['.',' ']) ||
-                s.chars().any(|c| c.is_control() || matches!(c,':'|'\\'|'/'|'*'|'?'|'"'|'<'|'>'|'|')) {
-                return Err(refused("Unsafe path component"));
-            }
-            let stem=s.split('.').next().unwrap_or("").to_ascii_uppercase();
-            if matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$") ||
-                ((stem.starts_with("COM")||stem.starts_with("LPT")) && stem.chars().count()==4) {
-                return Err(refused("Device names are refused"));
-            }
-            out.push(name);
-        }
-        if out.as_os_str().len()>4096 { return Err(refused("Path exceeds inspection limit")); }
-        Ok(out)
-    }
-
-    fn safe_metadata(m: &Metadata) -> bool {
-        !m.file_type().is_symlink() && m.file_attributes() & (REPARSE|OFFLINE)==0 && (m.is_dir()||m.is_file())
-    }
-    fn io_error(_: std::io::Error) -> ApiError { refused("Path is inaccessible, busy or no longer available") }
-
-    // The handles remain held for the whole operation. Do not share write or
-    // delete access: a concurrent replacement or reparse mutation must fail,
-    // or this open fails. No backup/restore privilege is requested.
-    struct Pinned { handles: Vec<File>, path: PathBuf, metadata: Metadata }
-    impl Pinned { fn file(&self)->&File { self.handles.last().expect("pinned target") } }
-    fn pin(path: &Path) -> Result<Pinned,ApiError> {
-        let path=normalize(path)?;
-        let mut chain: Vec<&Path> = path.ancestors().filter(|p|p.has_root()).collect();
-        chain.reverse();
-        let mut handles=Vec::with_capacity(chain.len());
-        let mut final_metadata=None;
-        for (i,p) in chain.iter().enumerate() {
-            // BACKUP_SEMANTICS permits directory handles (not ACL bypass);
-            // OPEN_REPARSE_POINT opens the link itself rather than its target.
-            let file=OpenOptions::new().read(true).share_mode(1).custom_flags(0x02000000|0x00200000)
-                .open(p).map_err(io_error)?;
-            let m=file.metadata().map_err(io_error)?;
-            if !safe_metadata(&m) || (i+1<chain.len() && !m.is_dir()) {
-                return Err(refused("Symbolic links, junctions, offline placeholders and special files are refused"));
-            }
-            handles.push(file);
-            final_metadata=Some(m);
-        }
-        let metadata=final_metadata.ok_or_else(||refused("Invalid path"))?;
-        let canonical=normalize(&fs::canonicalize(&path).map_err(io_error)?)?;
-        Ok(Pinned{handles,path:canonical,metadata})
-    }
+    use concat_host::workspace::{known_folder,normalize as normalize_inner,pin as pin_inner,safe_metadata,Pinned,GetFileInformationByHandle};
+    fn normalize(path:&Path)->Result<PathBuf,ApiError>{normalize_inner(path).map_err(|e|refused(&e))}
+    fn pin(path:&Path)->Result<Pinned,ApiError>{pin_inner(path).map_err(|e|refused(&e))}
+    fn io_error(_:std::io::Error)->ApiError{refused("Path is inaccessible, busy or no longer available")}
 
     struct Root { alias: Option<String>, path: PathBuf }
     fn roots() -> (Vec<Root>,usize) {
@@ -200,9 +109,8 @@ mod windows {
         }
     }
     fn authorized(raw: &str,roots: &[Root]) -> Result<Pinned,ApiError> {
-        let path=if let Some(root)=roots.iter().find(|r|r.alias.as_deref().is_some_and(|a|a.eq_ignore_ascii_case(raw))) {
-            root.path.clone()
-        } else {normalize(Path::new(raw))?};
+        let root=roots.first().ok_or_else(||refused("SceneBuilder workspace unavailable"))?;
+        let path=concat_host::workspace::scoped_path(&root.path,raw).map_err(|e|refused(&e))?;
         // Check before touching the target, and check the canonical result
         // again after opening it. Component comparison is deliberately strict.
         if !roots.iter().any(|r|path.starts_with(&r.path)) {return Err(refused("Path is outside the locally authorized read roots"));}
@@ -529,12 +437,28 @@ mod windows {
         if action=="filesystem_roots" {
             let listed:Vec<_>=roots.iter().map(|r|json!({"alias":r.alias,"path":r.path.to_string_lossy()})).collect();
             return Ok(json!({"roots":listed,"unavailableGrants":unavailable,"scope":"Desktop/Scene builder only",
-                "readOnly":true,"defaultAccess":"SceneBuilder directory and descendants only","localDrivesOnly":true,"followsLinks":false,
+                "readOnly":false,"writeRequiresConfirm":true,"overwrite":false,"deleteMode":"recoverable workspace Trash","defaultAccess":"SceneBuilder directory and descendants only","localDrivesOnly":true,"followsLinks":false,
                 "maxDepth":null,"maxEntries":MAX_ENTRIES,"maxPage":MAX_PAGE,"maxTextBytes":MAX_TEXT,
                 "resumable":true,"cursorIdleSeconds":120}));
         }
         let raw=args["path"].as_str().ok_or_else(||ApiError::invalid("path required"))?;
+        let root=roots.first().ok_or_else(||refused("SceneBuilder workspace unavailable"))?;
+        let fail=|e:String|refused(&e);
+        if matches!(action,"filesystem_mkdir"|"filesystem_copy"|"filesystem_move"|"filesystem_rename"|"filesystem_write"|"filesystem_delete"){
+            if args["confirm"]!=true{return Err(refused("Explicit confirmation is required"));}
+            let destination=||args["destination"].as_str().ok_or_else(||ApiError::invalid("destination required"));
+            use concat_host::workspace as w;
+            return match action{
+                "filesystem_mkdir"=>Ok(json!({"path":w::mkdir(&root.path,raw).map_err(fail)?})),
+                "filesystem_copy"=>{let dst=destination()?;let (size,hash)=w::copy(&root.path,raw,dst,cancelled).map_err(fail)?;Ok(json!({"destination":dst,"sizeBytes":size,"sha256":hash,"verified":true}))},
+                "filesystem_move"|"filesystem_rename"=>{let dst=destination()?;w::move_file(&root.path,raw,dst).map_err(fail)?;Ok(json!({"destination":dst,"moved":true}))},
+                "filesystem_write"=>{let content=args["content"].as_str().ok_or_else(||ApiError::invalid("content required"))?;if content.len()>MAX_TEXT as usize{return Err(refused("Text exceeds byte limit"));}let(size,hash)=w::write(&root.path,raw,content,cancelled).map_err(fail)?;Ok(json!({"path":raw,"sizeBytes":size,"sha256":hash,"verified":true}))},
+                "filesystem_delete"=>Ok(json!({"trashedPath":w::trash(&root.path,raw).map_err(fail)?,"permanent":false})),
+                _=>unreachable!(),
+            };
+        }
         let pinned=authorized(raw,&roots)?;
+        if action=="filesystem_hash"{if !pinned.metadata.is_file(){return Err(refused("File required"));}return Ok(json!({"file":entry(&pinned.path,&pinned.metadata),"sha256":concat_host::workspace::hash(pinned.file(),cancelled).map_err(fail)?}));}
         if action=="filesystem_metadata"{return Ok(entry(&pinned.path,&pinned.metadata));}
         if action=="filesystem_read"{
             let (content,truncated)=read_text(&pinned,number(args,"maxBytes",MAX_TEXT))?;

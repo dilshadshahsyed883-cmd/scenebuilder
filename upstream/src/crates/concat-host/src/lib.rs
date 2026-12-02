@@ -38,6 +38,8 @@ pub mod playback;
 pub mod preview;
 pub mod projects;
 pub mod project_delete;
+#[cfg(windows)]
+pub mod workspace;
 pub mod proxy;
 pub mod record;
 pub mod reverse;
