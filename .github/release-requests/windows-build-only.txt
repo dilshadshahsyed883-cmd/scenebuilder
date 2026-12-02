@@ -3,3 +3,5 @@ Merged development commit: e40324e6de222626d97772156420e53f9fa75d37.
 Package SceneBuilder.exe; run targeted regressions and executable smoke checks. No GPU image build, tag, or GitHub Release.
 
 2026-12-02: Owner requests Windows x64 artifact-only EXE build from main after PR #236 (merge 38e5a64ac9a76a08e2ade849da7e2e2a609b6ffa). No GPU image build, tag, release or deployment.
+
+2026-12-02: Owner explicitly requests independent Windows EXE and GPU candidate builds in parallel from the same main revision, incorporating MCP discovery scalability and NVDEC recovery. Each marker triggers its respective standalone workflow; no duplicate chained GPU build, release tag or deployment.
