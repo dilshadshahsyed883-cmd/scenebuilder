@@ -123,6 +123,8 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
         let mut resolved=op.clone();
         resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("presetId");
         resolved["layers"]=json!(layers);
+        if op.get("parentStyle").is_some(){return Err(invalid("Custom overlay parent appearance comes from the saved preset"));}
+        if let Some(style)=recipe.get("parentStyle"){resolved["parentStyle"]=style.clone();}
         super::validate_overlay_operation(&resolved)?;
         Ok(resolved)
     }).collect()

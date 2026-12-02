@@ -154,19 +154,33 @@ fn text_operation_schema()->Value {
 /// Bound the actual native work, including user-provided layer keyframes.
 pub fn overlay_operation_cost(op:&Value)->usize {
     if op["action"]=="overlay_group"{return 512;}
+    let parent=&op["parentStyle"];
+    let parent_cost=parent["keys"].as_array().map_or(0,Vec::len)
+        .saturating_add(parent["motion"]["keys"].as_array().map_or(0,Vec::len))
+        .saturating_add(parent["effects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
+            1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
+                .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
+        }).sum::<usize>()));
     op["layers"].as_array().map_or(512,|layers|layers.iter().map(|l|{
         let effects=l["videoEffects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
             1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
                 .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
         }).sum::<usize>());
         26usize.saturating_add(l["keys"].as_array().map_or(0,Vec::len)).saturating_add(effects)
-    }).sum::<usize>().saturating_add(32))
+    }).sum::<usize>().saturating_add(32)).saturating_add(parent_cost)
 }
 pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{
     let contract=if op["action"]=="overlay_group"{concat_api::native_production::overlay_group_schema()}
         else{concat_api::native_production::overlay_operation_schema()};
     crate::schema::check(&contract,op,&contract,"overlay operation")
-        .map_err(|_|ApiError::invalid("Invalid overlay operation"))
+        .map_err(|_|ApiError::invalid("Invalid overlay operation"))?;
+    if let Some(style)=op.get("parentStyle"){
+        if !op["layers"].as_array().is_some_and(|layers|layers.len()>=2){
+            return Err(ApiError::invalid("Portable compound appearance requires at least two explicit overlay layers"));
+        }
+        concat_api::native_production::portable_overlay_parent(style)?;
+    }
+    Ok(())
 }
 pub fn validate_text_operation(op:&Value)->Result<(),ApiError>{
     let contract=text_operation_schema();
@@ -881,7 +895,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "implicitBulkTargets":"Collapsed compound children are excluded from unscoped inferred native bulk filters and smart templates. Explicit compoundGroupId enables scoped batch selection.",
             "explicitChildTargets":"Discover exact child IDs or use a target filter with compoundGroupId in batch_edit for supported bulk actions; native_commands remains available.",
             "canvasLayout":"Ungrouped media only; parent Canvas Motion remains available.",
-            "overlayPresets":"Portable snapshots reject compound parent appearance that cannot be represented.",
+            "overlayPresets":"Flat overlay presets preserve native parent appearance, including transforms, masks, effects and normalized keys; nested compound appearance is not flattened or exported.",
             "captions":"Create or import on main timeline; collapsed narration source is not an implicit target.",
             "audioExtraction":"Use edit_apply with an explicit editCompoundChildren wrapper and extractAudio child ID. Independent physical audio is placed on the main timeline; no dry-run batch or parent appearance change.",
             "speedReverse":"Child-level only; parent speed and reverse are unsupported."

@@ -1060,6 +1060,7 @@ pub fn overlay_operation_schema()->Value{
             {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
             {"type":"object","properties":video,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
             {"type":"object","properties":blur,"required":["kind","radius"],"additionalProperties":false}]}},
+        "parentStyle":{"type":"object","properties":{"scale":{"type":"number"},"offsetX":{"type":"number"},"offsetY":{"type":"number"},"rotation":{"type":"number"},"stretchX":{"type":"number"},"stretchY":{"type":"number"},"opacity":{"type":"number"},"keys":{"type":"array","maxItems":2048,"items":{"type":"object"}},"effects":{"type":"array","maxItems":128,"items":{"type":"object"}},"mask":{"type":"object"},"motion":{"type":"object"}},"additionalProperties":false},
         "background":{"enum":["original","darkened","solid","image","blurred","video"]},"backgroundColor":color,
         "backgroundBlurRadius":num(1.0,50.0),"backgroundGradient":overlay_gradient_schema(),
         "backgroundMediaId":{"type":"string","minLength":1,"maxLength":128},
@@ -1078,9 +1079,15 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
     let mut members=t.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
     if !(2..=24).contains(&members.len()) {return Err(invalid("Select a native overlay group of 2–24 layers"));}
     let styles=concat_project::compound::parent_styles(t).map_err(|e|refused(&e.to_string()))?;
+    let parent_style=styles.get(group);
+    // A flat overlay can carry its own native parent appearance. A nested
+    // composition requires a hierarchy-aware recipe; never flatten it.
     if members.iter().any(|c|concat_project::drag_edit::group_ancestors(c).into_iter()
-        .chain(concat_project::drag_edit::group_of(c)).any(|id|styles.contains_key(id))) {
-        return Err(refused("Portable overlay presets cannot represent compound parent appearance; preserve the original project or reset the parent style first"));
+        .any(|id|parent_style.is_some()||styles.contains_key(id))) {
+        return Err(refused("Nested compound overlay appearance requires a hierarchy-aware portable preset"));
+    }
+    if let Some(style)=parent_style{
+        portable_overlay_parent(&serde_json::to_value(style).map_err(|e|ApiError::failed(e.to_string()))?)?;
     }
     members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));
     let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
@@ -1167,7 +1174,19 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
         }
         layers.push(layer);
     }
-    Ok(json!({"action":"overlay_add","start":0.0,"duration":duration,"layers":layers}))
+    let mut recipe=json!({"action":"overlay_add","start":0.0,"duration":duration,"layers":layers});
+    if let Some(style)=parent_style{recipe["parentStyle"]=serde_json::to_value(style).map_err(|e|ApiError::failed(e.to_string()))?;}
+    Ok(recipe)
+}
+
+/// Validate the same persisted native style, with a portable-recipe size bound.
+pub fn portable_overlay_parent(raw:&Value)->Result<concat_project::compound::CompoundStyle,ApiError>{
+    if !raw.is_object()||serde_json::to_vec(raw).map_err(|e|invalid(&e.to_string()))?.len()>64*1024{
+        return Err(invalid("Invalid or oversized portable overlay parent style"));
+    }
+    let style:concat_project::compound::CompoundStyle=serde_json::from_value(raw.clone()).map_err(|e|invalid(&e.to_string()))?;
+    style.validate().map_err(|e|refused(&e.to_string()))?;
+    Ok(style)
 }
 
 /// Preserve authored native effect links without flattening or silently dropping keys.
@@ -1469,7 +1488,10 @@ pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
     recipes.as_object().into_iter().flatten().map(|(name,recipe)|{
         let mut row=json!({"id":format!("custom:{name}"),"name":name,"family":"overlay","category":"Custom",
             "tool":"batch_edit","action":"overlay_add","editable":true,"duration":recipe["duration"]});
-        if settings{row["layers"]=recipe["layers"].clone();}
+        if settings{
+            row["layers"]=recipe["layers"].clone();
+            if let Some(style)=recipe.get("parentStyle"){row["parentStyle"]=style.clone();}
+        }
         row
     }).collect()
 }
@@ -2191,6 +2213,10 @@ pub trait NativeEditor {
     /// Create editable native overlay children and group them in one production
     /// transaction. A shared opacity envelope is applied to each child.
     fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let parent_style=op.get("parentStyle").map(portable_overlay_parent).transpose()?;
+        if parent_style.is_some() && !op["layers"].as_array().is_some_and(|layers|layers.len()>=2){
+            return Err(invalid("Portable compound appearance requires at least two explicit overlay layers"));
+        }
         let start=number(&op["start"],0.0,14400.0)?;
         let duration=number(&op["duration"],0.034,14400.0)?;
         let frame=1.0/self.timeline().video.rate();
@@ -2445,9 +2471,14 @@ pub trait NativeEditor {
             self.apply_result(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped:true})
                 .map_err(ApiError::failed)?;
         }
-        let group=ids.first().and_then(|id|self.clip(id)).and_then(concat_project::drag_edit::group_of);
-        if ids.len()>1 && (group.is_none()||ids.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=group)){
+        let group=ids.first().and_then(|id|self.clip(id)).and_then(concat_project::drag_edit::group_of).map(str::to_owned);
+        if ids.len()>1 && (group.is_none()||ids.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=group.as_deref())){
             return Err(refused("Overlay group was not formed"));
+        }
+        if let Some(style)=parent_style{
+            let group_id=group.clone().ok_or_else(||refused("Portable compound parent was not formed"))?;
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            self.apply_result(Command::SetCompoundStyle{group_id,style:Some(style),locked_tracks}).map_err(ApiError::failed)?;
         }
         Ok(Reply::Document(json!({"productionReport":{"requested":ids.len(),"changed":ids.len(),
             "createdClipIds":ids,"groupId":group,"start":start,"duration":duration}})))
