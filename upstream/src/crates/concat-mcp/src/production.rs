@@ -356,6 +356,7 @@ pub fn schema(name:&str)->Value{
             let mut choices:Vec<_>=["bulk_animation","bulk_transition","bulk_effects","bulk_canvas","bulk_adjustment","bulk_color"].into_iter().map(|action|{
                 let mut item=schema(action);
                 if let Some(fields)=item["properties"].as_object_mut(){fields.remove("path");fields.remove("expectedRevision");fields.insert("action".into(),json!({"type":"string","const":action}));}
+                if action!="bulk_canvas" {item["properties"]["compoundGroupId"]=json!({"type":"string","minLength":1,"maxLength":128,"description":"Explicit compound child scope; preserves parent appearance and excludes outside clips."});}
                 if let Some(required)=item["required"].as_array_mut(){required.retain(|v|v.as_str()!=Some("path"));required.push(json!("action"));}
                 item
             }).collect();
@@ -489,7 +490,7 @@ fn select_with_scope(view:&Value,args:&Value,visible_only:bool)->Result<Value,Ap
     } else { None };
     let group=args["compoundGroupId"].as_str();
     if args.get("compoundGroupId").is_some() && group.is_none_or(|g|g.is_empty()||g.len()>128){return Err(ApiError::invalid("Invalid compound group ID"));}
-    let collapsed: HashSet<String> = if visible_only {
+    let collapsed: HashSet<String> = if visible_only && group.is_none() {
         let project:concat_project::model::Project=serde_json::from_value(view["project"].clone())
             .map_err(|e|ApiError::invalid(e.to_string()))?;
         project.active().clips.iter().filter(|c|concat_project::drag_edit::visible_compound_group(c).is_some())
@@ -727,6 +728,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             let mut filter = target_args(&op["target"])?;
             // Do not silently skip locked tracks: inspect the entire requested scope.
             filter["editableOnly"] = json!(false);
+            if let Some(group)=op.get("compoundGroupId"){filter["compoundGroupId"]=group.clone();}
             let page = select_with_scope(view,&filter,true)?;
             if page["nextOffset"] != Value::Null {
                 return Err(ApiError::invalid("Recipe target exceeds 1024 original clips"));
@@ -741,6 +743,12 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             if c["trackId"].as_str().is_none_or(|track| !editable.contains(track)) {
                 return Err(ApiError::invalid("Recipe target contains locked or non-editable tracks"));
             }
+            if let Some(group)=op["compoundGroupId"].as_str(){
+                if c["concatClipGroup"].as_str()!=Some(group)&&!c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(group))){
+                    return Err(ApiError::invalid("Recipe target is outside compound"));
+                }
+                if op["action"]=="bulk_adjustment"&&mode=="canvas"{return Err(ApiError::invalid("Canvas layout requires ungrouped media"));}
+            }
             if op["action"]=="bulk_canvas" && c["concatClipGroup"].as_str().is_some_and(|g|!g.is_empty()) {
                 return Err(ApiError::invalid("Canvas layout requires ungrouped media; use compound parent Canvas Motion instead"));
             }
@@ -754,6 +762,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                 let mut lane:Vec<_> = clips.iter().filter(|c| c["trackId"] == incoming["trackId"]).collect();
                 lane.sort_by(|a,b|num(a,"start").total_cmp(&num(b,"start")).then_with(||a["id"].as_str().cmp(&b["id"].as_str())));
                 lane.windows(2).any(|pair| pair[1]["id"] == incoming["id"] && original(pair[0])
+                    && op["compoundGroupId"].as_str().is_none_or(|group|pair[0]["concatClipGroup"].as_str()==Some(group)||pair[0]["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(group))))
                     && (clip_end(pair[0])-num(incoming,"start")).abs() < 0.5/30.0
                     && num(pair[0],"duration").min(num(incoming,"duration")) >= 0.1)
             });
@@ -859,18 +868,18 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         let profile: Value = serde_json::from_str(include_str!("../../../../../cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json")).map_err(|e| ApiError::failed(e.to_string()))?;
         parent["namedFilterIds"] = profile["filters"].clone();
         parent["motion"] = json!({"op":"applyCompoundMotion","modes":["preset","slots","clear"],"catalogueFamily":"animation","presetIndexRange":[0,58],"presetSelector":"Exactly one of presetId or presetIndex in preset mode","slotsExample":{"in":{"presetIndex":3,"durationSeconds":0.6},"out":{"presetIndex":43,"durationSeconds":0.4}},"note":"Preset mode uses native settings and parent duration, not top-level durationSeconds. Canvas background blur must be zero; omit settings for factory controls. Clear removes intact generated motion only."});
-        parent["transitions"] = json!({"parentAuthoringExposed":false,"childTool":"bulk_transition","catalogueFamily":"transition","note":"Use explicit eligible child clip IDs; bulk transitions are not an isolated child-scope native command. No parent transition field in CompoundStyle."});
+        parent["transitions"] = json!({"parentAuthoringExposed":false,"childTool":"bulk_transition","catalogueFamily":"transition","note":"Use batch_edit bulk_transition with compoundGroupId and eligible child IDs or target filter. Transitions apply only to eligible internal cuts. No parent transition field in CompoundStyle."});
         parent["execution"] = json!({"tool":"batch_edit","dryRun":true,"expectedRevision":"project_summary.revision","candidateRevision":"batchReport.candidateRevision","commitCandidateField":"expectedCandidateRevision","note":"Replay identical operations with dryRun:false and both revisions; required for Live parent edits and all Headless commits. Dry run and local GPU preflight are not render verification."});
         out["compoundChildEditing"] = json!({
             "discover":{"tool":"clips_select","compoundScope":"compoundGroupId","kind":"any","recursive":true,"next":"nextOffset","changesGuiSelection":false},
             "operationEnvelope":{"action":"native_commands","compoundGroupId":"GROUP_ID","commands":[{"op":"setClipTransform","clipId":"CHILD_ID","scale":1.2}]},
             "commands":["setClipKey","clearClipKey","setEffectKey","clearEffectKey","clearEffectKeys","setClipTransform","setClipSpeed","moveClips","trimClip","splitClips","removeClips","insertMedia","dragClips"],
             "time":"Absolute timeline seconds for move/split/insert; trim delta in seconds; clip keys use normalized clip progress.",
-            "limitations":"Insert and explicit nonmagnetic duplication are separate scoped operations; linked-audio insert, out-of-scope targets, locked/hidden tracks and unsafe linked-layer edits are refused. Bulk target filters do not accept compoundGroupId."
+            "limitations":"Insert and explicit nonmagnetic duplication are separate scoped operations; linked-audio insert, out-of-scope targets, locked/hidden tracks and unsafe linked-layer edits are refused. Scoped bulk animation, effects, color, adjustment and transitions accept compoundGroupId on the batch operation; Canvas layout remains unsupported."
         });
         out["compoundFeatureCompatibility"] = json!({
-            "implicitBulkTargets":"Collapsed compound children are excluded from inferred native bulk filters and smart templates.",
-            "explicitChildTargets":"Discover exact child IDs; use native_commands with compoundGroupId for isolated supported operations.",
+            "implicitBulkTargets":"Collapsed compound children are excluded from unscoped inferred native bulk filters and smart templates. Explicit compoundGroupId enables scoped batch selection.",
+            "explicitChildTargets":"Discover exact child IDs or use a target filter with compoundGroupId in batch_edit for supported bulk actions; native_commands remains available.",
             "canvasLayout":"Ungrouped media only; parent Canvas Motion remains available.",
             "overlayPresets":"Portable snapshots reject compound parent appearance that cannot be represented.",
             "captions":"Create or import on main timeline; collapsed narration source is not an implicit target.",

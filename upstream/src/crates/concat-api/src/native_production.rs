@@ -66,9 +66,19 @@ pub fn production_report(before: &Value, after: &Value, ids: &[String]) -> Value
 
 pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], editable: &std::collections::HashSet<&str>, spec: &Value) -> Result<Vec<String>, ApiError> {
     use std::collections::{HashMap, HashSet};
+    let compound = spec["compoundGroupId"].as_str();
+    if spec.get("compoundGroupId").is_some() && compound.is_none_or(|id|id.is_empty()||id.len()>128) {
+        return Err(invalid("Invalid compound scope"));
+    }
+    if let Some(group)=compound {
+        if !concat_project::compound::nodes(timeline).map_err(|e|refused(&e.to_string()))?.contains_key(group) {
+            return Err(refused("Compound no longer exists"));
+        }
+    }
     let eligible = |clip: &model::Clip| {
         matches!(clip.kind, model::ClipKind::Image | model::ClipKind::Video)
             && !clip.extra.contains_key("canvasOwner") && !clip.extra.contains_key("concatOverlayMember") && editable.contains(clip.track_id.as_str())
+            && compound.is_none_or(|group|concat_project::compound::contains(clip,group))
     };
     match (spec.get("clipIds"), spec.get("target")) {
         (Some(ids), None) => {
@@ -105,7 +115,7 @@ pub fn resolve_native_targets(timeline: &model::Timeline, selection: &[String], 
             for clip in &timeline.clips {
                 if !seen.insert(clip.id.as_str()) { return Err(refused("Duplicate timeline clip IDs; validate the timeline before editing")); }
                 // An inferred bulk filter is not an explicit child scope.
-                if eligible(clip) && concat_project::drag_edit::visible_compound_group(clip).is_none()
+                if eligible(clip) && (compound.is_some() || concat_project::drag_edit::visible_compound_group(clip).is_none())
                     && (kind == "both" || (kind == "image" && clip.kind == model::ClipKind::Image)
                         || (kind == "video" && clip.kind == model::ClipKind::Video))
                     && track.is_none_or(|id| clip.track_id == id)
@@ -1532,6 +1542,17 @@ pub fn overlay_group_schema()->Value{
 }
 
 pub trait NativeEditor {
+    /// Apply generated commands through the existing isolated compound editor
+    /// when an explicit scope was requested. Never flatten a compound.
+    fn apply_bulk_commands(&mut self,op:&Value,commands:Vec<Command>)->Result<EditorView,ApiError>{
+        let batch=Command::Batch{commands};
+        let command=if let Some(group)=op["compoundGroupId"].as_str(){
+            Command::EditCompoundChildren{group_id:group.to_owned(),
+                locked_tracks:self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect(),
+                command:Box::new(batch)}
+        }else{batch};
+        self.apply_result(command).map_err(ApiError::failed)
+    }
     /// Deterministic scoped transform/Canvas commands for saved sessions.
     fn saved_preset_operation(&mut self,op:&Value,prefs:&Value,project_dir:&std::path::Path,roots:&[std::path::PathBuf])->Result<Reply,ApiError>{
         let ids={
@@ -1542,6 +1563,10 @@ pub trait NativeEditor {
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
         let action=op["action"].as_str().ok_or_else(||invalid("Missing action"))?;
         let mode=op["mode"].as_str().ok_or_else(||invalid("Missing mode"))?;
+        let compound=op["compoundGroupId"].as_str();
+        if compound.is_some() && (action=="bulk_canvas" || (action=="bulk_adjustment" && mode=="canvas")) {
+            return Err(refused("Canvas layout requires ungrouped media"));
+        }
         let mut commands=Vec::new();
         let explicit_seconds=if action=="bulk_animation" {
             if op.get("durationSeconds").is_some() && mode!="apply" {return Err(invalid("durationSeconds is for apply; IN/OUT duration belongs in each slot"));}
@@ -1751,6 +1776,8 @@ pub trait NativeEditor {
                         let (a,b)=(pair[0],pair[1]);
                         if let Some(t)=&b.transition_in{occupied.push((b.id.as_str(),transition_span(a,b,t.duration,t.id.starts_with("concat."))));}
                         if ids.contains(&b.id)&&matches!(a.kind,ClipKind::Image|ClipKind::Video)&&!a.extra.contains_key("canvasOwner")&&
+                             compound.is_none_or(|group|concat_project::compound::contains(a,group)
+                                && concat_project::compound::child_group(a,group)==concat_project::compound::child_group(b,group))&&
                             (a.start+a.duration-b.start).abs()<0.5/FPS{pairs.push((a,b));}
                     }
                 }
@@ -1775,7 +1802,7 @@ pub trait NativeEditor {
         if commands.is_empty(){
             return Ok(Reply::Document(json!({"productionReport":production_report(&before,&before,&ids)})));
         }
-        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        let view=self.apply_bulk_commands(op,commands)?;
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
     }
@@ -2036,7 +2063,7 @@ pub trait NativeEditor {
 
 
     fn live_color_operation(&mut self,op:&Value)->Result<Reply,ApiError>{
-        if !op.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"mode"|"clipIds"|"target"|"settings")))||op["mode"]!="set"{
+        if !op.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"action"|"mode"|"clipIds"|"target"|"settings"|"compoundGroupId")))||op["mode"]!="set"{
             return Err(invalid("Invalid bulk_color fields"));
         }
         let ids={
@@ -2052,7 +2079,7 @@ pub trait NativeEditor {
             if effects!=c.video_effects {commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{video_effects:Some(effects),..Default::default()}});}
         }
         if commands.is_empty(){return Err(refused("No adjustment change"));}
-        let view=self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+        let view=self.apply_bulk_commands(op,commands)?;
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
         reported_view(&before,result,&ids,true)
     }

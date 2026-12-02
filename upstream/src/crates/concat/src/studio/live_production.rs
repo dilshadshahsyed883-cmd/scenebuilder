@@ -395,8 +395,8 @@ impl Studio {
             return Err(refused("GPU-gated commit requires the original and dry-run candidate revisions"));
         }
         let parent_edit=operations.iter().any(|op|op["action"]=="native_commands"&&op["commands"].as_array().is_some_and(|rows|rows.iter().any(|row|matches!(row["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect")))));
-        if parent_edit&&!dry_run&&(expected_candidate.is_none()||spec["expectedRevision"].as_str().is_none()){
-            return Err(refused("Compound parent commit requires the original revision and dry-run candidate revision"));
+        if (parent_edit||operations.iter().any(|op|op.get("compoundGroupId").is_some()&&op["action"]!="native_commands"))&&!dry_run&&(expected_candidate.is_none()||spec["expectedRevision"].as_str().is_none()){
+            return Err(refused("Compound parent or scoped bulk commit requires the original revision and dry-run candidate revision"));
         }
         let candidate_bound = dry_run || expected_candidate.is_some() || require_gpu;
         let mut native_work=0usize;
@@ -406,6 +406,9 @@ impl Studio {
                 native_work=native_work.saturating_add(concat_mcp::production::overlay_operation_cost(op));
             }
             if op["action"]=="clip_group" {native_work=native_work.saturating_add(512);}
+            if op.get("compoundGroupId").is_some()&&op["action"]!="native_commands" {
+                native_work=native_work.saturating_add(op["clipIds"].as_array().map_or(512,Vec::len));
+            }
             if matches!(op["action"].as_str(),Some("sfx_add"|"adjustment_layer_add")) {native_work=native_work.saturating_add(2);}
             if op["action"]=="visual_pacing" {
                 concat_mcp::production::validate_pacing(op)?;
@@ -473,7 +476,12 @@ impl Studio {
                     self.live_color_operation(operation)
                 } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
                     self.live_text_operation(operation)
-                } else if native_replay_random(operation) {
+                } else if operation.get("compoundGroupId").is_some() || native_replay_random(operation) {
+                    if operation.get("compoundGroupId").is_some(){
+                        let action=operation["action"].as_str().ok_or_else(||invalid("Missing action"))?;
+                        if !matches!(action,"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_adjustment"){return Err(invalid("Unsupported scoped bulk action"));}
+                        validate_mode_fields(action,operation["mode"].as_str().ok_or_else(||invalid("Missing mode"))?,operation)?;
+                    }
                     let prefs=serde_json::json!({"favourites":&self.prefs.favourites,"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"canvasPresetFavourites":&self.prefs.canvas_preset_favourites});
                     concat_api::native_production::NativeEditor::saved_preset_operation(self,operation,&prefs,std::path::Path::new(""),&[])
                 } else {

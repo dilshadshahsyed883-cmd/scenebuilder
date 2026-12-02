@@ -451,7 +451,10 @@ fn scoped_targets(scope:&Scope,command:&Command)->bool{
         Command::Batch{commands}=>commands.iter().all(|c|scoped_targets(scope,c)),
         Command::DragClips{request}=>drag_in_scope(scope,request),
         Command::MoveClips{moves}=>moves.iter().all(|m|scope.members.contains(&m.clip_id)),
-        Command::TrimClip{clip_id,..}|Command::ReplaceMediaInSlot{clip_id,..}|Command::ReplaceMediaFromFile{clip_id,..}|Command::ReplaceClipMedia{clip_id,..}=>scope.members.contains(clip_id),
+        Command::TrimClip{clip_id,..}|Command::ReplaceMediaInSlot{clip_id,..}|Command::ReplaceMediaFromFile{clip_id,..}|Command::ReplaceClipMedia{clip_id,..}|
+        Command::UpdateClip{clip_id,..}|Command::SetClipTransform{clip_id,..}|Command::SetClipKey{clip_id,..}|Command::ClearClipKey{clip_id,..}|
+        Command::ClearClipKeys{clip_id,..}|Command::SetEffectKey{clip_id,..}|Command::ClearEffectKey{clip_id,..}|Command::ClearEffectKeys{clip_id,..}|
+        Command::ApplyGeneratedMotion{clip_id,..}|Command::ClearGeneratedMotion{clip_id,..}|Command::SetClipSpeed{clip_id,..}|Command::SetClipSpeedCurve{clip_id,..}|Command::FrameClip{clip_id,..}=>scope.members.contains(clip_id),
         Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}=>!clip_ids.is_empty()&&clip_ids.iter().all(|id|scope.members.contains(id)),
         _=>true,
     }
