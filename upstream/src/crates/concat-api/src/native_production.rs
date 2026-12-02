@@ -1060,6 +1060,7 @@ pub fn overlay_operation_schema()->Value{
             {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
             {"type":"object","properties":video,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
             {"type":"object","properties":blur,"required":["kind","radius"],"additionalProperties":false}]}},
+        "compoundHierarchy":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"layers":{"type":"array","minItems":2,"maxItems":24,"items":{"type":"integer","minimum":0,"maximum":23}},"collapsed":{"type":"boolean"},"style":{"type":"object"}},"required":["layers","collapsed"],"additionalProperties":false}},
         "parentStyle":{"type":"object","properties":{"scale":{"type":"number"},"offsetX":{"type":"number"},"offsetY":{"type":"number"},"rotation":{"type":"number"},"stretchX":{"type":"number"},"stretchY":{"type":"number"},"opacity":{"type":"number"},"keys":{"type":"array","maxItems":2048,"items":{"type":"object"}},"effects":{"type":"array","maxItems":128,"items":{"type":"object"}},"mask":{"type":"object"},"motion":{"type":"object"}},"additionalProperties":false},
         "background":{"enum":["original","darkened","solid","image","blurred","video"]},"backgroundColor":color,
         "backgroundBlurRadius":num(1.0,50.0),"backgroundGradient":overlay_gradient_schema(),
@@ -1079,17 +1080,21 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
     let mut members=t.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
     if !(2..=24).contains(&members.len()) {return Err(invalid("Select a native overlay group of 2–24 layers"));}
     let styles=concat_project::compound::parent_styles(t).map_err(|e|refused(&e.to_string()))?;
-    let parent_style=styles.get(group);
-    // A flat overlay can carry its own native parent appearance. A nested
-    // composition requires a hierarchy-aware recipe; never flatten it.
-    if members.iter().any(|c|concat_project::drag_edit::group_ancestors(c).into_iter()
-        .any(|id|parent_style.is_some()||styles.contains_key(id))) {
-        return Err(refused("Nested compound overlay appearance requires a hierarchy-aware portable preset"));
-    }
-    if let Some(style)=parent_style{
-        portable_overlay_parent(&serde_json::to_value(style).map_err(|e|ApiError::failed(e.to_string()))?)?;
-    }
     members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));
+    let hierarchy=concat_project::compound::nodes(t).map_err(|e|refused(&e.to_string()))?;
+    let mut groups=Vec::new();
+    for (id,node) in &hierarchy{
+        if !node.member_ids.iter().any(|child|members.iter().any(|c|&c.id==child)){continue;}
+        if !node.member_ids.iter().all(|child|members.iter().any(|c|&c.id==child)){
+            return Err(refused("Overlay hierarchy extends outside the selected group"));
+        }
+        let indices=members.iter().enumerate().filter(|(_,c)|concat_project::compound::contains(c,id)).map(|(i,_)|i).collect::<Vec<_>>();
+        let collapsed=members.iter().filter(|c|concat_project::compound::contains(c,id)).all(|c|concat_project::drag_edit::is_group_collapsed(c,id));
+        let mut row=json!({"layers":indices,"collapsed":collapsed});
+        if let Some(style)=styles.get(id){row["style"]=serde_json::to_value(style).map_err(|e|ApiError::failed(e.to_string()))?;}
+        groups.push(row);
+    }
+    groups.sort_by_key(|row|row["layers"].as_array().map_or(0,Vec::len));
     let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
     let end=members.iter().map(|c|c.start+c.duration).fold(f64::NEG_INFINITY,f64::max);
     let duration=end-start;
@@ -1175,7 +1180,13 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
         layers.push(layer);
     }
     let mut recipe=json!({"action":"overlay_add","start":0.0,"duration":duration,"layers":layers});
-    if let Some(style)=parent_style{recipe["parentStyle"]=serde_json::to_value(style).map_err(|e|ApiError::failed(e.to_string()))?;}
+    if groups.len()>1 || groups.first().is_some_and(|row|row["collapsed"]==true){
+        recipe["compoundHierarchy"]=json!(groups);
+        portable_overlay_hierarchy(&recipe)?;
+    }else if let Some(style)=styles.get(group){
+        recipe["parentStyle"]=serde_json::to_value(style).map_err(|e|ApiError::failed(e.to_string()))?;
+        portable_overlay_parent(&recipe["parentStyle"])?;
+    }
     Ok(recipe)
 }
 
@@ -1187,6 +1198,46 @@ pub fn portable_overlay_parent(raw:&Value)->Result<concat_project::compound::Com
     let style:concat_project::compound::CompoundStyle=serde_json::from_value(raw.clone()).map_err(|e|invalid(&e.to_string()))?;
     style.validate().map_err(|e|refused(&e.to_string()))?;
     Ok(style)
+}
+
+/// Preset-local layer indices, not persistent project IDs. Strict laminar
+/// sets let the native grouping command reconstruct children before parents.
+pub struct PortableOverlayGroup{
+    pub layers:Vec<usize>,pub collapsed:bool,pub style:Option<concat_project::compound::CompoundStyle>,
+}
+pub fn portable_overlay_hierarchy(op:&Value)->Result<Vec<PortableOverlayGroup>,ApiError>{
+    let Some(raw)=op.get("compoundHierarchy") else{return Ok(Vec::new());};
+    if op.get("parentStyle").is_some()||op.get("presetId").is_some()||op["background"].as_str().is_some_and(|v|v!="original"){
+        return Err(invalid("Hierarchy requires explicit layers, original background and no separate parentStyle"));
+    }
+    let count=op["layers"].as_array().filter(|v|(2..=24).contains(&v.len())).map(Vec::len).ok_or_else(||invalid("Hierarchy requires 2–24 layers"))?;
+    let rows=raw.as_array().filter(|v|(1..=24).contains(&v.len())).ok_or_else(||invalid("Invalid portable compound hierarchy"))?;
+    if serde_json::to_vec(raw).map_err(|e|invalid(&e.to_string()))?.len()>256*1024{return Err(invalid("Portable hierarchy exceeds size limit"));}
+    let mut groups=Vec::<PortableOverlayGroup>::new();
+    for row in rows{
+        if !row.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"layers"|"collapsed"|"style"))){
+            return Err(invalid("Unknown portable group field"));
+        }
+        let mut indices=Vec::new();
+        for v in row["layers"].as_array().filter(|v|(2..=24).contains(&v.len())).ok_or_else(||invalid("Invalid portable group layers"))?{
+            let i=v.as_u64().filter(|i|*i<count as u64).ok_or_else(||invalid("Layer index out of range"))? as usize;
+            if indices.contains(&i){return Err(invalid("Duplicate layer index"));}
+            indices.push(i);
+        }
+        indices.sort_unstable();
+        for existing in &groups{
+            let common=indices.iter().filter(|i|existing.layers.contains(i)).count();
+            if common>0&&(common!=indices.len()&&common!=existing.layers.len()||indices==existing.layers){
+                return Err(invalid("Compound groups must form a strict nested hierarchy"));
+            }
+        }
+        groups.push(PortableOverlayGroup{layers:indices,collapsed:row["collapsed"].as_bool().ok_or_else(||invalid("Missing collapse state"))?,style:row.get("style").map(portable_overlay_parent).transpose()?});
+    }
+    groups.sort_by_key(|g|g.layers.len());
+    if groups.last().is_none_or(|g|g.layers.len()!=count)||(0..count).any(|i|groups.iter().filter(|g|g.layers.contains(&i)).count()>16){
+        return Err(invalid("Hierarchy must cover all layers and respect native nesting depth"));
+    }
+    Ok(groups)
 }
 
 /// Preserve authored native effect links without flattening or silently dropping keys.
@@ -1491,6 +1542,7 @@ pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
         if settings{
             row["layers"]=recipe["layers"].clone();
             if let Some(style)=recipe.get("parentStyle"){row["parentStyle"]=style.clone();}
+            if let Some(groups)=recipe.get("compoundHierarchy"){row["compoundHierarchy"]=groups.clone();}
         }
         row
     }).collect()
@@ -2213,6 +2265,7 @@ pub trait NativeEditor {
     /// Create editable native overlay children and group them in one production
     /// transaction. A shared opacity envelope is applied to each child.
     fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{
+        let hierarchy=portable_overlay_hierarchy(op)?;
         let parent_style=op.get("parentStyle").map(portable_overlay_parent).transpose()?;
         if parent_style.is_some() && !op["layers"].as_array().is_some_and(|layers|layers.len()>=2){
             return Err(invalid("Portable compound appearance requires at least two explicit overlay layers"));
@@ -2465,7 +2518,29 @@ pub trait NativeEditor {
             self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
             ids.push(id);
         }
-        if ids.len()>1{
+        if !hierarchy.is_empty(){
+            let mut restored=Vec::new();
+            for node in hierarchy{
+                let members=node.layers.iter().map(|i|ids[*i].clone()).collect::<Vec<_>>();
+                let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
+                self.apply_result(Command::SetClipGroup{clip_ids:members.clone(),locked_tracks:locked_tracks.clone(),grouped:true}).map_err(ApiError::failed)?;
+                let group_id=self.clip(&members[0]).and_then(concat_project::drag_edit::group_of).ok_or_else(||refused("Portable group was not created"))?.to_owned();
+                let nodes=concat_project::compound::nodes(self.timeline()).map_err(|e|refused(&e.to_string()))?;
+                if nodes.get(&group_id).is_none_or(|g|g.member_ids.len()!=members.len()||members.iter().any(|id|!g.member_ids.contains(id))){
+                    return Err(refused("Portable compound membership mismatch"));
+                }
+                if let Some(style)=node.style{
+                    self.apply_result(Command::SetCompoundStyle{group_id:group_id.clone(),style:Some(style),locked_tracks}).map_err(ApiError::failed)?;
+                }
+                restored.push((group_id,node.collapsed));
+            }
+            for (group_id,collapsed) in restored{
+                if collapsed{
+                    let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+                    self.apply_result(Command::SetNestedClipGroupCollapsed{group_id,locked_tracks,collapsed:true}).map_err(ApiError::failed)?;
+                }
+            }
+        }else if ids.len()>1{
             let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id))
                 .map(|t|t.id.clone()).collect();
             self.apply_result(Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks,grouped:true})

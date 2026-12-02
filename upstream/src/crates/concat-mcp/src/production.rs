@@ -154,13 +154,13 @@ fn text_operation_schema()->Value {
 /// Bound the actual native work, including user-provided layer keyframes.
 pub fn overlay_operation_cost(op:&Value)->usize {
     if op["action"]=="overlay_group"{return 512;}
-    let parent=&op["parentStyle"];
-    let parent_cost=parent["keys"].as_array().map_or(0,Vec::len)
+    let parent_cost=std::iter::once(&op["parentStyle"]).chain(op["compoundHierarchy"].as_array().into_iter().flatten().map(|g|&g["style"])).map(|parent|parent["keys"].as_array().map_or(0,Vec::len)
         .saturating_add(parent["motion"]["keys"].as_array().map_or(0,Vec::len))
         .saturating_add(parent["effects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
             1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
                 .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
-        }).sum::<usize>()));
+        }).sum::<usize>()))).fold(0usize,usize::saturating_add)
+        .saturating_add(op["compoundHierarchy"].as_array().map_or(0,|g|g.len().saturating_mul(24)));
     op["layers"].as_array().map_or(512,|layers|layers.iter().map(|l|{
         let effects=l["videoEffects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
             1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
@@ -180,6 +180,7 @@ pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{
         }
         concat_api::native_production::portable_overlay_parent(style)?;
     }
+    concat_api::native_production::portable_overlay_hierarchy(op)?;
     Ok(())
 }
 pub fn validate_text_operation(op:&Value)->Result<(),ApiError>{
@@ -895,7 +896,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "implicitBulkTargets":"Collapsed compound children are excluded from unscoped inferred native bulk filters and smart templates. Explicit compoundGroupId enables scoped batch selection.",
             "explicitChildTargets":"Discover exact child IDs or use a target filter with compoundGroupId in batch_edit for supported bulk actions; native_commands remains available.",
             "canvasLayout":"Ungrouped media only; parent Canvas Motion remains available.",
-            "overlayPresets":"Flat overlay presets preserve native parent appearance, including transforms, masks, effects and normalized keys; nested compound appearance is not flattened or exported.",
+            "overlayPresets":"Portable overlay presets preserve supported nested hierarchy, collapse state and native parent appearances using preset-local layer indices; no flattening.",
             "captions":"Create or import on main timeline; collapsed narration source is not an implicit target.",
             "audioExtraction":"Use edit_apply with an explicit editCompoundChildren wrapper and extractAudio child ID. Independent physical audio is placed on the main timeline; no dry-run batch or parent appearance change.",
             "speedReverse":"Child-level only; parent speed and reverse are unsupported."
