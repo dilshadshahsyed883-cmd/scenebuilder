@@ -225,7 +225,7 @@ pub(crate) fn share_discovery_nodes(mut root: Value) -> Value {
     // Do not relocate a nested resource or a dynamically scoped reference.
     let encoded = root.to_string();
     if ["\"$id\":", "\"$anchor\":", "\"$dynamicAnchor\":", "\"$dynamicRef\":"]
-        .iter().any(|key| encoded.contains(key)) { return root; }
+        .iter().any(|key| encoded.contains(*key)) { return root; }
     let mut original_defs = match root.as_object_mut().and_then(|fields| fields.remove("$defs")) {
         Some(Value::Object(defs)) => defs,
         Some(other) => { root["$defs"] = other; return root; }
@@ -280,6 +280,38 @@ pub(crate) fn share_discovery_nodes(mut root: Value) -> Value {
     original_defs.extend(defs);
     if !original_defs.is_empty() { root["$defs"] = Value::Object(original_defs); }
     root
+}
+
+/// Expand only newly introduced discovery references, leaving the API's
+/// original (possibly recursive) definitions and references untouched.
+#[cfg(test)]
+pub(crate) fn expand_discovery_nodes(original: &Value, mut advertised: Value) -> Value {
+    let original_defs = original.get("$defs").and_then(Value::as_object);
+    let added: Map<String, Value> = advertised.get("$defs").and_then(Value::as_object)
+        .map(|defs| defs.iter().filter(|(name, _)| !original_defs.is_some_and(|old| old.contains_key(*name)))
+            .map(|(name, body)| (name.clone(), body.clone())).collect())
+        .unwrap_or_default();
+    fn expand(node: &mut Value, added: &Map<String, Value>) {
+        walk_schema_mut(node, &mut |child| {
+            if let Some(body) = child.as_object().filter(|fields| fields.len() == 1)
+                .and_then(|fields| fields.get("$ref")).and_then(Value::as_str)
+                .and_then(|reference| reference.strip_prefix("#/$defs/"))
+                .and_then(|name| added.get(name)) {
+                *child = body.clone();
+                expand(child, added);
+                false
+            } else { true }
+        });
+    }
+    expand(&mut advertised, &added);
+    if let Some(defs) = advertised.get_mut("$defs").and_then(Value::as_object_mut) {
+        for name in added.keys() { defs.remove(name); }
+        for body in defs.values_mut() { expand(body, &added); }
+        if defs.is_empty() && original_defs.is_none() {
+            advertised.as_object_mut().expect("object schema").remove("$defs");
+        }
+    }
+    advertised
 }
 
 /// The first sentence of a doc comment, on one line.
@@ -662,6 +694,7 @@ mod tests {
         assert!(compact.to_string().len() < original.to_string().len());
         assert_eq!(compact["$defs"]["s0"], original["$defs"]["s0"]);
         assert_eq!(compact["properties"]["nested"], original["properties"]["nested"]);
+        assert_eq!(expand_discovery_nodes(&original, compact.clone()), original);
         let valid = json!({"a":{"value":0},"b":{"value":0.5},"nested":{"payload":{"value":1},"child":{"payload":{"value":0.3}}}});
         let mut invalid = valid.clone();
         invalid["nested"]["child"]["payload"]["value"] = json!(2);
