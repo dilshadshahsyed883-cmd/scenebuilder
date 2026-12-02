@@ -205,7 +205,7 @@ fn typed_audio(track: &Track) -> bool {
                     })
             })
 }
-fn collisions(project: &Project, touched: Option<&HashSet<String>>) -> Result<(), CommandError> {
+pub(crate) fn collisions(project: &Project, touched: Option<&HashSet<String>>) -> Result<(), CommandError> {
     let mut lanes: HashMap<&str, Vec<&Clip>> = HashMap::new();
     let mut ids = HashSet::new();
     for clip in &project.active().clips {
@@ -234,7 +234,7 @@ fn collisions(project: &Project, touched: Option<&HashSet<String>>) -> Result<()
     Ok(())
 }
 
-fn transition_seams(
+pub(crate) fn transition_seams(
     before: &Project,
     after: &Project,
     touched: &HashSet<String>,

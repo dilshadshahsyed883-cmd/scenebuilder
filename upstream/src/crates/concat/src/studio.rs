@@ -2918,7 +2918,7 @@ impl Studio {
             return command;
         }
         let locked_tracks: Vec<_> = self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        let command=if !self.production_transaction && !matches!(&command,Command::SetCompoundStyle{..}|Command::EditCompoundChildren{..}){
+        let command=if !self.production_transaction && !matches!(&command,Command::SetCompoundStyle{..}|Command::EditCompoundChildren{..}|Command::RetimeCompound{..}){
             if let Some(group)=&self.compound_edit_scope{
                 Command::EditCompoundChildren{group_id:group.clone(),locked_tracks:locked_tracks.clone(),command:Box::new(command)}
             }else{command}

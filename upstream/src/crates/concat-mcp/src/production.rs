@@ -38,6 +38,7 @@ fn native_commands_schema() -> Value {
     let clip=json!({"type":"string","minLength":1,"maxLength":128});
     let moves=json!({"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}});
     json!({"type":"array","minItems":1,"maxItems":MAX_NATIVE_COMMANDS,"items":{"oneOf":[
+        {"type":"object","properties":{"op":{"const":"retimeCompound"},"groupId":clip,"factor":{"type":"number","minimum":0.0625,"maximum":16}},"required":["op","groupId","factor"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"applyCompoundMotion"},"groupId":clip,"mode":{"enum":["preset","slots","clear"]},"presetId":clip,"presetIndex":{"type":"integer","minimum":0,"maximum":58},"settings":{"type":"object"}},"required":["op","groupId","mode"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"applyCompoundEffect"},"groupId":clip,"mode":{"enum":["apply","remove"]},"presetId":clip,"settings":{"type":"object"}},"required":["op","groupId","mode","presetId"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"setCompoundStyle"},"groupId":clip,"style":{"oneOf":[{"type":"null"},{"type":"object","properties":{"scale":{"type":"number"},"offsetX":{"type":"number"},"offsetY":{"type":"number"},"rotation":{"type":"number"},"stretchX":{"type":"number"},"stretchY":{"type":"number"},"opacity":{"type":"number"},"keys":{"type":"array","maxItems":2048,"items":{"type":"object"}},"effects":{"type":"array","maxItems":128,"items":{"type":"object"}},"mask":{"oneOf":[{"type":"object"},{"type":"null"}]},"motion":{"oneOf":[{"type":"object"},{"type":"null"}]}},"additionalProperties":false}]}},"required":["op","groupId","style"],"additionalProperties":false},
@@ -61,7 +62,7 @@ pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
     crate::schema::check(&contract,commands,&contract,"commands")
         .map_err(|_|ApiError::invalid("Invalid or unsupported native command"))?;
     let rows=commands.as_array().ok_or_else(||ApiError::invalid("Expected commands"))?;
-    if rows.iter().any(|c|matches!(c["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"))) {
+    if rows.iter().any(|c|matches!(c["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"|"retimeCompound"))) {
         if rows.len()!=1 {return Err(ApiError::invalid("Parent style must be a separate native command group"));}
         let style:Option<concat_project::compound::CompoundStyle>=serde_json::from_value(rows[0]["style"].clone()).map_err(|e|ApiError::invalid(e.to_string()))?;
         if let Some(style)=style {style.validate().map_err(|e|ApiError::invalid(e.to_string()))?;}
@@ -705,7 +706,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
             let ids=native_command_targets(&op["commands"])?;
             let commands=op["commands"].as_array().expect("validated commands");
-            if matches!(commands[0]["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect")) {
+            if matches!(commands[0]["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"|"retimeCompound")) {
                 if op.get("compoundGroupId").is_some(){return Err(ApiError::invalid("Parent edit cannot use child scope"));}
                 let group=commands[0]["groupId"].as_str().ok_or_else(||ApiError::invalid("Missing parent ID"))?;
                 let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"].as_str()==Some(group)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(group)))).collect();
@@ -902,7 +903,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "overlayPresets":"Portable overlay presets preserve supported nested hierarchy, collapse state and native parent appearances using preset-local layer indices; no flattening.",
             "captions":"Create or import on main timeline; collapsed narration source is not an implicit target.",
             "audioExtraction":"Use edit_apply with an explicit editCompoundChildren wrapper and extractAudio child ID. Independent physical audio is placed on the main timeline; no dry-run batch or parent appearance change.",
-            "speedReverse":"Child-level only; parent speed and reverse are unsupported."
+            "speedReverse":"Parent uniform relative speed is supported with batch_edit native_commands retimeCompound (groupId, factor). Existing child rates and normalized keys are retained proportionally; protected links, collisions and invalid seams are refused. Parent reverse remains unsupported."
         });
         out["compoundValidation"] = json!({"tool":"timeline_validate","valid":"compoundHierarchyValid","error":"compoundHierarchyError","note":"Structural hierarchy and active parent render-descriptor validation, not filesystem or visual verification."});
     }

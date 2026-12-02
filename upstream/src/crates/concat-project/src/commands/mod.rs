@@ -21,6 +21,7 @@ use crate::model::{
 
 pub(crate) mod audio;
 mod clips;
+pub(crate) fn reconcile_compound_retime(before:&Project,after:&mut Project){clips::reconcile_transition_links(before,after);}
 mod editing;
 pub use clips::{PlayheadSide, consolidation_clips, delete_to_playhead, why_not_merge};
 mod media;
@@ -601,6 +602,8 @@ pub enum Command {
     SetNestedClipGroupCollapsed { group_id:String, locked_tracks:Vec<String>, collapsed:bool },
     /// Replace or disable the persistent appearance of an existing compound parent.
     SetCompoundStyle { group_id:String, style:Option<crate::compound::CompoundStyle>, #[serde(default)] locked_tracks:Vec<String> },
+    /// Apply a relative uniform playback-rate factor to an existing compound.
+    RetimeCompound { group_id:String, factor:f64, #[serde(default)] locked_tracks:Vec<String> },
     /// Edit children of one compound without affecting the outer timeline.
     EditCompoundChildren { group_id:String, locked_tracks:Vec<String>, command:Box<Command> },
     /// Applies a declarative canvas composition to selected source clips in one undo step.
@@ -1252,6 +1255,7 @@ impl Command {
                     })
             }
             Command::SetClipSpeed { speed, .. } => bad([*speed]),
+            Command::RetimeCompound { factor, .. } => bad([*factor]),
             Command::FrameClip { at, .. } => bad([*at]),
             Command::SetTimelineBackground {
                 background: Background::Blur { amount },
@@ -1375,6 +1379,10 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
             let mut all=locked_tracks;all.extend_from_slice(locked);
             crate::compound::set_parent_style(project,&group_id,style,&all)
         }
+        Command::RetimeCompound {group_id,factor,locked_tracks} => {
+            let mut all=locked_tracks;all.extend_from_slice(locked);
+            crate::compound::retime_parent(project,&group_id,factor,&all)
+        }
         command @ (Command::AddClipAtFirstFree {..} | Command::AddClipsInSequence {..}
             | Command::AddTextClip {..} | Command::AddShapeClip {..} | Command::AddLayerClip {..}) =>
             clips::apply_with_locks(project, mint, command, locked),
@@ -1449,6 +1457,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             crate::canvas_preset::apply_with_confirmation(project,mint,config,targets,locked_tracks,true),
         Command::DragClips {request} => crate::drag_edit::apply(project,mint,request),
         Command::SetCompoundStyle {group_id,style,locked_tracks} => crate::compound::set_parent_style(project,&group_id,style,&locked_tracks),
+        Command::RetimeCompound {group_id,factor,locked_tracks} => crate::compound::retime_parent(project,&group_id,factor,&locked_tracks),
         Command::EditCompoundChildren {group_id,locked_tracks,command} => crate::compound::apply(project,mint,&group_id,&locked_tracks,*command),
         Command::ApplyCanvasPreset { config, targets, locked_tracks } => crate::canvas_preset::apply(project, mint, config, targets, locked_tracks),
         command @ (Command::InsertMedia { .. } | Command::ReplaceMediaInSlot { .. }

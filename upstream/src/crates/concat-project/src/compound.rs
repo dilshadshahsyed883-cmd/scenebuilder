@@ -230,6 +230,79 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
     write_styles(project.active_mut(),&styles)?;
     Ok(Outcome{created_id:None,applied:true})
 }
+/// Retiming is relative to the current parent duration. Apply the same
+/// affine time mapping to every child, including nested groups and audio.
+pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->Result<Outcome,CommandError>{
+    use crate::model::{ClipKind,ranges::{MIN_SPEED,MAX_SPEED,MIN_CLIP_DURATION,MAX_TIME}};
+    if !factor.is_finite()||!(MIN_SPEED..=MAX_SPEED).contains(&factor){return Err(refused("Invalid compound speed factor"));}
+    let hierarchy=nodes(project.active())?;
+    let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
+    if !(2..=512).contains(&node.member_ids.len()){return Err(refused("Compound requires 2–512 members"));}
+    if factor==1.0{return Ok(Outcome::default());}
+    let members:HashSet<_>=node.member_ids.iter().map(String::as_str).collect();
+    let mut staged=project.clone();
+    let touched:HashSet<String>=project.active().clips.iter().filter(|c|members.contains(c.id.as_str())).map(|c|c.track_id.clone()).collect();
+    for c in &project.active().clips{
+        let inside=members.contains(c.id.as_str());
+        if inside{
+            if locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
+                return Err(refused("Compound contains hidden or locked tracks"));
+            }
+            if ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))||
+                c.detached_from.as_ref().is_some_and(|source|!members.contains(source.as_str())){
+                return Err(refused("Compound retiming requires complete unprotected media and audio links"));
+            }
+        }else if c.detached_from.as_ref().is_some_and(|source|members.contains(source.as_str()))||
+            ["canvasOwner","gpuCaptionSource"].iter().any(|k|c.extra.get(*k).and_then(serde_json::Value::as_str).is_some_and(|source|members.contains(source))){
+            return Err(refused("Compound retiming would affect linked clips outside the scope"));
+        }
+    }
+    for c in &mut staged.active_mut().clips{
+        if !members.contains(c.id.as_str()){continue;}
+        let c=Arc::make_mut(c);
+        c.start=node.origin+(c.start-node.origin)/factor;
+        c.duration/=factor;
+        if !c.start.is_finite()||!c.duration.is_finite()||c.start<0.0||c.duration<MIN_CLIP_DURATION||c.start+c.duration>MAX_TIME{
+            return Err(refused("Compound speed exceeds native timeline bounds"));
+        }
+        if matches!(c.kind,ClipKind::Video|ClipKind::Audio){
+            c.speed*=factor;
+            if !c.speed.is_finite()||!(MIN_SPEED..=MAX_SPEED).contains(&c.speed){return Err(refused("Compound speed exceeds child media rate bounds"));}
+            if let Some(curve)=&mut c.speed_curve{
+                for point in curve{point.speed*=factor;
+                    if !point.speed.is_finite()||!(MIN_SPEED..=MAX_SPEED).contains(&point.speed){return Err(refused("Compound speed exceeds child curve rate bounds"));}
+                }
+            }
+        }
+        c.fade_in/=factor;c.fade_out/=factor;
+        if let Some(cut)=&mut c.transition_in{
+            cut.duration/=factor;
+            if !cut.duration.is_finite()||cut.duration<MIN_CLIP_DURATION{return Err(refused("Compound speed makes a transition too short"));}
+            c.extra.remove("concatRandomTransition");
+        }
+    }
+    // Validate actual lane geometry and native transition seams without
+    // requiring rigid displacement (retiming intentionally changes spacing).
+    drag_edit::collisions(&staged,Some(&touched))?;
+    drag_edit::transition_seams(project,&staged,&touched)?;
+    // The regular reconciliation path must not silently alter outside clips.
+    crate::commands::reconcile_compound_retime(project,&mut staged);
+    for c in &project.active().clips{
+        if !members.contains(c.id.as_str())&&staged.active().clip(&c.id)!=Some(c.as_ref()){
+            return Err(refused("Compound speed would change an outside transition"));
+        }
+        if members.contains(c.id.as_str())&&c.transition_in.is_some()&&staged.active().clip(&c.id).is_none_or(|v|v.transition_in.is_none()){
+            return Err(refused("Compound speed would remove an authored transition"));
+        }
+    }
+    let next=nodes(staged.active())?;
+    if next.get(id).is_none_or(|n|(n.origin-node.origin).abs()>1e-6||(n.duration-node.duration/factor).abs()>1e-6){
+        return Err(refused("Compound speed did not preserve the requested parent span"));
+    }
+    render_specs(staged.active())?;
+    *project=staged;
+    Ok(Outcome{created_id:None,applied:true})
+}
 /// Preserve styles when a complete group is copied with fresh group IDs.
 /// Partial selections remain ordinary grouping-only copies.
 pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{

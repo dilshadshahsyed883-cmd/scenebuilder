@@ -2019,6 +2019,20 @@ pub trait NativeEditor {
             return Err(invalid("Unknown native command group field"));
         }
         let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
+        if raw_commands.iter().any(|c|c["op"]=="retimeCompound"){
+            if raw_commands.len()!=1||spec.get("compoundGroupId").is_some(){return Err(invalid("Use one parent retime command without child scope"));}
+            let raw=&raw_commands[0];
+            if !raw.as_object().is_some_and(|o|o.len()==3&&o.contains_key("factor")){return Err(invalid("Expected groupId and relative speed factor"));}
+            let group_id=raw["groupId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid compound parent ID"))?.to_owned();
+            let factor=number(&raw["factor"],0.0625,16.0)?;
+            let before=concat_project::compound::nodes(self.timeline()).map_err(|e|refused(&e.to_string()))?.remove(&group_id).ok_or_else(||refused("Compound parent not found"))?;
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            self.apply_result(Command::RetimeCompound{group_id:group_id.clone(),factor,locked_tracks}).map_err(ApiError::failed)?;
+            let after=concat_project::compound::nodes(self.timeline()).map_err(|e|refused(&e.to_string()))?.remove(&group_id).ok_or_else(||refused("Compound parent disappeared"))?;
+            if (after.duration-before.duration/factor).abs()>1e-6{return Err(refused("Compound retime span mismatch"));}
+            let changed=usize::from(factor!=1.0);
+            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":changed,"unchanged":1-changed,"groupId":group_id,"factor":factor,"previousDuration":before.duration,"duration":after.duration}})));
+        }
         // Parent appearance is an explicit group target, never a child edit.
         if raw_commands.iter().any(|c|matches!(c["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"))) {
             if raw_commands.len()!=1 || spec.get("compoundGroupId").is_some() {
