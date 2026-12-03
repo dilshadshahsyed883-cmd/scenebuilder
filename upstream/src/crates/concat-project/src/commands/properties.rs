@@ -44,6 +44,17 @@ pub(super) fn apply(
                 return Err(CommandError::UnsafeEdit { reason: "This clip kind has no native shape mask consumer".into() });
             }
             let mut applied = false;
+            if patch.shape_fill.is_some() || patch.shape_stroke.is_some() {
+                let valid = |s: &str| s.is_empty() || (matches!(s.len(),7|9) && s.starts_with('#') && s.as_bytes()[1..].iter().all(|b|b.is_ascii_hexdigit()));
+                if clip.kind != ClipKind::Shape || clip.shape.is_none() ||
+                    patch.shape_fill.as_deref().is_some_and(|s|!valid(s)) ||
+                    patch.shape_stroke.as_deref().is_some_and(|s|!valid(s)) {
+                    return Err(CommandError::UnsafeEdit{reason:"Shape paint requires a native shape and valid hex colors".into()});
+                }
+                let shape = clip.shape.as_mut().expect("validated shape");
+                if let Some(fill)=patch.shape_fill {applied |= assign(&mut shape.fill,fill);}
+                if let Some(stroke)=patch.shape_stroke {applied |= assign(&mut shape.stroke,stroke);}
+            }
             if let Some(member) = patch.overlay_member {
                 if member && (!matches!(clip.kind, crate::model::ClipKind::Image | crate::model::ClipKind::Video | crate::model::ClipKind::Shape | crate::model::ClipKind::Text | crate::model::ClipKind::Layer)
                     || clip.extra.contains_key("canvasOwner") || clip.extra.contains_key("gpuCaptionSource") || clip.extra.contains_key("captionWords")) {
