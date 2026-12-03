@@ -10892,11 +10892,20 @@ impl Studio {
     fn capture_project_style(&self)->Result<concat_project::project_style::ProjectStyle,String>{
         let session=self.session.as_ref().ok_or("No project is open")?;
         let mut style=concat_project::project_style::capture(session.project())?;
+        let mut canvas_draft=None;
+        crate::host::Shell::with(|_,app|{
+            let panel=app.global::<CanvasPresets>();
+            if let Ok(mut config)=concat_project::canvas_preset::Config::from_json(panel.get_profile().as_str()){
+                config.headline.text.clear();config.badge.text.clear();config.adaptive_palette=None;
+                canvas_draft=Some(config);
+            }
+        });
         let draft=concat_project::project_style::AuthoringSettings{
             transition_duration:self.transition_draft_duration,
             transition_intensity:self.transition_draft_intensity,
             selected_effect:self.effect_selected.as_deref().map(|id|self.effect_application(id)),
             animation:self.capture_animation_draft()?,
+            canvas_draft,
         };
         draft.validate()?;
         style.authoring=Some(draft);
@@ -10912,6 +10921,15 @@ impl Studio {
             self.effect_selected=Some(effect.id);
         }
         if let Some(animation)=draft.animation{Self::restore_animation_draft(animation);}
+        if let Some(mut config)=draft.canvas_draft{
+            crate::host::Shell::with(|_,app|{
+                // Keep destination draft labels; the template contains no words.
+                if let Ok(old)=concat_project::canvas_preset::Config::from_json(app.global::<CanvasPresets>().get_profile().as_str()){
+                    config.headline.text=old.headline.text;config.badge.text=old.badge.text;
+                }
+                crate::canvas_publish(&app,&config);
+            });
+        }
         // Do not save these values as application-wide defaults.
     }
 
