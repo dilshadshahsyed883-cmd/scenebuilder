@@ -948,20 +948,36 @@ impl Studio {
             .filter(|scales|scales.iter().all(|v|v.is_finite()&&(1.0..=2.0).contains(v)))
             .unwrap_or(factory)
     }
-    pub fn remember_smart_motion_scales(&mut self,index:i32,start:f32,peak:f32,end:f32) {
+    pub fn smart_motion_extra(&self,index:i32)->concat_project::canvas_motion::SmartMotionExtra{
+        let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return Default::default();};
+        let key=format!("{}.extra",id.replacen("canvas-motion.","smart-motion.",1));
+        self.prefs.animation_preset_settings.get(&key)
+            .and_then(|v|serde_json::from_value::<concat_project::canvas_motion::SmartMotionExtra>(v.clone()).ok())
+            .filter(|v|v.valid()).unwrap_or_default()
+    }
+    pub fn remember_smart_motion_scales(&mut self,index:i32,start:f32,peak:f32,end:f32,rotation:f32,easing:i32) {
         let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return;};
         let scales=[f64::from(start),f64::from(peak),f64::from(end)];
         if !scales.iter().all(|v|v.is_finite()&&(1.0..=2.0).contains(v)){return;}
         let key=id.replacen("canvas-motion.","smart-motion.",1);
+        let Ok(easing)=u8::try_from(easing) else{return;};
+        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(rotation),easing};
+        if !extra.valid(){return;}
         let value=serde_json::json!(scales);
-        if self.prefs.animation_preset_settings.get(&key)!=Some(&value){
+        let extra_key=format!("{key}.extra");
+        let extra_value=serde_json::json!(extra);
+        if self.prefs.animation_preset_settings.get(&key)!=Some(&value)||self.prefs.animation_preset_settings.get(&extra_key)!=Some(&extra_value){
             self.prefs.animation_preset_settings.insert(key,value);
+            self.prefs.animation_preset_settings.insert(extra_key,extra_value);
             self.prefs.save(&self.host.dirs);
         }
     }
     pub fn reset_smart_motion_scales(&mut self,index:i32) {
         let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return;};
-        if self.prefs.animation_preset_settings.remove(&id.replacen("canvas-motion.","smart-motion.",1)).is_some(){
+        let key=id.replacen("canvas-motion.","smart-motion.",1);
+        let a=self.prefs.animation_preset_settings.remove(&key).is_some();
+        let b=self.prefs.animation_preset_settings.remove(&format!("{key}.extra")).is_some();
+        if a||b{
             self.prefs.save(&self.host.dirs);
         }
     }
@@ -1111,6 +1127,8 @@ impl Studio {
         let mut canvas=canvas_controls(&ui.get_canvas_motion());
         let smart=ui.get_smart_motion_mode() && canvas_preset_index(index).is_some();
         if smart{let scales=ui.get_smart_motion_scales();canvas.start_scale=f64::from(scales.start);canvas.middle_scale=f64::from(scales.peak);canvas.end_scale=f64::from(scales.end);}
+        let scales=ui.get_smart_motion_scales();
+        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(scales.rotation),easing:u8::try_from(scales.easing).unwrap_or(255)};
         let auto_fit=canvas.auto_fit;
         let mut seconds=Vec::new();
         for clip in &self.timeline().clips {
@@ -1123,7 +1141,7 @@ impl Studio {
             let Some(base)=concat_project::motion_preset::preset_base(clip,std::iter::empty()) else {continue;};
             let keys=if (9..30).contains(&index) || (45..59).contains(&index) {
                 CanvasMotionPreset::from_index(if index>=45 {index-24}else{index-9})
-                    .and_then(|p|if smart{p.smart_keys(&base,self.frame_seconds(),canvas).ok()}else{p.keys(&base,self.frame_seconds(),canvas).ok()})
+                    .and_then(|p|if smart{p.smart_keys_with(&base,self.frame_seconds(),canvas,extra).ok()}else{p.keys(&base,self.frame_seconds(),canvas).ok()})
             }
                 else {animation_from_index(index).and_then(|p|match p {
                     MotionKind::Basic(p)=>p.keys_with(&base,self.frame_seconds(),physics.strength,if auto_fit {1.0}else{physics.duration},if auto_fit {1.0}else{physics.speed}).ok().map(|k|k.0.to_vec()),
@@ -1296,7 +1314,8 @@ impl Studio {
         controls.start_scale=f64::from(scales.start);
         controls.middle_scale=f64::from(scales.peak);
         controls.end_scale=f64::from(scales.end);
-        if !controls.valid_smart(){self.notify("Invalid Smart Motion settings.",true);return;}
+        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(scales.rotation),easing:u8::try_from(scales.easing).unwrap_or(255)};
+        if !controls.valid_smart()||!extra.valid(){self.notify("Invalid Smart Motion settings.",true);return;}
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
             let (_,row)=choices[if mode==0{0}else{fresh_draw()(choices.len())}];
             let parent_controls=if matches!(mode,3|4){
@@ -1305,7 +1324,8 @@ impl Studio {
                 CanvasMotionControls{start_scale:start,middle_scale:peak,end_scale:end,..saved.canvas}
             }else{controls};
             let mut raw=serde_json::to_value(parent_controls).unwrap_or_default();
-            if let Some(fields)=raw.as_object_mut(){fields.remove("blur");}
+            let parent_extra=if matches!(mode,3|4){self.smart_motion_extra(row)}else{extra};
+            if let Some(fields)=raw.as_object_mut(){fields.remove("blur");fields.insert("smart_extra".into(),serde_json::json!(parent_extra));}
             self.apply_parent_motion(&serde_json::json!({"mode":"smart_preset","presetIndex":row,"settings":raw}));
             return;
         }
@@ -1331,7 +1351,8 @@ impl Studio {
                 CanvasMotionControls{start_scale:start,middle_scale:peak,end_scale:end,..saved.canvas}
             }else{controls};
             per_clip.seed=clip.id.bytes().fold(per_clip.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
-            match preset.smart_command(clip,frame,per_clip){
+            let per_extra=if matches!(mode,3|4){self.smart_motion_extra(row)}else{extra};
+            match preset.smart_command_with(clip,frame,per_clip,per_extra){
                 Ok(command)=>commands.push(command),
                 Err(_)=>blocked+=1,
             }
