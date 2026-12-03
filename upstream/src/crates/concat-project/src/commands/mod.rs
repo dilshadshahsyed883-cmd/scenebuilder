@@ -825,6 +825,16 @@ pub enum Command {
     ExtractAudio {
         clip_id: String,
     },
+    /// Generate linear music-volume keyframes from explicitly selected narration clip spans.
+    /// Duck gain is a multiplier of the music's existing constant gain; attack/release are seconds.
+    /// Refuses already-keyed music rather than overwriting authored automation.
+    ApplyMusicDucking {
+        music_clip_ids: Vec<String>,
+        narration_clip_ids: Vec<String>,
+        duck_gain: f64,
+        attack_seconds: f64,
+        release_seconds: f64,
+    },
     /// Undoes a detach: deletes the detached sound clip(s), unmutes the
     /// video and hands the sound's filters back. Accepts either the video's
     /// id or the sound's; a no-op when either side is gone.
@@ -1255,6 +1265,7 @@ impl Command {
                     })
             }
             Command::SetClipSpeed { speed, .. } => bad([*speed]),
+            Command::ApplyMusicDucking { duck_gain, attack_seconds, release_seconds, .. } => bad([*duck_gain, *attack_seconds, *release_seconds]),
             Command::RetimeCompound { factor, .. } => bad([*factor]),
             Command::FrameClip { at, .. } => bad([*at]),
             Command::SetTimelineBackground {
@@ -1386,7 +1397,7 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
         command @ (Command::AddClipAtFirstFree {..} | Command::AddClipsInSequence {..}
             | Command::AddTextClip {..} | Command::AddShapeClip {..} | Command::AddLayerClip {..}) =>
             clips::apply_with_locks(project, mint, command, locked),
-        command @ (Command::DetachAudio {..} | Command::ExtractAudio {..}) => audio::apply_with_locks(project, mint, command, locked),
+        command @ (Command::DetachAudio {..} | Command::ExtractAudio {..} | Command::ApplyMusicDucking {..}) => audio::apply_with_locks(project, mint, command, locked),
         Command::EditCompoundChildren{group_id,locked_tracks,command} => {
             let mut all=locked_tracks;all.extend_from_slice(locked);
             apply(project,mint,Command::EditCompoundChildren{group_id,locked_tracks:all,command})
@@ -1500,7 +1511,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         | Command::SetClipSpeedCurve { .. }
         | Command::SetClipTransform { .. }
         | Command::FrameClip { .. }) => properties::apply(project, mint, command),
-        command @ (Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::ReattachAudio { .. }) => {
+        command @ (Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::ReattachAudio { .. } | Command::ApplyMusicDucking { .. }) => {
             audio::apply(project, mint, command)
         }
         command @ (Command::AddTrack { .. }

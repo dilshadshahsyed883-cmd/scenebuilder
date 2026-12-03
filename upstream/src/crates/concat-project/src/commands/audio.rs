@@ -164,6 +164,13 @@ pub(crate) fn apply_with_scope(
             })
         }
 
+        Command::ApplyMusicDucking { music_clip_ids, narration_clip_ids, duck_gain, attack_seconds, release_seconds } => {
+            if scope.is_some() {
+                return Err(duck_error("Music ducking requires independent clips on the main timeline"));
+            }
+            apply_music_ducking(project, locked, &music_clip_ids, &narration_clip_ids, duck_gain, attack_seconds, release_seconds)
+        }
+
         Command::ReattachAudio { clip_id } => {
             let timeline = project.active_mut();
             let Some(clip) = timeline.clip(&clip_id) else {
@@ -200,5 +207,135 @@ pub(crate) fn apply_with_scope(
         }
 
         _ => unreachable!("commands::apply routes only this module's commands here"),
+    }
+}
+
+
+fn duck_error(reason: &str) -> CommandError {
+    CommandError::UnsafeEdit { reason: reason.into() }
+}
+
+/// Merge nearby narration spans so the music never pumps between short gaps.
+/// Return normalized, linear gain points clipped to the music's exact bounds.
+fn duck_envelope(
+    speech: &[(f64, f64)], start: f64, duration: f64,
+    gain: f64, attack: f64, release: f64,
+) -> Vec<(f64, f64)> {
+    let end = start + duration;
+    let mut spans = speech.to_vec();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (s, e) in spans {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 + attack + release {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    let active: Vec<_> = merged.into_iter()
+        .filter(|(s, e)| s - attack < end && e + release > start)
+        .collect();
+    if active.is_empty() { return Vec::new(); }
+    let mut times = vec![start, end];
+    for &(s, e) in &active {
+        for t in [s - attack, s, e, e + release] {
+            if t > start && t < end { times.push(t); }
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    times.dedup_by(|a, b| *a == *b);
+    times.into_iter().map(|t| {
+        let mut value = 1.0_f64;
+        for &(s, e) in &active {
+            let local = if t < s {
+                1.0 - (1.0 - gain) * ((t - (s - attack)) / attack).clamp(0.0, 1.0)
+            } else if t <= e {
+                gain
+            } else {
+                gain + (1.0 - gain) * ((t - e) / release).clamp(0.0, 1.0)
+            };
+            value = value.min(local);
+        }
+        (((t - start) / duration).clamp(0.0, 1.0), value)
+    }).collect()
+}
+
+fn apply_music_ducking(
+    project: &mut Project, locked: &[String], music: &[String], narration: &[String],
+    gain: f64, attack: f64, release: f64,
+) -> Result<Outcome, CommandError> {
+    if music.is_empty() || narration.is_empty() || music.len() > 256 || narration.len() > 256
+        || !gain.is_finite() || !(0.0..1.0).contains(&gain)
+        || !attack.is_finite() || !(0.01..=10.0).contains(&attack)
+        || !release.is_finite() || !(0.01..=10.0).contains(&release) {
+        return Err(duck_error("Select 1–256 music and narration clips; duck gain must be 0–1 (exclusive of 1), ramps 0.01–10 seconds"));
+    }
+    let unique: HashSet<_> = music.iter().chain(narration).collect();
+    if unique.len() != music.len() + narration.len() {
+        return Err(duck_error("Music and narration must be distinct, unique clip IDs"));
+    }
+    let timeline = project.active();
+    let audible = |clip: &Clip| {
+        clip.muted != Some(true) && clip.duration.is_finite() && clip.duration > 0.0
+            && clip.start.is_finite() && (clip.start + clip.duration).is_finite()
+            && timeline.track(&clip.track_id).is_some_and(|track| !track.muted)
+            && project.media_by_id(&clip.media_id).is_some_and(|media| !media.placeholder
+                && (clip.kind == ClipKind::Audio || (clip.kind == ClipKind::Video && media.has_audio)))
+            && crate::drag_edit::visible_compound_group(clip).is_none()
+    };
+    let mut speech = Vec::with_capacity(narration.len());
+    for id in narration {
+        let clip = timeline.clip(id).ok_or_else(|| duck_error("Narration clip is missing"))?;
+        if !audible(clip) || (!clip.is_keyed(KeyProperty::Volume) && clip.volume <= 0.0) {
+            return Err(duck_error("Narration must be an audible independent audio or video clip"));
+        }
+        speech.push((clip.start, clip.start + clip.duration));
+    }
+    let mut edits = Vec::new();
+    for id in music {
+        let clip = timeline.clip(id).ok_or_else(|| duck_error("Music clip is missing"))?;
+        if clip.kind != ClipKind::Audio || !audible(clip)
+            || locked.contains(&clip.track_id) || clip.detached_from.is_some()
+            || !timeline.track(&clip.track_id).is_some_and(|track| track.visible
+                && track.extra.get("locked").and_then(serde_json::Value::as_bool) != Some(true))
+            || clip.is_keyed(KeyProperty::Volume) || !clip.volume.is_finite() || clip.volume <= 0.0 {
+            return Err(duck_error("Music must be an editable independent audio clip with positive unkeyed volume"));
+        }
+        let points = duck_envelope(&speech, clip.start, clip.duration, gain, attack, release);
+        if !points.is_empty() {
+            let keys: Vec<_> = points.into_iter().map(|(at, factor)| crate::model::ClipKey {
+                property: KeyProperty::Volume, at, value: clip.volume * factor, ease: KeyEase::LINEAR,
+            }).collect();
+            edits.push((id.clone(), keys));
+        }
+    }
+    // All targets are validated before any mutation. Preserve existing non-volume keys.
+    let applied = !edits.is_empty();
+    for (id, keys) in edits {
+        let clip = project.active_mut().clip_mut(&id).expect("validated music clip");
+        // Insert exact times, not the interactive key-placement tolerance.
+        clip.keys.extend(keys);
+        clip.sort_keys();
+    }
+    Ok(Outcome { applied, created_id: None })
+}
+
+#[cfg(test)]
+mod ducking_tests {
+    use super::duck_envelope;
+
+    #[test]
+    fn narration_generates_attack_hold_and_release() {
+        let points = duck_envelope(&[(2.0, 4.0)], 0.0, 10.0, 0.25, 1.0, 1.0);
+        assert_eq!(points, vec![(0.0,1.0),(0.1,1.0),(0.2,0.25),(0.4,0.25),(0.5,1.0),(1.0,1.0)]);
+    }
+
+    #[test]
+    fn nearby_narration_spans_hold_and_clipped_music_stays_ducked() {
+        let points = duck_envelope(&[(2.0, 4.0),(4.5, 6.0)], 3.0, 2.0, 0.2, 0.5, 0.5);
+        assert_eq!(points, vec![(0.0,0.2),(1.0,0.2)]);
+        assert!(duck_envelope(&[(2.0,4.0)], 8.0, 2.0, 0.2, 0.5, 0.5).is_empty());
     }
 }
