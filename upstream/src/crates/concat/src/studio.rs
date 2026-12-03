@@ -10219,8 +10219,8 @@ impl Studio {
 
     /// Plans every picture package's card against the catalogue as it
     /// stands, sweeps away the cards no package draws any more, and draws
-    /// the missing ones on a thread of their own, on a compositor sharing
-    /// the monitor's device - or, while a round is drawing already, asks
+    /// the missing ones on a thread of their own, on a compositor isolated
+    /// from the monitor on Windows and Vulkan - or, while a round is drawing already, asks
     /// for another when it ends.
     fn plan_cards(&mut self) {
         let dir = Self::cards_dir(&self.host.dirs);
@@ -10240,9 +10240,14 @@ impl Studio {
             return;
         }
         self.cards_busy = true;
-        // On a thread of its own, so not on the window's device on Vulkan
-        // (#324).
-        let compositor = self.host.monitor.off_thread();
+        // DX12 background shader compilation/validation must not share the
+        // window's device and error scopes. A bad card must not poison the
+        // editor's rendering. Vulkan already opens its own device (#324).
+        let compositor = if cfg!(windows) {
+            None
+        } else {
+            self.host.monitor.off_thread()
+        };
         let spawned = std::thread::Builder::new()
             .name("concat cards".to_owned())
             .spawn(move || {

@@ -1632,7 +1632,8 @@ fn recovered(losses: u32, hdr: bool) -> Result<WgpuCompositor, String> {
 /// command line's previews. Made once and kept, since making a device is
 /// far slower than drawing one small frame on it.
 fn headless<T>(draw: impl FnOnce(&mut WgpuCompositor) -> T) -> Result<T, String> {
-    static HEADLESS: std::sync::OnceLock<Option<std::sync::Mutex<WgpuCompositor>>> =
+    type PreviewGpu = (WgpuCompositor, Option<std::time::Instant>);
+    static HEADLESS: std::sync::OnceLock<Option<std::sync::Mutex<PreviewGpu>>> =
         std::sync::OnceLock::new();
     // A machine with nothing to draw on stays so for the process; why is
     // in the log above this line, adapter by adapter.
@@ -1651,20 +1652,25 @@ fn headless<T>(draw: impl FnOnce(&mut WgpuCompositor) -> T) -> Result<T, String>
                 }
                 None => log::error!("previews have nothing to draw on: {NO_RENDERER}"),
             }
-            made.map(std::sync::Mutex::new)
+            made.map(|gpu| std::sync::Mutex::new((gpu, None)))
         })
         .as_ref()
         .ok_or_else(|| NO_RENDERER.to_owned())?;
-    let mut gpu = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    // A device that died under an earlier preview is not kept: every
-    // preview after it would be black.
-    if gpu.lost()
-        && let Some(fresh) = WgpuCompositor::new()
-    {
+    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (gpu, last_retry) = &mut *slot;
+    // Bound shared recovery attempts across all preview workers. Never draw
+    // on the known-dead device when a replacement cannot be opened.
+    if gpu.lost() {
+        let now = std::time::Instant::now();
+        if last_retry.as_ref().is_some_and(|last| now.duration_since(*last) < std::time::Duration::from_secs(5)) {
+            return Err("preview GPU recovery is cooling down after device loss".to_owned());
+        }
+        *last_retry = Some(now);
+        let fresh = WgpuCompositor::new().ok_or_else(|| NO_RENDERER.to_owned())?;
         log::warn!("previews: the GPU device was lost; drawing on a fresh one");
         *gpu = fresh;
     }
-    Ok(draw(&mut gpu))
+    Ok(draw(gpu))
 }
 
 /// Composites every frame of the timeline into a soundless video file.

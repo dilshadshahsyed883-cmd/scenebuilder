@@ -432,7 +432,13 @@ pub fn draw_all(
     for card in cards {
         match painter.draw(card) {
             Ok(()) => batch.push(card.id.clone()),
-            Err(error) => log::warn!("card {}: {error}", card.id),
+            Err(error) => {
+                log::warn!("card {}: {error}", card.id);
+                if painter.compositor.lost() {
+                    log::warn!("cards: stopping this batch after GPU device loss");
+                    break;
+                }
+            }
         }
         if batch.len() >= BATCH {
             report(std::mem::take(&mut batch), false);
