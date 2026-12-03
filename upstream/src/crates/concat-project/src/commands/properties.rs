@@ -36,6 +36,11 @@ pub(super) fn apply(
             let Some(clip) = timeline.clip_mut(&clip_id) else {
                 return Ok(Outcome::default());
             };
+            // Audio-only clips have no picture to mask. Reject before any patch
+            // field is mutated; a null mask remains valid for legacy cleanup.
+            if clip.kind == crate::model::ClipKind::Audio && patch.mask.as_ref().is_some_and(|m| m.is_some()) {
+                return Err(CommandError::UnsafeEdit { reason: "Audio-only clips cannot have a visual mask".into() });
+            }
             let mut applied = false;
             if let Some(member) = patch.overlay_member {
                 if member && (!matches!(clip.kind, crate::model::ClipKind::Image | crate::model::ClipKind::Video | crate::model::ClipKind::Shape | crate::model::ClipKind::Text | crate::model::ClipKind::Layer)
@@ -238,6 +243,9 @@ pub(super) fn apply(
             };
             if !at.is_finite() || !value.is_finite() {
                 return Ok(Outcome::default());
+            }
+            if property.is_mask() && clip.kind == crate::model::ClipKind::Audio {
+                return Err(CommandError::UnsafeEdit { reason: "Audio-only clips cannot have visual mask keyframes".into() });
             }
             // Clamped the way the field itself is, so a key can never hold a
             // value the constant would have been refused. The clamps are the

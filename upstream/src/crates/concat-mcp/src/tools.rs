@@ -490,7 +490,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "clip_mask",
             title: "Mask a clip",
-            description: "Keeps part of a clip's picture with a shape, or with `mask: null` takes the mask off. `shape` is linear, mirror, circle, rectangle, heart or star; `x`/`y` move its centre as fractions of the picture's width/height (positive right/down); `width`/`height` are fractions of the picture's shorter side; `rotation` in degrees; `roundness` (rectangle corners) and `feather` (edge softness) 0-1; `invert` keeps the outside. Fields left out take the default circle's. Animate it with `keyframe_set` on maskX, maskY, maskWidth, maskHeight, maskRotation, maskRoundness or maskFeather.",
+            description: "Keeps part of a clip's picture with a shape, or with `mask: null` takes the mask off. `shape` is linear, mirror, circle, rectangle, heart or star; `x`/`y` move its centre as fractions of the picture's width/height (positive right/down); `width`/`height` are fractions of the picture's shorter side; `rotation` in degrees; `roundness` (rectangle corners) and `feather` (edge softness) 0-1; `invert` keeps the outside. Fields left out take the default circle's. For an explicitly scoped compound child, supply `compoundGroupId`; parent masks use the compound style command. Animate it with `keyframe_set` on maskX, maskY, maskWidth, maskHeight, maskRotation, maskRoundness or maskFeather.",
             read_only: false,
             destructive: false,
             idempotent: true,
@@ -942,6 +942,7 @@ fn input_schema(schemas: &Schemas, tool: &Tool) -> Option<Value> {
                     "path": update.pointer("/properties/path")?.clone(),
                     "clipId": update.pointer("/properties/clipId")?.clone(),
                     "mask": mask,
+                    "compoundGroupId": {"type":"string","minLength":1,"description":"Explicit compound child scope; omitted for ordinary clips."},
                 },
                 "required": ["path", "clipId", "mask"],
             }))
@@ -1065,13 +1066,20 @@ fn mask(mut arguments: Value) -> Result<Request, ApiError> {
     let mask = fields
         .remove("mask")
         .ok_or_else(|| invalid("missing field `mask`"))?;
+    let compound = fields.remove("compoundGroupId");
     if let Some(unknown) = fields.keys().next() {
         return Err(invalid(&format!("unknown field `{unknown}`")));
     }
-    edit(
-        "updateClip",
-        json!({ "path": path, "clipId": clip, "patch": { "mask": mask } }),
-    )
+    if let Some(group) = compound {
+        let group = group.as_str().filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| invalid("compoundGroupId must be a nonempty string"))?;
+        edit("editCompoundChildren", json!({
+            "path": path, "groupId": group, "lockedTracks": [],
+            "command": {"op":"updateClip","clipId":clip,"patch":{"mask":mask}}
+        }))
+    } else {
+        edit("updateClip", json!({ "path": path, "clipId": clip, "patch": { "mask": mask } }))
+    }
 }
 
 /// `captions_add`: one batch of titles.
