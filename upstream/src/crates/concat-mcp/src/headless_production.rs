@@ -95,7 +95,8 @@ impl State{
                 return api.production_transaction(path,false,|session|{
                     let before=serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?;
                     if production::revision(&before)!=expected{return Err(refused("Project revision changed before style application"));}
-                    session.apply(concat_project::Command::Batch{commands:plan.commands}).map_err(ApiError::failed)?;
+                    let command=concat_project::Command::ProtectTrackLocks{timeline_id:session.project().active().id.clone(),locked_tracks:locked,command:Box::new(concat_project::Command::Batch{commands:plan.commands})};
+                    session.apply(command).map_err(ApiError::failed)?;
                     let after=serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?;
                     Ok(json!({"name":name,"targets":targets,"skipped":skipped,"saved":true,"revision":production::revision(&after),"projectChanged":before!=after}))
                 });
