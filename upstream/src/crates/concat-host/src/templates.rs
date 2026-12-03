@@ -635,7 +635,7 @@ pub mod styles {
     }
     #[derive(serde::Serialize,serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Entry {name:String,style:ProjectStyle}
+    struct Entry {name:String,style:ProjectStyle,#[serde(default)] favorite:bool}
     fn read(path:&Path)->Result<Entry,String> {
         let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
         if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>MAX_BYTES as u64 {
@@ -645,24 +645,65 @@ pub mod styles {
         if bytes.len()>MAX_BYTES{return Err("Project style file exceeds size limit".into());}
         serde_json::from_slice(&bytes).map_err(|e|e.to_string())
     }
-    pub fn save(config:&Path,name:&str,style:ProjectStyle)->Result<(),String>{
-        let filename=filename(name)?;
+    fn lock_library(config:&Path)->Result<(PathBuf,fs::File),String>{
         let dir=directory(config);
         fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
         if fs::symlink_metadata(&dir).map_err(|e|e.to_string())?.file_type().is_symlink(){
             return Err("Unsafe project style directory".into());
         }
         let lock=dir.join(".library.lock");
+        if let Ok(meta)=fs::symlink_metadata(&lock){
+            if !meta.is_file()||meta.file_type().is_symlink(){return Err("Unsafe project style lock".into());}
+        }
         let guard=fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(lock).map_err(|e|e.to_string())?;
         guard.try_lock().map_err(|_|"Project style library is busy".to_owned())?;
-        let dest=dir.join(filename);
-        if dest.exists(){return Err("A project style with this name already exists".into());}
-        let bytes=serde_json::to_vec_pretty(&Entry{name:name.trim().to_owned(),style}).map_err(|e|e.to_string())?;
+        Ok((dir,guard))
+    }
+    fn write_entry(dir:&Path,entry:&Entry,replace:bool)->Result<(),String>{
+        let dest=dir.join(filename(&entry.name)?);
+        if let Ok(meta)=fs::symlink_metadata(&dest){
+            if !replace||!meta.is_file()||meta.file_type().is_symlink(){return Err("Project style name already exists or is unsafe".into());}
+        }else if replace{return Err("Project style no longer exists".into());}
+        let bytes=serde_json::to_vec_pretty(entry).map_err(|e|e.to_string())?;
         if bytes.len()>MAX_BYTES{return Err("Project style exceeds size limit".into());}
         let temp=dir.join(format!(".{}-{}.tmp",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos()));
         let result=(||->std::io::Result<()>{let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&temp)?;f.write_all(&bytes)?;f.sync_all()?;drop(f);fs::rename(&temp,&dest)})();
         if result.is_err(){let _=fs::remove_file(&temp);}
         result.map_err(|e|e.to_string())
+    }
+    fn named_entry(dir:&Path,name:&str)->Result<Entry,String>{
+        let entry=read(&dir.join(filename(name)?))?;
+        if entry.name!=name.trim(){return Err("Project style name mismatch".into());}
+        Ok(entry)
+    }
+    pub fn save(config:&Path,name:&str,style:ProjectStyle)->Result<(),String>{
+        let (dir,_guard)=lock_library(config)?;
+        write_entry(&dir,&Entry{name:name.trim().to_owned(),style,favorite:false},false)
+    }
+    /// Library-only changes are locked across desktop and MCP processes.
+    pub fn manage(config:&Path,mode:&str,id:&str,name:&str,style:Option<ProjectStyle>,favorite:Option<bool>)->Result<serde_json::Value,String>{
+        let (dir,_guard)=lock_library(config)?;
+        let mut entry=named_entry(&dir,id)?;
+        let mut deleted=false;
+        match mode {
+            "style_update"=>{entry.style=style.ok_or("Missing project settings")?;write_entry(&dir,&entry,true)?;}
+            "style_rename"=>{
+                let old=dir.join(filename(id)?);
+                let new=name.trim();
+                if new!=entry.name{
+                    entry.name=new.to_owned();
+                    write_entry(&dir,&entry,false)?;
+                    if let Err(error)=fs::remove_file(&old){
+                        let _=fs::remove_file(dir.join(filename(new)?));
+                        return Err(error.to_string());
+                    }
+                }
+            }
+            "style_delete"=>{fs::remove_file(dir.join(filename(id)?)).map_err(|e|e.to_string())?;deleted=true;}
+            "style_favorite"=>{entry.favorite=favorite.unwrap_or(!entry.favorite);write_entry(&dir,&entry,true)?;}
+            _=>return Err("Unknown project style library action".into()),
+        }
+        Ok(serde_json::json!({"name":entry.name,"favorite":entry.favorite,"deleted":deleted,"projectChanged":false}))
     }
     pub fn list(config:&Path)->Vec<String>{
         let Ok(entries)=fs::read_dir(directory(config)) else {return Vec::new();};
@@ -702,8 +743,9 @@ pub mod styles {
     }
     pub fn catalogue(config:&Path,settings:bool)->Result<Vec<serde_json::Value>,String>{
         list(config).into_iter().map(|name|{
-            let mut row=serde_json::json!({"id":name,"name":name,"family":"project-style","tool":"smart_template_library","mode":"style_apply","custom":true});
-            if settings {row["settings"]=serde_json::to_value(load(config,&name)?).map_err(|e|e.to_string())?;}
+            let entry=named_entry(&directory(config),&name)?;
+            let mut row=serde_json::json!({"id":name,"name":name,"family":"project-style","tool":"smart_template_library","mode":"style_apply","custom":true,"favorite":entry.favorite});
+            if settings {row["settings"]=serde_json::to_value(entry.style).map_err(|e|e.to_string())?;}
             Ok(row)
         }).collect()
     }
