@@ -1242,6 +1242,49 @@ impl Studio {
         }
     }
 
+    /// Independent Smart Motion uses the same native authoring command as MCP.
+    pub fn apply_smart_motion_bulk(&mut self, index: i32, images: bool, videos: bool,
+        selected_only: bool, settings: crate::ui::CanvasMotionData,
+        start: f32, peak: f32, end: f32) {
+        if !images && !videos { self.notify("Choose Images or Video Clips first.", true); return; }
+        if !self.gpu_bulk_ready() { return; }
+        if selected_only && self.selected_parent_id().is_some() {
+            self.notify("Select original media in the compound to apply Smart Motion.", true); return;
+        }
+        let Some(preset)=CanvasMotionPreset::from_index(index) else {return;};
+        let mut controls=canvas_controls(&settings);
+        controls.start_scale=f64::from(start);
+        controls.middle_scale=f64::from(peak);
+        controls.end_scale=f64::from(end);
+        if !controls.valid_smart(){self.notify("Invalid Smart Motion settings.",true);return;}
+        self.flush_commit();
+        let selected:HashSet<_>=self.selection.iter().cloned().collect();
+        let media=self.gpu_picture_media();
+        let frame=self.frame_seconds();
+        let mut commands=Vec::new();
+        let mut blocked=0usize;
+        for clip in &self.timeline().clips {
+            if !self.bulk_visible_child(clip) || !requested_picture(clip,images,videos)
+                || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible)
+                || !media.contains(clip.media_id.as_str()) || (selected_only&&!selected.contains(&clip.id)){continue;}
+            let mut per_clip=controls;
+            per_clip.seed=clip.id.bytes().fold(controls.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+            match preset.smart_command(clip,frame,per_clip){
+                Ok(command)=>commands.push(command),
+                Err(_)=>blocked+=1,
+            }
+        }
+        if blocked>0 {
+            self.notify(&format!("Smart Motion refused: {blocked} target(s) have protected motion or invalid timing. Resolve them before applying."),true);
+            return;
+        }
+        if commands.is_empty(){self.notify("No eligible Smart Motion targets.",true);return;}
+        let count=commands.len();
+        let revision=self.revision;
+        self.apply(Command::Batch{commands});
+        if self.revision!=revision{self.notify(&format!("Smart Motion: {count} applied; background and mask preserved."),false);}
+    }
+
     /// Native multi-channel inset motion, with independent backdrop and one undo step.
     pub fn apply_canvas_motion_bulk(&mut self, index: i32, mode: i32, images: bool,
         videos: bool, selected_only: bool, settings: crate::ui::CanvasMotionData) {
