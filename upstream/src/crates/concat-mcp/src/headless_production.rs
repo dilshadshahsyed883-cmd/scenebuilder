@@ -66,6 +66,17 @@ impl State{
             if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
             let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
             if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Editing-template library outside authorized roots"));}
+            if matches!(args["mode"].as_str(),Some("style_update"|"style_rename"|"style_delete"|"style_favorite")){
+                let mode=args["mode"].as_str().expect("validated mode");
+                let id=args["id"].as_str().ok_or_else(||invalid("Missing project style ID"))?;
+                let style=if mode=="style_update"{
+                    let project:concat_project::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
+                    Some(concat_project::project_style::capture(&project).map_err(ApiError::failed)?)
+                }else{None};
+                let mut report=concat_host::templates::styles::manage(&config,mode,id,args["name"].as_str().unwrap_or(""),style,args["favorite"].as_bool()).map_err(ApiError::failed)?;
+                report["revision"]=json!(production::revision(&view["project"]));
+                return Ok(report);
+            }
             if matches!(args["mode"].as_str(),Some("style_save"|"style_apply")){
                 let name=args["name"].as_str().ok_or_else(||invalid("Missing project style name"))?;
                 let project:concat_project::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
