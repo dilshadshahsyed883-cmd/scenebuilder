@@ -273,7 +273,6 @@ fn gain_at(clip: &ActiveClip, local: f64) -> f32 {
 }
 
 enum Msg {
-    SetClips(Vec<ActiveClip>),
     Play(f64),
     Pause,
     Seek(f64),
@@ -372,6 +371,7 @@ struct DecodeJob {
     spec: ClipSpec,
     project: PathBuf,
     key: String,
+    generation: u64,
 }
 
 /// The decode queue: newest job first, because a scrub over a trim handle
@@ -403,11 +403,15 @@ pub struct Playback {
     specs: Mutex<Vec<ClipSpec>>,
     /// The project whose cache the disk GC sweeps; set by `set_clips`.
     project: Mutex<Option<PathBuf>>,
+    // Serialize project changes; workers publish only under the project gate.
+    lifecycle: Mutex<()>,
+    generation: AtomicU64,
+    in_flight: Mutex<usize>,
+    drained: Condvar,
     /// True while a disk sweep runs, so sweeps never pile up.
     sweeping: AtomicBool,
     queue: Arc<DecodeQueue>,
-    /// The set most recently sent to the callback, for re-seeding a rebuilt
-    /// stream. The supervisor reads it; `resync` writes it.
+    /// Current mix, borrowed by the output callback for a single buffer.
     last_active: Arc<Mutex<Vec<ActiveClip>>>,
     /// Whether this holds the fine timer; see [`fine_timer`].
     fine: AtomicBool,
@@ -478,6 +482,10 @@ impl Playback {
             decoding: Mutex::new(HashSet::new()),
             specs: Mutex::new(Vec::new()),
             project: Mutex::new(None),
+            lifecycle: Mutex::new(()),
+            generation: AtomicU64::new(0),
+            in_flight: Mutex::new(0),
+            drained: Condvar::new(),
             sweeping: AtomicBool::new(false),
             queue: Arc::new(DecodeQueue {
                 jobs: Mutex::new(VecDeque::new()),
@@ -567,8 +575,19 @@ impl Playback {
     /// decode queue and joins the mix when it lands. `project` is the
     /// project folder, whose cache holds the PCM files.
     pub fn set_clips(self: &Arc<Self>, project: PathBuf, specs: Vec<ClipSpec>) {
+        let _lifecycle = locked(&self.lifecycle);
+        let changed = locked(&self.project).as_ref() != Some(&project);
+        if project.as_os_str().is_empty() || changed {
+            if let Err(error) = self.clear_project_locked() {
+                report(self.events.as_ref(), error);
+                return;
+            }
+            if project.as_os_str().is_empty() { return; }
+        }
+        let mut current = locked(&self.project);
+        *current = Some(project.clone());
+        let generation = self.generation.load(Ordering::Acquire);
         *locked(&self.specs) = specs.clone();
-        *locked(&self.project) = Some(project.clone());
 
         for spec in specs {
             let key = decode_key(&spec);
@@ -583,6 +602,7 @@ impl Playback {
                 spec,
                 project: project.clone(),
                 key,
+                generation,
             });
             self.queue.available.notify_one();
         }
@@ -590,6 +610,45 @@ impl Playback {
         self.resync();
         self.evict_memory();
         self.sweep_disk(project);
+    }
+
+    /// Retire the current project, dropping all mapped WAVs and draining its
+    /// cancellable decode/sweep work before allowing filesystem operations.
+    /// A stalled native decoder fails closed instead of blocking indefinitely.
+    pub fn clear_project(&self) -> Result<(), String> {
+        let _lifecycle = locked(&self.lifecycle);
+        self.clear_project_locked()
+    }
+
+    fn clear_project_locked(&self) -> Result<(), String> {
+        self.pause();
+        {
+            let mut current = locked(&self.project);
+            *current = None;
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            locked(&self.queue.jobs).clear();
+            locked(&self.decoding).clear();
+            locked(&self.specs).clear();
+            // The callback borrows this list for one buffer only; no channel
+            // message or stalled device can retain a second copy of the PCM.
+            locked(&self.last_active).clear();
+            locked(&self.cache).clear();
+        }
+        let pending = locked(&self.in_flight);
+        let (pending, _) = self.drained.wait_timeout_while(
+            pending, std::time::Duration::from_secs(2), |count| *count != 0,
+        ).unwrap_or_else(|error| error.into_inner());
+        if *pending != 0 {
+            return Err("Audio cleanup is still draining; retry closing or deleting the project".into());
+        }
+        log::debug!("audio: project mappings and workers released");
+        Ok(())
+    }
+
+    fn finish_work(&self) {
+        let mut pending = locked(&self.in_flight);
+        *pending -= 1;
+        if *pending == 0 { self.drained.notify_all(); }
     }
 
     /// True when the current clip set is decoded and safe to start.
@@ -605,8 +664,7 @@ impl Playback {
         specs.iter().any(|spec|decoding.contains(&decode_key(spec)))
     }
 
-    /// Sends the mix callback everything currently wanted *and* decoded, and
-    /// remembers the set so a rebuilt stream can be seeded with it.
+    /// Publishes everything currently wanted and decoded to the shared mix.
     fn resync(&self) {
         let specs = locked(&self.specs);
         let now = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
@@ -628,8 +686,7 @@ impl Playback {
             })
             .collect();
         drop(cache);
-        *locked(&self.last_active) = active.clone();
-        let _ = self.tx.send(Msg::SetClips(active));
+        *locked(&self.last_active) = active;
     }
 
     /// Drops mapped spans beyond [`MEMORY_CACHE_CAP`], oldest use first,
@@ -662,6 +719,7 @@ impl Playback {
         if self.sweeping.swap(true, Ordering::Relaxed) {
             return;
         }
+        *locked(&self.in_flight) += 1;
         let this = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("audio-cache-sweep".into())
@@ -674,11 +732,13 @@ impl Playback {
                     }
                 }
                 this.sweeping.store(false, Ordering::Relaxed);
+                this.finish_work();
             });
         // A machine that cannot spare a thread keeps its cache a while
         // longer; the next sweep asks again.
         if spawned.is_err() {
             self.sweeping.store(false, Ordering::Relaxed);
+            self.finish_work();
         }
     }
 }
@@ -698,37 +758,44 @@ fn decode_worker(playback: &Arc<Playback>) {
             }
         };
 
-        // A span queued by an edit that has since been edited again is dead
-        // weight; skip it before paying for FFmpeg.
-        let wanted = playback
-            .specs
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|spec| decode_key(spec) == job.key);
-        if !wanted {
-            locked(&playback.decoding).remove(&job.key);
-            continue;
+        {
+            let current = locked(&playback.project);
+            if current.as_ref() != Some(&job.project)
+                || playback.generation.load(Ordering::Acquire) != job.generation
+            {
+                continue;
+            }
+            if !locked(&playback.specs).iter().any(|spec| decode_key(spec) == job.key) {
+                locked(&playback.decoding).remove(&job.key);
+                continue;
+            }
+            *locked(&playback.in_flight) += 1;
         }
 
-        match decode(&job.spec, &job.project, &job.key) {
-            Ok(pcm) => {
-                let now = playback.tick.fetch_add(1, Ordering::Relaxed) + 1;
-                locked(&playback.cache).insert(
-                    job.key.clone(),
-                    CacheEntry {
-                        pcm: Arc::new(pcm),
-                        last_used: now,
-                    },
-                );
+        let result = decode(&job.spec, &job.project, &job.key, &playback.generation, job.generation);
+        {
+            let current = locked(&playback.project);
+            if current.as_ref() == Some(&job.project)
+                && playback.generation.load(Ordering::Acquire) == job.generation
+            {
+                match result {
+                    Ok(pcm) => {
+                        let now = playback.tick.fetch_add(1, Ordering::Relaxed) + 1;
+                        locked(&playback.cache).insert(job.key.clone(), CacheEntry {
+                            pcm: Arc::new(pcm), last_used: now,
+                        });
+                    }
+                    Err(error) => report(playback.events.as_ref(),
+                        format!("audio decode failed for {}: {error}", job.spec.path)),
+                }
+                locked(&playback.decoding).remove(&job.key);
+                playback.resync();
+            } else {
+                // Drop even a successful stale mapping before acknowledging drain.
+                drop(result);
             }
-            Err(error) => report(
-                playback.events.as_ref(),
-                format!("audio decode failed for {}: {error}", job.spec.path),
-            ),
         }
-        locked(&playback.decoding).remove(&job.key);
-        playback.resync();
+        playback.finish_work();
     }
 }
 
@@ -828,9 +895,11 @@ fn decode_key(spec: &ClipSpec) -> String {
 /// The decode mirrors the exporter's treatment of filters and speed, so
 /// what the preview mixes is what the export renders. A file already in the
 /// cache is reused as is - that is the point of the cache.
-fn decode(spec: &ClipSpec, project: &Path, key: &str) -> Result<Pcm, String> {
+fn decode(spec: &ClipSpec, project: &Path, key: &str, generation: &AtomicU64, expected: u64) -> Result<Pcm, String> {
     use concat_media::{AudioDecoder, AudioOptions, SampleFormat};
 
+    let check = || if generation.load(Ordering::Acquire) == expected { Ok(()) } else { Err("audio decode cancelled".to_owned()) };
+    check()?;
     concat_media::audio::validate_chain(&spec.chain).map_err(|error| error.to_string())?;
 
     let directory = project.join("cache").join("audio");
@@ -876,9 +945,12 @@ fn decode(spec: &ClipSpec, project: &Path, key: &str) -> Result<Pcm, String> {
                 .map_err(|error| format!("could not create {}: {error}", temporary.display()))?,
         );
         let mut writer = WavWriter::start(&mut file)?;
-        while let Some(frame) = decoder.next_frame().map_err(|error| error.to_string())? {
+        loop {
+            check()?;
+            let Some(frame) = decoder.next_frame().map_err(|error| error.to_string())? else { break; };
             writer.write(&mut file, &decoder.bytes_of(&frame))?;
         }
+        check()?;
         writer.finish(&mut file)
     })();
     if let Err(error) = result {
@@ -1018,15 +1090,11 @@ fn supervise_stream(
                     );
                     reported_missing = true;
                 }
-                // No stream means no callback to drain the channel, and
-                // every message left in it pins the PCM it names. Fold them
-                // into the seed a rebuilt stream starts from instead, so
-                // the next stream picks up where the window is and the
-                // channel stays empty.
+                // No stream means no callback to drain transport messages.
+                // PCM is held only by the shared current clip list.
                 if let Ok(receiver) = rx.try_lock() {
                     while let Ok(message) = receiver.try_recv() {
                         match message {
-                            Msg::SetClips(next) => *locked(&last_active) = next,
                             Msg::Play(at) => {
                                 shared.stamp(at);
                                 shared.playing.store(true, Ordering::Relaxed);
@@ -1098,7 +1166,7 @@ where
 
     // Seed from the world as it is, not from zero: a stream rebuilt mid-
     // playback resumes the same clips at the shared clock's position.
-    let mut clips: Vec<ActiveClip> = locked(last_active).clone();
+    let last_active = Arc::clone(last_active);
     let mut playing = shared.playing.load(Ordering::Relaxed);
     let mut position = shared.position();
 
@@ -1117,7 +1185,6 @@ where
                 if let Ok(receiver) = rx.try_lock() {
                     while let Ok(message) = receiver.try_recv() {
                         match message {
-                            Msg::SetClips(next) => clips = next,
                             Msg::Play(at) => {
                                 position = at;
                                 playing = true;
@@ -1143,13 +1210,17 @@ where
                     return;
                 }
 
+                // Borrow the current clip list for this buffer, never retain
+                // mapped files across callbacks or block the realtime thread.
+                let clips = last_active.try_lock().ok();
+                let clips = clips.as_deref().map(Vec::as_slice).unwrap_or(&[]);
                 let silent = shared.muted.load(Ordering::Relaxed);
                 let (mut loudest_left, mut loudest_right) = (0.0f32, 0.0f32);
                 for frame in data.chunks_mut(channels) {
                     let mut left = 0.0f32;
                     let mut right = 0.0f32;
 
-                    for clip in &clips {
+                    for clip in clips {
                         let local = position - clip.start;
                         if local < 0.0 || local >= clip.duration {
                             continue;
