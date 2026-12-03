@@ -905,6 +905,13 @@ fn smart_motion_saved_extra(prefs:&Value,index:i32)->concat_project::canvas_moti
         .and_then(|v|serde_json::from_value::<concat_project::canvas_motion::SmartMotionExtra>(v.clone()).ok())
         .filter(|v|v.valid()).unwrap_or_default()
 }
+/// Catalogue settings reflect the same saved defaults used at apply time.
+pub fn smart_motion_catalogue_settings(prefs:&Value,index:i32)->Result<Value,ApiError>{
+    if canvas_preset_index(index).is_none(){return Err(invalid("Unknown Smart Motion preset"));}
+    let mut raw=serde_json::to_value(smart_motion_saved_controls(prefs,index)).map_err(|e|ApiError::failed(e.to_string()))?;
+    if let Some(fields)=raw.as_object_mut(){fields.remove("blur");fields.insert("smart_extra".into(),json!(smart_motion_saved_extra(prefs,index)));}
+    Ok(raw)
+}
 fn smart_motion_extra_override(default:concat_project::canvas_motion::SmartMotionExtra,raw:Option<&Value>)->Result<concat_project::canvas_motion::SmartMotionExtra,ApiError>{
     let Some(value)=raw.and_then(|v|v.get("smart_extra")) else{return Ok(default);};
     let fields=value.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Supply smart_extra object"))?;
