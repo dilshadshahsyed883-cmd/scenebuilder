@@ -2068,6 +2068,8 @@ export component MediaPane inherits Rectangle {
     callback apply-audio(effect-id: string);
     /// Templates page: open the save-as-template flow for this project.
     callback save-template();
+    callback apply-project-style(name: string);
+    in property <[string]> project-style-names;
     in property <[string]> smart-template-names;
     in property <[string]> custom-template-names;
     in property <[string]> favorite-template-names;
@@ -3547,8 +3549,13 @@ export component MediaPane inherits Rectangle {
                 if root.tab == 8 && root.template-category == 1: VerticalLayout {
                     padding: 8px; spacing: 8px;
                     Text { text: "Project Templates"; color: Theme.fg; font-size: Theme.fs-lg; font-weight: Theme.weight-title; }
-                    Text { text: "Save the current project's design and bundled assets in the existing media-slot template format."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                    Text { text: "Save reusable editing settings only. Media, narration, text content and source timeline structure are excluded."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                     Button { label: "Save as Template"; glyph: Glyph.slot; primary: true; block: true; clicked => { root.save-template(); } }
+                    for name in root.project-style-names: VerticalLayout {
+                        spacing: 4px;
+                        Text { text: name; color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
+                        Button { label: "Apply Template"; block: true; clicked => { root.apply-project-style(name); } }
+                    }
                 }
                 if root.tab == 6 && root.adjustment-page == 3: CanvasPresetLibrary { }
                 if root.tab == 6 && root.adjustment-page != 3: VerticalLayout {
