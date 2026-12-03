@@ -10830,11 +10830,34 @@ impl Studio {
     }
 
     /// The Templates shelf saves appearance settings, never the project content.
+    fn capture_project_style(&self)->Result<concat_project::project_style::ProjectStyle,String>{
+        let session=self.session.as_ref().ok_or("No project is open")?;
+        let mut style=concat_project::project_style::capture(session.project())?;
+        let draft=concat_project::project_style::AuthoringSettings{
+            transition_duration:self.transition_draft_duration,
+            transition_intensity:self.transition_draft_intensity,
+            selected_effect:self.effect_selected.as_deref().map(|id|self.effect_application(id)),
+        };
+        draft.validate()?;
+        style.authoring=Some(draft);
+        Ok(style)
+    }
+
+    fn restore_project_style_authoring(&mut self,draft:Option<concat_project::project_style::AuthoringSettings>){
+        let Some(draft)=draft else{return;};
+        self.transition_draft_duration=draft.transition_duration;
+        self.transition_draft_intensity=draft.transition_intensity;
+        if let Some(effect)=draft.selected_effect.filter(|e|Self::effect_package(&e.id).is_some()){
+            self.effect_drafts.insert(effect.id.clone(),effect.params);
+            self.effect_selected=Some(effect.id);
+        }
+        // Do not save these values as application-wide defaults.
+    }
+
     pub(crate) fn save_project_style(&mut self,name:&str) {
         self.flush_commit();
         let result=(||->Result<String,String>{
-            let session=self.session.as_ref().ok_or("No project is open")?;
-            let style=concat_project::project_style::capture(session.project())?;
+            let style=self.capture_project_style()?;
             let name=if name.trim().is_empty(){format!("{} style",self.project_name)}else{name.trim().to_owned()};
             templates::styles::save(&self.host.dirs.config,&name,style)?;
             Ok(format!("Saved project style: {name} (settings only)"))
@@ -10845,9 +10868,9 @@ impl Studio {
     pub(crate) fn manage_project_style(&mut self,mode:&str,id:&str,name:&str){
         self.flush_commit();
         let result=(||->Result<serde_json::Value,String>{
-            let session=self.session.as_ref().ok_or("No project is open")?;
+            if self.session.is_none(){return Err("No project is open".into());}
             if self.compound_edit_scope.is_some(){return Err("Exit compound editing before changing a project style".into());}
-            let style=if mode=="style_update"{Some(concat_project::project_style::capture(session.project())?)}else{None};
+            let style=if mode=="style_update"{Some(self.capture_project_style()?)}else{None};
             templates::styles::manage(&self.host.dirs.config,mode,id,name,style,None)
         })();
         match result{
@@ -10887,7 +10910,7 @@ impl Studio {
     fn commit_project_style(&mut self,plan:concat_project::project_style::ApplyPlan){
         let message=format!("Applied style to {} targets; {} protected targets skipped",plan.targets,plan.skipped);
         match self.apply_result(Command::Batch{commands:plan.commands}){
-            Ok(_)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)
+            Ok(_)=>{self.restore_project_style_authoring(plan.authoring);self.notify(&message,false);},Err(error)=>self.notify(&error,true)
         }
     }
 
