@@ -686,7 +686,7 @@ pub mod styles {
         let mut entry=named_entry(&dir,id)?;
         let mut deleted=false;
         match mode {
-            "style_update"=>{entry.style=style.ok_or("Missing project settings")?;write_entry(&dir,&entry,true)?;}
+            "style_update"=>{let mut next=style.ok_or("Missing project settings")?;if next.authoring.is_none(){next.authoring=entry.style.authoring.clone();}entry.style=next;write_entry(&dir,&entry,true)?;}
             "style_rename"=>{
                 let old=dir.join(filename(id)?);
                 let new=name.trim();
