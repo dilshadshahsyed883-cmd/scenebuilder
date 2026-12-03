@@ -864,13 +864,25 @@ impl Studio {
 
     /// The GUI's independent slots use precisely the same command composer
     /// as Live and Headless MCP, retaining native keys and undo history.
-    pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool){
+    pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool,smart:bool){
+        let make_slot=|index:i32,seconds:f32|{
+            if index<0{return serde_json::Value::Null;}
+            let mut slot=serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)});
+            if smart&&canvas_preset_index(index).is_some(){
+                let saved=self.animation_settings(index);
+                let [start,peak,end]=self.smart_motion_scales(index);
+                let controls=CanvasMotionControls{start_scale:start,middle_scale:peak,end_scale:end,..saved.canvas};
+                let mut raw=serde_json::to_value(controls).unwrap_or_default();
+                if let Some(fields)=raw.as_object_mut(){for key in ["auto_fit","duration_seconds","blur"]{fields.remove(key);}fields.insert("smart_extra".into(),serde_json::json!(self.smart_motion_extra(index)));}
+                slot["smart"]=serde_json::json!(true);slot["settings"]=raw;
+            }
+            slot
+        };
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
             if !images&&!videos{return;}
-            let slot=|index:i32,seconds:f32|if index<0{serde_json::Value::Null}else{serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)})};
             let mut settings=serde_json::Map::new();
-            if in_index!=-2{settings.insert("in".into(),slot(in_index,in_seconds));}
-            if out_index!=-2{settings.insert("out".into(),slot(out_index,out_seconds));}
+            if in_index!=-2{settings.insert("in".into(),make_slot(in_index,in_seconds));}
+            if out_index!=-2{settings.insert("out".into(),make_slot(out_index,out_seconds));}
             self.apply_parent_motion(&serde_json::json!({"mode":"slots","settings":settings}));
             return;
         }
@@ -889,10 +901,6 @@ impl Studio {
                 && (!selected_only||self.selection.contains(&c.id)))
             .map(|c|c.id.clone()).collect();
         if ids.is_empty(){self.notify("Select eligible original picture clips.",true);return;}
-        let make_slot=|index:i32,seconds:f32|{
-            if index<0{return serde_json::Value::Null;}
-            serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)})
-        };
         let mut settings=serde_json::Map::new();
         if in_index != -2 { settings.insert("in".into(),make_slot(in_index,in_seconds)); }
         if out_index != -2 { settings.insert("out".into(),make_slot(out_index,out_seconds)); }
@@ -955,13 +963,14 @@ impl Studio {
             .and_then(|v|serde_json::from_value::<concat_project::canvas_motion::SmartMotionExtra>(v.clone()).ok())
             .filter(|v|v.valid()).unwrap_or_default()
     }
-    pub fn remember_smart_motion_scales(&mut self,index:i32,start:f32,peak:f32,end:f32,rotation:f32,easing:i32) {
+    pub fn remember_smart_motion_scales(&mut self,index:i32,data:crate::ui::SmartMotionScales) {
+        let (start,peak,end,rotation,easing)=(data.start,data.peak,data.end,data.rotation,data.easing);
         let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return;};
         let scales=[f64::from(start),f64::from(peak),f64::from(end)];
         if !scales.iter().all(|v|v.is_finite()&&(1.0..=2.0).contains(v)){return;}
         let key=id.replacen("canvas-motion.","smart-motion.",1);
         let Ok(easing)=u8::try_from(easing) else{return;};
-        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(rotation),easing};
+        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(rotation),easing,bezier:[data.x1,data.y1,data.x2,data.y2].map(f64::from)};
         if !extra.valid(){return;}
         let value=serde_json::json!(scales);
         let extra_key=format!("{key}.extra");
@@ -1128,7 +1137,7 @@ impl Studio {
         let smart=ui.get_smart_motion_mode() && canvas_preset_index(index).is_some();
         if smart{let scales=ui.get_smart_motion_scales();canvas.start_scale=f64::from(scales.start);canvas.middle_scale=f64::from(scales.peak);canvas.end_scale=f64::from(scales.end);}
         let scales=ui.get_smart_motion_scales();
-        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(scales.rotation),easing:u8::try_from(scales.easing).unwrap_or(255)};
+        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(scales.rotation),easing:u8::try_from(scales.easing).unwrap_or(255),bezier:[scales.x1,scales.y1,scales.x2,scales.y2].map(f64::from)};
         let auto_fit=canvas.auto_fit;
         let mut seconds=Vec::new();
         for clip in &self.timeline().clips {
@@ -1314,7 +1323,7 @@ impl Studio {
         controls.start_scale=f64::from(scales.start);
         controls.middle_scale=f64::from(scales.peak);
         controls.end_scale=f64::from(scales.end);
-        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(scales.rotation),easing:u8::try_from(scales.easing).unwrap_or(255)};
+        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(scales.rotation),easing:u8::try_from(scales.easing).unwrap_or(255),bezier:[scales.x1,scales.y1,scales.x2,scales.y2].map(f64::from)};
         if !controls.valid_smart()||!extra.valid(){self.notify("Invalid Smart Motion settings.",true);return;}
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
             let (_,row)=choices[if mode==0{0}else{fresh_draw()(choices.len())}];
