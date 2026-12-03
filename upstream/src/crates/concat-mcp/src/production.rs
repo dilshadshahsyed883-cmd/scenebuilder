@@ -881,8 +881,8 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         parent["maxActiveRenderDepth"] = json!(16);
         parent["styleFields"] = json!(["scale","offsetX","offsetY","rotation","stretchX","stretchY","opacity","keys","effects","mask","motion"]);
         parent["reset"] = json!({"identityStyle":{},"disableStyle":null,"ungroups":false,"note":"Both replace the entire parent style; copy existing fields for a partial appearance change."});
-        parent["keyframes"] = json!({"fields":["property","at","value","ease"],"properties":["scale","offsetX","offsetY","rotation","opacity","maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather"],"atRange":[0,1],"maskKeysRequireMask":true,"maxKeys":2048});
-        parent["mask"] = json!({"field":"mask","shapes":["linear","mirror","circle","rectangle","heart","star"],"fields":["shape","x","y","width","height","rotation","roundness","feather","invert"],"remove":null});
+        parent["keyframes"] = json!({"fields":["property","at","value","ease"],"properties":["scale","offsetX","offsetY","rotation","opacity","maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather","maskExpansion","maskOpacity"],"atRange":[0,1],"maskKeysRequireMask":true,"maxKeys":2048});
+        parent["mask"] = json!({"field":"mask","shapes":["linear","mirror","circle","rectangle","heart","star"],"fields":["shape","x","y","width","height","rotation","roundness","feather","expansion","opacity","invert"],"remove":null});
         parent["effects"] = json!({"op":"applyCompoundEffect","modes":["apply","remove"],"catalogueFamilies":["effect","particle"],"presetField":"presetId","settings":"Optional nonempty scalar overrides for supported effects; omit for named filter looks.","styleEntryFields":["id","params","enabled","keys"],"maxEffects":128,"note":"Removal deletes matching entries including keys. Particle application may replace another particle. Catalogue eligibility is not parent renderer verification."});
         // Read named looks from the same bundled profile used by the native command.
         let profile: Value = serde_json::from_str(include_str!("../../../../../cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json")).map_err(|e| ApiError::failed(e.to_string()))?;
@@ -905,6 +905,17 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "captions":"Create or import on main timeline; collapsed narration source is not an implicit target.",
             "audioExtraction":"Use edit_apply with an explicit editCompoundChildren wrapper and extractAudio child ID. Independent physical audio is placed on the main timeline; no dry-run batch or parent appearance change.",
             "speedReverse":"Parent uniform relative speed is supported with batch_edit native_commands retimeCompound (groupId, factor). Existing child rates and normalized keys are retained proportionally; protected links, collisions and invalid seams are refused. Parent reverse remains unsupported."
+        });
+        out["nativeMasks"] = json!({
+            "tool":"clip_mask","shapes":["linear","mirror","circle","rectangle","heart","star"],
+            "clipKinds":["image","video","text","shape"],"overlayMembers":true,
+            "fields":["shape","x","y","width","height","rotation","roundness","feather","expansion","opacity","invert"],
+            "expansionRange":[-1,1],"opacityRange":[0,1],"opacityMeaning":"0 bypass; 1 full mask strength",
+            "keyframeProperties":["maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather","maskExpansion","maskOpacity"],
+            "compoundChild":{"scopeField":"compoundGroupId","tool":"clip_mask"},
+            "compoundParent":{"tool":"batch_edit","command":"setCompoundStyle"},
+            "remove":null,"gpuMaskBundleContractVersion":4,
+            "verification":"Source capability only; deployed CUDA worker and actual rendering require independent verification."
         });
         out["compoundValidation"] = json!({"tool":"timeline_validate","valid":"compoundHierarchyValid","error":"compoundHierarchyError","note":"Structural hierarchy and active parent render-descriptor validation, not filesystem or visual verification."});
     }
