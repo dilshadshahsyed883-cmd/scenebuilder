@@ -1,8 +1,20 @@
 name: SceneBuilder resumable test orchestrator
-run-name: ${{ inputs.orchestrate && 'SceneBuilder test orchestrator' || format('Concat planned source ({0})', inputs.only_stages || inputs.resume_from || 'full') }} @ ${{ github.ref_name }}
+run-name: ${{ inputs.suite != 'planned' && format('SceneBuilder source suite ({0})', inputs.suite) || inputs.orchestrate && 'SceneBuilder test orchestrator' || format('Concat planned source ({0})', inputs.only_stages || inputs.resume_from || 'full') }} @ ${{ github.ref_name }}
 on:
   workflow_dispatch:
     inputs:
+      suite:
+        description: 'Select a test suite; planned supports automatic resume planning'
+        type: choice
+        default: planned
+        options:
+          - planned
+          - canvas_native
+          - caption_presets
+          - gpu_captions
+          - gpu_concurrency
+          - gpu_png
+          - groq_editor
       orchestrate:
         description: 'Plan missing tests using successful stage history (disable for direct stage selection)'
         type: boolean
@@ -39,11 +51,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: concat-planned-source-${{ github.ref_name }}-${{ inputs.orchestrate && 'orchestrator' || 'checks' }}
+  group: concat-planned-source-${{ github.ref_name }}-${{ inputs.suite }}-${{ inputs.suite == 'planned' && inputs.orchestrate && 'orchestrator' || 'checks' }}
   cancel-in-progress: false
 jobs:
   orchestrator:
-    if: inputs.orchestrate == true
+    if: inputs.suite == 'planned' && inputs.orchestrate == true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -67,7 +79,7 @@ jobs:
           if [ "$DISPATCH_PENDING" = true ]; then args+=(--dispatch); fi
           python tools/test_orchestrator.py --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME" --head "$GITHUB_SHA" --exclude-run "$GITHUB_RUN_ID" "${args[@]}"
   scope:
-    if: inputs.orchestrate != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: inputs.suite == 'planned' && inputs.orchestrate != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -225,3 +237,140 @@ jobs:
       - name: builder UI contract
         if: steps.resume.outputs.builder_ui == 'true' && steps.scope.outputs.builder == 'true'
         run: python upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
+
+  native-engine:
+    if: inputs.suite == 'canvas_native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+          components: rustfmt
+      - name: Parse edited Rust files
+        run: |
+          for path in upstream/src/crates/concat-project/src/{canvas_motion,canvas_preset,motion_preset,animation_settings}.rs \
+                      upstream/src/crates/concat/src/{lib,prefs,studio}.rs \
+                      upstream/src/crates/concat/src/studio/bulk_presets.rs; do
+            rustfmt --edition 2024 --emit stdout "$path" > /dev/null
+          done
+      - name: Check native Canvas and Basic/Physics project tests
+        working-directory: upstream/src
+        run: |
+          cargo test --locked -p concat-project --lib canvas_motion
+          cargo test --locked -p concat-project --lib canvas_preset
+          cargo test --locked -p concat-project --lib motion_preset
+          cargo test --locked -p concat-project --lib animation_settings
+
+  caption-source-regressions:
+    if: inputs.suite == 'caption_presets'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: '1.93.0'
+          components: rustfmt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deterministic caption fixture dependencies
+        run: python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt numpy==2.2.6
+      - name: Python source and nine-caption UI contracts
+        run: |
+          python -m compileall -q cloud_render/scenebuilder
+          python upstream/src/crates/concat/tests/test_caption_preset_ui_71.py
+          python -m unittest -v cloud_render.scenebuilder.tests.test_caption_preset_2 cloud_render.scenebuilder.tests.test_project_bundle
+      - name: Native caption schema, save/reopen, Undo/Redo and artifact tests
+        working-directory: upstream/src
+        run: |
+          cargo test --locked -p concat-project --features schema --lib caption_preset_settings_tests
+          cargo test --locked -p concat-project --features schema --lib gpu_captions
+      - name: Slint complete source tree syntax (no app build)
+        run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
+      - name: Rust source parse only (no EXE)
+        run: |
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-project/src/gpu_captions.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-project/src/commands/editing.rs > /dev/null
+
+  captions-source-only:
+    if: inputs.suite == 'gpu_captions'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU-only deterministic test dependencies
+        run: python -m pip install Pillow==12.0.0 numpy==2.2.6
+      - name: Check source syntax
+        run: python -m py_compile cloud_render/scenebuilder/gpu/caption_jobs.py cloud_render/scenebuilder/gpu/worker.py cloud_render/scenebuilder/tests/test_gpu_caption_jobs.py
+      - name: Run mocked ASR, caption renderer and worker API tests (no Docker or GPU)
+        run: python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_caption_jobs cloud_render.scenebuilder.tests.test_gpu_worker
+
+  concurrency:
+    if: inputs.suite == 'gpu_concurrency'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check Python syntax
+        run: python -m py_compile cloud_render/scenebuilder/gpu/worker.py cloud_render/scenebuilder/tests/test_gpu_render_concurrency.py
+      - name: Run serial and parallel worker regressions
+        run: python -m unittest cloud_render.scenebuilder.tests.test_gpu_render_concurrency cloud_render.scenebuilder.tests.test_gpu_worker -v
+
+  png-zip-source-only:
+    if: inputs.suite == 'gpu_png'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install FFmpeg for real-media ZIP and caption audio fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install Pillow==12.0.0 numpy==2.2.6
+      - name: Compile GPU worker source
+        run: python -m compileall -q cloud_render/scenebuilder
+      - name: JPEG/PNG decode, alpha, actual ZIP and legacy retry
+        run: python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_png_support
+      - name: Windows preflight to worker feature-validation parity
+        run: python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_compat_validation
+
+  editor-wiring:
+    if: inputs.suite == 'groq_editor'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+          components: rustfmt
+      - name: Parse edited Rust modules (no EXE or native typecheck)
+        run: |
+          for file in upstream/src/crates/concat/src/panes/{settings,captions}.rs upstream/src/crates/concat/src/{lib,prefs,studio}.rs; do
+            rustfmt --edition 2024 --emit stdout "$file" > /dev/null
+          done
+      - name: Slint UI source check only
+        run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
+      - name: Existing caption UI contract
+        run: python upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py

@@ -143,6 +143,8 @@ ADDITIONAL_SOURCE_SUITES = (
 )
 GATES.extend(gate(key, workflow, job, job, steps)
              for key, workflow, job, steps in ADDITIONAL_SOURCE_SUITES)
+# Old workflow paths remain historical evidence identifiers after consolidation.
+MERGED_SUITES = {key: workflow for key, workflow, _, _ in ADDITIONAL_SOURCE_SUITES}
 
 # Routing-only steps do not execute production checks. Execution inputs are
 # otherwise compared, including setup actions, pinned versions and job env.
@@ -268,12 +270,24 @@ class History:
         return self.logs[key]
 
     def decide(self, g):
-        current = signature(g, self.document(self.head, g.workflow))
+        merged = g.key in MERGED_SUITES
+        current_workflow = PLANNED if merged else g.workflow
+        current = signature(g, self.document(self.head, current_workflow))
         if current is None:
             raise RuntimeError("Current gate definition missing: " + g.key)
         changed = None
         for run in self.runs:
-            if run["path"] != WORKFLOWS + g.workflow:
+            path = run["path"]
+            title = run.get("display_title", "")
+            if merged and path == WORKFLOWS + PLANNED:
+                if not title.startswith(f"SceneBuilder source suite ({g.key}) @ "):
+                    continue
+                evidence_workflow = PLANNED
+            elif path == WORKFLOWS + g.workflow:
+                if g.workflow == PLANNED and title.startswith("SceneBuilder source suite ("):
+                    continue
+                evidence_workflow = g.workflow
+            else:
                 continue
             jobs = self.get_jobs(run)
             matching = [j for j in jobs if j["name"] == g.job_name]
@@ -294,7 +308,7 @@ class History:
                 if invalid:
                     changed = invalid[0]
                     continue
-                old = signature(g, self.document(run["head_sha"], g.workflow), legacy)
+                old = signature(g, self.document(run["head_sha"], evidence_workflow), legacy)
                 if old != current:
                     changed = "workflow execution inputs changed"
                     continue
@@ -339,9 +353,9 @@ def dispatch_plan(states):
         selection = pending & {"home_linux", "home_windows"}
         mode = "linux" if selection == {"home_linux"} else "windows" if selection == {"home_windows"} else "all"
         calls.append(("concat-home-project-management-tests.yml", {"group": mode}))
-    for key, workflow, _, _ in ADDITIONAL_SOURCE_SUITES:
+    for key, _, _, _ in ADDITIONAL_SOURCE_SUITES:
         if key in pending:
-            calls.append((workflow, {}))
+            calls.append((PLANNED, {"orchestrate": "false", "suite": key}))
     return calls
 
 
@@ -351,7 +365,7 @@ def self_test():
                           "home_ui": "passed"}) == [(PLANNED, {"orchestrate": "false", "only_stages": "caption_ui"})]
     assert dispatch_plan({"worker": "running", "caption_ui": "pending"}) == []
     assert dispatch_plan({"gpu_captions": "pending", "canvas_native": "passed"}) == [
-        ("concat-gpu-captions-source.yml", {})]
+        (PLANNED, {"orchestrate": "false", "suite": "gpu_captions"})]
     assert dispatch_plan({"native_compile": "passed", "native_mcp": "pending"}) == [
         (NATIVE, {"full_native_check": "true", "native_only": "true", "native_stages": "mcp"})]
     assert dispatch_plan({"groq_transcript": "passed", "groq_mcp_syntax": "pending"}) == [
