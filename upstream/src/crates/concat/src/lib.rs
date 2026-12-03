@@ -1811,8 +1811,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         keys.on_remember_animation(on_lanes!(|state,index:i32,strength:f32,duration:f32,speed:f32,intensity:f32,canvas:CanvasMotionData| {
             state.remember_animation_settings(index,strength,duration,speed,intensity,canvas);
         }));
-        keys.on_remember_smart_motion_scales(on_lanes!(|state,index:i32,start:f32,peak:f32,end:f32| {
-            state.remember_smart_motion_scales(index,start,peak,end);
+        keys.on_remember_smart_motion_scales(on_lanes!(|state,index:i32,start:f32,peak:f32,end:f32,rotation:f32,easing:i32| {
+            state.remember_smart_motion_scales(index,start,peak,end,rotation,easing);
         }));
         keys.on_reset_smart_motion_scales(on_lanes!(|state,index:i32| {
             state.reset_smart_motion_scales(index);
@@ -1832,12 +1832,13 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             Shell::with(|shell,_| {
                 let settings=shell.studio.borrow().animation_settings(index);
                 let [start,peak,end]=shell.studio.borrow().smart_motion_scales(index);
+                let extra=shell.studio.borrow().smart_motion_extra(index);
                 let c=settings.canvas;
                 let (start_x,start_y)=c.start_anchor.map_or((0.0,0.0),|v|(v[0],v[1]));
                 let (end_x,end_y)=c.end_anchor.map_or((0.0,0.0),|v|(v[0],v[1]));
                 result=AnimationInspectorData {strength:settings.physics.strength as f32,duration:settings.physics.duration as f32,
                     speed:settings.physics.speed as f32,intensity:settings.physics.intensity as f32,
-                    smart_scales:crate::ui::SmartMotionScales{start:start as f32,peak:peak as f32,end:end as f32},
+                    smart_scales:crate::ui::SmartMotionScales{start:start as f32,peak:peak as f32,end:end as f32,rotation:extra.rotation_degrees as f32,easing:i32::from(extra.easing)},
                     canvas:CanvasMotionData {start_scale:c.start_scale as f32,
                         middle_scale:c.middle_scale as f32,peak_time:c.peak_time as f32,auto_fit:c.auto_fit,
                         end_scale:c.end_scale as f32,duration:c.duration_seconds as f32,
