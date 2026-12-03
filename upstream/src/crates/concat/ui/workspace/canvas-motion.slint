@@ -2,7 +2,7 @@
 import { Theme } from "../theme/theme.slint";
 import { Button } from "../primitives/modal.slint";
 import { Select } from "../primitives/select.slint";
-import { Param, ParamFormat, Check } from "../inspector/controls.slint";
+import { Param, ParamFormat, Check, SearchField } from "../inspector/controls.slint";
 import { Keyframes, CanvasMotionData } from "../timeline/model.slint";
 
 export component CanvasMotionPanel inherits VerticalLayout {
@@ -13,6 +13,7 @@ export component CanvasMotionPanel inherits VerticalLayout {
     in property <bool> inspector-mode: false;
     property <CanvasMotionData> settings <=> Keyframes.canvas-motion;
     in-out property <bool> smart-mode <=> Keyframes.smart-motion-mode;
+    property <string> custom-preset-name: "";
     spacing: 8px;
 
     if !root.inspector-mode: Text {
@@ -156,6 +157,14 @@ export component CanvasMotionPanel inherits VerticalLayout {
         options: ["Linear", "Smooth", "Cinematic"];
         current: root.settings.easing;
         changed(index) => { root.settings.easing = index; }
+    }
+    if root.smart-mode: VerticalLayout {
+        spacing: 6px;
+        Text { text: "Named Smart Motion preset"; color: Theme.fg; font-size: Theme.fs-sm; }
+        SearchField { text <=> root.custom-preset-name; placeholder: "Preset name"; edited(value) => { root.custom-preset-name = value; } }
+        Button { label: "Save Named Preset"; enabled: root.custom-preset-name != ""; clicked => { Keyframes.save-named-smart-motion(root.custom-preset-name,root.preset < 21 ? root.preset + 9 : root.preset + 24,root.settings,Keyframes.smart-motion-scales,root.images,root.videos,false); } }
+        Button { label: "Update Named Preset"; enabled: root.custom-preset-name != ""; clicked => { Keyframes.save-named-smart-motion(root.custom-preset-name,root.preset < 21 ? root.preset + 9 : root.preset + 24,root.settings,Keyframes.smart-motion-scales,root.images,root.videos,true); } }
+        Text { text: "Manage saved presets in Templates > Custom. Apply, rename, update, favorite or delete there."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
     }
     // Save Default / Reset Default are rendered once by the shared
     // animation inspector, which applies to Basic, Physics and Canvas.
