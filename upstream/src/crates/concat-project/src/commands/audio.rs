@@ -305,6 +305,10 @@ fn apply_music_ducking(
         }
         let points = duck_envelope(&speech, clip.start, clip.duration, gain, attack, release);
         if !points.is_empty() {
+            // Keep authoring within the existing GPU manifest key budget.
+            if clip.keys.len() + points.len() > 2048 {
+                return Err(duck_error("Ducking exceeds the GPU keyframe limit; split the music clip first"));
+            }
             let keys: Vec<_> = points.into_iter().map(|(at, factor)| crate::model::ClipKey {
                 property: KeyProperty::Volume, at, value: clip.volume * factor, ease: KeyEase::LINEAR,
             }).collect();

@@ -167,8 +167,15 @@ def volume_envelope(indices, sound, xp):
         return xp.full(indices.shape, sound.volume, dtype=xp.float32)
     times = xp.asarray([p[0] for p in points], dtype=xp.float64)
     values = xp.asarray([p[1] for p in points], dtype=xp.float64)
+    # Subtract the two timeline origins before adding the local clock. The
+    # local clock is float64 for keyed audio, retaining individual samples
+    # on long projects and across arbitrary CUDA block boundaries.
+    fraction = xp.clip((indices + (sound.start / 30 - sound.key_start)) / sound.key_duration, 0, 1)
+    if all(tuple(p[2]) == (0, 0, 1, 1) for p in points):
+        # Generated ducking uses linear ramps; avoid the per-sample Bezier
+        # search and its temporary arrays for this common case.
+        return xp.maximum(0, xp.interp(fraction, times, values)).astype(xp.float32)
     curves = xp.asarray([p[2] for p in points], dtype=xp.float64)
-    fraction = xp.clip((indices + sound.start / 30 - sound.key_start) / sound.key_duration, 0, 1)
     right = xp.searchsorted(times, fraction, side="right")
     a = xp.clip(right - 1, 0, len(points) - 1)
     b = xp.clip(right, 0, len(points) - 1)
@@ -194,7 +201,8 @@ def add_audio_cuda(target, samples, relative_start, sound, xp):
     """GPU gain envelope and additive float32 mixing (xp is NumPy in CPU-only tests)."""
     if not samples.size:
         return
-    indices = (xp.arange(samples.shape[0], dtype=xp.float32) + relative_start) / SAMPLE_RATE
+    clock = xp.float64 if getattr(sound, "volume_keys", ()) else xp.float32
+    indices = (xp.arange(samples.shape[0], dtype=clock) + relative_start) / SAMPLE_RATE
     gain = volume_envelope(indices, sound, xp)
     if sound.fade_in:
         gain *= xp.clip(indices / min(sound.fade_in, sound.seconds), 0, 1)

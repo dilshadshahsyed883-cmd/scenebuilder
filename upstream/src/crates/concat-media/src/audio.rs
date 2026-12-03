@@ -92,8 +92,8 @@ const EASE_STEPS: usize = 12;
 ///
 /// The shape is `Track::value_at` written out: hold the first key's value
 /// before it, hold the last key's after it, and run straight between
-/// neighbours. Nested `if`s rather than anything cleverer, because that is
-/// what the expression language has.
+/// neighbours. A balanced tree of `if`s keeps large narration ducking
+/// envelopes within the expression parser's nesting limits.
 ///
 /// Straight, and never eased, because an ease is a cubic bezier and solving
 /// one for y at a given x takes a loop the expression language does not
@@ -111,32 +111,36 @@ fn volume_expr(track: &Track, duration: f64) -> Option<String> {
     if duration <= 0.0 {
         return Some(format!("{:.6}", first.value.max(0.0)));
     }
-    let gain = |value: f64| format!("{:.6}", value.max(0.0));
-    let x = format!("(t/{duration:.6})");
+    let gain = |value: f64| format!("{:.12}", value.max(0.0));
+    let x = format!("(t/{duration:.12})");
 
-    // From the tail back: each step wraps what it has in "before this key,
-    // ride this segment".
-    let mut expr = gain(keys[keys.len() - 1].value);
-    for pair in keys.windows(2).rev() {
-        let (a, b) = (pair[0], pair[1]);
-        let span = b.at - a.at;
-        let segment = if span <= 0.0 {
-            gain(b.value)
-        } else {
-            format!(
-                "({}+({})*clip(({x}-{:.6})/{span:.6},0,1))",
+    // Use a balanced decision tree, not a linear chain of nested ifs:
+    // a long narration may generate hundreds of ducking segments.
+    fn segments(keys: &[concat_core::animate::Key], x: &str, gain: &impl Fn(f64) -> String) -> String {
+        if keys.len() == 2 {
+            let (a, b) = (keys[0], keys[1]);
+            let span = b.at - a.at;
+            if span <= 0.0 {
+                return gain(b.value);
+            }
+            return format!(
+                "({}+({})*clip(({x}-{:.15})/{span:.15},0,1))",
                 gain(a.value),
-                format_args!("{:.6}", b.value.max(0.0) - a.value.max(0.0)),
+                format_args!("{:.12}", b.value.max(0.0) - a.value.max(0.0)),
                 a.at
-            )
-        };
-        expr = format!("if(lte({x},{:.6}),{segment},{expr})", b.at);
+            );
+        }
+        let middle = keys.len() / 2;
+        let left = segments(&keys[..=middle], x, gain);
+        let right = segments(&keys[middle..], x, gain);
+        format!("if(lte({x},{:.15}),{left},{right})", keys[middle].at)
     }
-    Some(format!(
-        "if(lte({x},{:.6}),{},{expr})",
-        first.at,
-        gain(first.value)
-    ))
+    if keys.len() == 1 {
+        return Some(gain(first.value));
+    }
+    // The end segments clamp their interpolation, holding both endpoint
+    // gains outside the keyed interval without additional conditions.
+    Some(segments(keys, &x, &gain))
 }
 
 /// Refuses a filter chain that could break out of its slot in the graph.
@@ -945,6 +949,24 @@ mod tests {
             fade_out: 0.0,
             filter_chain: String::new(),
         }
+    }
+
+    #[test]
+    fn long_ducking_gain_expression_has_bounded_nesting() {
+        use concat_core::animate::{Ease, Key};
+        let track = Track::new((0..1024).map(|i| Key {
+            at: f64::from(i) / 1023.0,
+            value: if i % 2 == 0 { 0.8 } else { 0.2 },
+            ease: Ease::LINEAR,
+        }).collect());
+        let expr = volume_expr(&track, 3600.0).expect("ducking expression");
+        let (mut depth, mut peak) = (0, 0);
+        for c in expr.chars() {
+            if c == '(' { depth += 1; peak = peak.max(depth); }
+            if c == ')' { depth -= 1; }
+        }
+        assert_eq!(depth, 0);
+        assert!(peak < 24, "expression nesting: {peak}");
     }
 
     #[test]

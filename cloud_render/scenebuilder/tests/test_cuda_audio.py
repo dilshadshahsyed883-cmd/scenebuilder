@@ -17,7 +17,8 @@ except ImportError:
     np = None
 
 from cloud_render.scenebuilder.hybrid.cuda_audio import (
-    FRAME_SAMPLES, decoder_command, mixed_pcm, mux_cuda_audio,
+    FRAME_SAMPLES, add_audio_cuda, decoder_command, mixed_pcm, mux_cuda_audio,
+    volume_envelope,
 )
 
 
@@ -25,6 +26,13 @@ class FakeGpu:
     """NumPy API substitute used exclusively in tests without NVIDIA hardware."""
     if np is not None:
         float32 = np.float32
+        float64 = np.float64
+        interp = staticmethod(np.interp)
+        maximum = staticmethod(np.maximum)
+        searchsorted = staticmethod(np.searchsorted)
+        where = staticmethod(np.where)
+        zeros_like = staticmethod(np.zeros_like)
+        ones_like = staticmethod(np.ones_like)
         zeros = staticmethod(np.zeros)
         arange = staticmethod(np.arange)
         full = staticmethod(np.full)
@@ -71,6 +79,39 @@ class CudaAudioContractTests(unittest.TestCase):
                           backend=FakeGpu, block_samples=4096)), dtype="<f4")
         self.assertTrue(np.array_equal(small, large))
         self.assertAlmostEqual(float(small[0]), .2, delta=.002)
+
+    def test_ducking_keys_survive_manifest_and_mix_attack_hold_release(self):
+        from cloud_render.scenebuilder.hybrid.project import _volume_keys
+        curve = [(0., .8), (.1, .8), (.2, .2), (.6, .2), (.8, .8), (1., .8)]
+        keys = _volume_keys({"keys": [{"property": "volume", "at": at,
+                                     "value": value, "ease": [0, 0, 1, 1]}
+                                    for at, value in curve]})
+        sound = self.sound(seconds=1., key_start=0., key_duration=1.,
+                           volume_keys=keys, volume=.8)
+        small = np.frombuffer(b"".join(mixed_pcm([sound], 30,
+                          backend=FakeGpu, block_samples=997)), dtype="<f4")
+        large = np.frombuffer(b"".join(mixed_pcm([sound], 30,
+                          backend=FakeGpu, block_samples=4096)), dtype="<f4")
+        np.testing.assert_array_equal(small, large)
+        pcm = small.reshape((-1, 2))
+        # Source is a constant .25 signal; ducking gains are absolute.
+        for time, gain in [(0., .8), (.15, .5), (.4, .2), (.7, .5), (.9, .8)]:
+            self.assertAlmostEqual(float(pcm[round(time * 48000), 0]), .25 * gain, delta=.002)
+
+    def test_long_ducking_clip_keeps_sample_clock_precision(self):
+        linear = (0, 0, 1, 1)
+        offset = 48_000 * 1800
+        duration = 3600.
+        start = offset / 48_000
+        sound = self.sound(seconds=duration, key_start=0., key_duration=duration,
+                           volume_keys=((0., .8, linear), (start/duration, .8, linear),
+                                        ((start+.01)/duration, .2, linear), (1., .2, linear)))
+        samples = np.ones((480, 2), dtype=np.float32)
+        output = np.zeros_like(samples)
+        add_audio_cuda(output, samples, offset, sound, FakeGpu)
+        self.assertAlmostEqual(float(output[0, 0]), .8, places=5)
+        self.assertAlmostEqual(float(output[240, 0]), .5, places=5)
+        self.assertTrue(np.all(np.diff(output[:, 0]) < 0))
 
     def test_bad_source_fails_without_silent_audio_loss(self):
         sound = self.sound(path=Path(self.folder.name)/"missing.wav")
