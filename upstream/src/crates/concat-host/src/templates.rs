@@ -617,3 +617,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }
+
+
+// Settings-only project templates live separately from the legacy media bundles.
+pub mod styles {
+    use std::{fs, io::Write, path::{Path, PathBuf}};
+    use concat_project::project_style::ProjectStyle;
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    fn directory(config:&Path)->PathBuf {config.join("project-styles-v1")}
+    fn filename(name:&str)->Result<String,String> {
+        let name=name.trim();
+        if name.is_empty() || name.chars().count()>100 || name.chars().any(char::is_control) {
+            return Err("Invalid project style name".into());
+        }
+        // A stable encoded filename cannot escape the style library.
+        Ok(format!("{}.json",name.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("")))
+    }
+    #[derive(serde::Serialize,serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry {name:String,style:ProjectStyle}
+    fn read(path:&Path)->Result<Entry,String> {
+        let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>MAX_BYTES as u64 {
+            return Err("Unsafe or oversized project style file".into());
+        }
+        let bytes=fs::read(path).map_err(|e|e.to_string())?;
+        if bytes.len()>MAX_BYTES{return Err("Project style file exceeds size limit".into());}
+        serde_json::from_slice(&bytes).map_err(|e|e.to_string())
+    }
+    pub fn save(config:&Path,name:&str,style:ProjectStyle)->Result<(),String>{
+        let filename=filename(name)?;
+        let dir=directory(config);
+        fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+        if fs::symlink_metadata(&dir).map_err(|e|e.to_string())?.file_type().is_symlink(){
+            return Err("Unsafe project style directory".into());
+        }
+        let lock=dir.join(".library.lock");
+        let guard=fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(lock).map_err(|e|e.to_string())?;
+        guard.try_lock().map_err(|_|"Project style library is busy".to_owned())?;
+        let dest=dir.join(filename);
+        if dest.exists(){return Err("A project style with this name already exists".into());}
+        let bytes=serde_json::to_vec_pretty(&Entry{name:name.trim().to_owned(),style}).map_err(|e|e.to_string())?;
+        if bytes.len()>MAX_BYTES{return Err("Project style exceeds size limit".into());}
+        let temp=dir.join(format!(".{}-{}.tmp",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos()));
+        let result=(||->std::io::Result<()>{let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&temp)?;f.write_all(&bytes)?;f.sync_all()?;drop(f);fs::rename(&temp,&dest)})();
+        if result.is_err(){let _=fs::remove_file(&temp);}
+        result.map_err(|e|e.to_string())
+    }
+    pub fn list(config:&Path)->Vec<String>{
+        let Ok(entries)=fs::read_dir(directory(config)) else {return Vec::new();};
+        let mut names:Vec<_>=entries.filter_map(Result::ok).filter(|e|e.path().extension().is_some_and(|x|x=="json"))
+            .filter_map(|e|read(&e.path()).ok().filter(|v|filename(&v.name).ok().is_some_and(|n|e.file_name().to_str()==Some(n.as_str()))).map(|v|v.name)).collect();
+        names.sort();names.dedup();names
+    }
+    pub fn load(config:&Path,name:&str)->Result<ProjectStyle,String>{
+        let entry=read(&directory(config).join(filename(name)?))?;
+        if entry.name!=name.trim(){return Err("Project style name mismatch".into());}
+        Ok(entry.style)
+    }
+}
