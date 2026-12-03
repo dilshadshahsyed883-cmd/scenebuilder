@@ -210,10 +210,11 @@ fn animation_settings_schema()->Value {
         "focus_middle":anchor,"focus_hold_seconds":n(0.0,3600.0),"delay_seconds":n(0.0,3600.0),
         "blur":n(0.0,1.0),"corners":n(0.0,0.2),"reverse":{"type":"boolean"},
         "start_anchor":nullable_anchor.clone(),"end_anchor":nullable_anchor,"easing":{"type":"string","enum":["Linear","Smooth","Cinematic"]},
-        "seed":{"type":"integer","minimum":0,"maximum":9007199254740991u64}
+        "seed":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+        "smart_extra":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"rotation_degrees":n(-45.0,45.0),"easing":{"type":"integer","minimum":0,"maximum":3}}}
     }});
     let mut phase_controls=controls.clone();
-    if let Some(p)=phase_controls["properties"].as_object_mut(){for key in ["duration","duration_seconds","auto_fit","blur","corners"]{p.remove(key);}}
+    if let Some(p)=phase_controls["properties"].as_object_mut(){for key in ["duration","duration_seconds","auto_fit","blur","corners","smart_extra"]{p.remove(key);}}
     let slot=json!({"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
         "required":["presetIndex","durationSeconds"],"properties":{"presetIndex":{"type":"integer","minimum":0,"maximum":58},
         "durationSeconds":n(0.1,3600.0),"settings":phase_controls}}]});
@@ -1248,7 +1249,7 @@ mod tests{
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_canvas","target":{"kind":"image"},"mode":"apply","presetNumber":1,"settings":{"background":"color","backgroundColor":"#123456","pictureSize":90}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_canvas","target":{"kind":"image"},"mode":"apply","presetNumber":1,"settings":{"adaptivePalette":["#000000","#ffffff"]}}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_adjustment","target":{"kind":"image"},"mode":"set","settings":{"scale":1.2}},{"action":"bulk_adjustment","target":{"kind":"video"},"mode":"fit"}]})).is_ok());
-        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"smart_apply","presetIndex":9,"settings":{"start_scale":1.0,"middle_scale":1.12,"end_scale":1.04}}]})).is_ok());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"smart_apply","presetIndex":9,"settings":{"start_scale":1.0,"middle_scale":1.12,"end_scale":1.04,"smart_extra":{"rotation_degrees":8,"easing":3}}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"apply","presetIndex":9,"settings":{"auto_fit":false,"duration_seconds":3.0}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"in_out","settings":{"in":{"presetIndex":3,"durationSeconds":0.6,"settings":{"strength":1.4,"speed":1.2,"intensity":1.3}},"out":{"presetIndex":43,"durationSeconds":0.4}}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"apply","presetIndex":6,"durationSeconds":1.2,"settings":{"speed":1.4,"strength":1.2}}]})).is_ok());
