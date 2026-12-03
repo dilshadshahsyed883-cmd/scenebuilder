@@ -2145,6 +2145,7 @@ export component MediaPane inherits Rectangle {
         // available if the user returns to its preset, but is not rendered
         // over unrelated pages or a replacement project.
         ParticleBulk.clear-preview();
+        OverlayControls.smart-template-mode = root.tab == 4 && !root.audio-shelf && root.effects-section == 3;
         if root.tab == 4 && !root.audio-shelf && root.effects-section < 2 {
             if root.effects-section == 1 {
                 Library.category-changed(1, "Effects:Particles");
