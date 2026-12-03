@@ -1118,6 +1118,11 @@ export component VideoPanel inherits VerticalLayout {
     property <float> mask-y;
     property <float> mask-width;
     property <float> mask-height;
+    // Inspector-only proportion lock: it never changes stored mask geometry by itself.
+    property <bool> mask-lock: false;
+    property <float> mask-ratio: 1;
+    property <string> mask-owner: "";
+    property <int> mask-owner-shape: -1;
     property <float> mask-rotation;
     property <float> mask-roundness;
     property <float> mask-feather;
@@ -1135,6 +1140,11 @@ export component VideoPanel inherits VerticalLayout {
     ];
 
     function seed() {
+        if (root.mask-owner != root.selected.id || root.mask-owner-shape != root.selected.mask) {
+            root.mask-lock = false;
+            root.mask-owner = root.selected.id;
+            root.mask-owner-shape = root.selected.mask;
+        }
         root.feather = root.selected.cutout-feather;
         root.smoothness = root.selected.stabilize-smoothness;
         root.max-zoom = root.selected.stabilize-max-zoom;
@@ -1771,8 +1781,8 @@ export component VideoPanel inherits VerticalLayout {
                 keyable: true;
                 field: ClipField.mask-x;
                 value <=> root.mask-x;
-                minimum: -1;
-                maximum: 1;
+                minimum: -2;
+                maximum: 2;
                 step: 0.005;
                 default-value: 0;
                 fmt: ParamFormat.centred;
@@ -1786,8 +1796,8 @@ export component VideoPanel inherits VerticalLayout {
                 keyable: true;
                 field: ClipField.mask-y;
                 value <=> root.mask-y;
-                minimum: -1;
-                maximum: 1;
+                minimum: -2;
+                maximum: 2;
                 step: 0.005;
                 default-value: 0;
                 fmt: ParamFormat.centred;
@@ -1797,6 +1807,14 @@ export component VideoPanel inherits VerticalLayout {
             }
 
             // A line has no size, and a mirror only its thickness.
+            if root.mask >= 2: SwitchRow {
+                label: I18n.t("mask.lockProportions");
+                checked: root.mask-lock;
+                toggled(on) => {
+                    root.mask-ratio = Math.max(0.01, root.mask-width) / Math.max(0.01, root.mask-height);
+                    root.mask-lock = on;
+                }
+            }
             if root.mask >= 2: Param {
                 label: I18n.t("common.width");
                 keyable: true;
@@ -1805,11 +1823,19 @@ export component VideoPanel inherits VerticalLayout {
                 minimum: 0.01;
                 maximum: 4;
                 step: 0.01;
-                default-value: 0.66;
+                default-value: root.mask == 3 ? 0.8 : 0.66;
                 fmt: ParamFormat.fraction;
                 unit: "%";
                 unit-scale: 100;
-                changed(v) => { root.set(ClipField.mask-width, v); root.commit(); }
+                changed(v) => {
+                    if (root.mask-lock) {
+                        root.mask-width = Math.max(Math.max(0.01, 0.01 * root.mask-ratio), Math.min(Math.min(4, 4 * root.mask-ratio), v));
+                        root.mask-height = root.mask-width / root.mask-ratio;
+                        root.set(ClipField.mask-width, root.mask-width);
+                        root.set(ClipField.mask-height, root.mask-height);
+                    } else { root.set(ClipField.mask-width, v); }
+                    root.commit();
+                }
             }
 
             if root.mask >= 1: Param {
@@ -1820,11 +1846,19 @@ export component VideoPanel inherits VerticalLayout {
                 minimum: 0.01;
                 maximum: 4;
                 step: 0.01;
-                default-value: root.mask == 1 ? 0.33 : 0.66;
+                default-value: root.mask == 1 ? 0.33 : root.mask == 3 ? 0.5 : 0.66;
                 fmt: ParamFormat.fraction;
                 unit: "%";
                 unit-scale: 100;
-                changed(v) => { root.set(ClipField.mask-height, v); root.commit(); }
+                changed(v) => {
+                    if (root.mask-lock && root.mask >= 2) {
+                        root.mask-height = Math.max(Math.max(0.01, 0.01 / root.mask-ratio), Math.min(Math.min(4, 4 / root.mask-ratio), v));
+                        root.mask-width = root.mask-height * root.mask-ratio;
+                        root.set(ClipField.mask-width, root.mask-width);
+                        root.set(ClipField.mask-height, root.mask-height);
+                    } else { root.set(ClipField.mask-height, v); }
+                    root.commit();
+                }
             }
 
             if root.mask >= 0: Param {
