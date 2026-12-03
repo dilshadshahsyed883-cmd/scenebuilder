@@ -264,7 +264,7 @@ impl SharedBuilder {
             .map_err(std::io::Error::other)).map_err(|e|ApiError::failed(e.to_string()))?;
         let fingerprint=json!({"timeline":t["id"],"media":c["mediaId"],"path":media_path,
             "bytes":metadata.len(),"mtimeSec":modified.as_secs(),"mtimeNano":modified.subsec_nanos(),
-            "sourceStart":c["sourceStart"],"duration":c["duration"],"speed":c["speed"],"audioStream":c["audioStream"]});
+            "sourceStart":c["sourceStart"],"duration":c["duration"],"speed":c["speed"],"audioStream":c["audioStream"],"mediaDuration":m["duration"]});
         Ok((fingerprint,(start*1000.0).round() as u64,(duration*1000.0).round() as u64))
     }
 
@@ -419,9 +419,6 @@ impl SharedBuilder {
             // explicitly supplied, use only the exact shared MP3 sidecar.
             let (file,expected_parent,shared)=if args.get("filename").is_none() &&
                 matches!(std::fs::symlink_metadata(&local),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
-                if fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
-                    return Err(denied("Shared narration JSON requires untrimmed normal-speed narration"));
-                }
                 let root=self.allowed_path(&self.desktop()?.join("Scene builder").join("Narration"))?;
                 let media=PathBuf::from(fingerprint["path"].as_str().ok_or_else(||denied("Missing audio path"))?);
                 if media.parent()!=Some(root.as_path())||!media.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("mp3")){
@@ -448,11 +445,11 @@ impl SharedBuilder {
             if self.narration_source(&dir,&view,source)?.0!=fingerprint {
                 return Err(denied("Narration changed during import; retry with the current audio"));
             }
-            if value["timeBase"].is_null()
-                && (fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0)) {
-                return Err(denied("Raw narration JSON requires untrimmed normal-speed narration"));
-            }
-            let result=concat_speech::groq::import_transcript(&value,duration);
+            let result=concat_speech::groq::import_transcript_for_clip(&value,
+                fingerprint["mediaDuration"].as_f64(),
+                fingerprint["sourceStart"].as_f64().unwrap_or(f64::NAN),
+                fingerprint["duration"].as_f64().unwrap_or(f64::NAN),
+                fingerprint["speed"].as_f64().unwrap_or(f64::NAN));
             if preview {return Ok(concat_speech::groq::normalization_preview(result));}
             let transcript=result.map_err(ApiError::invalid)?;
             let count=transcript["cues"].as_array().map_or(0,Vec::len);
