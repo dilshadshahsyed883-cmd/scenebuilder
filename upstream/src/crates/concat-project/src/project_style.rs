@@ -24,6 +24,32 @@ pub struct ProjectStyle {
     pub timeline_background: Option<Background>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compound_styles: Vec<crate::compound::CompoundStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authoring: Option<AuthoringSettings>,
+}
+
+/// Optional inspector drafts: settings only, never GUI clip selections.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct AuthoringSettings {
+    pub transition_duration: f64,
+    pub transition_intensity: Option<f64>,
+    pub selected_effect: Option<AppliedFilter>,
+}
+impl AuthoringSettings {
+    pub fn validate(&self)->Result<(),String>{
+        if !self.transition_duration.is_finite()||!(0.1..=5.0).contains(&self.transition_duration)
+            ||self.transition_intensity.is_some_and(|v|!v.is_finite()||!(0.0..=1.0).contains(&v)){
+            return Err("Invalid transition draft controls".into());
+        }
+        if let Some(effect)=&self.selected_effect{
+            if !portable_id(&effect.id)||!effect.keys.is_empty()||effect.params.len()>128
+                ||effect.params.iter().any(|(k,v)|!portable_id(k)||!v.is_finite()){
+                return Err("Invalid portable effect draft controls".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -257,11 +283,11 @@ pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
     if roles.is_empty() && compound_styles.is_empty() && caption_preset.is_none() && timeline_background.as_ref().is_none_or(Background::is_none) {
         return Err("No project feature settings to save".into());
     }
-    Ok(ProjectStyle {version:1,roles,caption_preset,timeline_background,compound_styles})
+    Ok(ProjectStyle {version:1,roles,caption_preset,timeline_background,compound_styles,authoring:None})
 }
 
 pub struct SlotPlan {pub base:Clip,pub settings:Value}
-pub struct ApplyPlan { pub commands: Vec<Command>, pub targets: usize, pub skipped: usize, pub slots:Vec<SlotPlan> }
+pub struct ApplyPlan { pub commands: Vec<Command>, pub targets: usize, pub skipped: usize, pub slots:Vec<SlotPlan>, pub authoring:Option<AuthoringSettings> }
 
 /// Resolve destination scopes only at application time. Multiple distinct
 /// settings for a role are cycled in canonical order, not by source media IDs
@@ -271,6 +297,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
     if style.version!=1 || style.compound_styles.len()>MAX_VARIANTS || style.roles.values().any(|v|v.is_empty()||v.len()>MAX_VARIANTS) {
         return Err("Unsupported project style schema".into());
     }
+    if let Some(draft)=&style.authoring{draft.validate()?;}
     let timeline=project.active();
     if timeline.clips.len()>MAX_CLIPS {return Err("Project style exceeds native target limit".into());}
     let frame=1.0/timeline.video.rate().max(1.0);
@@ -444,7 +471,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         commands.push(Command::SetTimelineBackground{timeline_id:timeline.id.clone(),background:background.clone()});
     }
     if commands.is_empty(){return Err("No compatible editable destination settings".into());}
-    Ok(ApplyPlan{commands,targets,skipped,slots})
+    Ok(ApplyPlan{commands,targets,skipped,slots,authoring:style.authoring.clone()})
 }
 
 #[cfg(test)]
