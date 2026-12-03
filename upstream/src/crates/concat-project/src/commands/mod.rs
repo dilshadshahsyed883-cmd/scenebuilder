@@ -110,6 +110,12 @@ pub struct DuckingActivity {
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipPatch {
+    /// Replace only a native shape's fill paint, preserving geometry and animation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_fill: Option<String>,
+    /// Replace only a native shape's stroke paint, preserving stroke width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_stroke: Option<String>,
     /// Explicit identity of a native overlay layer; independent of its editable display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay_member: Option<bool>,
