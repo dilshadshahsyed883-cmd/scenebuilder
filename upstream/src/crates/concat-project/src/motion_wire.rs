@@ -25,7 +25,7 @@ pub fn recipe(frame: f64, controls: impl serde::Serialize) -> Value {
     json!({"version": 1, "frameSeconds": frame, "controls": controls})
 }
 
-fn regenerate(value: &Value, preset: &str, recipe: &Value) -> Option<Vec<ClipKey>> {
+pub(crate) fn regenerate(value: &Value, preset: &str, recipe: &Value) -> Option<Vec<ClipKey>> {
     if recipe.get("version")?.as_u64()? != 1 { return None; }
     let frame = recipe.get("frameSeconds")?.as_f64()?;
     if !frame.is_finite() || frame <= 0.0 { return None; }
