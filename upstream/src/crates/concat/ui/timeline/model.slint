@@ -242,7 +242,8 @@ export global TimelineDrag {
     callback modes-changed(ripple: bool, duplicate: bool);
 }
 
-export struct AnimationInspectorData { strength: float, duration: float, speed: float, intensity: float, canvas: CanvasMotionData }
+export struct SmartMotionScales { start: float, peak: float, end: float }
+export struct AnimationInspectorData { strength: float, duration: float, speed: float, intensity: float, canvas: CanvasMotionData, smart-scales: SmartMotionScales }
 export global Keyframes {
     in property <LayoutSelectionData> layout-clip;
     callback layout-set(field: ClipField, value: float);
@@ -277,6 +278,10 @@ export global Keyframes {
     // Working edits stay local until the explicit Save Default action.
     callback remember-animation(index:int,strength:float,duration:float,speed:float,intensity:float,canvas:CanvasMotionData);
     callback reset-animation(index:int);
+    callback remember-smart-motion-scales(index:int, start:float, peak:float, end:float);
+    callback reset-smart-motion-scales(index:int);
+    in-out property <bool> smart-motion-mode: false;
+    in-out property <SmartMotionScales> smart-motion-scales: {start:1.0,peak:1.12,end:1.04};
     callback has-animation-default(index:int)->bool;
     callback load-animation(index:int)->AnimationInspectorData;
     callback clear-generated-motion(images: bool, videos: bool, selected-only: bool);
@@ -290,7 +295,8 @@ export global Keyframes {
             || physics-speed != animation-saved.speed
             || ((animation-selected < 6 || (animation-selected >= 30 && animation-selected < 37)) && physics-intensity != animation-saved.intensity)
             || canvas-motion.auto-fit != animation-saved.canvas.auto-fit)
-        : (canvas-motion.start-scale != animation-saved.canvas.start-scale
+        : ((smart-motion-mode && (smart-motion-scales.start != animation-saved.smart-scales.start || smart-motion-scales.peak != animation-saved.smart-scales.peak || smart-motion-scales.end != animation-saved.smart-scales.end))
+            || canvas-motion.start-scale != animation-saved.canvas.start-scale
             || canvas-motion.middle-scale != animation-saved.canvas.middle-scale
             || canvas-motion.peak-time != animation-saved.canvas.peak-time
             || canvas-motion.auto-fit != animation-saved.canvas.auto-fit
@@ -319,11 +325,13 @@ export global Keyframes {
     public function save-current() {
         if animation-selected < 0 { return; }
         Keyframes.remember-animation(animation-selected,physics-strength,physics-duration,physics-speed,physics-intensity,canvas-motion);
+        if smart-motion-mode { Keyframes.remember-smart-motion-scales(animation-selected,smart-motion-scales.start,smart-motion-scales.peak,smart-motion-scales.end); }
         Keyframes.restore-current();
     }
     public function reset-current() {
         if animation-selected < 0 { return; }
         Keyframes.reset-animation(animation-selected);
+        if smart-motion-mode { Keyframes.reset-smart-motion-scales(animation-selected); }
         Keyframes.restore-current();
     }
     public function restore-current() {
@@ -336,6 +344,7 @@ export global Keyframes {
         physics-speed=animation-saved.speed;
         physics-intensity=animation-saved.intensity;
         canvas-motion=animation-saved.canvas;
+        smart-motion-scales=animation-saved.smart-scales;
         animation-has-override=Keyframes.has-animation-default(animation-selected);
     }
     public function inspect(index:int) {
@@ -375,7 +384,7 @@ export global Keyframes {
         blur:0.65,reverse:false,custom-anchors:false,start-x:-0.32,start-y:-0.32,end-x:0,end-y:0,
         easing:1,seed:1,corner-radius:0.04,
     };
-    callback apply-smart-motion(preset: int, images: bool, videos: bool, selected-only: bool, settings: CanvasMotionData, start: float, peak: float, end: float);
+    callback apply-smart-motion(preset: int, mode: int, images: bool, videos: bool, selected-only: bool, settings: CanvasMotionData, scales: SmartMotionScales, pool: [bool]);
     callback apply-canvas-motion(preset: int, mode: int, images: bool, videos: bool,
         selected-only: bool, settings: CanvasMotionData);
     callback apply-physics-motion(preset: int, strength: float, duration: float, speed: float, intensity: float, auto-fit: bool);
