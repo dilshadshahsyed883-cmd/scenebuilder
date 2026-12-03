@@ -2662,6 +2662,9 @@ impl Studio {
                 // folders and other project references again before recycling.
                 if self.session.is_some() || self.dirty {
                     self.notify("Close and save the active project before deleting another project", true);
+                } else if let Err(error) = self.host.playback.clear_project() {
+                    log::warn!("project deletion blocked: {error}");
+                    self.notify(&error, true);
                 } else {
                     match concat_host::project_delete::recycle(
                         &self.host.dirs.config, &path, &name, None,
@@ -2671,7 +2674,10 @@ impl Studio {
                             self.lengths.remove(&path);
                             self.notify("Project moved to the Windows Recycle Bin", false);
                         }
-                        Err(error) => self.notify(&error, true),
+                        Err(error) => {
+                            log::warn!("project recycle failed for {path}: {error}");
+                            self.notify(&error, true);
+                        }
                     }
                 }
                 // The actual filesystem is authoritative: an error must never
@@ -10214,15 +10220,24 @@ impl Studio {
     /// were, so a caller that was about to hide the window or quit can keep
     /// it up rather than drop unsaved work on the floor. Not untouched, to be
     /// exact - the close flushes a half-typed commit and pauses playback
-    /// before it saves, and a failed save leaves those two as done. What a
-    /// failure does not reach is the teardown: the worker cancellations, the
-    /// job lists, the autosave timer and the session itself.
+    /// before it saves, and drains the audio engine's project mappings. A
+    /// failed save keeps the session and other jobs, and restores timeline
+    /// audio preparation. A failed audio drain prevents closing or recycling.
     pub fn close_project(&mut self) -> Result<(), String> {
         log::info!("project: closing {}", self.project_name);
         // Words still being typed land in the save, not on the floor.
         self.flush_commit();
         self.pause();
-        // Saved before the workers are cancelled: a close that cannot be
+        // Audio owns mapped project files even while paused. Drain them before
+        // finalization and before releasing the project claim to another client.
+        if self.session.is_some() {
+            if let Err(error) = self.host.playback.clear_project() {
+                log::warn!("project: audio cleanup blocked close: {error}");
+                self.notify(&error, true);
+                return Err(error);
+            }
+        }
+        // Saved before the remaining workers are cancelled: a close that cannot be
         // written is not a close, and the jobs it would have stopped are
         // not ours to throw away.
         if let Some(session) = self.session.as_mut() {
@@ -10230,6 +10245,7 @@ impl Studio {
             let ticket = projects::ticket();
             if let Err(error) = projects::save_finalized_ordered(&path, &document, ticket) {
                 log::warn!("project: could not be saved, not closing: {error}");
+                self.sync_audio();
                 self.notify(&tf("studio.couldNotSave", &[&error]), true);
                 return Err(error);
             }
