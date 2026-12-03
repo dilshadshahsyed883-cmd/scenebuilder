@@ -1152,6 +1152,16 @@ pub fn why_not_merge(timeline: &Timeline, clip_ids: &[String]) -> Option<String>
     if clips.iter().any(|clip| clip.kind != clips[0].kind) {
         return Some("Merged clips must be the same kind.".to_owned());
     }
+    // A merge has only one native mask definition. Never discard a later
+    // mask or interpolate a newly keyed channel across an unkeyed piece.
+    if clips.iter().any(|clip| clip.mask != clips[0].mask) {
+        return Some("Merged clips must have the same mask definition.".to_owned());
+    }
+    for property in crate::model::KeyProperty::MASK {
+        if clips.iter().any(|clip| clip.is_keyed(property) != clips[0].is_keyed(property)) {
+            return Some("Merged clips must have matching mask animation channels.".to_owned());
+        }
+    }
     if clips.iter().any(|clip| clip.speed_curve.is_some()) {
         return Some("A clip with a speed curve cannot be merged.".to_owned());
     }
@@ -1168,6 +1178,14 @@ pub fn why_not_merge(timeline: &Timeline, clip_ids: &[String]) -> Option<String>
         let (previous, current) = (pair[0], pair[1]);
         if (current.start - (previous.start + previous.duration)).abs() > JOIN_EPSILON {
             return Some("Merged clips must touch, with no gap or overlap.".to_owned());
+        }
+        // A shared seam is one key position, so a discontinuity cannot be
+        // represented without losing one side. Refuse instead of changing it.
+        for property in crate::model::KeyProperty::MASK {
+            if previous.is_keyed(property)
+                && (previous.value_at(property, 1.0) - current.value_at(property, 0.0)).abs() > 1e-6 {
+                return Some("Merged mask animations must meet at the cut.".to_owned());
+            }
         }
         // The next piece starts where the last one's source ended.
         let continuous =

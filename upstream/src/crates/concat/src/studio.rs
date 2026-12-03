@@ -10911,6 +10911,14 @@ impl Studio {
         app.global::<crate::ui::TimelineDrag>().set_group_selected(self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())));
         let overlays=app.global::<crate::ui::OverlayControls>();
         overlays.set_group_id(self.selected_overlay_group().unwrap_or_default().into());
+        overlays.set_mask_target(self.selected_parent_id().is_none() && self.sole_selection()
+            .and_then(|id| self.clip(&id)).is_some_and(|c| self.scoped_clip(c)
+                && self.scoped_collapsed(c).is_none()
+                && !self.locked(&c.track_id)
+                && self.timeline().track(&c.track_id).is_some_and(|t| t.visible)
+                && c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool) == Some(true)
+                && !c.extra.contains_key("canvasOwner")
+                && matches!(c.kind, model::ClipKind::Image | model::ClipKind::Video | model::ClipKind::Text | model::ClipKind::Shape)));
         overlays.set_custom_names(ModelRc::new(VecModel::from(self.prefs.overlay_presets.keys().map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
         overlays.set_favourites(ModelRc::new(VecModel::from(self.prefs.overlay_favourites.iter().map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
         let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str());
