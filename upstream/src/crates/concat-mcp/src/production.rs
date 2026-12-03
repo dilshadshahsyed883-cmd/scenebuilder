@@ -316,9 +316,9 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx","overlay","overlay-asset","editing-template"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx","overlay","overlay-asset","editing-template","project-style"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
         "smart_template_library"=>{
-            props["mode"]=json!({"type":"string","enum":["save","update","rename","delete","favorite"]});
+            props["mode"]=json!({"type":"string","enum":["save","update","rename","delete","favorite","style_save","style_apply"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["name"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["recipe"]=json!({"type":"object"});
