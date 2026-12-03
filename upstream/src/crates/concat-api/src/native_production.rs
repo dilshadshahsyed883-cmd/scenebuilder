@@ -670,10 +670,10 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                     row["settings"]=controls;
                 }
                 if canvas{
-                    let mut smart=json!({"id":id.replacen("canvas-motion.","smart-motion.",1),"mode":"smart_apply","presetIndex":i,"scaleUnit":"relative to existing content scale","preserves":["background","mask","canvas viewport","rotation"]});
+                    let mut smart=json!({"id":id.replacen("canvas-motion.","smart-motion.",1),"mode":"smart_apply","presetIndex":i,"scaleUnit":"relative to existing content scale","preserves":["background","mask","canvas viewport","base rotation"],"extraControls":{"rotation_degrees":[-45,45],"easing":{"0":"Existing","1":"Ease In","2":"Ease Out","3":"Ease In-Out"}}});
                     if settings{
                         let mut controls=serde_json::to_value(concat_project::canvas_motion::CanvasMotionControls::smart_defaults()).map_err(|e|ApiError::failed(e.to_string()))?;
-                        if let Some(fields)=controls.as_object_mut(){fields.remove("blur");}
+                        if let Some(fields)=controls.as_object_mut(){fields.remove("blur");fields.insert("smart_extra".into(),json!(concat_project::canvas_motion::SmartMotionExtra::default()));}
                         smart["settings"]=controls;
                     }
                     row["smartMotion"]=smart;
@@ -878,12 +878,32 @@ fn smart_motion_saved_controls(prefs:&Value,index:i32)->concat_project::canvas_m
     CanvasMotionControls{start_scale:scales[0],middle_scale:scales[1],end_scale:scales[2],..settings.canvas}
 }
 
+fn smart_motion_saved_extra(prefs:&Value,index:i32)->concat_project::canvas_motion::SmartMotionExtra{
+    let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return Default::default();};
+    let key=format!("{}.extra",id.replacen("canvas-motion.","smart-motion.",1));
+    prefs["animationPresetSettings"].get(&key)
+        .and_then(|v|serde_json::from_value::<concat_project::canvas_motion::SmartMotionExtra>(v.clone()).ok())
+        .filter(|v|v.valid()).unwrap_or_default()
+}
+fn smart_motion_extra_override(default:concat_project::canvas_motion::SmartMotionExtra,raw:Option<&Value>)->Result<concat_project::canvas_motion::SmartMotionExtra,ApiError>{
+    let Some(value)=raw.and_then(|v|v.get("smart_extra")) else{return Ok(default);};
+    let fields=value.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Supply smart_extra object"))?;
+    let mut merged=serde_json::to_value(default).map_err(|e|ApiError::failed(e.to_string()))?;
+    for (key,entry) in fields{
+        let slot=merged.get_mut(key).ok_or_else(||invalid("Unknown smart_extra field"))?;
+        *slot=entry.clone();
+    }
+    let extra:concat_project::canvas_motion::SmartMotionExtra=serde_json::from_value(merged).map_err(|e|invalid(&e.to_string()))?;
+    if !extra.valid(){return Err(invalid("Smart Motion rotation or easing out of range"));}
+    Ok(extra)
+}
 /// Independent motion overrides use the same native validation for clips and parents.
 fn smart_motion_override(mut controls:concat_project::canvas_motion::CanvasMotionControls,raw:Option<&Value>)->Result<concat_project::canvas_motion::CanvasMotionControls,ApiError>{
     if let Some(raw)=raw{
         let fields=raw.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Supply Smart Motion settings object"))?;
         let mut value=serde_json::to_value(controls).map_err(|e|ApiError::failed(e.to_string()))?;
         for (key,entry) in fields{
+            if key=="smart_extra"{continue;}
             if key=="blur"||key=="corners"{return Err(invalid("Smart Motion does not change background or mask"));}
             let dst=value.get_mut(key).ok_or_else(||invalid("Unknown Smart Motion setting"))?;
             *dst=entry.clone();
@@ -925,7 +945,8 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
             };
             let preset=canvas_preset_index(index).and_then(CanvasMotionPreset::from_index).ok_or_else(||invalid("Unknown Smart Motion preset"))?;
             let controls=smart_motion_override(CanvasMotionControls::smart_defaults(),raw.get("settings"))?;
-            let command=preset.smart_command(&target,frame,controls).map_err(|e|refused(&format!("Smart Motion parent: {e:?}")))?;
+            let extra=smart_motion_extra_override(Default::default(),raw.get("settings"))?;
+            let command=preset.smart_command_with(&target,frame,controls,extra).map_err(|e|refused(&format!("Smart Motion parent: {e:?}")))?;
             if let Command::ApplyGeneratedMotion{expected_keys,keys,preset,canvas_style,recipe,..}=command{
                 concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected_keys,keys,preset,canvas_style,recipe).map_err(|e|refused(&e.to_string()))?;
             }else{return Err(refused("Unexpected Smart Motion authoring command"));}
@@ -1904,7 +1925,8 @@ pub trait NativeEditor {
                     let defaults=smart_motion_saved_controls(prefs,*index);
                     let mut controls=smart_motion_override(defaults,op.get("settings"))?;
                     if let Some(seconds)=explicit_seconds{controls.auto_fit=false;controls.duration_seconds=seconds;}
-                    configured.insert(*index,controls);
+                    let extra=smart_motion_extra_override(smart_motion_saved_extra(prefs,*index),op.get("settings"))?;
+                    configured.insert(*index,(controls,extra));
                 }
                 let frame=1.0/self.timeline().video.rate();
                 let salt=format!("{mode}:{}",stable_project_seed(&before)?);
@@ -1914,11 +1936,11 @@ pub trait NativeEditor {
                     let Some(index)=deterministic_pick(&pool,&salt,id,previous) else{continue;};
                     let preset=canvas_preset_index(index).and_then(CanvasMotionPreset::from_index)
                         .ok_or_else(||invalid("Unknown Smart Motion preset"))?;
-                    let mut per_clip=*configured.get(&index).ok_or_else(||invalid("Missing Smart Motion configuration"))?;
+                    let (mut per_clip,extra)=*configured.get(&index).ok_or_else(||invalid("Missing Smart Motion configuration"))?;
                     per_clip.seed=clip.id.bytes().fold(per_clip.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
                     // Never silently remove a legacy motion-owned background or
                     // manually authored animation. Abort the entire explicit batch.
-                    let command=preset.smart_command(clip,frame,per_clip).map_err(|e|refused(&format!("Smart Motion target {id}: {e:?}")))?;
+                    let command=preset.smart_command_with(clip,frame,per_clip,extra).map_err(|e|refused(&format!("Smart Motion target {id}: {e:?}")))?;
                     commands.push(command);
                     previous=Some(index);
                 }
