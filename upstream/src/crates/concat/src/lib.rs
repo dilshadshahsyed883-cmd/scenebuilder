@@ -954,6 +954,14 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             shell.studio.borrow().publish(&app,&shell.models);
         });
     });
+    app.global::<OverlayControls>().on_instance_edit(on_window!(|state,group:SharedString,clip:SharedString,field:SharedString,value:SharedString|{
+        state.edit_smart_template_instance(group.as_str(),clip.as_str(),field.as_str(),value.as_str());
+    }));
+    app.global::<OverlayControls>().on_instance_use_media(on_window!(|state,group:SharedString,clip:SharedString|{
+        if let Some(media)=state.selected_smart_template_media(){
+            state.edit_smart_template_instance(group.as_str(),clip.as_str(),"mediaId",&media);
+        }
+    }));
     app.global::<OverlayControls>().on_library_edit(on_window!(|state, mode:SharedString,id:SharedString,name:SharedString| {
         state.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str());
     }));
