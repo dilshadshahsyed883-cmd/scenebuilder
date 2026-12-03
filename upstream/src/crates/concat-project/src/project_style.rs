@@ -353,6 +353,12 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
                 }
             }
         }
+        // Retire an owned motion before applying new authored channels.
+        // Otherwise restoring its old mask/background could undo the style patch.
+        if canvas.is_none()&&a.motion.is_none()&&!a.keys.is_empty()
+            &&crate::motion_preset::generated_ownership(c).is_some(){
+            commands.push(Command::ClearGeneratedMotion{clip_id:c.id.clone(),expected_keys:c.keys.clone()});
+        }
         let restores_label=patch.text.is_some();
         commands.push(Command::UpdateClip {clip_id:c.id.clone(),patch});
         // Text style updates normally derive the label from the words; a
@@ -400,7 +406,6 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
             }
         }else if canvas.is_none()&&!a.keys.is_empty(){
             if a.keys.len()>2048{return Err("Style keyframe budget exceeded".into());}
-            if crate::motion_preset::generated_ownership(c).is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:c.id.clone(),expected_keys:c.keys.clone()});}
             for key in &a.keys{
                 if key.property==crate::model::KeyProperty::Volume||key.property.is_mask()&&a.mask.is_none(){continue;}
                 commands.push(Command::SetClipKey{clip_id:c.id.clone(),property:key.property,at:key.at,value:key.value,ease:key.ease});
