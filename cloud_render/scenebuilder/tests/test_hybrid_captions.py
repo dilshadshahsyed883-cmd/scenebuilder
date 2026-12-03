@@ -96,6 +96,28 @@ class CaptionTimingTests(unittest.TestCase):
         self.assertLess(right-left,150)
         self.assertEqual(image.width,500)
 
+    def test_oversized_native_word_fits_without_changing_style_or_timing(self):
+        text = "UNCONDITIONAL"
+        cue = Cue(1, 0, 1000, text, (WordTiming(text, 0, 1000),))
+        style = CaptionStyle(font_size=108, anchor=(.26,.5), max_width=220,
+                             padding=0, margin=0, background=(0,0,0,0),
+                             highlight=(255,0,0,255))
+        image = _glyph_texture(cue, 0, style, 1920, 1080)
+        self.assertLessEqual(image.width, 253)
+        self.assertTrue(any(r == 255 and g == 0 and b == 0 and a > 0
+                            for r,g,b,a in image.getdata()))
+        self.assertEqual(style.font_size, 108)
+        self.assertEqual(cue.active_word(500), 0)
+
+    def test_long_srt_word_and_tall_text_fit_frame(self):
+        style = CaptionStyle(font_size=48, margin=6, padding=4)
+        for text in ("SUPERCALIFRAGILISTICEXPIALIDOCIOUS", "\n".join(["VISIBLE"] * 10)):
+            with self.subTest(text=text):
+                image = _glyph_texture(Cue(1, 0, 1000, text), None, style, 200, 150)
+                self.assertLessEqual(image.width, 188)
+                self.assertLessEqual(image.height, 138)
+                self.assertIsNotNone(image.getchannel("A").getbbox())
+
     def test_wraps_text_and_validates_style(self):
         cue = Cue(1, 0, 1000, "ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT")
         style = CaptionStyle(font_size=14, margin=6, padding=4)

@@ -10,7 +10,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from math import isfinite
+from math import ceil, floor, isfinite
 import re
 import unicodedata
 
@@ -203,12 +203,18 @@ def _direction(text: str) -> str | None:
     return None
 
 
+def _text_width(font, text):
+    """Account for shaped advances and glyph overhangs before wrapping."""
+    left, _, right, _ = font.getbbox(text, anchor="ls")
+    return max(font.getlength(text), right - left)
+
+
 def _wrapped_lines(text, font, available, native=False):
     """Wrap at word boundaries and retain each line's first logical word."""
     index = 0
     lines = []
     for paragraph in text.splitlines():
-        if native and font.getlength(paragraph) <= available:
+        if native and _text_width(font, paragraph) <= available:
             # Retain empty native lines and spacing between their words.
             count = len(paragraph.split())
             lines.append((paragraph.strip(), index, count))
@@ -217,9 +223,9 @@ def _wrapped_lines(text, font, available, native=False):
         line = []
         first = index
         for word in paragraph.split():
-            if font.getlength(word) > available:
+            if _text_width(font, word) > available:
                 raise ValueError("Caption word exceeds the available width")
-            if line and font.getlength(" ".join((*line, word))) > available:
+            if line and _text_width(font, " ".join((*line, word))) > available:
                 lines.append((" ".join(line), first, len(line)))
                 line = []
                 first = index
@@ -302,48 +308,72 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
     from .font_layout import FontLayout
-    font = (FontLayout(style.font, style.font_size) if style.font
-            else ImageFont.load_default(size=style.font_size))
     px = style.padding if style.padding_x is None else style.padding_x
     py = style.padding if style.padding_y is None else style.padding_y
-    # Native text is laid out in canvas coordinates independently of its
-    # placement. The compositor clips the translated tile at the frame edges;
-    # moving a title must not shrink its wrap box or reject a valid native box.
-    # SRT retains its existing frame-margin layout and validation.
-    safe_width = frame_width
-    if style.max_width > safe_width - 2*style.margin:
+    native = style.anchor is not None
+    safe_width = frame_width - 2 * style.margin
+    safe_height = frame_height - 2 * style.margin
+    if style.max_width > safe_width or style.max_height > safe_height:
         raise ValueError(
             f"Cue {cue.number} at {cue.start_ms} ms: Caption box exceeds safe frame bounds "
-            f"(width={style.max_width}, frame={frame_width}, margin={style.margin}, "
-            f"anchor={style.anchor})")
-    available = (style.max_width or safe_width) - 2 * (style.margin + px + style.outline_width)
-    if available < 1:
+            f"(width={style.max_width}, height={style.max_height}, frame={frame_width}x{frame_height}, "
+            f"margin={style.margin}, anchor={style.anchor})")
+    reserve = 2 * (px + style.outline_width)
+    box_limit = style.max_width or safe_width
+    if box_limit - reserve < 1:
         raise ValueError("Frame too narrow for the caption style")
-    lines = _wrapped_lines(cue.text, font, available, native=style.anchor is not None)
-    boxes = [font.getbbox(line, anchor="ls", stroke_width=style.outline_width)
-             for line, _, _ in lines]
-    shadow_radius = max(1, round(style.font_size * .04)) if style.shadow else 0
-    shadow_offset = (round(style.font_size * .05), round(style.font_size * .07))
-    # Symmetric padding keeps the text center fixed when the shadow is enabled.
-    extra = max(shadow_offset) + 3 * shadow_radius if style.shadow else 0
-    pad_x, pad_y = px + extra, py + extra
-    width = max(right - left for left, _, right, _ in boxes) + 2 * pad_x
-    if style.anchor is None:
-        ascent = max(-top for _, top, _, _ in boxes)
-        descent = max(bottom for _, _, _, bottom in boxes)
-        line_height = ascent + descent + max(1, style.font_size // 6)
-    else:
-        ascent, descent = font.getmetrics()
-        ascent = max(ascent, *(-top for _, top, _, _ in boxes))
-        descent = max(descent, *(bottom for _, _, _, bottom in boxes))
-        line_height = round(style.font_size * style.line_height)
-    natural_height = (len(lines) - 1) * line_height + ascent + descent + 2 * pad_y
-    width = max(width, style.max_width)
-    height = max(natural_height, style.max_height)
-    vertical_extra = (height-natural_height)//2
-    if (width - 2 * extra > frame_width - 2 * style.margin
-            or height - 2 * extra > frame_height - 2 * style.margin):
-        raise ValueError("Caption exceeds the available frame area")
+
+    # The authored box is a preferred wrap width, not a reason to abort.
+    # Allow modest extra room for native titles when it fits around the
+    # original anchor. Do not squeeze an existing box just because it moves.
+    relaxed_limit = box_limit
+    if native and style.max_width:
+        anchor_room = floor(2 * min(style.anchor[0], 1 - style.anchor[0]) * frame_width)
+        relaxed_limit = max(box_limit, min(safe_width, anchor_room, ceil(box_limit * 1.15)))
+
+    words = cue.text.split()
+    font_size = style.font_size
+    while True:
+        font = (FontLayout(style.font, font_size) if style.font
+                else ImageFont.load_default(size=font_size))
+        longest = max(_text_width(font, word) for word in words)
+        effective_limit = min(relaxed_limit, max(box_limit, ceil(longest) + reserve))
+        available = effective_limit - reserve
+        if longest > available:
+            if font_size == 1:
+                raise ValueError(f"Cue {cue.number} at {cue.start_ms} ms: text cannot fit even at minimum glyph size")
+            font_size = max(1, min(font_size - 1, floor(font_size * available / longest)))
+            continue
+
+        lines = _wrapped_lines(cue.text, font, available, native=native)
+        boxes = [font.getbbox(line, anchor="ls", stroke_width=style.outline_width)
+                 for line, _, _ in lines]
+        shadow_radius = max(1, round(font_size * .04)) if style.shadow else 0
+        shadow_offset = (round(font_size * .05), round(font_size * .07))
+        # Symmetric padding keeps the text center fixed when the shadow is enabled.
+        extra = max(shadow_offset) + 3 * shadow_radius if style.shadow else 0
+        pad_x, pad_y = px + extra, py + extra
+        width = max(right - left for left, _, right, _ in boxes) + 2 * pad_x
+        if not native:
+            ascent = max(-top for _, top, _, _ in boxes)
+            descent = max(bottom for _, _, _, bottom in boxes)
+            line_height = ascent + descent + max(1, font_size // 6)
+        else:
+            ascent, descent = font.getmetrics()
+            ascent = max(ascent, *(-top for _, top, _, _ in boxes))
+            descent = max(descent, *(bottom for _, _, _, bottom in boxes))
+            line_height = max(1, round(font_size * style.line_height))
+        natural_height = (len(lines) - 1) * line_height + ascent + descent + 2 * pad_y
+        width = max(1, width, effective_limit if style.max_width else 0)
+        height = max(1, natural_height, style.max_height)
+        vertical_extra = (height - natural_height) // 2
+        if width - 2 * extra <= safe_width and height - 2 * extra <= safe_height:
+            break
+        if font_size == 1:
+            raise ValueError(f"Cue {cue.number} at {cue.start_ms} ms: caption cannot fit the available frame area")
+        # Retry smaller glyphs before allocating a texture. Keep timing,
+        # explicit lines, logical word identities, anchor and style intact.
+        font_size = max(1, min(font_size - 1, floor(font_size * .9)))
 
     texture = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     if style.background[3]:
