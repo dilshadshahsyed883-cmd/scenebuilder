@@ -41,6 +41,8 @@ pub struct Appearance {
     motion: Option<MotionSettings>,
     // Cut styling is stored separately from the source cut's placement.
     transition: Option<Transition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    canvas: Option<crate::canvas_preset::Config>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,20 +135,35 @@ fn capture_motion(c: &Clip) -> Option<MotionSettings> {
     Some(MotionSettings { preset:owner.preset, controls, corner_radius })
 }
 
+fn portable_canvas(c:&Clip)->Result<Option<crate::canvas_preset::Config>,String>{
+    let Some(value)=c.extra.get("canvasPreset") else{return Ok(None);};
+    let mut cfg:crate::canvas_preset::Config=serde_json::from_value(value.clone()).map_err(|e|e.to_string())?;
+    cfg.validate()?;
+    // The native adaptive palette is sampled from the original pixels;
+    // retain the adaptive choice but never retain the sampled colors.
+    cfg.adaptive_palette=None;
+    cfg.headline.text.clear();cfg.badge.text.clear();
+    if !portable_id(&cfg.headline.font_family)||!portable_id(&cfg.badge.font_family){
+        return Err("Canvas font must be a portable family name".into());
+    }
+    Ok(Some(cfg))
+}
+
 fn capture_appearance(c: &Clip) -> Result<Appearance, String> {
+    let canvas=portable_canvas(c)?;
     let motion = capture_motion(c);
     let owned = crate::motion_preset::generated_ownership(c).and_then(|o|o.style);
-    let background = if owned.as_ref().is_some_and(|s|s.owns_background && s.applied_background==c.background) {
+    let background = if canvas.is_some() {None} else if owned.as_ref().is_some_and(|s|s.owns_background && s.applied_background==c.background) {
         None
     } else { c.background.clone().filter(portable_background) };
-    let mask = if owned.as_ref().is_some_and(|s|s.owns_mask && s.applied_mask==c.mask) {None} else {c.mask};
+    let mask = if canvas.is_some() {None} else if owned.as_ref().is_some_and(|s|s.owns_mask && s.applied_mask==c.mask) {None} else {c.mask};
     let text_style = c.text.as_ref().map(style_only).transpose()?;
     let transition = c.transition_in.clone().filter(|t|portable_id(&t.id));
     Ok(Appearance { scale:c.scale,x:c.offset_x,y:c.offset_y,rotation:c.rotation,
         stretch_x:c.stretch_x,stretch_y:c.stretch_y,opacity:c.opacity,flip_h:c.flip_h,flip_v:c.flip_v,
         blend:c.blend.clone(),effects:portable_chain(&c.video_effects)?,filters:portable_chain(&c.filters)?,
         background,mask,text_style,shape_fill:c.shape.as_ref().map(|s|s.fill.clone()),
-        shape_stroke:c.shape.as_ref().map(|s|s.stroke.clone()),motion,transition })
+        shape_stroke:c.shape.as_ref().map(|s|s.stroke.clone()),motion,transition,canvas })
 }
 
 pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
@@ -193,7 +210,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         let Some(role)=role(c) else {continue;};
         let Some(pool)=style.roles.get(role) else {continue;};
         if locked.contains(&c.track_id) || timeline.track(&c.track_id).is_none_or(|t|!t.visible)
-            || c.extra.contains_key("concatClipGroup") || crate::motion_preset::has_canvas_preset(c)
+            || crate::drag_edit::group_of(c).is_some()
             || c.extra.contains_key("maskStack") || c.extra.contains_key("matteBinding") {
             skipped+=1;continue;
         }
@@ -203,6 +220,33 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         }
         let index=indices.entry(role).or_default();
         let a=&pool[*index%pool.len()];*index+=1;
+        // Existing authored Canvas layouts may only be changed by the
+        // existing Canvas command. Never copy their generated companion IDs.
+        if crate::motion_preset::has_canvas_preset(c)&&a.canvas.is_none(){skipped+=1;continue;}
+        let canvas=if let Some(config)=&a.canvas{
+            if !c.kind.is_visual()||config.background=="adaptive" {
+                // Adaptive requires destination pixel analysis on the host.
+                // Do not substitute source colors or invent an approximation.
+                skipped+=1;continue;
+            }
+            let mut config=config.clone();
+            if !config.headline.text.is_empty()||!config.badge.text.is_empty()||config.adaptive_palette.is_some(){
+                return Err("Project style contains source Canvas content".into());
+            }
+            // Preserve existing destination label content if present. Never
+            // create headline/badge copy from the source.
+            if let Some(old)=c.extra.get("canvasPreset").and_then(|v|serde_json::from_value::<crate::canvas_preset::Config>(v.clone()).ok()){
+                config.headline.text=old.headline.text;
+                config.badge.text=old.badge.text;
+            }
+            if config.headline.text.is_empty(){config.headline.enabled=false;}
+            if config.badge.text.is_empty(){config.badge.enabled=false;}
+            config.validate()?;
+            if !crate::canvas_preset::conflicts(project,&[c.id.clone()]).is_empty(){
+                skipped+=1;continue;
+            }
+            Some(config)
+        }else{None};
         let mut patch=ClipPatch {opacity:Some(a.opacity),flip_h:Some(a.flip_h),flip_v:Some(a.flip_v),
             blend:Some(a.blend.clone()),video_effects:Some(portable_chain(&a.effects)?),
             filters:Some(portable_chain(&a.filters)?),..Default::default()};
@@ -238,10 +282,10 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
             commands.push(Command::UpdateClip{clip_id:c.id.clone(),patch:ClipPatch{
                 name:Some(c.name.clone()),..Default::default()}});
         }
-        commands.push(Command::SetClipTransform {clip_id:c.id.clone(),scale:Some(a.scale),
+        if canvas.is_none(){commands.push(Command::SetClipTransform {clip_id:c.id.clone(),scale:Some(a.scale),
             offset_x:Some(a.x),offset_y:Some(a.y),rotation:Some(a.rotation),
-            stretch_x:Some(a.stretch_x),stretch_y:Some(a.stretch_y)});
-        if let Some(m)=&a.motion {
+            stretch_x:Some(a.stretch_x),stretch_y:Some(a.stretch_y)});}
+        if let Some(m)=a.motion.as_ref().filter(|_|canvas.is_none()) {
             if !c.kind.is_visual() {return Err("Motion preset requires a picture scope".into());}
             let mut base=(**c).clone();
             base.scale=a.scale;base.offset_x=a.x;base.offset_y=a.y;base.rotation=a.rotation;
@@ -263,6 +307,9 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
                 .ok_or("Motion settings cannot be regenerated on the destination")?;
             commands.push(Command::ApplyGeneratedMotion{clip_id:c.id.clone(),expected_keys:c.keys.clone(),
                 keys,preset:m.preset.clone(),canvas_style,recipe:Some(recipe)});
+        }
+        if let Some(config)=canvas {
+            commands.push(Command::ApplyCanvasPreset{config,targets:vec![c.id.clone()],locked_tracks:locked.to_vec()});
         }
         targets+=1;
     }
