@@ -84,7 +84,7 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             label: "Cancel Preview"; clicked => { CaptionPresetPreview.cancel(); }
         }
     }
-    if !root.inspector-only: VerticalLayout {
+    if !root.library-only: VerticalLayout {
         spacing: 5px;
         Text { text: "Custom Caption Presets"; color: Theme.fg; font-size: Theme.fs-sm; }
         Field { value: CaptionPresetPreview.custom-name; placeholder: "Preset name";
