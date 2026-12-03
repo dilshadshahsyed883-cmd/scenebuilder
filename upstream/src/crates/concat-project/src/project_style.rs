@@ -37,6 +37,8 @@ pub struct AuthoringSettings {
     pub selected_effect: Option<AppliedFilter>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub animation: Option<AnimationDraft>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub canvas_draft: Option<crate::canvas_preset::Config>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -69,6 +71,10 @@ impl AuthoringSettings {
             return Err("Invalid transition draft controls".into());
         }
         if let Some(animation)=&self.animation{animation.validate()?;}
+        if let Some(canvas)=&self.canvas_draft{
+            canvas.validate()?;
+            if !canvas.headline.text.is_empty()||!canvas.badge.text.is_empty()||canvas.adaptive_palette.is_some()||!portable_id(&canvas.headline.font_family)||!portable_id(&canvas.badge.font_family){return Err("Nonportable Canvas draft content".into());}
+        }
         if let Some(effect)=&self.selected_effect{
             if !portable_id(&effect.id)||!effect.keys.is_empty()||effect.params.len()>128
                 ||effect.params.iter().any(|(k,v)|!portable_id(k)||!v.is_finite()){
