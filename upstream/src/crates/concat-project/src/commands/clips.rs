@@ -75,6 +75,7 @@ pub(super) fn apply_with_locks(
                 last = Some(copy.id.clone());
                 staged.active_mut().clips.push(Arc::new(copy));
             }
+            super::audio::reconcile_ducking_copies(staged.active_mut(), &ids, locked)?;
             if !touched.is_empty(){crate::drag_edit::validate_exact_geometry(project,&staged,&touched)?;}
             // Clipboard clips may have originated on another timeline. Group
             // IDs are project-wide; import only complete copied source groups.
@@ -537,6 +538,7 @@ pub(super) fn apply_with_locks(
             if let Some(right)=crate::compound::finish_split(project.active(),timeline,&mut next,&roots,time)?{
                 created=Some(right);
             }
+            super::audio::reconcile_ducking_split(project.active(),timeline,&remap,locked)?;
             let applied = created.is_some();
             if applied{*project=staged;*mint=next;}
             Ok(Outcome { created_id: created, applied })
@@ -770,7 +772,8 @@ pub(super) fn apply_with_locks(
         }
 
         Command::MergeClips { clip_ids } => {
-            let timeline = project.active_mut();
+            let mut staged=project.clone();
+            let timeline = staged.active_mut();
             if let Some(reason) = why_not_merge(timeline, &clip_ids) {
                 return Err(CommandError::CannotMerge { reason });
             }
@@ -799,6 +802,8 @@ pub(super) fn apply_with_locks(
                 survivor.absorb_keys(piece, piece.start - first.start);
             }
             survivor.fade_out = last.fade_out;
+            super::audio::reconcile_ducking_merge(project.active(),timeline,&clip_ids,&first.id,locked)?;
+            *project=staged;
             // A validated merge always absorbs at least one piece.
             Ok(Outcome {
                 created_id: Some(first.id),

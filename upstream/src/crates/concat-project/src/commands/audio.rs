@@ -327,18 +327,30 @@ fn speech_spans(timeline: &Timeline, ids: &[String], activity: Option<&[DuckingA
         }
         if let Some(rows) = activity {
             let row = rows.iter().find(|row| &row.clip_id == id).ok_or_else(|| duck_error("Narration activity is missing"))?;
-            let end = clip.source_start + clip.duration * clip.speed;
+            let curve = clip.speed_curve.as_deref().and_then(crate::speed::curve_of);
+            let mean = curve.as_ref().map_or(clip.speed, |c| c.mean());
+            let end = clip.source_start + clip.duration * mean;
             if clip.media_id != row.media_id || clip.audio_stream != row.audio_stream
-                || clip.speed_curve.is_some() || !(0.0625..=16.0).contains(&clip.speed)
+                || !(0.0625..=16.0).contains(&mean)
                 || !end.is_finite() || clip.source_start < row.source_start - 1e-6 || end > row.source_end + 1e-6 {
                 return Err(duck_error("Narration source changed beyond analyzed audio; clear or reanalyze ducking first"));
             }
+            // Match the existing desktop/CUDA audio retime piece schedule.
+            let pieces = curve.as_ref().map(|curve| curve.pieces(((clip.duration / 0.1).ceil() as usize).clamp(8, 400)));
+            let local = |source: f64| {
+                let consumed = ((source - clip.source_start) / clip.duration).clamp(0.0, mean);
+                if let Some(pieces) = &pieces {
+                    if let Some(&(x0, x1, from, speed)) = pieces.iter().find(|&&(x0,x1,from,speed)| consumed <= from + (x1-x0)*speed + 1e-10) {
+                        return (x0 + (consumed-from)/speed).clamp(x0,x1)*clip.duration;
+                    }
+                    clip.duration
+                } else { (source-clip.source_start)/mean }
+            };
             for &(s,e) in &row.spans {
                 let left = s.max(clip.source_start);
                 let right = e.min(end);
                 if right > left {
-                    out.push((clip.start + (left - clip.source_start)/clip.speed,
-                              clip.start + (right - clip.source_start)/clip.speed));
+                    out.push((clip.start + local(left), clip.start + local(right)));
                 }
             }
         } else {
@@ -388,6 +400,132 @@ fn clear_music_ducking(project: &mut Project, locked: &[String], ids: &[String])
     Ok(Outcome { applied: true, created_id: None })
 }
 
+fn regenerate(timeline: &Timeline, clip: &Clip, mut data: DuckOwner, locked: &[String]) -> Result<DuckOwner, CommandError> {
+    if !editable_music(timeline, clip, locked) || clip.volume != data.base {
+        return Err(duck_error("Dependent ducking music is locked, modified, or not editable"));
+    }
+    let speech = speech_spans(timeline, &data.narration_ids, data.activity.as_deref())?;
+    let points = duck_envelope(&speech, clip.start, clip.duration, data.gain, data.attack, data.release);
+    if clip.keys.iter().filter(|key| key.property != KeyProperty::Volume).count() + points.len() > 2048 {
+        return Err(duck_error("Ducking exceeds the GPU keyframe limit"));
+    }
+    data.music_id = clip.id.clone();
+    data.keys = points.into_iter().map(|(at, factor)| crate::model::ClipKey {
+        property: KeyProperty::Volume, at, value: data.base*factor, ease: KeyEase::LINEAR,
+    }).collect();
+    Ok(data)
+}
+
+fn publish_owners(timeline: &mut Timeline, edits: Vec<(String,DuckOwner)>) -> Result<(), CommandError> {
+    for (id,data) in edits {
+        write_owner(timeline.clip_mut(&id).ok_or_else(|| duck_error("Ducking music disappeared"))?,data)?;
+    }
+    Ok(())
+}
+
+/// Preserve both halves of a selected narration and rebuild both halves of
+/// music from its original intact ownership, not the rewindowed manual keys.
+pub(crate) fn reconcile_ducking_split(before: &Timeline, after: &mut Timeline,
+    remap: &std::collections::HashMap<String,String>, locked: &[String]) -> Result<(), CommandError> {
+    if remap.is_empty() { return Ok(()); }
+    let mut edits = Vec::new();
+    for original in &before.clips {
+        let Some(mut data) = owner(original) else { continue; };
+        let music_tail = remap.get(&original.id);
+        let dependencies: Vec<_> = data.narration_ids.iter().filter_map(|id| remap.get(id).map(|tail| (id.clone(),tail.clone()))).collect();
+        if music_tail.is_none() && dependencies.is_empty() { continue; }
+        for (head,tail) in dependencies {
+            data.narration_ids.push(tail.clone());
+            if let Some(rows) = &mut data.activity {
+                let mut row = rows.iter().find(|row| row.clip_id == head).cloned().ok_or_else(|| duck_error("Split narration analysis is missing"))?;
+                row.clip_id = tail;
+                rows.push(row);
+            }
+        }
+        if data.narration_ids.len() > 256 { return Err(duck_error("Ducking narration selection exceeds 256 clips")); }
+        for id in std::iter::once(&original.id).chain(music_tail) {
+            let clip = after.clip(id).ok_or_else(|| duck_error("Ducking split target disappeared"))?;
+            edits.push((id.clone(),regenerate(after,clip,data.clone(),locked)?));
+        }
+    }
+    publish_owners(after,edits)
+}
+
+/// Merging owned music is safe only when every piece has the same ducking
+/// settings. A selected narration merge must not silently absorb a clip
+/// outside the selected narration set.
+pub(crate) fn reconcile_ducking_merge(before: &Timeline, after: &mut Timeline,
+    selected: &[String], survivor: &str, locked: &[String]) -> Result<(), CommandError> {
+    let selected_set: HashSet<_> = selected.iter().collect();
+    let owned: Vec<_> = selected.iter().filter_map(|id| before.clip(id).and_then(owner)).collect();
+    if !owned.is_empty() && (owned.len() != selected.len() || owned.iter().any(|d| {
+        let f=&owned[0];
+        d.narration_ids != f.narration_ids || d.activity != f.activity || d.gain != f.gain
+            || d.attack != f.attack || d.release != f.release || d.base != f.base
+    })) { return Err(duck_error("Clear incompatible or manual ducking before merging music clips")); }
+    let mut edits=Vec::new();
+    for original in &before.clips {
+        let Some(mut data)=owner(original) else { continue; };
+        if selected_set.contains(&original.id) && original.id != survivor { continue; }
+        let hits = data.narration_ids.iter().filter(|id| selected_set.contains(id)).count();
+        if hits != 0 {
+            if hits != selected.len() { return Err(duck_error("Merge only narration clips belonging to the same ducking selection, or clear ducking first")); }
+            data.narration_ids.retain(|id| !selected_set.contains(id));
+            data.narration_ids.push(survivor.into());
+            if let Some(rows)=&mut data.activity {
+                let mut merged: Vec<_>=rows.iter().filter(|r| selected_set.contains(&r.clip_id)).cloned().collect();
+                merged.sort_by(|a,b| a.source_start.total_cmp(&b.source_start));
+                let mut row=merged.first().cloned().ok_or_else(|| duck_error("Merged narration analysis missing"))?;
+                for next in merged.into_iter().skip(1) {
+                    if next.media_id!=row.media_id || next.audio_stream!=row.audio_stream || next.source_start>row.source_end+1e-6 {
+                        return Err(duck_error("Merged narration has incompatible analysis windows"));
+                    }
+                    row.source_end=row.source_end.max(next.source_end);
+                    row.spans.extend(next.spans);
+                }
+                row.spans.sort_by(|a,b| a.0.total_cmp(&b.0));
+                let mut union: Vec<(f64,f64)>=Vec::new();
+                for (s,e) in row.spans {
+                    if let Some(last)=union.last_mut() { if s<=last.1 { last.1=last.1.max(e); continue; } }
+                    union.push((s,e));
+                }
+                row.spans=union; row.clip_id=survivor.into();
+                rows.retain(|r| !selected_set.contains(&r.clip_id)); rows.push(row);
+            }
+        }
+        if hits==0 && original.id!=survivor { continue; }
+        let Some(clip)=after.clip(&original.id) else { continue; };
+        edits.push((clip.id.clone(),regenerate(after,clip,data,locked)?));
+    }
+    publish_owners(after,edits)
+}
+
+/// A copied music clip owns a fresh envelope only if all of its narration
+/// was copied in the same operation. Otherwise retain its audible baked
+/// keys as independent manual automation, with no cross-project dependency.
+pub(crate) fn reconcile_ducking_copies(timeline: &mut Timeline,
+    remap: &std::collections::HashMap<String,String>, locked: &[String]) -> Result<(), CommandError> {
+    let mut edits=Vec::new();
+    let mut independent=Vec::new();
+    for (source,id) in remap {
+        let Some(clip)=timeline.clip(id) else { continue; };
+        if !clip.extra.contains_key(DUCK_OWNER) { continue; }
+        let mut original=clip.clone();
+        original.id=source.clone();
+        let Some(mut data)=owner(&original) else { independent.push(id.clone()); continue; };
+        if data.narration_ids.iter().any(|dep| !remap.contains_key(dep)) {
+            independent.push(id.clone()); continue;
+        }
+        for dep in &mut data.narration_ids { *dep=remap[dep].clone(); }
+        if let Some(rows)=&mut data.activity {
+            for row in rows { row.clip_id=remap[&row.clip_id].clone(); }
+        }
+        edits.push((id.clone(),regenerate(timeline,clip,data,locked)?));
+    }
+    for id in independent { if let Some(clip)=timeline.clip_mut(&id) { clip.extra.remove(DUCK_OWNER); } }
+    publish_owners(timeline,edits)
+}
+
 /// Refresh intact owned envelopes after an edit moves the music or its
 /// explicitly chosen narration clips. Do not infer new speech or overwrite
 /// a manual edit. A locked music target makes the dependent edit fail closed.
@@ -397,18 +535,32 @@ pub(crate) fn refresh_music_ducking(before: &Project, project: &mut Project, loc
         let Some(old) = before.timelines.iter().find(|t| t.id == timeline.id) else { continue; };
         if Arc::ptr_eq(old, timeline) { continue; }
         for clip in &timeline.clips {
-            let Some(mut data) = owner(clip) else { continue; };
             let Some(previous) = old.clip(&clip.id) else { continue; };
+            // Native trim rewindows the original volume keys. Recognize only
+            // an exact match to that operation; never adopt manual edits.
+            let mut trimmed = false;
+            let mut data = if let Some(data) = owner(clip) { data } else {
+                let Some(data) = owner(previous) else { continue; };
+                if clip.extra.get(DUCK_OWNER) != previous.extra.get(DUCK_OWNER) || clip.volume != previous.volume
+                    || clip.media_id != previous.media_id || clip.speed != previous.speed
+                    || clip.duration == previous.duration || clip.speed <= 0.0 { continue; }
+                let mut expected = previous.clone();
+                let from = (clip.source_start-previous.source_start)/previous.speed;
+                expected.rewindow_keys(previous.duration,from,from+clip.duration);
+                if !expected.keys_on(KeyProperty::Volume).eq(clip.keys_on(KeyProperty::Volume)) { continue; }
+                trimmed = true;
+                data
+            };
             // A direct apply/clear has its own freshly generated envelope.
             if owner(previous).as_ref() != Some(&data) { continue; }
             let now = speech_spans(timeline, &data.narration_ids, data.activity.as_deref())?;
             let then = speech_spans(old, &data.narration_ids, data.activity.as_deref())?;
-            if previous.start == clip.start && previous.duration == clip.duration && then == now { continue; }
+            if !trimmed && previous.start == clip.start && previous.duration == clip.duration && then == now { continue; }
             if !editable_music(timeline, clip, if timeline.id == before.active().id { locked } else { &[] }) {
                 return Err(duck_error("A dependent music ducking track is locked or not editable"));
             }
             let points = duck_envelope(&now, clip.start, clip.duration, data.gain, data.attack, data.release);
-            if clip.keys.len() - data.keys.len() + points.len() > 2048 {
+            if clip.keys.iter().filter(|key| key.property != KeyProperty::Volume).count() + points.len() > 2048 {
                 return Err(duck_error("Ducking refresh exceeds the GPU keyframe limit"));
             }
             data.keys = points.into_iter().map(|(at, factor)| crate::model::ClipKey {

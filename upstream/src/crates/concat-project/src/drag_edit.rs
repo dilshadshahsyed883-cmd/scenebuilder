@@ -654,6 +654,7 @@ fn calculate(
     // keep preview and committed drag identical.
     if request.duplicate {
         crate::compound::copy_parent_styles(timeline, staged.active_mut(), &copied_groups, &remap)?;
+        crate::commands::audio::reconcile_ducking_copies(staged.active_mut(), &remap, &request.locked_tracks)?;
     }
     let mut touched = destination_tracks.clone();
     if !request.duplicate {

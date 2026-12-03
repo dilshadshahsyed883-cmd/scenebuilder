@@ -318,18 +318,19 @@ impl Session {
                     }
                     let clip = project.active().clip(id).ok_or("Narration clip missing")?;
                     let media = project.media_by_id(&clip.media_id).ok_or("Narration media missing")?;
-                    let end = clip.source_start + clip.duration * clip.speed;
-                    if media.placeholder || !media.has_audio || clip.speed_curve.is_some()
-                        || !(0.0625..=16.0).contains(&clip.speed) || !end.is_finite()
+                    let mean = clip.speed_curve.as_deref().and_then(concat_project::speed::curve_of).map_or(clip.speed, |curve| curve.mean());
+                    let end = clip.source_start + clip.duration * mean;
+                    if media.placeholder || !media.has_audio
+                        || !(0.0625..=16.0).contains(&mean) || !end.is_finite()
                         || clip.source_start < 0.0 || end <= clip.source_start {
-                        return Err("Speech ducking needs original audio and constant forward speed".into());
+                        return Err("Speech ducking needs original audio and supported forward speed".into());
                     }
                     total += end - clip.source_start;
                     if total > 7200.0 { return Err("Analyze at most two source hours per ducking operation".into()); }
                     let path = std::path::Path::new(&self.path).join(&media.path);
                     let spans = concat_media::peaks::narration_activity(&path,
                         clip.audio_stream.map(|index| index as usize), clip.source_start, end,
-                        threshold_db, minimum_speech_seconds * clip.speed)?;
+                        threshold_db, minimum_speech_seconds * mean)?;
                     activity.push(DuckingActivity { clip_id: id.clone(), media_id: clip.media_id.clone(),
                         audio_stream: clip.audio_stream, source_start: clip.source_start, source_end: end, spans });
                 }
