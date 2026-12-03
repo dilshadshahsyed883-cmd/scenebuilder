@@ -10842,6 +10842,20 @@ impl Studio {
         match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
     }
 
+    pub(crate) fn manage_project_style(&mut self,mode:&str,id:&str,name:&str){
+        self.flush_commit();
+        let result=(||->Result<serde_json::Value,String>{
+            let session=self.session.as_ref().ok_or("No project is open")?;
+            if self.compound_edit_scope.is_some(){return Err("Exit compound editing before changing a project style".into());}
+            let style=if mode=="style_update"{Some(concat_project::project_style::capture(session.project())?)}else{None};
+            templates::styles::manage(&self.host.dirs.config,mode,id,name,style,None)
+        })();
+        match result{
+            Ok(report)=>self.notify(&format!("Project template {}: {}",mode.trim_start_matches("style_"),report["name"].as_str().unwrap_or(id)),false),
+            Err(error)=>self.notify(&error,true),
+        }
+    }
+
     pub(crate) fn apply_project_style(&mut self,name:&str) {
         self.flush_commit();
         let prepared=(||->Result<_,String>{
