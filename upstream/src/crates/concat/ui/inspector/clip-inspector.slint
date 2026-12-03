@@ -2275,6 +2275,8 @@ export component TransitionPanel inherits VerticalLayout {
 /// Explicit narration track choices for automatic, editable music ducking.
 export global MusicDucking {
     in property <[string]> narration-tracks;
+    in property <bool> owned;
+    callback clear(music-id: string);
     callback apply(music-id: string, narration-track: string, gain: float, attack: float, release: float);
 }
 
@@ -2440,7 +2442,7 @@ export component AudioPanel inherits VerticalLayout {
         duck := SectionHeader {
             title: "Music Ducking";
             collapsible: true;
-            summary: Keyframes.row(ClipField.volume).keyed ? "Volume keys" : "Automatic";
+            summary: MusicDucking.owned ? "Applied" : Keyframes.row(ClipField.volume).keyed ? "Manual keys" : "Automatic";
         }
         if duck.open: SectionBody {
             Row {
@@ -2488,16 +2490,21 @@ export component AudioPanel inherits VerticalLayout {
                 unit: "s";
             }
             Button {
-                label: "Apply Ducking";
+                label: MusicDucking.owned ? "Update Ducking" : "Apply Ducking";
                 primary: true;
                 block: true;
-                enabled: root.narration-choice != "" && !Keyframes.row(ClipField.volume).keyed;
+                enabled: root.narration-choice != "" && (MusicDucking.owned || !Keyframes.row(ClipField.volume).keyed);
                 clicked => {
                     MusicDucking.apply(root.selected.id, root.narration-choice, 1 - root.reduction, root.attack, root.release);
                 }
             }
+            if MusicDucking.owned: Button {
+                label: "Clear Ducking";
+                block: true;
+                clicked => { MusicDucking.clear(root.selected.id); }
+            }
             Text {
-                text: "Uses narration clip timing. Existing volume keys are protected; undo or clear them before applying again.";
+                text: "Uses selected narration timing. Intact generated keys update when those clips move; manual keys are protected.";
                 color: Theme.fg-muted;
                 font-size: Theme.fs-sm;
                 wrap: word-wrap;

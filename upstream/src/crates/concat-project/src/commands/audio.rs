@@ -171,6 +171,13 @@ pub(crate) fn apply_with_scope(
             apply_music_ducking(project, locked, &music_clip_ids, &narration_clip_ids, duck_gain, attack_seconds, release_seconds)
         }
 
+        Command::ClearMusicDucking { music_clip_ids } => {
+            if scope.is_some() {
+                return Err(duck_error("Clear ducking on the main timeline"));
+            }
+            clear_music_ducking(project, locked, &music_clip_ids)
+        }
+
         Command::ReattachAudio { clip_id } => {
             let timeline = project.active_mut();
             let Some(clip) = timeline.clip(&clip_id) else {
@@ -262,6 +269,116 @@ fn duck_envelope(
     }).collect()
 }
 
+const DUCK_OWNER: &str = "musicDuckingV1";
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DuckOwner {
+    music_id: String,
+    narration_ids: Vec<String>,
+    gain: f64,
+    attack: f64,
+    release: f64,
+    base: f64,
+    keys: Vec<crate::model::ClipKey>,
+}
+
+fn owner(clip: &Clip) -> Option<DuckOwner> {
+    let data: DuckOwner = serde_json::from_value(clip.extra.get(DUCK_OWNER)?.clone()).ok()?;
+    (data.music_id == clip.id && data.base == clip.volume
+        && data.keys.iter().eq(clip.keys_on(KeyProperty::Volume))
+        && data.gain.is_finite() && (0.0..1.0).contains(&data.gain)
+        && (0.01..=10.0).contains(&data.attack) && (0.01..=10.0).contains(&data.release)
+        && !data.narration_ids.is_empty() && data.narration_ids.len() <= 256
+        && !data.narration_ids.contains(&clip.id)).then_some(data)
+}
+
+/// True only for intact generated ducking; manually changed keys are not owned.
+pub fn owns_music_ducking(clip: &Clip) -> bool {
+    owner(clip).is_some()
+}
+
+fn editable_music(timeline: &Timeline, clip: &Clip, locked: &[String]) -> bool {
+    clip.kind == ClipKind::Audio && clip.detached_from.is_none()
+        && crate::drag_edit::visible_compound_group(clip).is_none()
+        && !locked.contains(&clip.track_id)
+        && timeline.track(&clip.track_id).is_some_and(|track| track.visible
+            && track.extra.get("locked").and_then(serde_json::Value::as_bool) != Some(true))
+}
+
+fn write_owner(clip: &mut Clip, data: DuckOwner) -> Result<(), CommandError> {
+    let value = serde_json::to_value(&data).map_err(|_| duck_error("Invalid ducking ownership"))?;
+    clip.keys.retain(|key| key.property != KeyProperty::Volume);
+    clip.keys.extend(data.keys.iter().copied());
+    clip.sort_keys();
+    clip.extra.insert(DUCK_OWNER.into(), value);
+    Ok(())
+}
+
+fn clear_music_ducking(project: &mut Project, locked: &[String], ids: &[String]) -> Result<Outcome, CommandError> {
+    if ids.is_empty() || ids.len() > 256 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+        return Err(duck_error("Select 1–256 distinct music clips"));
+    }
+    for id in ids {
+        let clip = project.active().clip(id).ok_or_else(|| duck_error("Music clip is missing"))?;
+        if !editable_music(project.active(), clip, locked) || owner(clip).is_none() {
+            return Err(duck_error("Ducking was edited manually, is not owned, or the music track is locked"));
+        }
+    }
+    for id in ids {
+        let clip = project.active_mut().clip_mut(id).expect("validated music");
+        clip.keys.retain(|key| key.property != KeyProperty::Volume);
+        clip.extra.remove(DUCK_OWNER);
+    }
+    Ok(Outcome { applied: true, created_id: None })
+}
+
+/// Refresh intact owned envelopes after an edit moves the music or its
+/// explicitly chosen narration clips. Do not infer new speech or overwrite
+/// a manual edit. A locked music target makes the dependent edit fail closed.
+pub(crate) fn refresh_music_ducking(before: &Project, project: &mut Project, locked: &[String]) -> Result<(), CommandError> {
+    let mut pending = Vec::new();
+    for timeline in &project.timelines {
+        let Some(old) = before.timelines.iter().find(|t| t.id == timeline.id) else { continue; };
+        if Arc::ptr_eq(old, timeline) { continue; }
+        for clip in &timeline.clips {
+            let Some(mut data) = owner(clip) else { continue; };
+            let Some(previous) = old.clip(&clip.id) else { continue; };
+            // A direct apply/clear has its own freshly generated envelope.
+            if owner(previous).as_ref() != Some(&data) { continue; }
+            let speech = |t: &Timeline| -> Vec<(f64, f64)> {
+                data.narration_ids.iter().filter_map(|id| {
+                    let n = t.clip(id)?;
+                    (n.muted != Some(true) && t.track(&n.track_id).is_some_and(|lane| !lane.muted)
+                        && (n.volume > 0.0 || n.is_keyed(KeyProperty::Volume))
+                        && crate::drag_edit::visible_compound_group(n).is_none()
+                        && n.duration > 0.0).then_some((n.start, n.start + n.duration))
+                }).collect()
+            };
+            let now = speech(timeline);
+            if previous.start == clip.start && previous.duration == clip.duration && speech(old) == now { continue; }
+            if !editable_music(timeline, clip, if timeline.id == before.active().id { locked } else { &[] }) {
+                return Err(duck_error("A dependent music ducking track is locked or not editable"));
+            }
+            let points = duck_envelope(&now, clip.start, clip.duration, data.gain, data.attack, data.release);
+            if clip.keys.len() - data.keys.len() + points.len() > 2048 {
+                return Err(duck_error("Ducking refresh exceeds the GPU keyframe limit"));
+            }
+            data.keys = points.into_iter().map(|(at, factor)| crate::model::ClipKey {
+                property: KeyProperty::Volume, at, value: data.base * factor, ease: KeyEase::LINEAR,
+            }).collect();
+            pending.push((timeline.id.clone(), clip.id.clone(), data));
+        }
+    }
+    for (tid, id, data) in pending {
+        if let Some(timeline) = project.timelines.iter_mut().find(|t| t.id == tid) {
+            let clip = Arc::make_mut(timeline).clip_mut(&id).expect("validated ducking target");
+            write_owner(clip, data)?;
+        }
+    }
+    Ok(())
+}
+
 fn apply_music_ducking(
     project: &mut Project, locked: &[String], music: &[String], narration: &[String],
     gain: f64, attack: f64, release: f64,
@@ -300,28 +417,27 @@ fn apply_music_ducking(
             || locked.contains(&clip.track_id) || clip.detached_from.is_some()
             || !timeline.track(&clip.track_id).is_some_and(|track| track.visible
                 && track.extra.get("locked").and_then(serde_json::Value::as_bool) != Some(true))
-            || clip.is_keyed(KeyProperty::Volume) || !clip.volume.is_finite() || clip.volume <= 0.0 {
-            return Err(duck_error("Music must be an editable independent audio clip with positive unkeyed volume"));
+            || (clip.is_keyed(KeyProperty::Volume) && owner(clip).is_none()) || !clip.volume.is_finite() || clip.volume <= 0.0 {
+            return Err(duck_error("Music must be editable with positive volume and no manual volume keys"));
         }
         let points = duck_envelope(&speech, clip.start, clip.duration, gain, attack, release);
-        if !points.is_empty() {
-            // Keep authoring within the existing GPU manifest key budget.
-            if clip.keys.len() + points.len() > 2048 {
+        if !points.is_empty() || owner(clip).is_some() {
+            // Existing owned keys are replaced rather than counted twice.
+            if clip.keys.len() - owner(clip).map_or(0, |data| data.keys.len()) + points.len() > 2048 {
                 return Err(duck_error("Ducking exceeds the GPU keyframe limit; split the music clip first"));
             }
             let keys: Vec<_> = points.into_iter().map(|(at, factor)| crate::model::ClipKey {
                 property: KeyProperty::Volume, at, value: clip.volume * factor, ease: KeyEase::LINEAR,
             }).collect();
-            edits.push((id.clone(), keys));
+            let data = DuckOwner { music_id: id.clone(), narration_ids: narration.to_vec(), gain, attack, release, base: clip.volume, keys };
+            if owner(clip).as_ref() != Some(&data) { edits.push((id.clone(), data)); }
         }
     }
     // All targets are validated before any mutation. Preserve existing non-volume keys.
     let applied = !edits.is_empty();
-    for (id, keys) in edits {
+    for (id, data) in edits {
         let clip = project.active_mut().clip_mut(&id).expect("validated music clip");
-        // Insert exact times, not the interactive key-placement tolerance.
-        clip.keys.extend(keys);
-        clip.sort_keys();
+        write_owner(clip, data)?;
     }
     Ok(Outcome { applied, created_id: None })
 }

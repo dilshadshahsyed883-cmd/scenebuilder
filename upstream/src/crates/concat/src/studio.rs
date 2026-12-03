@@ -5345,6 +5345,18 @@ impl Studio {
         }
     }
 
+    pub(crate) fn clear_selected_music_ducking(&mut self, music: &str) {
+        self.flush_commit();
+        if self.sole_selection().as_deref() != Some(music) {
+            self.notify("Select the music clip again", true);
+            return;
+        }
+        match self.apply_result(Command::ClearMusicDucking { music_clip_ids: vec![music.into()] }) {
+            Ok(_) => self.notify("Generated music ducking cleared", false),
+            Err(error) => self.notify(&error, true),
+        }
+    }
+
     pub fn sole_selection(&self) -> Option<String> {
         (self.selection.len() == 1).then(|| self.selection[0].clone())
     }
@@ -10860,6 +10872,7 @@ impl Studio {
         self.publish_animation_timing(app);
         editor.set_selected_clip(self.selected());
         let ducking = app.global::<MusicDucking>();
+        ducking.set_owned(self.sole_selection().and_then(|id| self.clip(&id)).is_some_and(concat_project::commands::owns_music_ducking));
         let labels: Vec<SharedString> = self.sole_selection().map(|id| self.ducking_tracks(&id))
             .unwrap_or_default().into_iter().map(|(label, _)| label.into()).collect();
         let shown = ducking.get_narration_tracks();

@@ -312,6 +312,11 @@ impl Editor {
             return Ok(outcome);
         }
         self.tidy_touched(&before);
+        if let Err(error) = crate::commands::audio::refresh_music_ducking(&before, &mut self.project, &cleanup_locks) {
+            self.project = before;
+            self.mint = before_mint;
+            return Err(error);
+        }
         // A styled parent needs at least two members to remain selectable.
         // Do not silently strand its appearance on an inaccessible singleton.
         // Full deletion and explicit ungrouping remain valid (zero members).
