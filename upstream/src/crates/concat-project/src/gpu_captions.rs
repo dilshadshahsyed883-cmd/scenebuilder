@@ -47,7 +47,10 @@ impl Artifact {
     pub fn regroup(&mut self, min: usize, max: usize) -> Result<(), String> {
         if min<1 || max>20 || min>max { return Err("Invalid caption word range".into()); }
         let mut words=Vec::new();
+        let mut previous_end=0u64;
         for cue in &self.cues {
+            if cue.start_ms<previous_end||cue.end_ms<=cue.start_ms{return Err("Invalid or overlapping caption cue".into());}
+            previous_end=cue.end_ms;
             if cue.words.is_empty() || cue.text.split_whitespace().collect::<Vec<_>>().join(" ") != cue.words.iter().map(|w|w.text.as_str()).collect::<Vec<_>>().join(" ") { return Err("Regrouping requires matching word-level caption text".into()); }
             let mut prev=cue.start_ms;
             for w in &cue.words {

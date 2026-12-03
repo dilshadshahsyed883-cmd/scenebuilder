@@ -203,6 +203,7 @@ pub fn card_sample(style: &TextStyle) -> TextStyle {
     sample.background_padding_y = (sample.background_padding_y * factor).min(0.04);
     sample.background_radius = (sample.background_radius * factor).min(0.08);
     sample.tracking *= factor;
+    sample.word_spacing *= factor;
     sample.max_width = 0.88;
     sample.max_height = 0.0;
     sample.karaoke_words = vec![CaptionWord {

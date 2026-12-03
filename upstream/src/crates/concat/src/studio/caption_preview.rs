@@ -38,6 +38,13 @@ impl CaptionIndex {
     }
 }
 #[derive(Default)]
+struct RegroupPreview {
+    key:String,
+    clips:Vec<Arc<Clip>>,
+    error:Option<String>,
+    active:bool,
+}
+#[derive(Default)]
 struct RenderedPreview {
     key: String,
     suppressed: HashSet<String>,
@@ -62,6 +69,7 @@ pub(crate) struct CaptionPreview {
     card_model: RefCell<Option<(String, ModelRc<CaptionPreviewCard>)>>,
     index: RefCell<CaptionIndex>,
     rendered: RefCell<RenderedPreview>,
+    regrouped: RefCell<RegroupPreview>,
     cards: RefCell<HashMap<String, slint::Image>>,
 }
 impl CaptionPreview {
@@ -75,6 +83,7 @@ impl CaptionPreview {
         self.demo_override = false;
         self.demo_time = 0.0;
         *self.rendered.get_mut() = RenderedPreview::default();
+        *self.regrouped.get_mut() = RegroupPreview::default();
     }
 }
 
@@ -182,6 +191,43 @@ impl Studio {
         index.active(at)
     }
 
+    /// Audition the same native regroup command on an isolated project clone.
+    /// Cache by revision, selected lane, range and staged style; never touch undo or the document.
+    fn regroup_preview_at(&self,at:f64,id:&str,style:&TextStyle)->(bool,Option<Arc<Clip>>,Option<String>){
+        let Some((min,max))=self.caption_group_range() else{return (false,None,None);};
+        let selected=self.sole_selection().unwrap_or_default();
+        let lane=concat_project::caption_preview::caption_lane(self.timeline(),Some(&selected));
+        let path=self.session.as_ref().map(|s|s.path()).unwrap_or("");
+        let key=format!("{path}|{}|{}|{:?}|{id}|{min}|{max}|{:?}",self.timeline().id,self.revision,lane,style);
+        let mut cache=self.caption_preview.regrouped.borrow_mut();
+        if cache.key!=key {
+            let ids:Vec<String>=self.timeline().clips.iter().filter(|c|lane.as_deref()==Some(c.track_id.as_str())&&c.kind==ClipKind::Text&&c.extra.contains_key("gpuCaptionSource")&&!self.locked(&c.track_id)).map(|c|c.id.clone()).collect();
+            let mut result=RegroupPreview{key,..Default::default()};
+            if !ids.is_empty(){
+                let scope:HashSet<&str>=ids.iter().map(String::as_str).collect();
+                let sources:HashSet<String>=self.timeline().clips.iter().filter(|c|scope.contains(c.id.as_str())).filter_map(|c|c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str).map(str::to_owned)).collect();
+                let mut candidate=self.project().clone();
+                for clip in &mut candidate.active_mut().clips{
+                    if scope.contains(clip.id.as_str()){
+                        *clip=Arc::new(stage_actual(clip.as_ref(),style,id).clip);
+                    }
+                }
+                let mut mint=concat_project::commands::IdMint::default();mint.adopt_project(&candidate);
+                match concat_project::commands::apply(&mut candidate,&mut mint,concat_project::Command::RegroupCaptions{clip_ids:ids,min_words:min,max_words:max}){
+                    Ok(_)=>{
+                        result.active=true;
+                        result.clips=candidate.active().clips.iter().filter(|c|lane.as_deref()==Some(c.track_id.as_str())&&c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str).is_some_and(|s|sources.contains(s))).cloned().collect();
+                        result.clips.sort_by(|a,b|a.start.total_cmp(&b.start));
+                    }
+                    Err(e)=>result.error=Some(format!("Regroup preview unavailable: {e}")),
+                }
+            }
+            *cache=result;
+        }
+        let clip=cache.clips.iter().find(|c|c.start<=at&&at<c.start+c.duration).cloned();
+        (cache.active,clip,cache.error.clone())
+    }
+
     /// Add a native Titles overlay to this monitor frame only. All video/audio clips survive unchanged.
     pub(crate) fn caption_preview_overlay(
         &self,
@@ -194,13 +240,19 @@ impl Studio {
         let style = self.caption_effective_style(id)?;
         let at = f64::from(self.preview_time());
         let source = self.caption_at_preview_time(at);
-        let mut staged = source
-            .as_ref()
-            .map(|c| stage_actual(c, &style, id))
-            .unwrap_or_else(|| stage_sample(&style, id, 0.0, preset.offset_y));
+        let (grouped,grouped_source,group_error)=self.regroup_preview_at(at,id,&style);
+        let preview_source=if grouped{grouped_source.as_ref()}else{source.as_ref()};
+        let mut staged=preview_source.map(|c|stage_actual(c,&style,id)).unwrap_or_else(||stage_sample(&style,id,0.0,preset.offset_y));
+        if grouped && preview_source.is_none() && source.is_some(){
+            staged=stage_actual(source.as_ref().unwrap(),&style,id);
+            if let Some(style)=staged.clip.text.as_mut(){style.content.clear();style.karaoke_words.clear();style.karaoke_word=None;}
+            staged.message=Some("Regrouped speech gap — project unchanged".into());
+        }
+        if let Some(error)=group_error{staged.message=Some(error);}
+        else if grouped&&preview_source.is_some(){staged.message=Some("Previewing regrouped speech words — project unchanged".into());}
         if let Some(custom)=preset.custom.as_ref(){
             let mut custom=custom.clone();custom.style=style.clone();custom.style.content.clear();custom.style.karaoke_words.clear();
-            if let Some(source)=source.as_ref(){
+            if let Some(source)=preview_source{
                 match custom.staged(source){
                     Ok(clip)=>staged.clip=clip,
                     Err(error)=>staged.message=Some(format!("Cannot apply full saved look: {:?}",error)),
@@ -214,8 +266,8 @@ impl Studio {
         let (shown_w, shown_h) =
             crate::panes::monitor::MonitorPane::frame_size(self.quality_of(), (width, height));
         let key = format!(
-            "{id}|{}|{width}|{height}|{shown_w}|{shown_h}|{:?}",
-            self.revision, staged.clip
+            "{id}|{}|{width}|{height}|{shown_w}|{shown_h}|{:?}|{:?}",
+            self.revision, staged.clip, source.as_ref().map(|c|c.id.as_str())
         );
         let mut rendered = self.caption_preview.rendered.borrow_mut();
         if rendered.key != key {
