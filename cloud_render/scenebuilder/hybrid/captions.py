@@ -320,16 +320,13 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
             f"margin={style.margin}, anchor={style.anchor})")
     reserve = 2 * (px + style.outline_width)
     box_limit = style.max_width or safe_width
-    if box_limit - reserve < 1:
+    # Native titles treat the authored wrap box as a preference, as the
+    # desktop shaper does: a word may grow it up to the safe frame width.
+    # Placement is a separate transform; do not change layout when it moves.
+    # SRT keeps its explicit wrap width and frame-margin policy.
+    relaxed_limit = safe_width if native else box_limit
+    if relaxed_limit - reserve < 1:
         raise ValueError("Frame too narrow for the caption style")
-
-    # The authored box is a preferred wrap width, not a reason to abort.
-    # Allow modest extra room for native titles when it fits around the
-    # original anchor. Do not squeeze an existing box just because it moves.
-    relaxed_limit = box_limit
-    if native and style.max_width:
-        anchor_room = floor(2 * min(style.anchor[0], 1 - style.anchor[0]) * frame_width)
-        relaxed_limit = max(box_limit, min(safe_width, anchor_room, ceil(box_limit * 1.15)))
 
     words = cue.text.split()
     font_size = style.font_size
@@ -337,7 +334,7 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
         font = (FontLayout(style.font, font_size) if style.font
                 else ImageFont.load_default(size=font_size))
         longest = max(_text_width(font, word) for word in words)
-        effective_limit = min(relaxed_limit, max(box_limit, ceil(longest) + reserve))
+        effective_limit = min(relaxed_limit, max(box_limit, ceil(longest) + reserve, reserve + 1))
         available = effective_limit - reserve
         if longest > available:
             if font_size == 1:

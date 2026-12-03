@@ -1418,9 +1418,8 @@ fn paint(
 ) -> Result<(Pixmap, Block, Vec<WordRect>), Error> {
     let mut canvas = Pixmap::new(width, height).ok_or(Error::Canvas(width, height))?;
     let frame_h = height as f32;
-    let em = (style.font_size.clamp(0.005, 1.0) as f32) * frame_h;
+    let requested_em = (style.font_size.clamp(0.005, 1.0) as f32) * frame_h;
     let tracking = style.tracking as f32 * frame_h;
-    let pitch = em * (style.line_height.max(0.5) as f32);
 
     let casting = fonts.cast(style)?;
     let own = {
@@ -1440,8 +1439,8 @@ fn paint(
     // pitch and the block should not jump because one character came from
     // elsewhere.
     let upem = own.units_per_em() as f32;
-    let ascent = own.ascender() as f32 / upem * em;
-    let descent = -(own.descender() as f32) / upem * em;
+    let ascent_ratio = own.ascender() as f32 / upem;
+    let descent_ratio = -(own.descender() as f32) / upem;
 
     // The box's limits, where the style sets them; zero is a box the words
     // size.
@@ -1468,42 +1467,58 @@ fn paint(
     // title lost its end. They wrap at the frame's edge instead - the
     // whole width for a centred block, half of it for one anchored at the
     // centre and growing one way - less the plate's air on either side.
-    let wrap_w = if max_w > 0.0 {
-        (max_w-2.0*pad_x).max(em)
+    let preferred_width = if max_w > 0.0 {
+        max_w
     } else {
-        let room = match style.align {
+        match style.align {
             Align::Center => width as f32,
             Align::Left | Align::Right => width as f32 / 2.0,
-        };
-        (room - 2.0 * pad_x).max(em)
+        }
     };
 
-    // Shape every line with the pen at the origin; placement comes after,
-    // once the block's width is known. The words' colour goes along: a
-    // `COLR` palette entry of 0xFFFF means "paint it with the text's own".
+    // Keep the authored font size and preferred wrapping whenever possible.
+    // Oversized unbreakable words may expand the block, as before. Fit only
+    // when the actual shaped text would exceed the frame, and do not mutate
+    // the persisted style or logical word identities.
     let fill = colour(&style.color).unwrap_or(Color::WHITE);
-    let setter = Setter {
-        faces: &faces,
-        em,
-        tracking,
-        foreground: rgba(fill),
+    let stroke = if colour(&style.stroke_color).is_some() {
+        style.stroke_width.max(0.0) as f32 * frame_h
+    } else { 0.0 };
+    let available_w = (width as f32 - 2.0 * (pad_x + stroke)).max(1.0);
+    let available_h = (frame_h - 2.0 * (pad_y + stroke)).max(1.0);
+    let mut fit_em = requested_em;
+    let min_em = requested_em.min(1.0);
+    let (em, pitch, ascent, descent, lines, words_w, words_h) = loop {
+        let em = fit_em;
+        let pitch = em * style.line_height.max(0.5) as f32;
+        let ascent = ascent_ratio * em;
+        let descent = descent_ratio * em;
+        let wrap_w = (preferred_width - 2.0 * pad_x).max(em).min(available_w);
+        let setter = Setter {
+            faces: &faces,
+            em,
+            tracking: tracking * (em / requested_em),
+            foreground: rgba(fill),
+        };
+        let lines: Vec<Line> = style.content.lines().zip(&casting.paragraphs)
+            .flat_map(|(text, face_of)| {
+                let para = Paragraph {
+                    text,
+                    bidi: ParagraphBidiInfo::new(text, None),
+                    face_of,
+                };
+                setter.wrap(&para, wrap_w)
+            }).collect();
+        let rows = lines.len().max(1);
+        let words_w = lines.iter().map(|line| line.width).fold(0.0, f32::max);
+        let words_h = (rows as f32 - 1.0) * pitch + ascent + descent;
+        if (words_w <= available_w && words_h <= available_h) || em <= min_em {
+            break (em, pitch, ascent, descent, lines, words_w, words_h);
+        }
+        let ratio = (available_w / words_w.max(1.0))
+            .min(available_h / words_h.max(1.0)).min(0.95);
+        fit_em = (em * ratio).max(min_em);
     };
-    let lines: Vec<Line> = style
-        .content
-        .lines()
-        .zip(&casting.paragraphs)
-        .flat_map(|(text, face_of)| {
-            let para = Paragraph {
-                text,
-                bidi: ParagraphBidiInfo::new(text, None),
-                face_of,
-            };
-            setter.wrap(&para, wrap_w)
-        })
-        .collect();
-    let rows = lines.len().max(1);
-    let words_w = lines.iter().map(|line| line.width).fold(0.0, f32::max);
-    let words_h = (rows as f32 - 1.0) * pitch + ascent + descent;
     if words_w <= 0.0 || lines.is_empty() {
         // Nothing to paint: an empty, valid canvas.
         return Ok((canvas, (0, 0, 0, 0), Vec::new()));
@@ -2155,6 +2170,20 @@ mod tests {
         tiny.max_width = 0.01;
         let rendered = render(&fonts, &tiny, 640, 360).expect("renders");
         assert!(rendered.block_width > 7);
+    }
+
+    #[test]
+    fn an_oversized_word_fits_the_frame_without_mutating_the_style() {
+        let fonts = Fonts::new();
+        let mut title = style("UNCONDITIONAL");
+        title.font_size = 0.8;
+        title.max_width = 0.2;
+        title.shadow = false;
+        let result = render(&fonts, &title, 640, 360).expect("fits");
+        assert!(result.block_width <= 640, "{}", result.block_width);
+        assert!(result.block_height <= 360, "{}", result.block_height);
+        assert_eq!(result.words.len(), 1);
+        assert_eq!(title.font_size, 0.8);
     }
 
     /// A title with no box of its own wraps at the frame's edge rather than

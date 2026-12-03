@@ -103,11 +103,21 @@ class CaptionTimingTests(unittest.TestCase):
                              padding=0, margin=0, background=(0,0,0,0),
                              highlight=(255,0,0,255))
         image = _glyph_texture(cue, 0, style, 1920, 1080)
-        self.assertLessEqual(image.width, 253)
+        self.assertGreater(image.width, 253)  # native preferred box can grow
+        self.assertLessEqual(image.width, 1920)
         self.assertTrue(any(r == 255 and g == 0 and b == 0 and a > 0
                             for r,g,b,a in image.getdata()))
         self.assertEqual(style.font_size, 108)
         self.assertEqual(cue.active_word(500), 0)
+
+    def test_native_tiny_box_with_plate_padding_can_grow(self):
+        cue = Cue(1, 0, 1000, "BELIEVER")
+        style = CaptionStyle(font_size=84, anchor=(.5,.5), max_width=10,
+                             padding=12, margin=0)
+        image = _glyph_texture(cue, None, style, 640, 360)
+        self.assertGreater(image.width, 10)
+        self.assertLessEqual(image.width, 640)
+        self.assertIsNotNone(image.getchannel("A").getbbox())
 
     def test_long_srt_word_and_tall_text_fit_frame(self):
         style = CaptionStyle(font_size=48, margin=6, padding=4)
