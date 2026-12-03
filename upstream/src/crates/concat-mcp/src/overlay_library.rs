@@ -119,9 +119,32 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
         if op.get("layers").is_some(){return Err(invalid("Supply presetId or layers, not both"));}
         let recipe=lib.templates.get(name(key)?).ok_or_else(||invalid("Custom overlay preset not found"))?;
         super::validate_overlay_operation(recipe)?;
-        let layers=recipe["layers"].as_array().ok_or_else(||invalid("Custom overlay preset has no native layers"))?;
+        let mut layers=recipe["layers"].as_array().ok_or_else(||invalid("Custom overlay preset has no native layers"))?.clone();
+        if let Some(overrides)=op.get("templateOverrides"){
+            let rows=overrides.as_array().filter(|v|(1..=96).contains(&v.len())).ok_or_else(||invalid("Invalid template overrides"))?;
+            let mut seen=std::collections::BTreeSet::new();
+            for row in rows{
+                if !row.as_object().is_some_and(|o|o.len()==3&&o.keys().all(|k|matches!(k.as_str(),"layerIndex"|"field"|"value"))){return Err(invalid("Invalid template parameter fields"));}
+                let index=row["layerIndex"].as_u64().filter(|i|*i<layers.len() as u64).ok_or_else(||invalid("Template layer index out of range"))? as usize;
+                let field=row["field"].as_str().ok_or_else(||invalid("Missing template parameter field"))?;
+                let value=row["value"].as_str().filter(|s|!s.is_empty()&&s.chars().count()<=2048).ok_or_else(||invalid("Invalid template parameter value"))?;
+                if !seen.insert((index,field)){return Err(invalid("Duplicate template parameter override"));}
+                let layer=&mut layers[index];
+                match (layer["kind"].as_str(),field){
+                    (Some("text"),"content"|"color"|"background"|"strokeColor")|
+                    (Some("shape"),"fill"|"stroke")=>{layer[field]=json!(value);},
+                    (Some("image"|"video"),"mediaId")=>{
+                        if value.chars().count()>128{return Err(invalid("Invalid replacement media ID"));}
+                        let obj=layer.as_object_mut().ok_or_else(||invalid("Invalid template media layer"))?;
+                        obj.remove("assetId");obj.remove("gradient");obj.insert("mediaId".into(),json!(value));
+                    },
+                    _=>return Err(invalid("Parameter is not editable on this template layer")),
+                }
+            }
+        }
         let mut resolved=op.clone();
         resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("presetId");
+        resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("templateOverrides");
         resolved["layers"]=json!(layers);
         if op.get("parentStyle").is_some()||op.get("compoundHierarchy").is_some(){return Err(invalid("Custom overlay hierarchy and appearance come from the saved preset"));}
         if let Some(style)=recipe.get("parentStyle"){resolved["parentStyle"]=style.clone();}
