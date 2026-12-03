@@ -14,7 +14,7 @@ import { LibraryFocus } from "library-focus.slint";
 import { CanvasPresets, CanvasPresetPanel, CanvasPresetApplyBar, CanvasPresetClearBar } from "canvas-presets.slint";
 import { MediaLayoutPanel, MediaLayoutApplyBar, MediaTargetControls } from "media-layout.slint";
 import { ParticleBulk, ParticleEffectsPanel, ParticleApplyBar, EffectSettings, EffectDefaultBar } from "particle-effects.slint";
-import { OverlayInspector, OverlayControls } from "overlay-controls.slint";
+import { OverlayInspector, OverlayControls, SmartTemplateInstanceInspector } from "overlay-controls.slint";
 import { CaptionPresetPreview, CaptionPresetPreviewPanel, CaptionPresetApplyBar } from "caption-preset-preview.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
 import { EffectData } from "../demo/effects-panel.slint";
@@ -1343,6 +1343,10 @@ export component ConfigPane inherits Rectangle {
             padding: 0px;
 
             PaneScroll {
+                if OverlayControls.instance-group != "" && root.showing == "Basic": VerticalLayout {
+                    padding: 8px;
+                    SmartTemplateInstanceInspector { }
+                }
                 // Basic, with the clip's speed under it: one knob is not a
                 // page of its own.
                 if root.showing == "Basic" && (!GpuCompatibility.enabled || !root.is-shape): VerticalLayout {
