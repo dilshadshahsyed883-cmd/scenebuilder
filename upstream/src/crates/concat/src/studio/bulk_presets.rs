@@ -938,9 +938,37 @@ impl Studio {
             }
         }
     }
+    /// Smart scale overrides use separate stable preference keys.
+    pub fn smart_motion_scales(&self,index:i32)->[f64;3] {
+        let factory=[1.0,1.12,1.04];
+        let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return factory;};
+        let key=id.replacen("canvas-motion.","smart-motion.",1);
+        self.prefs.animation_preset_settings.get(&key)
+            .and_then(|v|serde_json::from_value::<[f64;3]>(v.clone()).ok())
+            .filter(|scales|scales.iter().all(|v|v.is_finite()&&(1.0..=2.0).contains(v)))
+            .unwrap_or(factory)
+    }
+    pub fn remember_smart_motion_scales(&mut self,index:i32,start:f32,peak:f32,end:f32) {
+        let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return;};
+        let scales=[f64::from(start),f64::from(peak),f64::from(end)];
+        if !scales.iter().all(|v|v.is_finite()&&(1.0..=2.0).contains(v)){return;}
+        let key=id.replacen("canvas-motion.","smart-motion.",1);
+        let value=serde_json::json!(scales);
+        if self.prefs.animation_preset_settings.get(&key)!=Some(&value){
+            self.prefs.animation_preset_settings.insert(key,value);
+            self.prefs.save(&self.host.dirs);
+        }
+    }
+    pub fn reset_smart_motion_scales(&mut self,index:i32) {
+        let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return;};
+        if self.prefs.animation_preset_settings.remove(&id.replacen("canvas-motion.","smart-motion.",1)).is_some(){
+            self.prefs.save(&self.host.dirs);
+        }
+    }
     /// Report whether a preset has a stored override, distinct from draft edits.
     pub fn has_animation_default(&self,index:i32)->bool {
-        animation_favourite_id(index).is_some_and(|id|self.prefs.animation_preset_settings.contains_key(id))
+        animation_favourite_id(index).is_some_and(|id|self.prefs.animation_preset_settings.contains_key(id)
+            || (id.starts_with("canvas-motion.") && self.prefs.animation_preset_settings.contains_key(&id.replacen("canvas-motion.","smart-motion.",1))))
     }
     /// Reset factory values by removing this preset's saved override only.
     /// Applied clip animation keys are not part of preferences.
@@ -1080,19 +1108,22 @@ impl Studio {
             return;
         }
         let physics=PhysicsControls {strength:f64::from(ui.get_physics_strength()),duration:f64::from(ui.get_physics_duration()),speed:f64::from(ui.get_physics_speed()),intensity:f64::from(ui.get_physics_intensity())};
-        let canvas=canvas_controls(&ui.get_canvas_motion());
+        let mut canvas=canvas_controls(&ui.get_canvas_motion());
+        let smart=ui.get_smart_motion_mode() && canvas_preset_index(index).is_some();
+        if smart{let scales=ui.get_smart_motion_scales();canvas.start_scale=f64::from(scales.start);canvas.middle_scale=f64::from(scales.peak);canvas.end_scale=f64::from(scales.end);}
         let auto_fit=canvas.auto_fit;
         let mut seconds=Vec::new();
         for clip in &self.timeline().clips {
             if !self.bulk_visible_child(clip) || !chosen_media_type(clip,ui.get_animation_images(),ui.get_animation_videos())
                 || (ui.get_animation_scope()==1 && !self.selection.contains(&clip.id)) || self.locked(&clip.track_id)
                 || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible) {continue;}
-            if ((9..30).contains(&index) || (45..59).contains(&index))
+            if !smart && ((9..30).contains(&index) || (45..59).contains(&index))
                 && concat_project::motion_preset::has_canvas_preset(clip) {continue;}
+            if smart && concat_project::motion_preset::generated_ownership(clip).is_some_and(|owned|owned.style.is_some()){continue;}
             let Some(base)=concat_project::motion_preset::preset_base(clip,std::iter::empty()) else {continue;};
             let keys=if (9..30).contains(&index) || (45..59).contains(&index) {
                 CanvasMotionPreset::from_index(if index>=45 {index-24}else{index-9})
-                    .and_then(|p|p.keys(&base,self.frame_seconds(),canvas).ok())
+                    .and_then(|p|if smart{p.smart_keys(&base,self.frame_seconds(),canvas).ok()}else{p.keys(&base,self.frame_seconds(),canvas).ok()})
             }
                 else {animation_from_index(index).and_then(|p|match p {
                     MotionKind::Basic(p)=>p.keys_with(&base,self.frame_seconds(),physics.strength,if auto_fit {1.0}else{physics.duration},if auto_fit {1.0}else{physics.speed}).ok().map(|k|k.0.to_vec()),
@@ -1243,19 +1274,31 @@ impl Studio {
     }
 
     /// Independent Smart Motion uses the same native authoring command as MCP.
-    pub fn apply_smart_motion_bulk(&mut self, index: i32, images: bool, videos: bool,
+    pub fn apply_smart_motion_bulk(&mut self, index: i32, mode:i32, images: bool, videos: bool,
         selected_only: bool, settings: crate::ui::CanvasMotionData,
-        start: f32, peak: f32, end: f32) {
+        scales:crate::ui::SmartMotionScales, pool:&[i32]) {
         if !images && !videos { self.notify("Choose Images or Video Clips first.", true); return; }
         if !self.gpu_bulk_ready() { return; }
         if selected_only && self.selected_parent_id().is_some() {
             self.notify("Select original media in the compound to apply Smart Motion.", true); return;
         }
-        let Some(preset)=CanvasMotionPreset::from_index(index) else {return;};
+        if !matches!(mode,0|2|3|4){return;}
+        let choices:Vec<_>=CanvasMotionPreset::ALL.into_iter().enumerate().filter_map(|(n,preset)|{
+            let row=if n<21{n as i32+9}else{n as i32+24};
+            let eligible=match mode{
+                0=>n as i32==index,
+                2=>true,
+                3=>self.prefs.physics_motion_favourites.iter().any(|id|id==preset.id()),
+                4=>pool.contains(&row)&&self.prefs.physics_motion_favourites.iter().any(|id|id==preset.id()),
+                _=>false,
+            };
+            eligible.then_some((preset,row))
+        }).collect();
+        if choices.is_empty(){self.notify("Choose an eligible Smart Motion favorite.",true);return;}
         let mut controls=canvas_controls(&settings);
-        controls.start_scale=f64::from(start);
-        controls.middle_scale=f64::from(peak);
-        controls.end_scale=f64::from(end);
+        controls.start_scale=f64::from(scales.start);
+        controls.middle_scale=f64::from(scales.peak);
+        controls.end_scale=f64::from(scales.end);
         if !controls.valid_smart(){self.notify("Invalid Smart Motion settings.",true);return;}
         self.flush_commit();
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
@@ -1263,12 +1306,22 @@ impl Studio {
         let frame=self.frame_seconds();
         let mut commands=Vec::new();
         let mut blocked=0usize;
+        let mut draw=fresh_draw();
+        let mut previous=None;
         for clip in &self.timeline().clips {
             if !self.bulk_visible_child(clip) || !requested_picture(clip,images,videos)
                 || self.locked(&clip.track_id) || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible)
                 || !media.contains(clip.media_id.as_str()) || (selected_only&&!selected.contains(&clip.id)){continue;}
-            let mut per_clip=controls;
-            per_clip.seed=clip.id.bytes().fold(controls.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+            let mut picked=if mode==0{0}else{draw(choices.len())};
+            if choices.len()>1 && previous==Some(picked){picked=(picked+1)%choices.len();}
+            previous=Some(picked);
+            let (preset,row)=choices[picked];
+            let mut per_clip=if matches!(mode,3|4){
+                let saved=self.animation_settings(row);
+                let [start,peak,end]=self.smart_motion_scales(row);
+                CanvasMotionControls{start_scale:start,middle_scale:peak,end_scale:end,..saved.canvas}
+            }else{controls};
+            per_clip.seed=clip.id.bytes().fold(per_clip.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
             match preset.smart_command(clip,frame,per_clip){
                 Ok(command)=>commands.push(command),
                 Err(_)=>blocked+=1,
