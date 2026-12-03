@@ -1005,6 +1005,8 @@ pub struct Studio {
     /// Counts every change to the document. What the flattened clip list
     /// below is keyed on, so a frame of an unchanged document reuses it.
     revision: u64,
+    /// Project epoch of an in-flight GUI narration analysis.
+    ducking_epoch: Option<u64>,
     /// Stage live bulk edits without autosave, preview or other change side effects.
     production_transaction: bool,
     /// The last flattening of the document for the monitor - titles
@@ -2503,6 +2505,7 @@ impl Studio {
             media_jump: 0,
             audition: None,
             revision: 0,
+            ducking_epoch: None,
             production_transaction: false,
             flat: None,
             flat_window: -1,
@@ -2947,6 +2950,10 @@ impl Studio {
     /// The same edit path used by the GUI, with a truthful result for a
     /// live automation caller. This preserves track locks and undo history.
     pub(crate) fn apply_result(&mut self, command: Command) -> Result<concat_host::session::EditorView, String> {
+        self.apply_result_prepared(command, None)
+    }
+
+    fn apply_result_prepared(&mut self, command: Command, prepared: Option<concat_host::session::PreparedSpeechDucking>) -> Result<concat_host::session::EditorView, String> {
         // An edit ends whatever burst the view was in.
         self.end_burst();
         log::info!("edit: {}", command_name(&command));
@@ -2956,10 +2963,17 @@ impl Studio {
         // commit path sets `last_commit` again right after calling here.
         self.last_commit = None;
         let chosen = matches!(command, Command::SetTimelineVideo { .. });
+        if prepared.is_some() && (self.compound_edit_scope.is_some() || self.production_transaction) {
+            return Err("Apply speech ducking outside compound and production batch editing".into());
+        }
+        let locked_tracks = self.timeline().tracks.iter().filter(|t| self.locked(&t.id)).map(|t| t.id.clone()).collect();
         let command = self.protect_tracks(command);
         let session = self.session.as_mut().ok_or_else(|| "No project is open".to_owned())?;
         let before = session.video().color_space;
-        let view = session.apply(command)?;
+        let view = match prepared {
+            Some(prepared) => session.apply_prepared_speech_ducking(prepared, locked_tracks)?,
+            None => session.apply(command)?,
+        };
         let after = session.video().color_space;
         if self.production_transaction {
             // Native bulk callbacks use this counter to detect success.
@@ -2977,6 +2991,10 @@ impl Studio {
     /// Execute only against the currently open project, on the GUI thread.
     /// Never adopt or reopen a second session for the same folder.
     pub(crate) fn live_request(&mut self, request: concat_api::Request) -> Result<concat_api::Reply, concat_api::ApiError> {
+        self.live_request_prepared(request, None)
+    }
+
+    pub(crate) fn live_request_prepared(&mut self, request: concat_api::Request, prepared: Option<concat_host::session::PreparedSpeechDucking>) -> Result<concat_api::Reply, concat_api::ApiError> {
         use concat_api::{ApiError, ErrorCode, Reply, Request};
         if matches!(&request, Request::ProjectList) {
             let Some(session) = self.session.as_ref() else {
@@ -3062,7 +3080,7 @@ impl Studio {
         match request {
             Request::LiveBulk { spec, .. } => self.live_production(spec),
             Request::EditApply { command, .. } => {
-                self.apply_result(*command).map(|view| Reply::View(Box::new(view))).map_err(refusal)
+                self.apply_result_prepared(*command, prepared).map(|view| Reply::View(Box::new(view))).map_err(refusal)
             }
             Request::ProjectSetVideo { video, .. } => {
                 let timeline_id = self.timeline().id.clone();
@@ -5339,14 +5357,37 @@ impl Studio {
             self.notify("Narration does not overlap this music clip", true);
             return;
         }
-        match self.apply_result(Command::ApplySpeechDucking {
+        let epoch = crate::host::project_epoch();
+        if self.ducking_epoch == Some(epoch) {
+            self.notify("Narration analysis is already running", true);
+            return;
+        }
+        let Some(session) = self.session.as_ref() else { return; };
+        let path = session.path().to_owned();
+        let snapshot = session.project().clone();
+        let revision = self.revision;
+        let command = Command::ApplySpeechDucking {
             music_clip_ids: vec![music.into()], narration_clip_ids,
             duck_gain: gain, attack_seconds: attack, release_seconds: release,
             threshold_db: threshold, minimum_speech_seconds: minimum, activity: None,
-        }) {
-            Ok(_) => self.notify("Speech activity ducking applied as editable volume keyframes", false),
-            Err(error) => self.notify(&error, true),
-        }
+        };
+        let work = command.clone();
+        self.ducking_epoch = Some(epoch);
+        self.notify("Analyzing narration waveform…", false);
+        spawn_in_project(move || concat_host::session::PreparedSpeechDucking::prepare(path, snapshot, work),
+            move |studio, _, _, result| {
+                studio.ducking_epoch = None;
+                if studio.revision != revision || studio.echo.is_some() || studio.commit_pending
+                    || studio.drag_request.is_some() || studio.playing || studio.voiceover.recording()
+                    || studio.gesture.blocks_live_edit() || studio.export.open {
+                    studio.notify("Editor changed during narration analysis; apply ducking again", true);
+                    return;
+                }
+                match result.and_then(|prepared| studio.apply_result_prepared(command, Some(prepared))) {
+                    Ok(_) => studio.notify("Speech activity ducking applied as editable volume keyframes", false),
+                    Err(error) => studio.notify(&error, true),
+                }
+            });
     }
 
     pub(crate) fn clear_selected_music_ducking(&mut self, music: &str) {
@@ -10880,6 +10921,7 @@ impl Studio {
         self.publish_animation_timing(app);
         editor.set_selected_clip(self.selected());
         let ducking = app.global::<MusicDucking>();
+        ducking.set_busy(self.ducking_epoch == Some(crate::host::project_epoch()));
         ducking.set_owned(self.sole_selection().and_then(|id| self.clip(&id)).is_some_and(concat_project::commands::owns_music_ducking));
         let labels: Vec<SharedString> = self.sole_selection().map(|id| self.ducking_tracks(&id))
             .unwrap_or_default().into_iter().map(|(label, _)| label.into()).collect();

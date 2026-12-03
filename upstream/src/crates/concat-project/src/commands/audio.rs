@@ -642,7 +642,60 @@ fn apply_music_ducking(
 
 #[cfg(test)]
 mod ducking_tests {
-    use super::duck_envelope;
+    use super::*;
+
+    fn duck_fixture() -> Project {
+        let mut project=Project::new();
+        project.media.push(crate::model::MediaItem {
+            id:"m1".into(),path:"narration.wav".into(),name:"Narration".into(),
+            kind:crate::model::MediaKind::Audio,duration:Some(20.0),has_audio:true,..Default::default()
+        });
+        let track=project.active().tracks[0].id.clone();
+        project.active_mut().tracks.push(Track { id:"duckMusic".into(), visible:true,muted:false,extra:Default::default() });
+        let mut voice=Clip::blank("voice",&track,ClipKind::Audio,"Narration",2.0,4.0);
+        voice.media_id="m1".into();
+        let mut music=Clip::blank("music","duckMusic",ClipKind::Audio,"Music",0.0,10.0);
+        music.media_id="m1".into();
+        project.active_mut().clips.extend([Arc::new(voice),Arc::new(music)]);
+        apply_music_ducking(&mut project,&[], &["music".into()], &["voice".into()],0.25,0.25,0.5,None).unwrap();
+        project
+    }
+
+    #[test]
+    fn movement_refreshes_intact_keys_and_locked_music_rolls_back() {
+        let before=duck_fixture();
+        let mut after=before.clone();
+        after.active_mut().clip_mut("voice").unwrap().start=4.0;
+        assert!(refresh_music_ducking(&before,&mut after,&["duckMusic".into()]).is_err());
+        refresh_music_ducking(&before,&mut after,&[]).unwrap();
+        let music=after.active().clip("music").unwrap();
+        assert!(owns_music_ducking(music));
+        assert!(music.keys_on(KeyProperty::Volume).any(|k| (k.at-0.4).abs()<1e-9 && k.value==0.25));
+    }
+
+    #[test]
+    fn manual_key_change_cannot_be_cleared_by_ducking_reset() {
+        let mut project=duck_fixture();
+        let music=project.active_mut().clip_mut("music").unwrap();
+        music.keys.iter_mut().find(|k| k.property==KeyProperty::Volume).unwrap().value=0.91;
+        let before=project.clone();
+        assert!(clear_music_ducking(&mut project,&[],&["music".into()]).is_err());
+        assert_eq!(before,project);
+    }
+
+    #[test]
+    fn narration_split_then_merge_retains_both_dependencies() {
+        let mut project=duck_fixture();
+        let mut mint=IdMint::default();
+        mint.adopt_project(&project);
+        let result=super::super::apply(&mut project,&mut mint,Command::SplitClips { clip_ids:vec!["voice".into()],time:4.0 }).unwrap();
+        let tail=result.created_id.unwrap();
+        let data=owner(project.active().clip("music").unwrap()).unwrap();
+        assert!(data.narration_ids.contains(&tail));
+        super::super::apply(&mut project,&mut mint,Command::MergeClips { clip_ids:vec!["voice".into(),tail] }).unwrap();
+        let data=owner(project.active().clip("music").unwrap()).unwrap();
+        assert_eq!(data.narration_ids,vec![String::from("voice")]);
+    }
 
     #[test]
     fn narration_generates_attack_hold_and_release() {

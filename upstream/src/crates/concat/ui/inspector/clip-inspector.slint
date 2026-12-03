@@ -2362,6 +2362,7 @@ export component TransitionPanel inherits VerticalLayout {
 export global MusicDucking {
     in property <[string]> narration-tracks;
     in property <bool> owned;
+    in property <bool> busy;
     callback clear(music-id: string);
     callback apply(music-id: string, narration-track: string, gain: float, attack: float, release: float, threshold: float, minimum: float);
 }
@@ -2597,16 +2598,17 @@ export component AudioPanel inherits VerticalLayout {
                 unit: "s";
             }
             Button {
-                label: MusicDucking.owned ? "Update Ducking" : "Apply Ducking";
+                label: MusicDucking.busy ? "Analyzing…" : MusicDucking.owned ? "Update Ducking" : "Apply Ducking";
                 primary: true;
                 block: true;
-                enabled: root.narration-choice != "" && (MusicDucking.owned || !Keyframes.row(ClipField.volume).keyed);
+                enabled: !MusicDucking.busy && root.narration-choice != "" && (MusicDucking.owned || !Keyframes.row(ClipField.volume).keyed);
                 clicked => {
                     MusicDucking.apply(root.selected.id, root.narration-choice, 1 - root.reduction, root.attack, root.release, root.speech-threshold, root.minimum-speech);
                 }
             }
             if MusicDucking.owned: Button {
                 label: "Clear Ducking";
+                enabled: !MusicDucking.busy;
                 block: true;
                 clicked => { MusicDucking.clear(root.selected.id); }
             }

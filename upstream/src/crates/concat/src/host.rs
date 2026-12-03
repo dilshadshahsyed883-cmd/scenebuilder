@@ -550,7 +550,8 @@ fn check_live_command(command: &concat_project::Command, depth: usize) -> Result
         C::SetClipEnhanced { .. } | C::MergeClips { .. } | C::RemoveClips { .. } |
         C::UpdateClip { .. } | C::SetClipSpeed { .. } | C::SetClipTransform { .. } |
         C::FrameClip { .. } | C::DetachAudio { .. } | C::ExtractAudio { .. } | C::ReattachAudio { .. } |
-        C::ApplyMusicDucking { .. } | C::ApplySpeechDucking { .. } | C::ClearMusicDucking { .. } |
+        C::ApplySpeechDucking { .. } if depth == 0 => Ok(()),
+        C::ApplyMusicDucking { .. } | C::ClearMusicDucking { .. } |
         C::AddTrack { .. } | C::RemoveTrack { .. } | C::SetTrackFlag { .. } |
         C::AddTimeline | C::RemoveTimeline { .. } | C::SetTimelineVideo { .. } |
         C::SetTimelineBackground { .. } | C::RenameTimeline { .. } |
@@ -588,9 +589,22 @@ pub(crate) fn live_request(
         check_live_command(command, 0)?;
     }
     let epoch = project_epoch();
+    let mut prepared_speech = None;
     // File probing can take seconds; it belongs on this API worker, not
     // the GUI thread. The eventual add is still a normal GUI edit command.
     let request = match request {
+        Request::EditApply { path, command } if matches!(command.as_ref(), concat_project::Command::ApplySpeechDucking { .. }) => {
+            let snapshot = match live_request(Request::ProjectGet { path: path.clone() }, grant.clone())? {
+                concat_api::Reply::View(view) => view.project.clone(),
+                _ => return Err(ApiError::failed("Live project snapshot unavailable")),
+            };
+            check_live_generation(initial_grant, grant.load(Ordering::Acquire))?;
+            if epoch != project_epoch() {
+                return Err(ApiError::new(ErrorCode::Refused, "Active project changed during narration analysis"));
+            }
+            prepared_speech = Some(concat_host::session::PreparedSpeechDucking::prepare(path.clone(), snapshot, (*command).clone()).map_err(ApiError::failed)?);
+            Request::EditApply { path, command }
+        }
         Request::MediaImport { path, file } => {
             // Verify project before any file I/O; check epoch again at commit.
             live_request(Request::ProjectOpen { path: path.clone() }, grant.clone())?;
@@ -626,7 +640,9 @@ pub(crate) fn live_request(
                 Err(ApiError::new(ErrorCode::Refused, "Active project changed; read project_list again"))
             } else if let Ok(mut studio) = shell.studio.try_borrow_mut() {
                 let inspection = matches!(&request, Request::LiveInspect { .. } | Request::PreviewFrame { .. });
-                let result = studio.live_request(request);
+                let result = if prepared_speech.is_some() {
+                    studio.live_request_prepared(request, prepared_speech)
+                } else { studio.live_request(request) };
                 if result.is_ok() && !inspection {
                     studio.refresh_art();
                 }

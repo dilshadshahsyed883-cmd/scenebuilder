@@ -100,6 +100,25 @@ fn contains_speech_ducking(command: &Command) -> bool {
     }
 }
 
+/// A host-analyzed edit, bound to the exact project snapshot. The fields
+/// are private so wire callers cannot supply fabricated analysis data.
+pub struct PreparedSpeechDucking {
+    path: String,
+    project: Project,
+    command: Command,
+}
+
+impl PreparedSpeechDucking {
+    /// Decode against an immutable snapshot on an application worker.
+    pub fn prepare(path: String, project: Project, command: Command) -> Result<Self, String> {
+        if !matches!(&command, Command::ApplySpeechDucking { .. }) {
+            return Err("Expected a separate speech ducking command".into());
+        }
+        let command = Session::prepare_speech_ducking(&project, &path, command)?;
+        Ok(Self { path, project, command })
+    }
+}
+
 impl Session {
     /// Opens a project folder as the editing session.
     ///
@@ -287,7 +306,7 @@ impl Session {
         if contains_audio_detach(&command) {
             return self.apply_persistent_detach(command);
         }
-        let command = if contains_speech_ducking(&command) { self.prepare_speech_ducking(command)? } else { command };
+        let command = if contains_speech_ducking(&command) { Self::prepare_speech_ducking(self.editor.project(), &self.path, command)? } else { command };
         let outcome = self
             .editor
             .apply_within(gesture, command)
@@ -297,7 +316,7 @@ impl Session {
 
     // Prepare the native command using the session's actual decoded media.
     // External activity fields are ignored; callers cannot substitute fake PCM results.
-    fn prepare_speech_ducking(&self, command: Command) -> Result<Command, String> {
+    fn prepare_speech_ducking(project: &Project, project_path: &str, command: Command) -> Result<Command, String> {
         use concat_project::commands::DuckingActivity;
         match command {
             Command::ApplySpeechDucking { music_clip_ids, narration_clip_ids, duck_gain, attack_seconds,
@@ -308,7 +327,6 @@ impl Session {
                     || !(0.01..=10.0).contains(&attack_seconds) || !(0.01..=10.0).contains(&release_seconds) {
                     return Err("Invalid speech ducking selection or settings".into());
                 }
-                let project = self.editor.project();
                 let mut activity = Vec::new();
                 let mut seen = std::collections::HashSet::new();
                 let mut total = 0.0;
@@ -327,7 +345,7 @@ impl Session {
                     }
                     total += end - clip.source_start;
                     if total > 7200.0 { return Err("Analyze at most two source hours per ducking operation".into()); }
-                    let path = std::path::Path::new(&self.path).join(&media.path);
+                    let path = std::path::Path::new(project_path).join(&media.path);
                     let spans = concat_media::peaks::narration_activity(&path,
                         clip.audio_stream.map(|index| index as usize), clip.source_start, end,
                         threshold_db, minimum_speech_seconds * mean)?;
@@ -338,13 +356,30 @@ impl Session {
                     release_seconds, threshold_db, minimum_speech_seconds, activity: Some(activity) })
             }
             Command::ProtectTrackLocks { timeline_id, locked_tracks, command } => Ok(Command::ProtectTrackLocks {
-                timeline_id, locked_tracks, command: Box::new(self.prepare_speech_ducking(*command)?),
+                timeline_id, locked_tracks, command: Box::new(Self::prepare_speech_ducking(project, project_path, *command)?),
             }),
             Command::ProtectCanvasTracks { timeline_id, locked_tracks, command } => Ok(Command::ProtectCanvasTracks {
-                timeline_id, locked_tracks, command: Box::new(self.prepare_speech_ducking(*command)?),
+                timeline_id, locked_tracks, command: Box::new(Self::prepare_speech_ducking(project, project_path, *command)?),
             }),
             _ => Err("Analyze speech ducking as one separate main-timeline operation".into()),
         }
+    }
+
+    /// Commit only an authentic host analysis of the still-current project,
+    /// using authoritative current lane locks and normal undo bookkeeping.
+    pub fn apply_prepared_speech_ducking(&mut self, prepared: PreparedSpeechDucking, locked_tracks: Vec<String>) -> Result<EditorView, String> {
+        if prepared.path != self.path || &prepared.project != self.editor.project() {
+            return Err("Timeline changed during narration analysis; apply ducking again".into());
+        }
+        let command = if locked_tracks.is_empty() { prepared.command } else {
+            Command::ProtectTrackLocks {
+                timeline_id: self.editor.project().active().id.clone(),
+                locked_tracks,
+                command: Box::new(prepared.command),
+            }
+        };
+        let outcome = self.editor.apply_within(None, command).map_err(|error| error.to_string())?;
+        Ok(self.view_with(outcome.created_id))
     }
 
     /// Both the GUI and headless API use this session. Stage the native
