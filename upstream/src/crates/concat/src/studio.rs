@@ -4872,7 +4872,7 @@ impl Studio {
             let kind=layer["kind"].as_str().unwrap_or("");
             let fields:&[&str]=match kind{
                 "text"=>&["content","color"],
-                "shape"=>&["fill"],
+                "shape"=>&["fill","stroke"],
                 "image"|"video"=>&["mediaId"],
                 _=>&[],
             };
@@ -4903,6 +4903,10 @@ impl Studio {
                 ["content","color","background","strokeColor"].iter().filter_map(|field|{
                     raw[*field].as_str().filter(|s|!s.is_empty()).map(|value|(*field,value.to_owned()))
                 }).collect()
+            }else if clip.kind==model::ClipKind::Shape{
+                clip.shape.as_ref().map(|s|vec![("fill",s.fill.clone()),("stroke",s.stroke.clone())]).unwrap_or_default()
+            }else if clip.kind==model::ClipKind::Layer&&clip.video_effects.len()==1&&clip.video_effects[0].id=="concat.gaussian-blur"&&clip.video_effects[0].keys.is_empty(){
+                vec![("blurRadius",clip.video_effects[0].params.get("radius").copied().unwrap_or(10.0).to_string())]
             }else if matches!(clip.kind,model::ClipKind::Image|model::ClipKind::Video)&&!clip.extra.contains_key("concatOverlayGradient"){
                 vec![("mediaId",clip.name.clone())]
             }else{Vec::new()};
