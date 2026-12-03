@@ -1563,7 +1563,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         state.smart_template_edit(mode.as_str(), name.as_str(), new_name.as_str(), percent, motion, effects);
     }));
     editor.on_library_save_template(on_window!(|state| {
-        state.save_template();
+        state.save_project_style();
+    }));
+    editor.on_library_apply_project_style(on_window!(|state, name: SharedString| {
+        state.apply_project_style(name.as_str());
     }));
     // Nothing borrowed: the dialog is asked on a turn of its own, and the
     // files it answers with are imported there; see `host::after_dialog`.
