@@ -318,7 +318,7 @@ pub fn schema(name:&str)->Value{
     match name{
         "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":["animation","canvas","transition","effect","particle","caption","adjustment","typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop","sfx","overlay","overlay-asset","editing-template","project-style"]});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
         "smart_template_library"=>{
-            props["mode"]=json!({"type":"string","enum":["save","update","rename","delete","favorite","style_save","style_apply"]});
+            props["mode"]=json!({"type":"string","enum":["save","update","rename","delete","favorite","style_save","style_apply","style_update","style_rename","style_delete","style_favorite"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["name"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["recipe"]=json!({"type":"object"});
@@ -929,6 +929,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "discover":{"tool":"preset_catalogue","family":"project-style","includeSettings":true},
             "save":{"tool":"smart_template_library","mode":"style_save","name":"Editorial","confirm":true,"expectedRevision":"project_summary.revision"},
             "apply":{"tool":"smart_template_library","mode":"style_apply","name":"Editorial","confirm":true,"expectedRevision":"project_summary.revision"},
+            "manage":{"tool":"smart_template_library","modes":["style_update","style_rename","style_delete","style_favorite"],"id":"existing name","name":"new name (rename only)","favorite":"optional boolean","confirm":true,"expectedRevision":"project_summary.revision"},
             "storage":"Settings-only; no source media, narration, text, clip IDs or source placement",
             "supported":"Native transform, text/caption appearance, effects, filters, particles, transitions, geometric masks and normalized mask keys, Smart Motion and IN/OUT, adaptive and ordinary Canvas, existing overlay layers and compound parent appearance",
             "protected":"Locked tracks, existing manual motion, non-overlay compound children, authored Canvas conflicts and relational mattes are not silently overwritten",
