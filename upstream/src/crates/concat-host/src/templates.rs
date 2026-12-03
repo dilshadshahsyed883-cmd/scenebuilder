@@ -670,6 +670,13 @@ pub mod styles {
             .filter_map(|e|read(&e.path()).ok().filter(|v|filename(&v.name).ok().is_some_and(|n|e.file_name().to_str()==Some(n.as_str()))).map(|v|v.name)).collect();
         names.sort();names.dedup();names
     }
+    pub fn catalogue(config:&Path,settings:bool)->Result<Vec<serde_json::Value>,String>{
+        list(config).into_iter().map(|name|{
+            let mut row=serde_json::json!({"id":name,"name":name,"family":"project-style","tool":"smart_template_library","mode":"style_apply","custom":true});
+            if settings {row["settings"]=serde_json::to_value(load(config,&name)?).map_err(|e|e.to_string())?;}
+            Ok(row)
+        }).collect()
+    }
     pub fn load(config:&Path,name:&str)->Result<ProjectStyle,String>{
         let entry=read(&directory(config).join(filename(name)?))?;
         if entry.name!=name.trim(){return Err("Project style name mismatch".into());}
