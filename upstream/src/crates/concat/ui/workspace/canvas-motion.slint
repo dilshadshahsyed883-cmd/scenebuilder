@@ -39,7 +39,13 @@ export component CanvasMotionPanel inherits VerticalLayout {
         Param { label: "Smart End Scale"; value <=> Keyframes.smart-motion-scales.end; minimum: 1; maximum: 2; step: 0.01; default-value: 1.04; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
         Param { label: "Peak Tilt"; value <=> Keyframes.smart-motion-scales.rotation; minimum: -45; maximum: 45; step: 0.5; default-value: 0; unit: "°"; }
         Text { text: "Smart Easing"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-        Select { options: ["Existing Easing", "Ease In", "Ease Out", "Ease In-Out"]; current: Keyframes.smart-motion-scales.easing; changed(index) => { Keyframes.smart-motion-scales.easing = index; } }
+        Select { options: ["Existing Easing", "Ease In", "Ease Out", "Ease In-Out", "Bounce", "Elastic", "Spring", "Custom Bezier"]; current: Keyframes.smart-motion-scales.easing; changed(index) => { Keyframes.smart-motion-scales.easing = index; } }
+        if Keyframes.smart-motion-scales.easing == 7: VerticalLayout {
+            Param { label: "X1"; value <=> Keyframes.smart-motion-scales.x1; minimum: 0; maximum: 1; step: 0.01; }
+            Param { label: "Y1"; value <=> Keyframes.smart-motion-scales.y1; minimum: 0; maximum: 1; step: 0.01; }
+            Param { label: "X2"; value <=> Keyframes.smart-motion-scales.x2; minimum: 0; maximum: 1; step: 0.01; }
+            Param { label: "Y2"; value <=> Keyframes.smart-motion-scales.y2; minimum: 0; maximum: 1; step: 0.01; }
+        }
     }
     if !root.smart-mode: Text {
         text: "Full-frame picture scale • 90% start / 100% peak / 90% end by default";
