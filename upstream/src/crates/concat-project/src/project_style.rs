@@ -45,11 +45,54 @@ pub struct Appearance {
     transition: Option<Transition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     canvas: Option<crate::canvas_preset::Config>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keys: Vec<crate::model::ClipKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MotionSettings { preset: String, controls: Value, corner_radius: Option<f64> }
+struct MotionSettings {
+    preset: String, controls: Value, corner_radius: Option<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    smart_extra: Option<crate::canvas_motion::SmartMotionExtra>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    slot_settings: Option<Value>,
+}
+fn portable_slots(value:&Value)->Option<Value>{
+    let input=value.as_object()?;
+    if input.is_empty()||input.keys().any(|k|!matches!(k.as_str(),"in"|"out")){return None;}
+    let mut slots=serde_json::Map::new();
+    for (phase,slot) in input{
+        if slot.is_null(){continue;}
+        let index=slot["presetIndex"].as_i64()?;
+        let duration=slot["durationSeconds"].as_f64()?;
+        if !(0..=58).contains(&index)||!(0.1..=3600.0).contains(&duration){return None;}
+        let mut out=json!({"presetIndex":index,"durationSeconds":duration,"smart":slot["smart"].as_bool().unwrap_or(false)});
+        if let Some(settings)=slot.get("settings").filter(|v|!v.is_null()){
+            let mut map=serde_json::Map::new();
+            for (key,v) in settings.as_object()?{
+                // Native controls only; no free-form metadata or source references.
+                let scalar=matches!(key.as_str(),"strength"|"speed"|"intensity"|"start_scale"|"middle_scale"|"end_scale"|"peak_time"|"entry_seconds"|"hold_seconds"|"exit_seconds"|"focus_hold_seconds"|"delay_seconds"|"reverse");
+                let pair=matches!(key.as_str(),"focus_middle"|"start_anchor"|"end_anchor");
+                if scalar && (v.is_number()||v.is_boolean()) {map.insert(key.clone(),v.clone());}
+                else if pair && (v.is_null()||v.as_array().is_some_and(|a|a.len()==2&&a.iter().all(Value::is_number))){map.insert(key.clone(),v.clone());}
+                else if key=="easing" && v.as_str().is_some_and(|s|matches!(s,"Linear"|"Smooth"|"Cinematic")) {map.insert(key.clone(),v.clone());}
+                else if key=="smart_extra"{
+                    let mut extra=serde_json::Map::new();
+                    for (k,x) in v.as_object()?{
+                        if matches!(k.as_str(),"rotation_degrees"|"easing")&&x.is_number()||k=="bezier"&&x.as_array().is_some_and(|a|a.len()==4&&a.iter().all(Value::is_number)){
+                            extra.insert(k.clone(),x.clone());
+                        }else{return None;}
+                    }
+                    map.insert(key.clone(),Value::Object(extra));
+                }else{return None;}
+            }
+            if !map.is_empty(){out["settings"]=Value::Object(map);}
+        }
+        slots.insert(phase.clone(),out);
+    }
+    (!slots.is_empty()).then_some(Value::Object(slots))
+}
 
 fn role(c: &Clip) -> Option<&'static str> {
     if c.extra.contains_key("canvasOwner") { return None; }
@@ -122,10 +165,19 @@ fn caption_config(value: &Value) -> Result<Value, String> {
 fn capture_motion(c: &Clip) -> Option<MotionSettings> {
     let owner = crate::motion_preset::generated_ownership(c)?;
     let recipe = owner.recipe.as_ref()?;
-    if recipe["version"] != 1 || recipe.get("slotSettings").is_some() { return None; }
-    let controls = if crate::motion_preset::is_canvas_animation(&owner.preset) {
+    if recipe["version"] != 1 {return None;}
+    if let Some(slots)=recipe.get("slotSettings"){
+        return Some(MotionSettings{preset:owner.preset,controls:Value::Null,corner_radius:None,
+            smart_extra:None,slot_settings:Some(portable_slots(slots)?)});
+    }
+    let smart=owner.preset.starts_with("smart-motion.");
+    let smart_extra=if smart{
+        let extra:crate::canvas_motion::SmartMotionExtra=serde_json::from_value(recipe["extra"].clone()).ok()?;
+        if !extra.valid(){return None;}Some(extra)
+    }else{None};
+    let controls = if smart || crate::motion_preset::is_canvas_animation(&owner.preset) {
         let mut controls: crate::canvas_motion::CanvasMotionControls = serde_json::from_value(recipe["controls"].clone()).ok()?;
-        if !controls.valid() { return None; }
+        if !(if smart{controls.valid_smart()}else{controls.valid()}) { return None; }
         controls.seed = 0;
         serde_json::to_value(controls).ok()?
     } else {
@@ -133,8 +185,8 @@ fn capture_motion(c: &Clip) -> Option<MotionSettings> {
         if !controls.valid() { return None; }
         serde_json::to_value(controls).ok()?
     };
-    let corner_radius = owner.style.as_ref().and_then(|s|s.applied_mask.as_ref()).map(|m|m.roundness);
-    Some(MotionSettings { preset:owner.preset, controls, corner_radius })
+    let corner_radius = owner.style.as_ref().and_then(|s|s.applied_mask.as_ref()).map(|m|m.roundness/2.0);
+    Some(MotionSettings { preset:owner.preset, controls, corner_radius,smart_extra,slot_settings:None })
 }
 
 fn portable_canvas(c:&Clip)->Result<Option<crate::canvas_preset::Config>,String>{
@@ -161,11 +213,12 @@ fn capture_appearance(c: &Clip) -> Result<Appearance, String> {
     let mask = if canvas.is_some() {None} else if owned.as_ref().is_some_and(|s|s.owns_mask && s.applied_mask==c.mask) {None} else {c.mask};
     let text_style = c.text.as_ref().map(style_only).transpose()?;
     let transition = c.transition_in.clone().filter(|t|portable_id(&t.id));
+    let keys=if motion.is_none()&&canvas.is_none(){c.keys.iter().copied().filter(|k|k.property!=crate::model::KeyProperty::Volume).collect()}else{Vec::new()};
     Ok(Appearance { scale:c.scale,x:c.offset_x,y:c.offset_y,rotation:c.rotation,
         stretch_x:c.stretch_x,stretch_y:c.stretch_y,opacity:c.opacity,flip_h:c.flip_h,flip_v:c.flip_v,
         blend:c.blend.clone(),effects:portable_chain(&c.video_effects)?,filters:portable_chain(&c.filters)?,
         background,mask,text_style,shape_fill:c.shape.as_ref().map(|s|s.fill.clone()),
-        shape_stroke:c.shape.as_ref().map(|s|s.stroke.clone()),motion,transition,canvas })
+        shape_stroke:c.shape.as_ref().map(|s|s.stroke.clone()),motion,transition,canvas,keys })
 }
 
 pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
@@ -201,7 +254,8 @@ pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
     Ok(ProjectStyle {version:1,roles,caption_preset,timeline_background,compound_styles})
 }
 
-pub struct ApplyPlan { pub commands: Vec<Command>, pub targets: usize, pub skipped: usize }
+pub struct SlotPlan {pub base:Clip,pub settings:Value}
+pub struct ApplyPlan { pub commands: Vec<Command>, pub targets: usize, pub skipped: usize, pub slots:Vec<SlotPlan> }
 
 /// Resolve destination scopes only at application time. Multiple distinct
 /// settings for a role are cycled in canonical order, not by source media IDs
@@ -215,6 +269,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
     if timeline.clips.len()>MAX_CLIPS {return Err("Project style exceeds native target limit".into());}
     let frame=1.0/timeline.video.rate().max(1.0);
     let mut commands=Vec::new();
+    let mut slots=Vec::new();
     let mut targets=0;let mut skipped=0;
     let mut indices:BTreeMap<&str,usize>=BTreeMap::new();
     let mut clips:Vec<_>=timeline.clips.iter().collect();
@@ -299,6 +354,17 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
             let mut base=(**c).clone();
             base.scale=a.scale;base.offset_x=a.x;base.offset_y=a.y;base.rotation=a.rotation;
             base.opacity=a.opacity;base.stretch_x=a.stretch_x;base.stretch_y=a.stretch_y;
+            if let Some(settings)=&m.slot_settings{
+                let settings=portable_slots(settings).ok_or("Invalid portable IN/OUT controls")?;
+                slots.push(SlotPlan{base,settings});
+            }else if let Some(extra)=m.smart_extra{
+                let id=m.preset.replacen("smart-motion.","canvas-motion.",1);
+                let preset=crate::canvas_motion::CanvasMotionPreset::ALL.into_iter().find(|p|p.id()==id).ok_or("Unknown Smart Motion preset")?;
+                let mut controls:crate::canvas_motion::CanvasMotionControls=serde_json::from_value(m.controls.clone()).map_err(|e|e.to_string())?;
+                if !controls.valid_smart()||!extra.valid(){return Err("Invalid Smart Motion controls".into());}
+                controls.seed=c.id.bytes().fold(0u64,|h,b|h.wrapping_mul(31).wrapping_add(u64::from(b)));
+                commands.push(preset.smart_command_with(&base,frame,controls,extra).map_err(|e|format!("Smart Motion: {e:?}"))?);
+            }else{
             let mut recipe=crate::motion_wire::recipe(frame,m.controls.clone());
             let canvas_style=if crate::motion_preset::is_canvas_animation(&m.preset) {
                 let mut controls:crate::canvas_motion::CanvasMotionControls=serde_json::from_value(m.controls.clone()).map_err(|e|e.to_string())?;
@@ -316,6 +382,14 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
                 .ok_or("Motion settings cannot be regenerated on the destination")?;
             commands.push(Command::ApplyGeneratedMotion{clip_id:c.id.clone(),expected_keys:c.keys.clone(),
                 keys,preset:m.preset.clone(),canvas_style,recipe:Some(recipe)});
+            }
+        }else if canvas.is_none()&&!a.keys.is_empty(){
+            if a.keys.len()>2048{return Err("Style keyframe budget exceeded".into());}
+            if crate::motion_preset::generated_ownership(c).is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:c.id.clone(),expected_keys:c.keys.clone()});}
+            for key in &a.keys{
+                if key.property==crate::model::KeyProperty::Volume||key.property.is_mask()&&a.mask.is_none(){continue;}
+                commands.push(Command::SetClipKey{clip_id:c.id.clone(),property:key.property,at:key.at,value:key.value,ease:key.ease});
+            }
         }
         if let Some(config)=canvas {
             commands.push(Command::ApplyCanvasPreset{config,targets:vec![c.id.clone()],locked_tracks:locked.to_vec()});
@@ -350,7 +424,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         commands.push(Command::SetTimelineBackground{timeline_id:timeline.id.clone(),background:background.clone()});
     }
     if commands.is_empty(){return Err("No compatible editable destination settings".into());}
-    Ok(ApplyPlan{commands,targets,skipped})
+    Ok(ApplyPlan{commands,targets,skipped,slots})
 }
 
 #[cfg(test)]
