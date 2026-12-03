@@ -133,6 +133,12 @@ pub fn builtin_caption_style(project:&concat_project::model::Project,id:&str)->R
 }
 /// Shared saved settings and worker request; preserve the selected narration and native look.
 pub fn gpu_caption_configuration(project:&concat_project::model::Project,preset:&str,style:&TextStyle)->Vec<Command>{
+    let range=concat_project::gpu_captions::group_range(project.extra.get("captionPreset").and_then(|v|v.get("wordGroup"))).ok().flatten();
+    gpu_caption_configuration_with_range(project,preset,style,range)
+}
+
+/// Optional project-level phrase grouping; absence preserves legacy cue boundaries.
+pub fn gpu_caption_configuration_with_range(project:&concat_project::model::Project,preset:&str,style:&TextStyle,range:Option<(usize,usize)>)->Vec<Command>{
     let mut commands=Vec::new();
     let mut wire_style = serde_json::to_value(style).unwrap_or_default();
     if let Some(fields) = wire_style.as_object_mut() {
@@ -184,25 +190,25 @@ pub fn gpu_caption_configuration(project:&concat_project::model::Project,preset:
                 m.id == c.media_id && m.has_audio))
         .map(|c| c.id.clone());
     let source_id = existing_source.or(narration).or(video_with_sound);
-    commands.push(Command::SetCaptionPresetSettings {
-        settings: serde_json::json!({
+    let mut settings = serde_json::json!({
             "version": 1, "presetId": preset,
             "generateOnGpu": true, "style": wire_style,
             "position": position, "sourceClipId": source_id
-        }),
-    });
+        });
+    if let Some((min,max))=range { settings["wordGroup"]=serde_json::json!({"min":min,"max":max}); }
+    commands.push(Command::SetCaptionPresetSettings { settings });
     if let Some(source_id) = source_id {
         // Preserve the exact one-of-nine gallery selection. PR #76
         // supports native IDs; collapsing them to classic loses style.
-        commands.push(Command::SetGpuCaptionRequest {
-            request: Some(serde_json::json!({
+        let mut request=serde_json::json!({
                 "version": 1, "sourceClipId": source_id,
                 "model": "small", "language": null,
                 "wordTimestamps": true, "preset": preset,
                 "renderAfter": true, "style": gpu_style,
                 "position": gpu_position
-            })),
-        });
+            });
+        if let Some((min,max))=range { request["wordGroup"]=serde_json::json!({"min":min,"max":max}); }
+        commands.push(Command::SetGpuCaptionRequest { request:Some(request) });
     } else {
         // The project setting still saves before narration exists;
         // do not hand the current worker an invalid sourceClipId.

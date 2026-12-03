@@ -52,6 +52,7 @@ struct RenderedPreview {
 pub(crate) struct CaptionPreview {
     pub(crate) preset: Option<String>,
     pub(crate) style_override: Option<TextStyle>,
+    pub(crate) group_override: Option<(usize, usize)>,
     browsing: bool,
     demo_timer: slint::Timer,
     demo_playing: bool,
@@ -68,6 +69,7 @@ impl CaptionPreview {
     pub(crate) fn clear(&mut self) {
         self.preset = None;
         self.style_override = None;
+        self.group_override = None;
         self.demo_timer.stop();
         self.demo_playing = false;
         self.demo_override = false;
@@ -105,6 +107,12 @@ impl Studio {
     pub(crate) fn applied_caption_id(&self) -> Option<&str> {
         self.project().extra.get("captionPreset")?
             .get("presetId")?.as_str()
+    }
+
+    pub(crate) fn caption_group_range(&self) -> Option<(usize, usize)> {
+        self.caption_preview.group_override.or_else(|| {
+            concat_project::gpu_captions::group_range(self.project().extra.get("captionPreset").and_then(|v| v.get("wordGroup"))).ok().flatten()
+        })
     }
 
     /// Staged changes beat saved changes; otherwise the original library look.
@@ -318,6 +326,9 @@ impl Studio {
         ui.set_status(status.into());
         ui.set_sample(self.caption_preview.preset.is_some() && rendered.sample);
         ui.set_demo_playing(self.caption_preview.demo_playing);
+        let (min, max) = self.caption_group_range().unwrap_or((3, 7));
+        ui.set_group_min(min as f32);
+        ui.set_group_max(max as f32);
         if let Some(style) = self.caption_effective_style(chosen) {
             let index = match (style.font_family.as_str(), style.font_weight) {
                 ("Hanken Grotesk", weight) if weight == 600.0 => 0,
@@ -491,6 +502,7 @@ pub(crate) fn install(app: &App) {
                         if let Some(id)=result["preset"]["id"].as_str(){
                             studio.caption_preview.preset=Some(id.to_owned());
                             studio.caption_preview.style_override=None;
+                            studio.caption_preview.group_override=None;
                         }else if result.get("deleted").is_some(){studio.caption_preview.clear();}
                         app.global::<CaptionPresetPreview>().set_custom_name(result["preset"]["name"].as_str().unwrap_or("").into());
                         studio.notify("Caption preset library updated",false);studio.request_preview();
@@ -541,6 +553,7 @@ pub(crate) fn install(app: &App) {
                 } else {
                     studio.caption_preview.preset = Some(id.to_string());
                     studio.caption_preview.style_override = None;
+                    studio.caption_preview.group_override = None;
                 }
                 studio.request_preview();
             }
@@ -681,6 +694,23 @@ pub(crate) fn install(app: &App) {
                     style.font_family = family.into();
                     style.font_weight = weight;
                 });
+            }
+            shell.studio.borrow().publish(&app, &shell.models);
+        })
+    });
+    ui.on_group_range(|which, value| {
+        if !value.is_finite() { return; }
+        crate::host::Shell::with(|shell, app| {
+            {
+                let mut studio = shell.studio.borrow_mut();
+                let Some(id) = studio.caption_preview.preset.clone().or_else(|| studio.applied_caption_id().map(str::to_owned)) else { return; };
+                if concat_api::caption_presets::is_custom(&id) { return; }
+                let (min, max) = studio.caption_group_range().unwrap_or((3, 7));
+                let value = value.round().clamp(1.0, 20.0) as usize;
+                let range = match which.as_str() { "min" => (value.min(max), max), "max" => (min, value.max(min)), _ => return };
+                studio.caption_preview.preset = Some(id);
+                studio.caption_preview.group_override = Some(range);
+                studio.request_preview();
             }
             shell.studio.borrow().publish(&app, &shell.models);
         })

@@ -791,6 +791,7 @@ pub(super) fn apply(
             {
                 return Err(refused("Unsupported caption preset configuration"));
             }
+            crate::gpu_captions::group_range(obj.get("wordGroup")).map_err(|e|refused(&e))?;
             let previous = staged
                 .extra
                 .insert("captionPreset".into(), settings.clone());
@@ -832,6 +833,7 @@ pub(super) fn apply(
                         "Unsupported GPU caption request version/model/preset",
                     ));
                 }
+                crate::gpu_captions::group_range(object.get("wordGroup")).map_err(|e|refused(&e))?;
                 let id = object
                     .get("sourceClipId")
                     .and_then(serde_json::Value::as_str)
@@ -856,7 +858,7 @@ pub(super) fn apply(
             }
         }
         Command::ImportGpuCaptions { artifact } => {
-            let artifact: crate::gpu_captions::Artifact =
+            let mut artifact: crate::gpu_captions::Artifact =
                 serde_json::from_value(artifact).map_err(|e| refused(&e.to_string()))?;
             let source = staged
                 .active()
@@ -888,7 +890,11 @@ pub(super) fn apply(
                     "Caption source timing changed since this result was generated",
                 ));
             }
-            let commands = artifact.commands().map_err(|e| refused(&e))?;
+            let mut commands = artifact.commands().map_err(|e| refused(&e))?;
+            if let Some((min,max))=crate::gpu_captions::group_range(staged.extra.get("captionPreset").and_then(|v|v.get("wordGroup"))).map_err(|e|refused(&e))? {
+                artifact.regroup(min,max).map_err(|e|refused(&e))?;
+                commands=artifact.commands().map_err(|e|refused(&e))?;
+            }
             // Import exact speech timing, then restore the user's saved look
             // rather than replacing nine gallery styles with a legacy default.
             let native_id = match artifact.preset.as_str() {

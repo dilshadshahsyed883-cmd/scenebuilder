@@ -4728,7 +4728,7 @@ impl Studio {
             }
         }
         if all {
-            commands.extend(concat_api::caption_presets::gpu_caption_configuration(self.project(),preset,&style));
+            commands.extend(concat_api::caption_presets::gpu_caption_configuration_with_range(self.project(),preset,&style,self.caption_group_range().or(Some((3,7)))));
         }
         if commands.is_empty() { return; }
         if let Some((family, path)) = self.text_presets.iter()

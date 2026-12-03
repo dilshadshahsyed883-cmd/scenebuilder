@@ -113,14 +113,54 @@ def _asr_milliseconds(value, label):
     return round(_finite(float(value), label) * 1000)
 
 
+def validate_word_group(value):
+    if (not isinstance(value, dict) or set(value) != {"min", "max"}
+            or any(type(value[key]) is not int for key in ("min", "max"))
+            or not 1 <= value["min"] <= value["max"] <= 20):
+        raise ValueError("Caption word range must satisfy 1 <= min <= max <= 20")
+    return value["min"], value["max"]
+
+
+def regroup_cues(cues, word_group):
+    minimum, maximum = validate_word_group(word_group)
+    words = []
+    for cue in cues:
+        if not cue.words or " ".join(cue.text.split()) != " ".join(w.text for w in cue.words):
+            raise ValueError("Regrouping requires matching word-level caption text")
+        words.extend(cue.words)
+    result = []
+    start = 0
+    while start < len(words):
+        end = start + 1
+        while end < len(words) and words[end].start_ms - words[end-1].end_ms <= 500:
+            end += 1
+        count = end - start
+        lower = (count + maximum - 1) // maximum
+        upper = max(lower, count // minimum)
+        target = (minimum + maximum) // 2
+        groups = max(lower, min(upper, (count + target // 2) // target))
+        base, extra = divmod(count, groups)
+        at = start
+        for i in range(groups):
+            size = base + int(i < extra)
+            part = tuple(words[at:at+size])
+            result.append(Cue(len(result)+1, part[0].start_ms, part[-1].end_ms,
+                              " ".join(w.text for w in part), part))
+            at += size
+        start = end
+    return tuple(result)
+
+
 def validate_request(value):
     if not isinstance(value, dict) or value.get("version") != 1:
         raise ValueError("GPU caption request needs version 1")
     allowed = {"version", "sourceClipId", "model", "language", "wordTimestamps",
-               "preset", "presetId", "renderAfter", "transcript", "style", "position"}
+               "preset", "presetId", "renderAfter", "transcript", "style", "position", "wordGroup"}
     if set(value) - allowed:
         raise ValueError("Unknown GPU caption request settings")
     value = dict(value)
+    if "wordGroup" in value:
+        validate_word_group(value["wordGroup"])
     if "presetId" in value:
         if "preset" in value and value["preset"] != value["presetId"]:
             raise ValueError("Conflicting GPU caption preset IDs")
@@ -393,6 +433,8 @@ class CaptionEngine:
                 atomic_json(cached, {**transcript_data(cues), "timing": timing,
                                      "alignment": alignment})
         ensure_not_cancelled(cancel)
+        if "wordGroup" in request:
+            cues = regroup_cues(cues, request["wordGroup"])
         result = {**transcript_data(cues), "timing": timing, "alignment": alignment, "cacheKey": key,
                   "sourceClipId": request["sourceClipId"], "timelineStartMs": round(timeline_start*1000),
                   "model": request["model"], "backend": self.backend.identity, "cacheHit": cache_hit,

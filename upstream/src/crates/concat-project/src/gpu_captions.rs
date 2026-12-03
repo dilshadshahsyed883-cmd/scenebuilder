@@ -33,7 +33,56 @@ pub struct ArtifactCue {
     #[serde(default)]
     pub words: Vec<CaptionWord>,
 }
+/// Validate optional grouping without changing legacy documents.
+pub fn group_range(value: Option<&serde_json::Value>) -> Result<Option<(usize, usize)>, String> {
+    let Some(value)=value else { return Ok(None); };
+    let min=value.get("min").and_then(serde_json::Value::as_u64).ok_or("Missing minimum caption words")?;
+    let max=value.get("max").and_then(serde_json::Value::as_u64).ok_or("Missing maximum caption words")?;
+    if !value.as_object().is_some_and(|o|o.len()==2) || min<1 || max>20 || min>max { return Err("Caption word range must satisfy 1 <= min <= max <= 20".into()); }
+    Ok(Some((min as usize,max as usize)))
+}
+
 impl Artifact {
+    /// Repartition validated exact words; no new timings, no crossing long pauses.
+    pub fn regroup(&mut self, min: usize, max: usize) -> Result<(), String> {
+        if min<1 || max>20 || min>max { return Err("Invalid caption word range".into()); }
+        let mut words=Vec::new();
+        for cue in &self.cues {
+            if cue.words.is_empty() || cue.text.split_whitespace().collect::<Vec<_>>().join(" ") != cue.words.iter().map(|w|w.text.as_str()).collect::<Vec<_>>().join(" ") { return Err("Regrouping requires matching word-level caption text".into()); }
+            let mut prev=cue.start_ms;
+            for w in &cue.words {
+                if w.start_ms<prev || w.end_ms<=w.start_ms || w.end_ms>cue.end_ms {return Err("Invalid caption word interval".into());}
+                prev=w.end_ms;
+                words.push(w.clone());
+            }
+        }
+        let mut result=Vec::new();
+        {
+            let run=&words;
+            let mut start=0;
+            while start<run.len() {
+                let mut end=start+1;
+                while end<run.len() && run[end].start_ms.saturating_sub(run[end-1].end_ms)<=500 { end+=1; }
+                let count=end-start;
+                let lower=count.div_ceil(max);
+                let upper=(count/min).max(lower);
+                let target=(min+max)/2;
+                let groups=((count+target/2)/target).clamp(lower,upper);
+                let base=count/groups;
+                let extra=count%groups;
+                let mut at=start;
+                for i in 0..groups {
+                    let size=base+usize::from(i<extra);
+                    let part=&run[at..at+size];
+                    result.push(ArtifactCue{start_ms:part[0].start_ms,end_ms:part[size-1].end_ms,text:part.iter().map(|w|w.text.as_str()).collect::<Vec<_>>().join(" "),words:part.to_vec()});
+                    at+=size;
+                }
+                start=end;
+            }
+        }
+        self.cues=result;
+        Ok(())
+    }
     /// Validate a bounded artifact and translate into ordinary editable text clips.
     /// All commands belong in one atomic batch/Undo operation.
     pub fn commands(&self) -> Result<Vec<Command>, String> {
