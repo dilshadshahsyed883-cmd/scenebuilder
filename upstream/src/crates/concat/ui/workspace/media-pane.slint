@@ -3353,7 +3353,7 @@ export component MediaPane inherits Rectangle {
                     if root.overlay-section == 2: VerticalLayout {
                         spacing: 6px;
                         Text { text: root.typography-shelf ? "Saved editable typography presets" : "Saved editable overlay presets"; color: Theme.fg; }
-                        if OverlayControls.selected-custom != "": VerticalLayout {
+                        if !root.typography-shelf && OverlayControls.selected-custom != "": VerticalLayout {
                             spacing: 4px;
                             Text { text: "Selected: " + OverlayControls.selected-custom; color: Theme.fg-muted; wrap: word-wrap; }
                             SearchField { text <=> OverlayControls.custom-name; placeholder: "New name"; edited(value) => { OverlayControls.custom-name = value; } }

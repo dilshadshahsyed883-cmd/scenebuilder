@@ -4938,6 +4938,51 @@ impl Studio {
         }
     }
 
+    // Reuse the native compound parameter transaction; never copy text or media
+    // into an existing scene. Match the complete ordered layer signature.
+    pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32){
+        let plan=(||->Result<Vec<serde_json::Value>,String>{
+            if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2){return Err("Choose a typography scope on the main timeline".into());}
+            let name=id.strip_prefix("custom:").ok_or("Choose a saved typography template")?;
+            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
+            let layers=lib.templates.get(name).and_then(|v|v["layers"].as_array()).ok_or("Saved template has no layers")?;
+            if !layers.iter().any(|v|v["kind"]=="text"){return Err("Template has no typography layer".into());}
+            let groups=if scope==1{vec![self.selected_overlay_group().ok_or("Select an editable typography group")?]}else{
+                self.timeline().clips.iter().filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+            };
+            let mut ops=Vec::new();
+            for group in groups{
+                let mut members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group.as_str())).collect::<Vec<_>>();
+                if members.len()!=layers.len()||members.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){continue;}
+                members.sort_by_key(|c|self.timeline().tracks.iter().position(|t|t.id==c.track_id).unwrap_or(usize::MAX));
+                if members.iter().zip(layers).any(|(c,layer)|match c.kind{
+                    model::ClipKind::Text=>layer["kind"]!="text"||c.text.as_ref().is_none_or(|t|t.karaoke||!t.karaoke_words.is_empty()),
+                    model::ClipKind::Shape=>layer["kind"]!="shape"||layer["name"].as_str().is_some_and(|n|n!=c.name.as_str())||c.shape.as_ref().is_none_or(|v|layer["shape"].as_str()!=Some(v.kind.id())),
+                    model::ClipKind::Image=>layer["kind"]!="image",
+                    model::ClipKind::Video=>layer["kind"]!="video",
+                    model::ClipKind::Layer=>layer["kind"]!="blur",
+                    _=>true,
+                }){continue;}
+                let mut params=Vec::new();
+                for (c,layer) in members.iter().zip(layers){
+                    let fields:&[&str]=match c.kind{model::ClipKind::Text=>&["color","strokeColor","background"],model::ClipKind::Shape=>&["fill","stroke"],_=>&[]};
+                    for field in fields{
+                        if let Some(value)=layer[*field].as_str().filter(|v|!v.is_empty()){
+                            params.push(serde_json::json!({"clipId":c.id,"field":field,"value":value}));
+                        }
+                    }
+                }
+                if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
+            }
+            if ops.is_empty(){return Err("No editable typography layouts match this template".into());}
+            Ok(ops)
+        })();
+        match plan{
+            Ok(ops)=>{if let Err(e)=self.live_production(serde_json::json!({"action":"batch_edit","operations":ops,"requireAll":true})){self.notify(&e.message,true);}},
+            Err(e)=>self.notify(&e,true),
+        }
+    }
+
     pub(crate) fn selected_smart_template_media(&self)->Option<String>{
         if self.session.is_none()||self.media.selected.len()!=1{return None;}
         self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&!m.placeholder&&
