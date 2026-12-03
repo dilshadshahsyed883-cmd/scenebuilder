@@ -30,12 +30,12 @@ impl State{
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            let mut entries=if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::shared_overlay_asset_catalogue(&api.dirs().config)?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
+            let mut entries=if family=="project-style"{json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?)}else if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::shared_overlay_asset_catalogue(&api.dirs().config)?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
                 {let settings=args["includeSettings"]==true;let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));json!(rows)}
             }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let mut prefs=favorite_preferences(api);
             if family=="overlay"{let lib=production::overlay_library::load(&api.dirs().config)?;prefs["overlayFavourites"]=json!(lib.favourites);if let Some(rows)=entries.as_array_mut(){let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));}}
-            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"&&family!="project-style"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             if family=="animation" && args["includeSettings"]==true{
                 if let Some(rows)=entries.as_array_mut(){
                     for row in rows.iter_mut(){
@@ -66,6 +66,28 @@ impl State{
             if args["expectedRevision"].as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Read and confirm current project revision"));}
             let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
             if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Editing-template library outside authorized roots"));}
+            if matches!(args["mode"].as_str(),Some("style_save"|"style_apply")){
+                let name=args["name"].as_str().ok_or_else(||invalid("Missing project style name"))?;
+                let project:concat_project::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
+                if args["mode"]=="style_save" {
+                    let style=concat_project::project_style::capture(&project).map_err(ApiError::failed)?;
+                    concat_host::templates::styles::save(&config,name,style).map_err(ApiError::failed)?;
+                    return Ok(json!({"name":name,"saved":true,"projectChanged":false,"revision":production::revision(&view["project"])}));
+                }
+                let style=concat_host::templates::styles::load(&config,name).map_err(ApiError::failed)?;
+                let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let locked:Vec<String>=project.active().tracks.iter().filter(|t|!editable.contains(t.id.as_str())).map(|t|t.id.clone()).collect();
+                let plan=concat_project::project_style::plan(&style,&project,&locked).map_err(ApiError::failed)?;
+                let (targets,skipped)=(plan.targets,plan.skipped);
+                let expected=production::revision(&view["project"]);
+                return api.production_transaction(path,false,|session|{
+                    let before=serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                    if production::revision(&before)!=expected{return Err(refused("Project revision changed before style application"));}
+                    session.apply(concat_project::Command::Batch{commands:plan.commands}).map_err(ApiError::failed)?;
+                    let after=serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                    Ok(json!({"name":name,"targets":targets,"skipped":skipped,"saved":true,"revision":production::revision(&after),"projectChanged":before!=after}))
+                });
+            }
             return production::smart_templates::edit(&config,&args);
         }
         if spec["action"]=="caption_configure"{
