@@ -10724,6 +10724,34 @@ impl Studio {
         self.notify(&tf("studio.importedLutsFindThem", &[&imported]), false);
     }
 
+    /// The Templates shelf saves appearance settings, never the project content.
+    pub(crate) fn save_project_style(&mut self) {
+        self.flush_commit();
+        let result=(||->Result<String,String>{
+            let session=self.session.as_ref().ok_or("No project is open")?;
+            let style=concat_project::project_style::capture(session.project())?;
+            let name=format!("{} style",self.project_name);
+            templates::styles::save(&self.host.dirs.config,&name,style)?;
+            Ok(format!("Saved project style: {name} (settings only)"))
+        })();
+        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
+    }
+
+    pub(crate) fn apply_project_style(&mut self,name:&str) {
+        self.flush_commit();
+        let result=(||->Result<String,String>{
+            if self.compound_edit_scope.is_some(){return Err("Exit compound editing before applying a project style".into());}
+            let session=self.session.as_ref().ok_or("No project is open")?;
+            let style=templates::styles::load(&self.host.dirs.config,name)?;
+            let locked:Vec<String>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            let plan=concat_project::project_style::plan(&style,session.project(),&locked)?;
+            let message=format!("Applied style to {} targets; {} protected targets skipped",plan.targets,plan.skipped);
+            self.apply_result(Command::Batch{commands:plan.commands})?;
+            Ok(message)
+        })();
+        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
+    }
+
     pub fn save_template(&mut self) {
         let Some(session) = self.session.as_ref() else {
             return;
@@ -12968,6 +12996,11 @@ impl Studio {
     /// The menus, the dialogs, the bin and the engine lists.
     pub fn publish_chrome(&self, app: &App, models: &Models) {
         let template_editor = app.global::<Editor>();
+        let styles=templates::styles::list(&self.host.dirs.config).into_iter().map(slint::SharedString::from).collect::<Vec<_>>();
+        let previous=template_editor.get_project_style_names();
+        if previous.row_count()!=styles.len()||styles.iter().enumerate().any(|(i,n)|previous.row_data(i).as_ref()!=Some(n)) {
+            template_editor.set_project_style_names(ModelRc::new(VecModel::from(styles)));
+        }
         let selected = template_editor.get_smart_template_selected();
         let names = self.smart_template_names(0);
         let custom = self.smart_template_names(1);
