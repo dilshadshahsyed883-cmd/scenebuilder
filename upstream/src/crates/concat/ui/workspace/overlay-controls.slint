@@ -24,6 +24,11 @@ export global OverlayControls {
     callback refresh();
     callback place-selected-png(float);
     callback choose-custom(string);
+    in-out property <bool> smart-template-mode: false;
+    in property <[CatalogueEntryData]> template-fields;
+    callback template-field-edit(int,string);
+    callback template-use-media(int);
+    callback apply-template(string,float);
     in property <[string]> favourites;
     in-out property <string> custom-name;
     in-out property <string> selected-custom;
@@ -49,6 +54,28 @@ export component OverlayInspector inherits VerticalLayout {
     Button { label: "Toggle Preset Favorite"; clicked => { OverlayControls.library-edit("favorite",OverlayControls.preset,""); } }
     Text { text: "Select a preset in the library, configure it, then apply at the playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
     Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }
+    if OverlayControls.smart-template-mode: VerticalLayout {
+        spacing: 6px;
+        Text { text: "Editable parameters"; color: Theme.fg; }
+        Text { text: "Replace content without changing the saved layout. Media replacement uses an imported PNG or video of the same kind."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+        for parameter[index] in OverlayControls.template-fields: VerticalLayout {
+            spacing: 3px;
+            Text { text: parameter.name; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+            if parameter.category != "mediaId": SearchField {
+                text: parameter.description;
+                placeholder: "Value";
+                edited(value) => { OverlayControls.template-field-edit(index,value); }
+            }
+            if parameter.category == "mediaId": VerticalLayout {
+                Text { text: parameter.description == "" ? "Saved media" : parameter.description; color: Theme.fg-muted; wrap: word-wrap; }
+                Button { label: "Use selected media"; clicked => { OverlayControls.template-use-media(index); } }
+                if parameter.description != "": Button { label: "Restore saved media"; clicked => { OverlayControls.template-field-edit(index,""); } }
+            }
+        }
+        Button { label: "Apply as single clip"; clicked => { OverlayControls.apply-template(OverlayControls.preset,OverlayControls.duration); } }
+    }
+    if !OverlayControls.smart-template-mode: VerticalLayout {
+    spacing: 6px;
     SegmentedControl { options: ["Original", "Darkened", "Solid", "PNG", "Blurred", "Gradient", "Video"]; current: OverlayControls.background-mode;
         changed(index) => { OverlayControls.background-mode = index; OverlayControls.background-opacity = index >= 2 ? 1 : 0.55; } }
     if OverlayControls.background-mode == 1 || OverlayControls.background-mode == 2: SearchField { text <=> OverlayControls.background-color; placeholder: "#RRGGBB"; edited(value) => { OverlayControls.background-color = value; } }
@@ -76,6 +103,7 @@ export component OverlayInspector inherits VerticalLayout {
         OverlayControls.background-mode, OverlayControls.background-mode == 4 ? "\{OverlayControls.background-blur-radius}" :
         OverlayControls.background-mode == 5 ? OverlayControls.background-color + "|" + OverlayControls.gradient-end + "|" + "\{OverlayControls.gradient-angle}" : OverlayControls.background-color, OverlayControls.background-opacity, OverlayControls.fade-in, OverlayControls.fade-out,
         OverlayControls.motion-in,OverlayControls.motion-out,OverlayControls.motion-in-seconds,OverlayControls.motion-out-seconds,OverlayControls.motion-strength); } }
+    }
     if OverlayControls.group-id != "": VerticalLayout {
         spacing: 6px;
         Text { text: "Selected overlay group"; color: Theme.fg; }
