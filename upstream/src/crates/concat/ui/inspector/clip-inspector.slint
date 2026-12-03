@@ -2272,6 +2272,12 @@ export component TransitionPanel inherits VerticalLayout {
     }
 }
 
+/// Explicit narration track choices for automatic, editable music ducking.
+export global MusicDucking {
+    in property <[string]> narration-tracks;
+    callback apply(music-id: string, narration-track: string, gain: float, attack: float, release: float);
+}
+
 /// Audio: the level, the fades, and whether the pitch follows the speed.
 /// The voice and room chain sits under it in the same tab; see config-pane.
 ///
@@ -2299,6 +2305,16 @@ export component AudioPanel inherits VerticalLayout {
     property <float> level;
     property <float> fade-in;
     property <float> fade-out;
+
+    property <[string]> choices: MusicDucking.narration-tracks;
+    property <string> music-id: root.selected.id;
+    property <int> narration-row: -1;
+    property <string> narration-choice: "";
+    property <float> reduction: 0.75;
+    property <float> attack: 0.25;
+    property <float> release: 0.5;
+    changed choices => { root.narration-row = -1; root.narration-choice = ""; }
+    changed music-id => { root.narration-row = -1; root.narration-choice = ""; }
 
     function seed() {
         root.level = InspectorFmt.to-decibels(root.selected.volume);
@@ -2415,6 +2431,76 @@ export component AudioPanel inherits VerticalLayout {
                 fmt: ParamFormat.seconds2;
                 unit: "s";
                 changed(v) => { root.set(ClipField.fade-out, v); root.commit(); }
+            }
+        }
+    }
+
+    // This generates ordinary volume keys; no extra mixer or render path.
+    if !root.selected.batch-volume && root.selected.kind == ClipKind.audio && root.selected.batch == 1: Section {
+        duck := SectionHeader {
+            title: "Music Ducking";
+            collapsible: true;
+            summary: Keyframes.row(ClipField.volume).keyed ? "Volume keys" : "Automatic";
+        }
+        if duck.open: SectionBody {
+            Row {
+                label: "Narration track";
+                Select {
+                    options: root.choices;
+                    current: root.narration-row;
+                    placeholder: "Choose narration";
+                    changed(index) => {
+                        root.narration-row = index;
+                        root.narration-choice = root.choices[index];
+                    }
+                }
+            }
+            Param {
+                label: "Reduction";
+                rail: true;
+                value <=> root.reduction;
+                minimum: 0.01;
+                maximum: 1;
+                step: 0.05;
+                default-value: 0.75;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+            }
+            Param {
+                label: "Attack";
+                value <=> root.attack;
+                minimum: 0.01;
+                maximum: 10;
+                step: 0.05;
+                default-value: 0.25;
+                fmt: ParamFormat.seconds2;
+                unit: "s";
+            }
+            Param {
+                label: "Release";
+                value <=> root.release;
+                minimum: 0.01;
+                maximum: 10;
+                step: 0.05;
+                default-value: 0.5;
+                fmt: ParamFormat.seconds2;
+                unit: "s";
+            }
+            Button {
+                label: "Apply Ducking";
+                primary: true;
+                block: true;
+                enabled: root.narration-choice != "" && !Keyframes.row(ClipField.volume).keyed;
+                clicked => {
+                    MusicDucking.apply(root.selected.id, root.narration-choice, 1 - root.reduction, root.attack, root.release);
+                }
+            }
+            Text {
+                text: "Uses narration clip timing. Existing volume keys are protected; undo or clear them before applying again.";
+                color: Theme.fg-muted;
+                font-size: Theme.fs-sm;
+                wrap: word-wrap;
             }
         }
     }

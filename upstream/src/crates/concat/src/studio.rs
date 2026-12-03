@@ -5295,6 +5295,56 @@ impl Studio {
         crate::batch_volume::targets(self.project(), &self.selection, |track| self.locked(track))
     }
 
+    /// The inspector chooses an explicit narration lane, not every sound in the mix.
+    /// Its label includes the stable lane ID; stale choices are rejected on apply.
+    fn ducking_tracks(&self, music_id: &str) -> Vec<(String, Vec<String>)> {
+        let Some(music) = self.clip(music_id) else { return Vec::new(); };
+        if self.compound_edit_scope.is_some() || music.kind != model::ClipKind::Audio
+            || self.locked(&music.track_id) || music.detached_from.is_some()
+            || concat_project::drag_edit::visible_compound_group(music).is_some() {
+            return Vec::new();
+        }
+        let timeline = self.timeline();
+        timeline.tracks.iter().rev().filter(|track| track.id != music.track_id && !track.muted)
+            .filter_map(|track| {
+                let clips: Vec<_> = timeline.clips.iter().filter(|clip| {
+                    clip.track_id == track.id && clip.muted != Some(true) && clip.duration > 0.0
+                        && (clip.volume > 0.0 || clip.is_keyed(model::KeyProperty::Volume))
+                        && concat_project::drag_edit::visible_compound_group(clip).is_none()
+                        && self.project().media_by_id(&clip.media_id).is_some_and(|media| !media.placeholder
+                            && (clip.kind == model::ClipKind::Audio || (clip.kind == model::ClipKind::Video && media.has_audio)))
+                }).collect();
+                let first = clips.first()?;
+                let label = format!("Track {} [{}] · {}", self.row_of(&track.id)+1, track.id, first.name);
+                Some((label, clips.iter().map(|clip| clip.id.clone()).collect()))
+            }).collect()
+    }
+
+    pub(crate) fn apply_selected_music_ducking(&mut self, music: &str, narration: &str, gain: f64, attack: f64, release: f64) {
+        self.flush_commit();
+        if self.sole_selection().as_deref() != Some(music) {
+            self.notify("Select one music clip and choose the narration track again", true);
+            return;
+        }
+        let Some((_, narration_clip_ids)) = self.ducking_tracks(music).into_iter().find(|(label, _)| label == narration) else {
+            self.notify("Narration track changed; choose it again", true);
+            return;
+        };
+        let Some(target) = self.clip(music) else { return; };
+        if !narration_clip_ids.iter().any(|id| self.clip(id).is_some_and(|clip|
+            clip.start - attack < target.start + target.duration && clip.start + clip.duration + release > target.start)) {
+            self.notify("Narration does not overlap this music clip", true);
+            return;
+        }
+        match self.apply_result(Command::ApplyMusicDucking {
+            music_clip_ids: vec![music.into()], narration_clip_ids,
+            duck_gain: gain, attack_seconds: attack, release_seconds: release,
+        }) {
+            Ok(_) => self.notify("Music ducking applied as editable volume keyframes", false),
+            Err(error) => self.notify(&error, true),
+        }
+    }
+
     pub fn sole_selection(&self) -> Option<String> {
         (self.selection.len() == 1).then(|| self.selection[0].clone())
     }
@@ -10809,6 +10859,13 @@ impl Studio {
         }
         self.publish_animation_timing(app);
         editor.set_selected_clip(self.selected());
+        let ducking = app.global::<MusicDucking>();
+        let labels: Vec<SharedString> = self.sole_selection().map(|id| self.ducking_tracks(&id))
+            .unwrap_or_default().into_iter().map(|(label, _)| label.into()).collect();
+        let shown = ducking.get_narration_tracks();
+        if shown.row_count() != labels.len() || labels.iter().enumerate().any(|(i, label)| shown.row_data(i).as_ref() != Some(label)) {
+            ducking.set_narration_tracks(ModelRc::new(VecModel::from(labels)));
+        }
         let layout = self.selected();
         app.global::<crate::ui::Keyframes>().set_layout_clip(crate::ui::LayoutSelectionData {
             present:layout.present, editable:if let Some(group)=self.selected_parent_id(){self.timeline().clips.iter().filter(|c|concat_project::compound::contains(c,&group)).all(|c|!self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible))}else{self.can_edit_layout()}, count:if self.selected_parent_id().is_some(){1}else{self.selection.len() as i32}, kind:layout.kind, scale:layout.scale, offset_x:layout.offset_x, offset_y:layout.offset_y, rotation:layout.rotation,opacity:layout.opacity,flip_h:layout.flip_h,flip_v:layout.flip_v,
