@@ -216,7 +216,7 @@ export global Editor {
     /// itself picked while it is.
     in-out property <string> library-audition;
     callback library-apply-audio(effect-id: string);
-    callback library-save-template();
+    callback library-save-template(name: string);
     callback library-apply-project-style(name: string);
     in-out property <[string]> project-style-names;
     in-out property <[string]> smart-template-names;
