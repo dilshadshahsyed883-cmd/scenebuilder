@@ -670,7 +670,7 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                     row["settings"]=controls;
                 }
                 if canvas{
-                    let mut smart=json!({"id":id.replacen("canvas-motion.","smart-motion.",1),"mode":"smart_apply","presetIndex":i,"scaleUnit":"relative to existing content scale","preserves":["background","mask","canvas viewport","base rotation"],"extraControls":{"rotation_degrees":[-45,45],"easing":{"0":"Existing","1":"Ease In","2":"Ease Out","3":"Ease In-Out"}}});
+                    let mut smart=json!({"id":id.replacen("canvas-motion.","smart-motion.",1),"mode":"smart_apply","presetIndex":i,"scaleUnit":"relative to existing content scale","preserves":["background","mask","canvas viewport","base rotation"],"extraControls":{"rotation_degrees":[-45,45],"easing":{"0":"Existing","1":"Ease In","2":"Ease Out","3":"Ease In-Out","4":"Bounce","5":"Elastic","6":"Spring","7":"Custom Bezier"},"bezier":[0.42,0.0,0.58,1.0]}});
                     if settings{
                         let mut controls=serde_json::to_value(concat_project::canvas_motion::CanvasMotionControls::smart_defaults()).map_err(|e|ApiError::failed(e.to_string()))?;
                         if let Some(fields)=controls.as_object_mut(){fields.remove("blur");fields.insert("smart_extra".into(),json!(concat_project::canvas_motion::SmartMotionExtra::default()));}
@@ -734,7 +734,7 @@ fn starred(prefs:&Value,key:&str,id:&str)->bool{
 /// editable keys. An interior neutral anchor prevents a jump between slots.
 #[derive(Clone, serde::Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct MotionSlot { preset_index:i32, duration_seconds:f64, settings:Option<Value> }
+struct MotionSlot { preset_index:i32, duration_seconds:f64, settings:Option<Value>, #[serde(default)] smart:bool }
 #[derive(serde::Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct MotionPair { #[serde(rename="in")] entrance:Option<MotionSlot>, #[serde(rename="out")] exit:Option<MotionSlot> }
@@ -752,6 +752,23 @@ fn slot_frames(slot:&MotionSlot,frame:f64)->Result<f64,ApiError>{
 fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f64,entrance:bool)
     ->Result<Vec<model::ClipKey>,ApiError>{
     let preset=slot_preset(slot.preset_index).ok_or_else(||invalid("Unknown IN/OUT animation preset"))?;
+    if slot.smart{
+        if !matches!(preset,MotionKind::Canvas(_)){return Err(invalid("Smart slots require a Canvas motion preset index"));}
+        if slot.settings.as_ref().is_some_and(|v|["duration","duration_seconds","auto_fit","blur","corners"].iter().any(|key|v.get(*key).is_some())){
+            return Err(invalid("Smart slot duration is set by durationSeconds; background and mask are independent"));
+        }
+        let mut controls=smart_motion_override(concat_project::canvas_motion::CanvasMotionControls::smart_defaults(),slot.settings.as_ref())?;
+        let extra=smart_motion_extra_override(Default::default(),slot.settings.as_ref())?;
+        controls.auto_fit=false;
+        controls.duration_seconds=frames*frame;
+        if controls.delay_seconds>=controls.duration_seconds-2.0*frame&&controls.delay_seconds>0.0{return Err(invalid("Smart slot delay leaves fewer than three visible frames"));}
+        controls.duration_seconds-=controls.delay_seconds;
+        // Keep native slot composition and neutral anchor logic below.
+        let mut local=base.clone();local.duration=(frames+1.0)*frame;local.keys.clear();
+        let MotionKind::Canvas(p)=preset else{unreachable!()};
+        let generated=p.smart_keys_with(&local,frame,controls,extra).map_err(|_|refused("Smart slot cannot generate keys"))?;
+        return compose_generated_slot(base,preset,generated,local.duration,frame,frames,first,entrance);
+    }
     if !animation_allowed(base,preset){return Err(refused("Canvas Motion conflicts with an existing Canvas preset"));}
     let mut settings=concat_project::animation_settings::Settings::default();
     if let Some(value)=&slot.settings{
@@ -782,6 +799,9 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
             p.keys(&local,frame,a)
         },
     }.map_err(|_|refused("IN/OUT preset cannot generate keys for this clip"))?;
+    compose_generated_slot(base,preset,generated,local.duration,frame,frames,first,entrance)
+}
+fn compose_generated_slot(base:&Clip,preset:MotionKind,generated:Vec<model::ClipKey>,local_duration:f64,frame:f64,frames:f64,first:f64,entrance:bool)->Result<Vec<model::ClipKey>,ApiError>{
     let mut result=Vec::new();
     for property in [KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity]{
         let mut keys:Vec<_>=generated.iter().filter(|k|k.property==property).copied().collect();
@@ -816,7 +836,7 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
         // Native Basic speed can shorten the active interval. Do not stretch
         // it back to the entire phase: hold neutral for the remaining time.
         let active=if matches!(preset,MotionKind::Basic(_)){
-            (span*local.duration/frame).round().clamp(1.0,frames)
+            (span*local_duration/frame).round().clamp(1.0,frames)
         }else{frames};
         let offset=if entrance{0.0}else{frames-active};
         if active<frames {
@@ -933,8 +953,10 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
                 if previous.is_some(){concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;}
                 else{return Err(refused("No parent animation slots to clear"));}
             }else{
+                let smart=pair.entrance.iter().chain(pair.exit.iter()).any(|s|s.smart);
+                if smart&&concat_project::motion_preset::generated_ownership(&target).is_some_and(|o|o.style.is_some()){return Err(refused("Clear legacy styled parent motion explicitly before Smart slots"));}
                 let keys=motion_pair_keys(&base,&pair,frame)?;
-                concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,"motion.in-out".into(),None,Some(json!({"version":1,"slotSettings":merged}))).map_err(|e|refused(&e.to_string()))?;
+                concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,if smart{"smart-motion.in-out".into()}else{"motion.in-out".into()},None,Some(json!({"version":1,"slotSettings":merged}))).map_err(|e|refused(&e.to_string()))?;
             }
         }else if mode=="smart_preset"{
             use concat_project::canvas_motion::{CanvasMotionControls,CanvasMotionPreset};
@@ -1898,10 +1920,12 @@ pub trait NativeEditor {
                         continue;
                     }
                     let keys=motion_pair_keys(&base,&pair,frame)?;
-                    let canvas=pair.entrance.iter().chain(pair.exit.iter()).any(|s|canvas_preset_index(s.preset_index).is_some());
+                    let smart=pair.entrance.iter().chain(pair.exit.iter()).any(|s|s.smart);
+                    if smart&&owned.as_ref().is_some_and(|o|o.style.is_some()){return Err(refused("Clear legacy styled motion explicitly before Smart slots"));}
+                    let canvas=pair.entrance.iter().chain(pair.exit.iter()).any(|s|!s.smart&&canvas_preset_index(s.preset_index).is_some());
                     // Canvas slots reuse the native motion keys, but never
                     // introduce a new style engine or overwrite authored mask/background.
-                    let preset=if canvas{"canvas-motion.in-out"}else{"motion.in-out"};
+                    let preset=if canvas{"canvas-motion.in-out"}else if smart{"smart-motion.in-out"}else{"motion.in-out"};
                     commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:preset.into(),canvas_style:None,recipe:Some(json!({"version":1,"slotSettings":merged}))});
                 }
             }
