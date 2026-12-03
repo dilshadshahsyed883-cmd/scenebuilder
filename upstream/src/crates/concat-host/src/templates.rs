@@ -670,6 +670,36 @@ pub mod styles {
             .filter_map(|e|read(&e.path()).ok().filter(|v|filename(&v.name).ok().is_some_and(|n|e.file_name().to_str()==Some(n.as_str()))).map(|v|v.name)).collect();
         names.sort();names.dedup();names
     }
+    /// Resolve adaptive palettes using destination media, never stored source colors.
+    /// The caller snapshots the project and guards its revision at commit.
+    pub fn resolve_adaptive(
+        project:&concat_project::Project,project_dir:&Path,roots:Option<&[PathBuf]>,
+        plan:&mut concat_project::project_style::ApplyPlan,
+    )->Result<(),String>{
+        use concat_project::{Command,model::MediaKind};
+        let mut palettes=std::collections::HashMap::<PathBuf,[String;2]>::new();
+        for command in &mut plan.commands{
+            let Command::ApplyCanvasPreset{config,targets,..}=command else{continue;};
+            if config.background!="adaptive"{continue;}
+            if targets.len()!=1{return Err("Adaptive project style requires one destination target per command".into());}
+            let clip=project.active().clip(&targets[0]).ok_or("Missing adaptive Canvas target")?;
+            let source=project.media_by_id(&clip.media_id).ok_or("Missing adaptive Canvas media")?;
+            let given=Path::new(&source.path);
+            let path=if given.is_absolute(){given.to_path_buf()}else{project_dir.join(given)};
+            let path=path.canonicalize().map_err(|e|e.to_string())?;
+            if !path.is_file()||roots.is_some_and(|roots|!roots.iter().any(|root|path.starts_with(root))){
+                return Err("Adaptive destination media unavailable or outside authorized roots".into());
+            }
+            let palette=if let Some(palette)=palettes.get(&path){palette.clone()}else{
+                let at=if source.kind==MediaKind::Image{0.0}else{source.duration.map_or(0.0,|d|(d*0.25).min(2.0))};
+                let frame=crate::media::still_at(path.to_str().ok_or("Invalid adaptive media path")?,at,160).map_err(|e|e.to_string())?;
+                let palette=concat_project::canvas_preset::adaptive_palette(frame.pixels()).ok_or("No visible destination pixels")?;
+                palettes.insert(path,palette.clone());palette
+            };
+            config.adaptive_palette=Some(palette);
+        }
+        Ok(())
+    }
     pub fn catalogue(config:&Path,settings:bool)->Result<Vec<serde_json::Value>,String>{
         list(config).into_iter().map(|name|{
             let mut row=serde_json::json!({"id":name,"name":name,"family":"project-style","tool":"smart_template_library","mode":"style_apply","custom":true});
