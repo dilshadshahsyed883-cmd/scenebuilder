@@ -1714,7 +1714,8 @@ pub fn overlay_group_schema()->Value{
     let n=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
     json!({"type":"object","properties":{
         "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128},
-        "mode":{"enum":["transform","remove","ungroup"]},
+        "mode":{"enum":["transform","remove","ungroup","parameters"]},
+        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","mediaId"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
         "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
         "rotation":n(-180.0,180.0),"opacityFactor":n(0.0,1.0)},
         "required":["action","groupId","mode"],"additionalProperties":false})
@@ -2715,6 +2716,51 @@ pub trait NativeEditor {
         let group=op["groupId"].as_str().filter(|s|!s.is_empty()&&s.chars().count()<=128)
             .ok_or_else(||invalid("Supply an exact overlay group ID"))?;
         let mode=op["mode"].as_str().ok_or_else(||invalid("Missing overlay group mode"))?;
+        if mode=="parameters"{
+            if ["offsetX","offsetY","scaleFactor","rotation","opacityFactor"].iter().any(|k|op.get(*k).is_some()){
+                return Err(invalid("Parameter edits do not accept group transforms"));
+            }
+            let rows=op["parameters"].as_array().filter(|v|(1..=96).contains(&v.len())).ok_or_else(||invalid("Supply template parameters"))?;
+            let mut edits=std::collections::BTreeMap::<String,serde_json::Map<String,Value>>::new();
+            for row in rows{
+                let id=row["clipId"].as_str().filter(|s|!s.is_empty()).ok_or_else(||invalid("Missing template child ID"))?;
+                let field=row["field"].as_str().ok_or_else(||invalid("Missing parameter field"))?;
+                let value=row["value"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=2048).ok_or_else(||invalid("Invalid parameter value"))?;
+                if edits.entry(id.to_owned()).or_default().insert(field.to_owned(),json!(value)).is_some(){return Err(invalid("Duplicate parameter edit"));}
+            }
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
+            let ids=edits.keys().cloned().collect::<Vec<_>>();
+            let mut commands=Vec::new();
+            for (id,fields) in edits{
+                let c=self.clip(&id).filter(|c|concat_project::compound::contains(c,group)&&
+                    c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)&&
+                    !locked_tracks.contains(&c.track_id)&&!c.extra.contains_key("canvasOwner")).ok_or_else(||refused("Template child is outside the editable overlay compound"))?;
+                if is_title(c){
+                    if fields.keys().any(|k|!matches!(k.as_str(),"content"|"color"|"background"|"strokeColor")){return Err(invalid("Invalid text parameter"));}
+                    let text=title_style(c.text.as_ref().ok_or_else(||invalid("Missing title style"))?,&Value::Object(fields))?;
+                    commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
+                }else if matches!(c.kind,ClipKind::Image|ClipKind::Video){
+                    if fields.len()!=1||!fields.contains_key("mediaId"){return Err(invalid("Media children accept only mediaId"));}
+                    if c.extra.contains_key("concatOverlayGradient"){return Err(refused("Use overlay_gradient_edit for an authored gradient layer"));}
+                    let media_id=fields["mediaId"].as_str().filter(|s|s.len()<=128).ok_or_else(||invalid("Invalid media ID"))?;
+                    let media=self.project().media_by_id(media_id).filter(|m|!m.placeholder&&matches!(m.kind,model::MediaKind::Image|model::MediaKind::Video)).ok_or_else(||refused("Choose imported image or video"))?;
+                    if media.kind==model::MediaKind::Image&&!std::path::Path::new(&media.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")){
+                        return Err(refused("Use PNG images for portable templates"));
+                    }
+                    if c.media_id==media_id{continue;}
+                    commands.push(Command::ReplaceMediaInSlot{clip_id:id.clone(),media_id:media_id.to_owned(),use_source_duration:false,keep_edits:true,tracks:vec![c.track_id.clone()],locked_tracks:locked_tracks.clone(),linked_audio:false});
+                    if media.kind==model::MediaKind::Video{
+                        commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{muted:Some(true),..Default::default()}});
+                    }
+                }else{return Err(refused("This layer has no supported instance parameters"));}
+            }
+            if commands.is_empty(){return Err(invalid("No template parameter changes"));}
+            let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+            let view=self.apply_result(Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks,command:Box::new(Command::Batch{commands})}).map_err(ApiError::failed)?;
+            let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
+            return reported_view(&before,result,&ids,true);
+        }
+        if op.get("parameters").is_some(){return Err(invalid("Parameters require parameters mode"));}
         let members:Vec<Clip>=self.timeline().clips.iter()
             .filter(|c|concat_project::drag_edit::group_of(c)==Some(group))
             .map(|c|c.as_ref().clone()).collect();
