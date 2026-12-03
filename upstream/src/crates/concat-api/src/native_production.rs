@@ -1715,7 +1715,7 @@ pub fn overlay_group_schema()->Value{
     json!({"type":"object","properties":{
         "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128},
         "mode":{"enum":["transform","remove","ungroup","parameters"]},
-        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","mediaId"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
+        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
         "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
         "rotation":n(-180.0,180.0),"opacityFactor":n(0.0,1.0)},
         "required":["action","groupId","mode"],"additionalProperties":false})
@@ -2739,6 +2739,16 @@ pub trait NativeEditor {
                     if fields.keys().any(|k|!matches!(k.as_str(),"content"|"color"|"background"|"strokeColor")){return Err(invalid("Invalid text parameter"));}
                     let text=title_style(c.text.as_ref().ok_or_else(||invalid("Missing title style"))?,&Value::Object(fields))?;
                     commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
+                }else if c.kind==ClipKind::Shape{
+                    if fields.keys().any(|k|!matches!(k.as_str(),"fill"|"stroke")){return Err(invalid("Shape parameters accept fill or stroke"));}
+                    let fill=fields.get("fill").map(overlay_hex).transpose()?;
+                    let stroke=fields.get("stroke").map(overlay_hex).transpose()?;
+                    commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{shape_fill:fill,shape_stroke:stroke,..Default::default()}});
+                }else if c.kind==ClipKind::Layer{
+                    if fields.len()!=1||!fields.contains_key("blurRadius")||c.video_effects.len()!=1||c.video_effects[0].id!="concat.gaussian-blur"||!c.video_effects[0].keys.is_empty(){return Err(refused("Expected a static native blur background"));}
+                    let radius=fields["blurRadius"].as_str().and_then(|s|s.parse::<f64>().ok()).filter(|n|n.is_finite()&&(1.0..=50.0).contains(n)).ok_or_else(||invalid("Blur radius must be 1–50 pixels"))?;
+                    let mut effects=c.video_effects.clone();effects[0].params.insert("radius".into(),radius);
+                    commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{video_effects:Some(effects),..Default::default()}});
                 }else if matches!(c.kind,ClipKind::Image|ClipKind::Video){
                     if fields.len()!=1||!fields.contains_key("mediaId"){return Err(invalid("Media children accept only mediaId"));}
                     if c.extra.contains_key("concatOverlayGradient"){return Err(refused("Use overlay_gradient_edit for an authored gradient layer"));}
