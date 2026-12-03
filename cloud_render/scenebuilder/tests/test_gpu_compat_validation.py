@@ -586,14 +586,38 @@ class GpuManifestValidationTests(unittest.TestCase):
         capabilities = json.loads((Path(__file__).parents[1] / "hybrid"
                                    / "gpu_ui_capabilities.json").read_text())
         from cloud_render.scenebuilder.hybrid.particles import PARTICLE_IDS
-        self.assertEqual(set(capabilities["video_effects"]), {"concat.exposure", "concat.contrast", "concat.gaussian-blur",
-                          "concat.motion-blur", "concat.animation-motion-blur", *PARTICLE_IDS})
-        for effect_id in ("concat.saturation", "concat.sharpen"):
+        self.assertEqual(set(capabilities["video_effects"]), {"concat.exposure", "concat.contrast", "concat.saturation", "concat.adjust",
+                          "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur", *PARTICLE_IDS})
+        for effect_id in ("concat.sharpen", "concat.unsupported-test-effect"):
             with self.subTest(effect=effect_id):
                 document = minimal_project()
                 document["timelines"][0]["clips"][0]["videoEffects"] = [{"id": effect_id}]
                 with self.assertRaisesRegex(ValueError, rf"{effect_id}.*photo1"):
                     validate_gpu_manifest(document)
+
+    def test_native_saturation_and_adjust_are_admitted_and_parsed(self):
+        from cloud_render.scenebuilder.hybrid.adjust import Adjust
+        document = minimal_project()
+        clip = document["timelines"][0]["clips"][0]
+        clip["videoEffects"] = [
+            {"id": "concat.saturation", "params": {"amount": 42}},
+            {"id": "concat.adjust", "params": {"saturation": -20}},
+        ]
+        validate_gpu_manifest(document)
+        saturation, adjust = load_fixture(document).lanes[0][0].filters
+        self.assertIsInstance(saturation, NativeColorEffect)
+        self.assertEqual(saturation.id, "concat.saturation")
+        self.assertEqual(saturation.at_frame(0), 42)
+        self.assertIsInstance(adjust, Adjust)
+        self.assertEqual(adjust.at_frame(0)["saturation"], -20)
+        for index, parameter in ((0, "amount"), (1, "saturation")):
+            with self.subTest(effect=clip["videoEffects"][index]["id"]):
+                effect = clip["videoEffects"][index]
+                original = effect["params"][parameter]
+                effect["params"][parameter] = 101
+                with self.assertRaisesRegex(ValueError, rf"{effect['id']}.*photo1"):
+                    validate_gpu_manifest(document)
+                effect["params"][parameter] = original
 
     def test_native_exposure_plans_animated_stops(self):
         document = minimal_project()
