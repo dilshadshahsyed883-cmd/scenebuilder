@@ -12,6 +12,10 @@ export component CanvasMotionPanel inherits VerticalLayout {
     in-out property <int> preset: 0;
     in property <bool> inspector-mode: false;
     property <CanvasMotionData> settings <=> Keyframes.canvas-motion;
+    in-out property <bool> smart-mode: false;
+    in-out property <float> smart-start: 1.0;
+    in-out property <float> smart-peak: 1.12;
+    in-out property <float> smart-end: 1.04;
     spacing: 8px;
 
     if !root.inspector-mode: Text {
@@ -25,19 +29,31 @@ export component CanvasMotionPanel inherits VerticalLayout {
         label: Keyframes.physics-favourites[9 + root.preset] ? "★ Favorite" : "☆ Favorite";
         clicked => { Keyframes.toggle-physics-favourite(9 + root.preset); }
     }
-    Text {
+    HorizontalLayout {
+        spacing: 8px;
+        Check { checked: root.smart-mode; toggled(on) => { root.smart-mode = on; } }
+        Text { text: "Smart Motion (independent)"; color: Theme.fg; }
+    }
+    if root.smart-mode: VerticalLayout {
+        spacing: 8px;
+        Text { text: "Relative to existing scale; background, mask and frame stay unchanged. Use Apply Smart Motion below."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+        Param { label: "Smart Start Scale"; value <=> root.smart-start; minimum: 1; maximum: 2; step: 0.01; default-value: 1; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
+        Param { label: "Smart Peak Scale"; value <=> root.smart-peak; minimum: 1; maximum: 2; step: 0.01; default-value: 1.12; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
+        Param { label: "Smart End Scale"; value <=> root.smart-end; minimum: 1; maximum: 2; step: 0.01; default-value: 1.04; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
+    }
+    if !root.smart-mode: Text {
         text: "Full-frame picture scale • 90% start / 100% peak / 90% end by default";
         color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
     }
-    Param {
+    if !root.smart-mode: Param {
         label: "Start Scale"; value <=> root.settings.start-scale;
         minimum: 0.4; maximum: 1; step: 0.01; default-value: 0.9; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction;
     }
-    Param {
+    if !root.smart-mode: Param {
         label: "Middle / Peak Scale"; value <=> root.settings.middle-scale;
         minimum: 0.5; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction;
     }
-    Param {
+    if !root.smart-mode: Param {
         label: "End Scale"; value <=> root.settings.end-scale;
         minimum: 0.4; maximum: 1; step: 0.01; default-value: 0.9; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction;
     }
@@ -84,11 +100,11 @@ export component CanvasMotionPanel inherits VerticalLayout {
         label: "Spring Intensity"; value <=> root.settings.intensity;
         minimum: 0.2; maximum: 2; step: 0.05; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction;
     }
-    Param {
+    if !root.smart-mode: Param {
         label: "Background Blur (normalized)"; value <=> root.settings.blur;
         minimum: 0; maximum: 1; step: 0.05; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction;
     }
-    Param {
+    if !root.smart-mode: Param {
         label: "Foreground Corners (normalized)"; value <=> root.settings.corner-radius;
         minimum: 0; maximum: 0.2; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction;
     }
@@ -134,6 +150,10 @@ export component CanvasMotionPanel inherits VerticalLayout {
         options: ["Linear", "Smooth", "Cinematic"];
         current: root.settings.easing;
         changed(index) => { root.settings.easing = index; }
+    }
+    if root.smart-mode: Button {
+        label: "Apply Smart Motion";
+        clicked => { Keyframes.apply-smart-motion(root.preset, root.images, root.videos, root.selected-only, root.settings, root.smart-start, root.smart-peak, root.smart-end); }
     }
     // Save Default / Reset Default are rendered once by the shared
     // animation inspector, which applies to Basic, Physics and Canvas.
