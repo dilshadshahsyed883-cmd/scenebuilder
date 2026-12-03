@@ -77,7 +77,8 @@ impl State{
                 let style=concat_host::templates::styles::load(&config,name).map_err(ApiError::failed)?;
                 let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                 let locked:Vec<String>=project.active().tracks.iter().filter(|t|!editable.contains(t.id.as_str())).map(|t|t.id.clone()).collect();
-                let plan=concat_project::project_style::plan(&style,&project,&locked).map_err(ApiError::failed)?;
+                let mut plan=concat_project::project_style::plan(&style,&project,&locked).map_err(ApiError::failed)?;
+                concat_host::templates::styles::resolve_adaptive(&project,std::path::Path::new(path),Some(api.roots()),&mut plan).map_err(ApiError::failed)?;
                 let (targets,skipped)=(plan.targets,plan.skipped);
                 let expected=production::revision(&view["project"]);
                 return api.production_transaction(path,false,|session|{
