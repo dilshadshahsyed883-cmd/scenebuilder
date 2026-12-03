@@ -54,7 +54,7 @@ export global OverlayControls {
 
 export component OverlayInspector inherits VerticalLayout {
     spacing: 6px;
-    Text { text: "New overlay: " + OverlayControls.preset-label; color: Theme.fg; wrap: word-wrap; }
+    Text { text: (OverlayControls.smart-template-mode ? "Typography: " : "New overlay: ") + OverlayControls.preset-label; color: Theme.fg; wrap: word-wrap; }
     Button { label: "Toggle Preset Favorite"; clicked => { OverlayControls.library-edit("favorite",OverlayControls.preset,""); } }
     Text { text: "Select a preset in the library, configure it, then apply at the playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
     Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }

@@ -704,7 +704,7 @@ export component ConfigPane inherits Rectangle {
                         : LibraryFocus.page == 9 ? "Particle Effects"
                         : LibraryFocus.page == 10 ? "Transform"
                         : LibraryFocus.page == 11 ? "Mirror / Flip"
-                        : LibraryFocus.page == 12 ? "Canvas" : LibraryFocus.page == 14 ? "Overlays" : "Transform";
+                        : LibraryFocus.page == 12 ? "Canvas" : LibraryFocus.page == 14 ? (OverlayControls.smart-template-mode ? "Typography" : "Overlays") : "Transform";
                     color: Theme.fg;
                     font-size: Theme.fs-sm;
                     font-weight: Theme.weight-title;

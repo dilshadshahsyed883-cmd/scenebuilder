@@ -2116,26 +2116,27 @@ export component MediaPane inherits Rectangle {
 
     property <int> tab;
     // Shared Effects workspace; native shelves remain distinct.
-    property <int> effects-section: 0; // Filters, Particles, Overlays, Smart Templates
+    property <int> effects-section: 0; // Filters, Particles, Overlays
     property <int> filter-section: 0; // Looks, Color
     property <int> overlay-section <=> OverlayControls.section; // Presets, PNG Assets, Custom, Favorites
     property <int> ordinary-overlay-section: 0;
     property <bool> smart-template-shelf-active: false;
-    changed effects-section => {
-        if root.effects-section == 3 {
-            if !root.smart-template-shelf-active {
-                root.ordinary-overlay-section = root.overlay-section;
-                root.smart-template-shelf-active = true;
-            }
+    // Typography uses the same native editable composition library as Overlays.
+    property <bool> typography-shelf: root.tab == 1 && root.text-category == 3;
+    function sync-typography-shelf() {
+        OverlayControls.smart-template-mode = root.typography-shelf;
+        if root.typography-shelf && !root.smart-template-shelf-active {
+            root.ordinary-overlay-section = root.overlay-section;
+            root.smart-template-shelf-active = true;
             root.overlay-section = 2;
             OverlayControls.refresh();
-        } else if root.smart-template-shelf-active {
+        } else if !root.typography-shelf && root.smart-template-shelf-active {
             root.smart-template-shelf-active = false;
             root.overlay-section = root.ordinary-overlay-section;
             OverlayControls.refresh();
         }
-        if root.tab == 4 { root.show-library(); }
     }
+    changed effects-section => { if root.tab == 4 { root.show-library(); } }
     changed filter-section => { if root.tab == 4 { root.show-library(); } }
     // Audio is a Media sub-view, not a ninth top-level tab. Keep the existing
     // sounds, voice and import implementation accessible from the Media sidebar.
@@ -2145,7 +2146,7 @@ export component MediaPane inherits Rectangle {
         // available if the user returns to its preset, but is not rendered
         // over unrelated pages or a replacement project.
         ParticleBulk.clear-preview();
-        OverlayControls.smart-template-mode = root.tab == 4 && !root.audio-shelf && root.effects-section == 3;
+        root.sync-typography-shelf();
         if root.tab == 4 && !root.audio-shelf && root.effects-section < 2 {
             if root.effects-section == 1 {
                 Library.category-changed(1, "Effects:Particles");
@@ -2158,6 +2159,7 @@ export component MediaPane inherits Rectangle {
             : root.tab == 5 ? 4
             : root.tab == 8 && root.template-category != 1 ? 7
             : root.tab == 7 && root.adjustments-category == 1 ? 5
+            : root.typography-shelf ? 14
             : root.tab == 1 && root.text-category >= 1 ? 6
             : root.tab == 6 ? (root.adjustment-page == 3 ? 8 : root.adjustment-page == 1 ? 11 : root.adjustment-page == 2 ? 12 : 10)
             : -1;
@@ -2694,6 +2696,12 @@ export component MediaPane inherits Rectangle {
                             current: root.text-category == 1;
                             clicked => { root.text-category = 1; }
                         }
+                        if root.text-open: CategoryRow {
+                            height: 24px;
+                            label: "Typography";
+                            current: root.text-category == 3;
+                            clicked => { root.text-category = 3; }
+                        }
                         // Beside Styles: the looks for other writing.
                         if !GpuCompatibility.enabled && root.text-open: CategoryRow {
                             height: 24px;
@@ -2744,7 +2752,7 @@ export component MediaPane inherits Rectangle {
                     // catalogue's own groups, on one page called Effects.
                     if root.tab == 4: VerticalLayout {
                         spacing: 1px;
-                        for label[index] in ["Filters", "Particles", "Overlays", "Smart Templates"]: CategoryRow {
+                        for label[index] in ["Filters", "Particles", "Overlays"]: CategoryRow {
                             label: label; height: 30px;
                             current: !root.audio-shelf && root.effects-section == index;
                             clicked => { root.audio-shelf = false; root.effects-section = index; }
@@ -3177,7 +3185,7 @@ export component MediaPane inherits Rectangle {
                     padding: 8px;
                     library-only: true;
                 }
-                if root.tab == 1 && !GpuCompatibility.enabled && root.text-category >= 1: VerticalLayout {
+                if root.tab == 1 && !GpuCompatibility.enabled && (root.text-category == 1 || root.text-category == 2): VerticalLayout {
                     padding: 8px;
                     PresetGrid {
                         horizontal-stretch: 1;
@@ -3317,14 +3325,14 @@ export component MediaPane inherits Rectangle {
                     }
                 }
 
-                if root.tab == 4 && !root.audio-shelf && root.effects-section >= 2: VerticalLayout {
+                if root.typography-shelf || (root.tab == 4 && !root.audio-shelf && root.effects-section == 2): VerticalLayout {
                     padding: 8px; spacing: 8px;
-                    if root.effects-section == 2: SegmentedControl {
+                    if !root.typography-shelf: SegmentedControl {
                         options: ["Presets", "PNG Assets", "Custom", "Favorites"];
                         current: root.overlay-section;
                         changed(index) => { root.overlay-section = index; OverlayControls.refresh(); }
                     }
-                    SearchField { text <=> OverlayControls.query; placeholder: root.effects-section == 3 ? "Search smart templates" : "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
+                    SearchField { text <=> OverlayControls.query; placeholder: root.typography-shelf ? "Search typography" : "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
                     OverlayCardGrid {
                         entries: OverlayControls.entries;
                         favourites-only: root.overlay-section == 3;
@@ -3341,10 +3349,10 @@ export component MediaPane inherits Rectangle {
                             }
                         }
                     }
-                    if OverlayControls.entries.length == 0: Text { text: root.effects-section == 3 ? "No saved templates match this view." : "No overlays match this view."; color: Theme.fg-muted; wrap: word-wrap; }
+                    if OverlayControls.entries.length == 0: Text { text: root.typography-shelf ? "No saved typography presets match this view." : "No overlays match this view."; color: Theme.fg-muted; wrap: word-wrap; }
                     if root.overlay-section == 2: VerticalLayout {
                         spacing: 6px;
-                        Text { text: root.effects-section == 3 ? "Saved editable scene presets" : "Saved editable overlay presets"; color: Theme.fg; }
+                        Text { text: root.typography-shelf ? "Saved editable typography presets" : "Saved editable overlay presets"; color: Theme.fg; }
                         if OverlayControls.selected-custom != "": VerticalLayout {
                             spacing: 4px;
                             Text { text: "Selected: " + OverlayControls.selected-custom; color: Theme.fg-muted; wrap: word-wrap; }
@@ -3352,9 +3360,9 @@ export component MediaPane inherits Rectangle {
                             Button { label: "Rename"; clicked => { OverlayControls.library-edit("rename","custom:" + OverlayControls.selected-custom,OverlayControls.custom-name); } }
                             Button { label: "Delete Custom Preset"; clicked => { OverlayControls.library-edit("delete","custom:" + OverlayControls.selected-custom,""); OverlayControls.selected-custom = ""; OverlayControls.preset = "newspaper"; OverlayControls.preset-label = "Newspaper"; } }
                         }
-                        if root.effects-section == 2: Text { text: "Import your own transparent PNG into Media for use as an editable overlay layer."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-                        if root.effects-section == 2: Button { label: "Import Media"; clicked => { root.import-media(); } }
-                        if root.effects-section == 2: Button { label: "Place Selected PNG"; clicked => { OverlayControls.place-selected-png(OverlayControls.duration); } }
+                        if !root.typography-shelf: Text { text: "Import your own transparent PNG into Media for use as an editable overlay layer."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                        if !root.typography-shelf: Button { label: "Import Media"; clicked => { root.import-media(); } }
+                        if !root.typography-shelf: Button { label: "Place Selected PNG"; clicked => { OverlayControls.place-selected-png(OverlayControls.duration); } }
                     }
 
                 }
