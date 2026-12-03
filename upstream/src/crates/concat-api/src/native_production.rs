@@ -882,6 +882,30 @@ fn motion_pair_keys(base:&Clip,pair:&MotionPair,frame:f64)->Result<Vec<model::Cl
     Ok(keys)
 }
 
+/// Shared project style entrypoint: expand IN/OUT with the same generator
+/// used by native GUI/MCP motion. Template inputs contain no source identities.
+pub fn project_style_plan(style:&concat_project::project_style::ProjectStyle,project:&concat_project::Project,locked:&[String])
+    ->Result<concat_project::project_style::ApplyPlan,String>{
+    let mut plan=concat_project::project_style::plan(style,project,locked)?;
+    let frame=1.0/project.active().video.rate().max(1.0);
+    for slot in std::mem::take(&mut plan.slots){
+        let pair:MotionPair=serde_json::from_value(slot.settings.clone()).map_err(|e|e.to_string())?;
+        let smart=pair.entrance.iter().chain(pair.exit.iter()).any(|s|s.smart);
+        let canvas=pair.entrance.iter().chain(pair.exit.iter()).any(|s|!s.smart&&canvas_preset_index(s.preset_index).is_some());
+        let owned=concat_project::motion_preset::generated_ownership(&slot.base);
+        if smart&&owned.as_ref().is_some_and(|o|o.style.is_some()){
+            return Err("Clear legacy styled motion explicitly before Smart slots".into());
+        }
+        let base=concat_project::motion_preset::preset_base(&slot.base,std::iter::empty())
+            .ok_or("Manual animation keys are protected")?;
+        let keys=motion_pair_keys(&base,&pair,frame).map_err(|e|e.message)?;
+        let preset=if canvas{"canvas-motion.in-out"}else if smart{"smart-motion.in-out"}else{"motion.in-out"};
+        plan.commands.push(Command::ApplyGeneratedMotion{clip_id:slot.base.id.clone(),expected_keys:slot.base.keys.clone(),
+            keys,preset:preset.into(),canvas_style:None,recipe:Some(json!({"version":1,"slotSettings":slot.settings}))});
+    }
+    Ok(plan)
+}
+
 /// Parent animation uses the same native generators, slots and ownership as
 /// ordinary clips, but writes only the persisted compound appearance.
 /// Use the same per-preset saved defaults as the desktop inspector.
