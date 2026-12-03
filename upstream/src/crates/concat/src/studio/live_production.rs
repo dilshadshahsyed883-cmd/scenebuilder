@@ -599,7 +599,7 @@ impl Studio {
                 if self.compound_edit_scope.is_some(){return Err(refused("Exit compound editing before using project styles"));}
                 let mode=spec["mode"].as_str().expect("validated mode");
                 let id=spec["id"].as_str().ok_or_else(||invalid("Missing project style ID"))?;
-                let style=if mode=="style_update"{Some(concat_project::project_style::capture(self.project()).map_err(ApiError::failed)?)}else{None};
+                let style=if mode=="style_update"{Some(self.capture_project_style().map_err(ApiError::failed)?)}else{None};
                 let mut report=concat_host::templates::styles::manage(&self.host.dirs.config,mode,id,spec["name"].as_str().unwrap_or(""),style,spec["favorite"].as_bool()).map_err(ApiError::failed)?;
                 report["revision"]=json!(concat_mcp::production::revision(&before));
                 return Ok(Reply::Document(report));
@@ -610,7 +610,7 @@ impl Studio {
                 let name=spec["name"].as_str().ok_or_else(||invalid("Missing project style name"))?;
                 let config=&self.host.dirs.config;
                 if spec["mode"]=="style_save" {
-                    let style=concat_project::project_style::capture(self.project()).map_err(ApiError::failed)?;
+                    let style=self.capture_project_style().map_err(ApiError::failed)?;
                     concat_host::templates::styles::save(config,name,style).map_err(ApiError::failed)?;
                     return Ok(Reply::Document(serde_json::json!({"name":name,"saved":true,"projectChanged":false,"revision":concat_mcp::production::revision(&before)})));
                 }
@@ -621,8 +621,10 @@ impl Studio {
                 concat_host::templates::styles::resolve_adaptive(self.project(),std::path::Path::new(path),None,&mut plan).map_err(ApiError::failed)?;
                 let (targets,skipped)=(plan.targets,plan.skipped);
                 self.apply_result(Command::Batch{commands:plan.commands}).map_err(ApiError::failed)?;
+                let restored=plan.authoring.is_some();
+                self.restore_project_style_authoring(plan.authoring);
                 let after=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-                return Ok(Reply::Document(serde_json::json!({"name":name,"targets":targets,"skipped":skipped,"revision":concat_mcp::production::revision(&after),"projectChanged":before!=after})));
+                return Ok(Reply::Document(serde_json::json!({"name":name,"targets":targets,"skipped":skipped,"authoringDraftsRestored":restored,"revision":concat_mcp::production::revision(&after),"projectChanged":before!=after})));
             }
             return concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map(Reply::Document);
         }
