@@ -226,7 +226,13 @@ pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
     let mut roles: BTreeMap<String,Vec<Appearance>> = BTreeMap::new();
     for c in &timeline.clips {
         let Some(role)=role(c) else {continue;};
-        let style=capture_appearance(c)?;
+        let mut style=capture_appearance(c)?;
+        // Canvas geometry is resolved from the layout settings on the
+        // destination; do not retain a source-aspect-dependent fit transform.
+        if style.canvas.is_some(){
+            style.scale=1.0;style.x=0.0;style.y=0.0;style.rotation=0.0;
+            style.stretch_x=1.0;style.stretch_y=1.0;
+        }
         let pool=roles.entry(role.into()).or_default();
         if !pool.contains(&style) {pool.push(style);}
         if pool.len()>MAX_VARIANTS {return Err("Too many distinct feature settings in one scope".into());}
@@ -285,6 +291,15 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         // Never overwrite manually authored keys or a manually edited preset.
         if !c.keys.is_empty() && crate::motion_preset::generated_ownership(c).is_none() {
             skipped+=1;continue;
+        }
+        if role.starts_with("overlay") && crate::drag_edit::group_of(c).is_some(){
+            let group=crate::drag_edit::group_of(c).expect("grouped overlay");
+            if timeline.clips.iter().filter(|other|crate::compound::contains(other,group)).any(|other|
+                locked.contains(&other.track_id)||timeline.track(&other.track_id).is_none_or(|t|!t.visible)
+                ||other.extra.contains_key("canvasOwner")||other.extra.contains_key("gpuCaptionSource")
+                ||other.extra.contains_key("captionWords")||other.detached_from.is_some()){
+                skipped+=1;continue;
+            }
         }
         let index=indices.entry(role).or_default();
         let a=&pool[*index%pool.len()];*index+=1;
@@ -461,6 +476,13 @@ mod tests {
         let saved=serde_json::to_string(&portable).unwrap();
         assert!(!saved.contains("PRIVATE"));
         assert!(!saved.contains("source-clip"));
+    }
+    #[test]
+    fn slot_settings_reject_source_identifiers() {
+        let valid=json!({"in":{"presetIndex":8,"durationSeconds":0.8,"settings":{"strength":1.0}}});
+        assert!(portable_slots(&valid).is_some());
+        let invalid=json!({"in":{"presetIndex":8,"durationSeconds":0.8,"settings":{"mediaId":"source-media"}}});
+        assert!(portable_slots(&invalid).is_none());
     }
     #[test]
     fn source_media_reference_cannot_be_a_background_setting() {
