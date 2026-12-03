@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Portable project-style settings, not a project document. No media, text
+//! content, source clip IDs, source timing, or layer placement is persisted.
+//! Application compiles to the existing native undoable command engine.
+use crate::{Command, Project};
+use crate::commands::ClipPatch;
+use crate::model::{AppliedFilter, Background, Clip, ClipKind, ClipMask, TextStyle, Transition};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+const MAX_VARIANTS: usize = 128;
+const MAX_CLIPS: usize = 8192;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectStyle {
+    pub version: u32,
+    // Pools contain distinct settings only, never the source sequence/count.
+    pub roles: BTreeMap<String, Vec<Appearance>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_preset: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_background: Option<Background>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Appearance {
+    scale: f64, x: f64, y: f64, rotation: f64, stretch_x: f64, stretch_y: f64,
+    opacity: f64, flip_h: bool, flip_v: bool, blend: String,
+    effects: Vec<AppliedFilter>,
+    filters: Vec<AppliedFilter>,
+    // Only media-independent backgrounds and native geometric masks.
+    background: Option<Background>,
+    mask: Option<ClipMask>,
+    text_style: Option<Value>,
+    shape_fill: Option<String>,
+    shape_stroke: Option<String>,
+    // Native motion preset inputs; never source-baked keyframes or seed.
+    motion: Option<MotionSettings>,
+    // Cut styling is stored separately from the source cut's placement.
+    transition: Option<Transition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MotionSettings { preset: String, controls: Value, corner_radius: Option<f64> }
+
+fn role(c: &Clip) -> Option<&'static str> {
+    if c.extra.contains_key("canvasOwner") { return None; }
+    let overlay = c.extra.get("concatOverlayMember").and_then(Value::as_bool) == Some(true);
+    Some(match c.kind {
+        ClipKind::Audio => return None, // narration and music are content
+        ClipKind::Image if overlay => "overlayImage",
+        ClipKind::Video if overlay => "overlayVideo",
+        ClipKind::Image => "image",
+        ClipKind::Video => "video",
+        ClipKind::Text if c.extra.contains_key("gpuCaptionSource") || c.extra.contains_key("captionWords")
+            || c.text.as_ref().is_some_and(|s| s.karaoke || !s.karaoke_words.is_empty()) => "caption",
+        ClipKind::Text if overlay => "overlayText",
+        ClipKind::Text => "title",
+        ClipKind::Shape if overlay => "overlayShape",
+        ClipKind::Shape => "shape",
+        ClipKind::Layer if overlay => "overlayLayer",
+        ClipKind::Layer => "layer",
+    })
+}
+
+fn portable_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && !s.contains('/') && !s.contains('\\') && !s.chars().any(char::is_control)
+}
+fn portable_background(b: &Background) -> bool { !matches!(b, Background::Image { .. }) }
+fn style_only(style: &TextStyle) -> Result<Value, String> {
+    let mut value = serde_json::to_value(style).map_err(|e|e.to_string())?;
+    if !portable_id(&style.font_family) { return Err("Text font must be a portable family name".into()); }
+    let fields = value.as_object_mut().ok_or("Invalid text style")?;
+    fields.remove("content");
+    fields.remove("karaokeWords");
+    Ok(value)
+}
+fn decode_text(value: &Value, target: &TextStyle) -> Result<TextStyle, String> {
+    if value.get("content").is_some() || value.get("karaokeWords").is_some() {
+        return Err("Project style must not contain caption or title content".into());
+    }
+    let mut style: TextStyle = serde_json::from_value(value.clone()).map_err(|e|e.to_string())?;
+    if !portable_id(&style.font_family) { return Err("Invalid portable font family".into()); }
+    style.content = target.content.clone();
+    style.karaoke_words = target.karaoke_words.clone();
+    style.karaoke_word = None;
+    Ok(style.tidy())
+}
+fn portable_chain(chain: &[AppliedFilter]) -> Result<Vec<AppliedFilter>, String> {
+    if chain.len() > 128 || chain.iter().any(|e|!portable_id(&e.id)) {
+        return Err("Effect chain contains an unsupported asset reference".into());
+    }
+    Ok(chain.to_vec())
+}
+fn caption_config(value: &Value) -> Result<Value, String> {
+    let preset = value["presetId"].as_str().filter(|s|s.starts_with("cuda-caption.") && portable_id(s))
+        .ok_or("Invalid caption preset ID")?;
+    let mut raw = value["style"].clone();
+    let fields = raw.as_object_mut().ok_or("Missing caption style")?;
+    fields.remove("content"); fields.remove("karaokeWords");
+    let style: TextStyle = serde_json::from_value(raw).map_err(|e|e.to_string())?;
+    let y = value["position"]["offsetY"].as_f64().filter(|y|(0.0..=0.45).contains(y)).ok_or("Invalid caption position")?;
+    if value["version"] != 1 || value["generateOnGpu"] != true || value["position"]["anchor"] != "bottom-center" {
+        return Err("Unsupported caption preset".into());
+    }
+    let mut result = json!({"version":1,"presetId":preset,"generateOnGpu":true,
+        "style":style_only(&style)?,"position":{"anchor":"bottom-center","offsetY":y}});
+    if let Some((min,max)) = crate::gpu_captions::group_range(value.get("wordGroup"))? {
+        result["wordGroup"] = json!({"min":min,"max":max});
+    }
+    Ok(result)
+}
+
+fn capture_motion(c: &Clip) -> Option<MotionSettings> {
+    let owner = crate::motion_preset::generated_ownership(c)?;
+    let recipe = owner.recipe.as_ref()?;
+    if recipe["version"] != 1 || recipe.get("slotSettings").is_some() { return None; }
+    let controls = if crate::motion_preset::is_canvas_animation(&owner.preset) {
+        let mut controls: crate::canvas_motion::CanvasMotionControls = serde_json::from_value(recipe["controls"].clone()).ok()?;
+        if !controls.valid() { return None; }
+        controls.seed = 0;
+        serde_json::to_value(controls).ok()?
+    } else {
+        let controls: crate::physics_motion::PhysicsControls = serde_json::from_value(recipe["controls"].clone()).ok()?;
+        if !controls.valid() { return None; }
+        serde_json::to_value(controls).ok()?
+    };
+    let corner_radius = owner.style.as_ref().and_then(|s|s.applied_mask.as_ref()).map(|m|m.roundness);
+    Some(MotionSettings { preset:owner.preset, controls, corner_radius })
+}
+
+fn capture_appearance(c: &Clip) -> Result<Appearance, String> {
+    let motion = capture_motion(c);
+    let owned = crate::motion_preset::generated_ownership(c).and_then(|o|o.style);
+    let background = if owned.as_ref().is_some_and(|s|s.owns_background && s.applied_background==c.background) {
+        None
+    } else { c.background.clone().filter(portable_background) };
+    let mask = if owned.as_ref().is_some_and(|s|s.owns_mask && s.applied_mask==c.mask) {None} else {c.mask};
+    let text_style = c.text.as_ref().map(style_only).transpose()?;
+    let transition = c.transition_in.clone().filter(|t|portable_id(&t.id));
+    Ok(Appearance { scale:c.scale,x:c.offset_x,y:c.offset_y,rotation:c.rotation,
+        stretch_x:c.stretch_x,stretch_y:c.stretch_y,opacity:c.opacity,flip_h:c.flip_h,flip_v:c.flip_v,
+        blend:c.blend.clone(),effects:portable_chain(&c.video_effects)?,filters:portable_chain(&c.filters)?,
+        background,mask,text_style,shape_fill:c.shape.as_ref().map(|s|s.fill.clone()),
+        shape_stroke:c.shape.as_ref().map(|s|s.stroke.clone()),motion,transition })
+}
+
+pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
+    let timeline = project.active();
+    let mut roles: BTreeMap<String,Vec<Appearance>> = BTreeMap::new();
+    for c in &timeline.clips {
+        let Some(role)=role(c) else {continue;};
+        let style=capture_appearance(c)?;
+        let pool=roles.entry(role.into()).or_default();
+        if !pool.contains(&style) {pool.push(style);}
+        if pool.len()>MAX_VARIANTS {return Err("Too many distinct feature settings in one scope".into());}
+    }
+    // Canonical order is independent of the source clip sequence.
+    for pool in roles.values_mut() {
+        pool.sort_by_cached_key(|s|serde_json::to_string(s).unwrap_or_default());
+    }
+    let caption_preset=project.extra.get("captionPreset").map(caption_config).transpose()?;
+    let timeline_background=portable_background(&timeline.background).then(||timeline.background.clone());
+    if roles.is_empty() && caption_preset.is_none() && timeline_background.as_ref().is_none_or(Background::is_none) {
+        return Err("No project feature settings to save".into());
+    }
+    Ok(ProjectStyle {version:1,roles,caption_preset,timeline_background})
+}
+
+pub struct ApplyPlan { pub commands: Vec<Command>, pub targets: usize, pub skipped: usize }
+
+/// Resolve destination scopes only at application time. Multiple distinct
+/// settings for a role are cycled in canonical order, not by source media IDs
+/// or original placement. Locked/generated Canvas/compound children are
+/// protected; source timing and target text/word timing are never rewritten.
+pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Result<ApplyPlan,String> {
+    if style.version!=1 || style.roles.values().any(|v|v.is_empty()||v.len()>MAX_VARIANTS) {
+        return Err("Unsupported project style schema".into());
+    }
+    let timeline=project.active();
+    if timeline.clips.len()>MAX_CLIPS {return Err("Project style exceeds native target limit".into());}
+    let frame=1.0/timeline.video.rate().max(1.0);
+    let mut commands=Vec::new();
+    let mut targets=0;let mut skipped=0;
+    let mut indices:BTreeMap<&str,usize>=BTreeMap::new();
+    let mut clips:Vec<_>=timeline.clips.iter().collect();
+    clips.sort_by(|a,b|a.start.total_cmp(&b.start).then_with(||a.id.cmp(&b.id)));
+    for c in clips {
+        let Some(role)=role(c) else {continue;};
+        let Some(pool)=style.roles.get(role) else {continue;};
+        if locked.contains(&c.track_id) || timeline.track(&c.track_id).is_none_or(|t|!t.visible)
+            || c.extra.contains_key("concatClipGroup") || crate::motion_preset::has_canvas_preset(c)
+            || c.extra.contains_key("maskStack") || c.extra.contains_key("matteBinding") {
+            skipped+=1;continue;
+        }
+        // Never overwrite manually authored keys or a manually edited preset.
+        if !c.keys.is_empty() && crate::motion_preset::generated_ownership(c).is_none() {
+            skipped+=1;continue;
+        }
+        let index=indices.entry(role).or_default();
+        let a=&pool[*index%pool.len()];*index+=1;
+        let mut patch=ClipPatch {opacity:Some(a.opacity),flip_h:Some(a.flip_h),flip_v:Some(a.flip_v),
+            blend:Some(a.blend.clone()),video_effects:Some(portable_chain(&a.effects)?),
+            filters:Some(portable_chain(&a.filters)?),..Default::default()};
+        if let Some(b)=&a.background {
+            if !portable_background(b) {return Err("Media-based background is not a project style setting".into());}
+            patch.background=Some(Some(b.clone()));
+        }
+        if let Some(mask)=a.mask {patch.mask=Some(Some(mask));}
+        if let (Some(value),Some(target))=(&a.text_style,&c.text) {
+            patch.text=Some(Some(decode_text(value,target)?));
+        }
+        if c.kind==ClipKind::Shape {patch.shape_fill=a.shape_fill.clone();patch.shape_stroke=a.shape_stroke.clone();}
+        if c.kind.is_visual() {
+            // Resolve an adjacent incoming cut in the destination, not the source.
+            let t=a.transition.as_ref().or_else(||pool.iter().find_map(|s|s.transition.as_ref()));
+            if let Some(t)=t {
+                if !portable_id(&t.id) {return Err("Invalid transition preset ID".into());}
+                if let Some(prev)=timeline.clips.iter().find(|p|p.id!=c.id&&p.track_id==c.track_id
+                    &&p.kind.is_visual()&&(p.start+p.duration-c.start).abs()<frame/2.0) {
+                    let max=prev.duration.min(c.duration);
+                    if max>=frame {
+                        let mut t=t.clone();t.duration=t.duration.max(frame).min(max);
+                        patch.transition_in=Some(Some(t));patch.random_transition_signature=Some(None);
+                    }
+                }
+            }
+        }
+        commands.push(Command::UpdateClip {clip_id:c.id.clone(),patch});
+        commands.push(Command::SetClipTransform {clip_id:c.id.clone(),scale:Some(a.scale),
+            offset_x:Some(a.x),offset_y:Some(a.y),rotation:Some(a.rotation),
+            stretch_x:Some(a.stretch_x),stretch_y:Some(a.stretch_y)});
+        if let Some(m)=&a.motion {
+            if !c.kind.is_visual() {return Err("Motion preset requires a picture scope".into());}
+            let mut base=(**c).clone();
+            base.scale=a.scale;base.offset_x=a.x;base.offset_y=a.y;base.rotation=a.rotation;
+            base.opacity=a.opacity;base.stretch_x=a.stretch_x;base.stretch_y=a.stretch_y;
+            let mut recipe=crate::motion_wire::recipe(frame,m.controls.clone());
+            let canvas_style=if crate::motion_preset::is_canvas_animation(&m.preset) {
+                let mut controls:crate::canvas_motion::CanvasMotionControls=serde_json::from_value(m.controls.clone()).map_err(|e|e.to_string())?;
+                if !controls.valid(){return Err("Invalid Canvas motion settings".into());}
+                // Seed is newly derived from the destination identity and is
+                // never persisted in the portable template.
+                controls.seed=c.id.bytes().fold(0u64,|h,b|h.wrapping_mul(31).wrapping_add(u64::from(b)));
+                recipe=crate::motion_wire::recipe(frame,controls);
+                let mask=m.corner_radius.and_then(|radius|project.media_by_id(&c.media_id)
+                    .and_then(|media|Some((media.width?,media.height?)))
+                    .and_then(|(w,h)|crate::canvas_motion::rounded_mask(w,h,radius)));
+                Some((controls.blur,mask))
+            } else {None};
+            let keys=crate::motion_wire::regenerate(&serde_json::to_value(&base).map_err(|e|e.to_string())?,&m.preset,&recipe)
+                .ok_or("Motion settings cannot be regenerated on the destination")?;
+            commands.push(Command::ApplyGeneratedMotion{clip_id:c.id.clone(),expected_keys:c.keys.clone(),
+                keys,preset:m.preset.clone(),canvas_style,recipe:Some(recipe)});
+        }
+        targets+=1;
+    }
+    if let Some(value)=&style.caption_preset {
+        commands.push(Command::SetCaptionPresetSettings{settings:caption_config(value)?});
+    }
+    if let Some(background)=&style.timeline_background {
+        if !portable_background(background){return Err("Nonportable timeline background".into());}
+        commands.push(Command::SetTimelineBackground{timeline_id:timeline.id.clone(),background:background.clone()});
+    }
+    if commands.is_empty(){return Err("No compatible editable destination settings".into());}
+    Ok(ApplyPlan{commands,targets,skipped})
+}
