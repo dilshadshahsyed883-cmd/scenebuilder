@@ -87,7 +87,9 @@ fn refused(message:&str)->String {message.into()}
     pub fn safe_metadata(m: &Metadata) -> bool {
         !m.file_type().is_symlink() && m.file_attributes() & (REPARSE|OFFLINE)==0 && (m.is_dir()||m.is_file())
     }
-    pub fn io_error(_: std::io::Error) -> String { refused("Path is inaccessible, busy or no longer available") }
+    pub fn io_error(e: std::io::Error) -> String {
+    format!("Filesystem operation failed (Windows error {:?}): {}", e.raw_os_error(), e)
+}
 
     // The handles remain held for the whole operation. Do not share write or
     // delete access: a concurrent replacement or reparse mutation must fail,
@@ -181,18 +183,20 @@ fn token()->String{
 #[repr(C)]
 struct RenameInfo{replace:u32,root:*mut c_void,len:u32,name:[u16;1]}
 fn rename_handle(file:&File,destination:&Path,replace:bool)->Result<(),String>{
-    let name:Vec<u16>=destination.as_os_str().encode_wide().collect();
+    // FILE_RENAME_INFO requires a terminated UTF-16 name in its buffer;
+    // FileNameLength excludes the terminator. Include it in the API size.
+    let name:Vec<u16>=destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let off=std::mem::offset_of!(RenameInfo,name);
-    let bytes=off+name.len()*2;
-    let mut storage=vec![0usize;bytes.div_ceil(std::mem::size_of::<usize>()).max(std::mem::size_of::<RenameInfo>().div_ceil(std::mem::size_of::<usize>()))];
+    let bytes=(off+name.len()*std::mem::size_of::<u16>()).max(std::mem::size_of::<RenameInfo>());
+    let mut storage=vec![0usize;bytes.div_ceil(std::mem::size_of::<usize>())];
     let info=storage.as_mut_ptr().cast::<RenameInfo>();
     unsafe{
         (*info).replace=u32::from(replace);
         (*info).root=std::ptr::null_mut();
-        (*info).len=(name.len()*2) as u32;
+        (*info).len=((name.len()-1)*std::mem::size_of::<u16>()) as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(),std::ptr::addr_of_mut!((*info).name).cast::<u16>(),name.len());
-        if SetFileInformationByHandle(file.as_raw_handle(),3,info.cast(),bytes.max(std::mem::size_of::<RenameInfo>()) as u32)==0{
-            return Err(io_error(std::io::Error::last_os_error()));
+        if SetFileInformationByHandle(file.as_raw_handle(),3,info.cast(),bytes as u32)==0{
+            return Err(format!("SetFileInformationByHandle(FileRenameInfo): {}",io_error(std::io::Error::last_os_error())));
         }
     }
     Ok(())
@@ -265,11 +269,11 @@ pub fn write(root:&Path,dst:&str,content:&str,cancel:&AtomicBool)->Result<(u64,S
 pub fn move_file(root:&Path,src:&str,dst:&str)->Result<(),String>{
     let src=scoped_path(root,src)?;
     let dst=scoped_path(root,dst)?;
-    let _src_parent=parent(root,&src)?;
-    let _dst_parent=parent(root,&dst)?;
+    let _src_parent=parent(root,&src).map_err(|e|format!("Move source parent: {e}"))?;
+    let _dst_parent=parent(root,&dst).map_err(|e|format!("Move destination parent: {e}"))?;
     let f=OpenOptions::new().read(true).access_mode(0x80010000).share_mode(1)
-        .custom_flags(0x00200000).open(&src).map_err(io_error)?;
-    let m=f.metadata().map_err(io_error)?;
+        .custom_flags(0x00200000).open(&src).map_err(|e|format!("Open source with DELETE access: {}",io_error(e)))?;
+    let m=f.metadata().map_err(|e|format!("Move source metadata: {}",io_error(e)))?;
     if !safe_metadata(&m)||!m.is_file(){return Err(refused("Move requires a regular file"));}
     one_link(&f)?;
     // Project manifests and live project locks must use the existing project
@@ -282,7 +286,7 @@ pub fn move_file(root:&Path,src:&str,dst:&str)->Result<(),String>{
 }
 pub fn trash(root:&Path,src:&str)->Result<PathBuf,String>{
     let source=scoped_path(root,src)?;
-    let trash=mkdir(root,"scenebuilder/Trash")?;
+    let trash=mkdir(root,"scenebuilder/Trash").map_err(|e|format!("Prepare workspace Trash: {e}"))?;
     if source.starts_with(&trash){return Err(refused("Already in workspace Trash; no permanent delete is offered"));}
     let name=source.file_name().and_then(|n|n.to_str()).ok_or("Invalid filename")?;
     let dest=trash.join(format!("{}-{}",token(),name));
