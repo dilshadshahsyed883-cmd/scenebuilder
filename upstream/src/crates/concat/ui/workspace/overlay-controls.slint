@@ -29,7 +29,8 @@ export global OverlayControls {
     callback template-field-edit(int,string);
     callback template-use-media(int);
     callback apply-template(string,float);
-    callback apply-typography-style(string,int);
+    callback apply-typography-style(string,int,int);
+    in-out property <int> typography-style-mode: 2;
     in-out property <int> typography-scope: 0;
     in property <string> instance-group;
     in property <[CatalogueEntryData]> instance-fields;
@@ -77,7 +78,12 @@ export component OverlayInspector inherits VerticalLayout {
         }
         Text { text: "Apply scope"; color: Theme.fg; font-weight: Theme.weight-title; }
         SegmentedControl { options: ["Insert", "Selected", "All matching"]; current: OverlayControls.typography-scope; changed(index) => { OverlayControls.typography-scope = index; } }
-        Text { text: OverlayControls.typography-scope == 0 ? "Insert a reusable composition at the playhead." : "Apply saved text and shape colors to matching editable layouts. Keep text, media, timing and motion."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+        Text { text: OverlayControls.typography-scope == 0 ? "Insert a reusable composition at the playhead." : "Apply style to matching editable layouts. Keep text, media, timing and motion."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+        if OverlayControls.typography-scope != 0: VerticalLayout {
+            spacing: 4px;
+            Text { text: "Apply properties"; color: Theme.fg; }
+            SegmentedControl { options: ["Palette", "Font", "Full style"]; current: OverlayControls.typography-style-mode; changed(index) => { OverlayControls.typography-style-mode = index; } }
+        }
         Text { text: "Editable parameters"; color: Theme.fg; }
         Text { text: "Replace content without changing the saved layout. Media replacement uses an imported PNG or video of the same kind."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
         for parameter[index] in OverlayControls.template-fields: VerticalLayout {
@@ -98,7 +104,7 @@ export component OverlayInspector inherits VerticalLayout {
             }
         }
         if OverlayControls.typography-scope == 0: Button { label: "Apply as single clip"; enabled: OverlayControls.selected-custom != ""; clicked => { OverlayControls.apply-template(OverlayControls.preset,OverlayControls.duration); } }
-        if OverlayControls.typography-scope != 0: Button { label: "Apply Saved Palette"; enabled: OverlayControls.selected-custom != ""; clicked => { OverlayControls.apply-typography-style(OverlayControls.preset,OverlayControls.typography-scope); } }
+        if OverlayControls.typography-scope != 0: Button { label: "Apply Saved Style"; enabled: OverlayControls.selected-custom != ""; clicked => { OverlayControls.apply-typography-style(OverlayControls.preset,OverlayControls.typography-scope,OverlayControls.typography-style-mode); } }
     }
     if !OverlayControls.smart-template-mode: VerticalLayout {
     spacing: 6px;

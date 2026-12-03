@@ -4945,9 +4945,9 @@ impl Studio {
 
     // Reuse the native compound parameter transaction; never copy text or media
     // into an existing scene. Match the complete ordered layer signature.
-    pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32){
+    pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32){
         let plan=(||->Result<Vec<serde_json::Value>,String>{
-            if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2){return Err("Choose a typography scope on the main timeline".into());}
+            if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2)||!matches!(style_mode,0|1|2){return Err("Choose a typography scope and style on the main timeline".into());}
             let name=id.strip_prefix("custom:").ok_or("Choose a saved typography template")?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
             let layers=lib.templates.get(name).and_then(|v|v["layers"].as_array()).ok_or("Saved template has no layers")?;
@@ -4970,10 +4970,33 @@ impl Studio {
                 }){continue;}
                 let mut params=Vec::new();
                 for (c,layer) in members.iter().zip(layers){
-                    let fields:&[&str]=match c.kind{model::ClipKind::Text=>&["color","strokeColor","background"],model::ClipKind::Shape=>&["fill","stroke"],_=>&[]};
-                    for field in fields{
-                        if let Some(value)=layer[*field].as_str().filter(|v|!v.is_empty()){
-                            params.push(serde_json::json!({"clipId":c.id,"field":field,"value":value}));
+                    if c.kind==model::ClipKind::Text{
+                        let mut patch=serde_json::Map::new();
+                        if style_mode!=1{
+                            for key in ["color","strokeColor","background"]{
+                                if let Some(value)=layer.get(key){patch.insert(key.to_owned(),value.clone());}
+                            }
+                        }
+                        if style_mode!=0{
+                            for key in ["fontFamily","fontSize","fontWeight","italic"]{
+                                if let Some(value)=layer.get(key){patch.insert(key.to_owned(),value.clone());}
+                            }
+                        }
+                        if style_mode==2{
+                            for key in ["align","strokeWidth","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop"]{
+                                if let Some(value)=layer.get(key){patch.insert(key.to_owned(),value.clone());}
+                                else if matches!(key,"decoration"|"backdrop"){patch.insert(key.to_owned(),serde_json::Value::Null);}
+                            }
+                            if let Some(value)=layer.get("textOpacity"){patch.insert("opacity".into(),value.clone());}
+                        }
+                        if !patch.is_empty(){
+                            params.push(serde_json::json!({"clipId":c.id,"field":"textStyle","value":serde_json::Value::Object(patch).to_string()}));
+                        }
+                    }else if c.kind==model::ClipKind::Shape&&style_mode!=1{
+                        for key in ["fill","stroke"]{
+                            if let Some(value)=layer[key].as_str().filter(|v|!v.is_empty()){
+                                params.push(serde_json::json!({"clipId":c.id,"field":key,"value":value}));
+                            }
                         }
                     }
                 }

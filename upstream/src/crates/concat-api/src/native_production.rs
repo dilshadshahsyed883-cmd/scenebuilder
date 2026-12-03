@@ -1817,7 +1817,7 @@ pub fn overlay_group_schema()->Value{
     json!({"type":"object","properties":{
         "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128},
         "mode":{"enum":["transform","remove","ungroup","parameters"]},
-        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
+        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
         "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
         "rotation":n(-180.0,180.0),"opacityFactor":n(0.0,1.0)},
         "required":["action","groupId","mode"],"additionalProperties":false})
@@ -2880,8 +2880,17 @@ pub trait NativeEditor {
                     c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)&&
                     !locked_tracks.contains(&c.track_id)&&!c.extra.contains_key("canvasOwner")).ok_or_else(||refused("Template child is outside the editable overlay compound"))?;
                 if is_title(c){
-                    if fields.keys().any(|k|!matches!(k.as_str(),"content"|"color"|"background"|"strokeColor")){return Err(invalid("Invalid text parameter"));}
-                    let text=title_style(c.text.as_ref().ok_or_else(||invalid("Missing title style"))?,&Value::Object(fields))?;
+                    if fields.keys().any(|k|!matches!(k.as_str(),"content"|"color"|"background"|"strokeColor"|"textStyle")){return Err(invalid("Invalid text parameter"));}
+                    let patch=if let Some(raw)=fields.get("textStyle"){
+                        if fields.len()!=1{return Err(invalid("Use a separate textStyle parameter"));} 
+                        let value:Value=serde_json::from_str(raw.as_str().ok_or_else(||invalid("Expected textStyle JSON"))?).map_err(|_|invalid("Invalid textStyle JSON"))?;
+                        let map=value.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Expected non-empty style object"))?;
+                        if map.keys().any(|k|!matches!(k.as_str(),"fontFamily"|"fontSize"|"fontWeight"|"italic"|"color"|"align"|"strokeWidth"|"strokeColor"|"shadow"|"background"|"backgroundFit"|"backgroundRadius"|"backgroundPaddingX"|"backgroundPaddingY"|"lineHeight"|"tracking"|"decoration"|"backdrop"|"opacity")){
+                            return Err(invalid("Style-only edits cannot replace content or timing"));
+                        }
+                        value
+                    }else{Value::Object(fields)};
+                    let text=title_style(c.text.as_ref().ok_or_else(||invalid("Missing title style"))?,&patch)?;
                     commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
                 }else if c.kind==ClipKind::Shape{
                     if fields.keys().any(|k|!matches!(k.as_str(),"fill"|"stroke")){return Err(invalid("Shape parameters accept fill or stroke"));}

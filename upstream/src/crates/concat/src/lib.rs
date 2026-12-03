@@ -954,8 +954,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             shell.studio.borrow().publish(&app,&shell.models);
         });
     });
-    app.global::<OverlayControls>().on_apply_typography_style(on_window!(|state,id:SharedString,scope:i32|{
-        state.apply_typography_palette(id.as_str(),scope);
+    app.global::<OverlayControls>().on_apply_typography_style(on_window!(|state,id:SharedString,scope:i32,style_mode:i32|{
+        state.apply_typography_palette(id.as_str(),scope,style_mode);
     }));
     app.global::<OverlayControls>().on_instance_edit(on_window!(|state,group:SharedString,clip:SharedString,field:SharedString,value:SharedString|{
         state.edit_smart_template_instance(group.as_str(),clip.as_str(),field.as_str(),value.as_str());
