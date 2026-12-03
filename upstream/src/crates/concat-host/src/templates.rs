@@ -627,7 +627,7 @@ pub mod styles {
     fn directory(config:&Path)->PathBuf {config.join("project-styles-v1")}
     fn filename(name:&str)->Result<String,String> {
         let name=name.trim();
-        if name.is_empty() || name.chars().count()>100 || name.chars().any(char::is_control) {
+        if name.is_empty() || name.len()>120 || name.chars().count()>100 || name.chars().any(char::is_control) {
             return Err("Invalid project style name".into());
         }
         // A stable encoded filename cannot escape the style library.
@@ -708,8 +708,8 @@ pub mod styles {
     pub fn list(config:&Path)->Vec<String>{
         let Ok(entries)=fs::read_dir(directory(config)) else {return Vec::new();};
         let mut names:Vec<_>=entries.filter_map(Result::ok).filter(|e|e.path().extension().is_some_and(|x|x=="json"))
-            .filter_map(|e|read(&e.path()).ok().filter(|v|filename(&v.name).ok().is_some_and(|n|e.file_name().to_str()==Some(n.as_str()))).map(|v|v.name)).collect();
-        names.sort();names.dedup();names
+            .filter_map(|e|read(&e.path()).ok().filter(|v|filename(&v.name).ok().is_some_and(|n|e.file_name().to_str()==Some(n.as_str()))).map(|v|(!v.favorite,v.name))).collect();
+        names.sort();names.dedup();names.into_iter().map(|(_,name)|name).collect()
     }
     /// Resolve adaptive palettes using destination media, never stored source colors.
     /// The caller snapshots the project and guards its revision at commit.
