@@ -212,6 +212,7 @@ impl Studio {
         let mut entries = Vec::new();
         match family {
             "editing-template" => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
+            "project-style" => {entries=concat_host::templates::styles::catalogue(&self.host.dirs.config,settings).map_err(ApiError::failed)?;},
             "overlay-asset" => {entries=concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;},
             "overlay" => {
                 entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?;
@@ -585,6 +586,24 @@ impl Studio {
             self.flush_commit();
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            if matches!(spec["mode"].as_str(),Some("style_save"|"style_apply")){
+                if spec["confirm"]!=true{return Err(invalid("Confirm project style action"));}
+                if self.compound_edit_scope.is_some(){return Err(refused("Exit compound editing before using project styles"));}
+                let name=spec["name"].as_str().ok_or_else(||invalid("Missing project style name"))?;
+                let config=&self.host.dirs.config;
+                if spec["mode"]=="style_save" {
+                    let style=concat_project::project_style::capture(self.project()).map_err(ApiError::failed)?;
+                    concat_host::templates::styles::save(config,name,style).map_err(ApiError::failed)?;
+                    return Ok(Reply::Document(serde_json::json!({"name":name,"saved":true,"projectChanged":false,"revision":concat_mcp::production::revision(&before)})));
+                }
+                let style=concat_host::templates::styles::load(config,name).map_err(ApiError::failed)?;
+                let locked:Vec<String>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
+                let plan=concat_project::project_style::plan(&style,self.project(),&locked).map_err(ApiError::failed)?;
+                let (targets,skipped)=(plan.targets,plan.skipped);
+                self.apply_result(Command::Batch{commands:plan.commands}).map_err(ApiError::failed)?;
+                let after=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                return Ok(Reply::Document(serde_json::json!({"name":name,"targets":targets,"skipped":skipped,"revision":concat_mcp::production::revision(&after),"projectChanged":before!=after})));
+            }
             return concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map(Reply::Document);
         }
         if action=="caption_preset_library"{
