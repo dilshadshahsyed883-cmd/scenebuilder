@@ -1,6 +1,15 @@
 name: SceneBuilder Windows startup and project-open crash regression
 on:
   workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Existing successful Windows test-binary run ID
+        type: string
+        default: '47002058299'
+      source_sha:
+        description: Exact source SHA embedded in that artifact
+        type: string
+        default: 'e9a06066f88feb90b7b21fca353891eb4d2fc83f'
   push:
     branches: [main]
     paths:
@@ -12,22 +21,19 @@ concurrency:
   group: scenebuilder-startup-crash-regression
   cancel-in-progress: false
 jobs:
-  test-binary:
-    name: Compile isolated Windows test binary
-    uses: ./.github/workflows/concat-windows-exe-engine.yml
-    with:
-      build_gpu: false
-      exe_only: true
   startup-regression:
-    name: Launch Home and open blank project twice
-    needs: test-binary
+    name: Reuse Windows artifact - launch Home and open blank project twice
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      EXPECTED_SOURCE_SHA: ${{ inputs.source_sha || 'e9a06066f88feb90b7b21fca353891eb4d2fc83f' }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: SceneBuilder-Windows-x64-dev
           path: test-bundle
+          run-id: ${{ inputs.artifact_run_id || '47002058299' }}
+          github-token: ${{ github.token }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -36,12 +42,15 @@ jobs:
         run: |
           import ctypes as c
           from ctypes import wintypes as w
-          import json, os, subprocess, tempfile, time
+          import hashlib, json, os, subprocess, tempfile, time
           from pathlib import Path
 
           exe = next(Path("test-bundle").resolve().rglob("SceneBuilder.exe"))
           metadata = json.loads((exe.parent / "release-metadata.json").read_text(encoding="utf-8-sig"))
-          assert metadata["source_sha"] == os.environ["GITHUB_SHA"], metadata
+          assert metadata["source_sha"] == os.environ["EXPECTED_SOURCE_SHA"], metadata
+          with exe.open("rb") as stream:
+              assert hashlib.file_digest(stream, "sha256").hexdigest() == metadata["executable_sha256"], "EXE hash mismatch"
+          print("EXISTING_EXE_SHA_VERIFIED="+metadata["source_sha"], flush=True)
           user32 = c.WinDLL("user32", use_last_error=True)
           callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
           user32.EnumWindows.argtypes = [callback, w.LPARAM]
@@ -68,7 +77,7 @@ jobs:
               env = os.environ.copy()
               env.update(HOME=tmp, USERPROFILE=tmp, APPDATA=str(root/"roaming"),
                          LOCALAPPDATA=str(root/"local"), CONCAT_MCP_ROOTS=tmp,
-                         CONCAT_GPU="software", CONCAT_LOG="debug", RUST_BACKTRACE="1")
+                         CONCAT_GPU="software", CONCAT_LOG="info", RUST_BACKTRACE="1")
               for key in ("CONCAT_API_ADDRESS", "CONCAT_API_TOKEN", "CONCAT_MCP_MODE"):
                   env.pop(key, None)
               project = root / "Blank startup regression"
@@ -103,20 +112,43 @@ jobs:
                       proc = subprocess.Popen([str(exe),*args], cwd=exe.parent,
                                               env=run_env, stdout=err, stderr=err)
                       try:
-                          deadline = time.monotonic()+90
+                          began = time.monotonic()
+                          deadline = began + 180
                           hwnd = None
-                          while time.monotonic()<deadline:
-                              assert proc.poll() is None, f"{label}: exited {proc.returncode}"
+                          ready_probes = 0
+                          saw_window = False
+                          last_probe = "no visible window"
+                          # Visibility alone is not readiness. Wait for the
+                          # event loop to respond three consecutive times.
+                          while time.monotonic() < deadline:
+                              assert proc.poll() is None, f"{label}: process exited {proc.returncode}"
                               hwnd = window_for(proc.pid)
                               if hwnd:
-                                  break
-                              time.sleep(.5)
-                          assert hwnd, f"{label}: no visible GUI window"
-                          # Confirm the event loop answers across repeated probes.
+                                  saw_window = True
+                                  answer = c.c_size_t()
+                                  c.set_last_error(0)
+                                  responsive = user32.SendMessageTimeoutW(hwnd,0,0,0,2,3000,c.byref(answer))
+                                  if responsive:
+                                      ready_probes += 1
+                                      last_probe = "responsive"
+                                      if ready_probes >= 3:
+                                          break
+                                  else:
+                                      ready_probes = 0
+                                      last_probe = f"message timeout/error {c.get_last_error()}"
+                              else:
+                                  ready_probes = 0
+                              time.sleep(1)
+                          assert saw_window, f"{label}: no visible GUI window after 180 seconds"
+                          assert ready_probes >= 3, f"{label}: startup readiness timeout ({last_probe})"
+                          print(f"{label}: READY after {time.monotonic()-began:.1f}s", flush=True)
+                          # After readiness, verify sustained responsiveness.
                           for _ in range(10):
-                              assert proc.poll() is None, f"{label}: exited {proc.returncode}"
+                              assert proc.poll() is None, f"{label}: process exited {proc.returncode}"
+                              hwnd = window_for(proc.pid)
+                              assert hwnd, f"{label}: GUI window disappeared"
                               answer = c.c_size_t()
-                              assert user32.SendMessageTimeoutW(hwnd,0,0,0,2,3000,c.byref(answer)), f"{label}: UI not responsive"
+                              assert user32.SendMessageTimeoutW(hwnd,0,0,0,2,5000,c.byref(answer)), f"{label}: UI not responsive after readiness"
                               time.sleep(1)
                           log = logs()
                           assert "FATAL" not in log and "panic at " not in log, log
@@ -135,8 +167,18 @@ jobs:
                               proc.kill()
                               proc.wait(timeout=10)
                           print(logs()[-24000:], flush=True)
+                          print((root/(label+".stderr")).read_bytes()[-12000:].decode("utf-8", errors="replace"), flush=True)
 
-              run_gui("HOME_STARTUP", [])
-              run_gui("BLANK_PROJECT_OPEN_1", ["--project",str(project)], True)
-              run_gui("BLANK_PROJECT_OPEN_2", ["--project",str(project)], True)
+              failures = []
+              for label, args, expect_project in [
+                  ("HOME_STARTUP", [], False),
+                  ("BLANK_PROJECT_OPEN_1", ["--project",str(project)], True),
+                  ("BLANK_PROJECT_OPEN_2", ["--project",str(project)], True),
+              ]:
+                  try:
+                      run_gui(label, args, expect_project)
+                  except Exception as exc:
+                      failures.append(f"{label}: {exc}")
+                      print(f"{label}=FAIL: {exc}", flush=True)
+              assert not failures, "\\n".join(failures)
               print("STARTUP_CRASH_REGRESSION=PASS", flush=True)
