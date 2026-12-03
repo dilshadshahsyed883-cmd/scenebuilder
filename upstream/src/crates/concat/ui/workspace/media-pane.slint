@@ -2070,6 +2070,9 @@ export component MediaPane inherits Rectangle {
     callback save-template(name: string);
     property <string> project-style-name;
     callback apply-project-style(name: string);
+    callback manage-project-style(mode: string, id: string, name: string);
+    property <string> project-style-selected;
+    property <bool> project-style-confirm-delete: false;
     in property <[string]> project-style-names;
     in property <[string]> smart-template-names;
     in property <[string]> custom-template-names;
@@ -3559,10 +3562,29 @@ export component MediaPane inherits Rectangle {
                     Text { text: "Save reusable editing settings only. Media, narration, text content and source timeline structure are excluded."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                     SearchField { text <=> root.project-style-name; placeholder: "Template name (optional)"; edited(value) => { root.project-style-name = value; } }
                     Button { label: "Save as Template"; glyph: Glyph.slot; primary: true; block: true; clicked => { root.save-template(root.project-style-name); } }
-                    for name in root.project-style-names: VerticalLayout {
+                    for name in root.project-style-names: Button {
+                        label: name; block: true; current: root.project-style-selected == name;
+                        clicked => { root.project-style-selected = name; root.project-style-confirm-delete = false; }
+                    }
+                    if root.project-style-selected != "": VerticalLayout {
                         spacing: 4px;
-                        Text { text: name; color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
-                        Button { label: "Apply Template"; block: true; clicked => { root.apply-project-style(name); } }
+                        Text { text: "Selected: " + root.project-style-selected; color: Theme.fg-muted; wrap: word-wrap; }
+                        Button { label: "Apply Template"; block: true; primary: true; clicked => { root.apply-project-style(root.project-style-selected); } }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Button { label: "Update"; clicked => { root.manage-project-style("style_update", root.project-style-selected, ""); } }
+                            Button { label: "Rename"; enabled: root.project-style-name != ""; clicked => { root.manage-project-style("style_rename", root.project-style-selected, root.project-style-name); root.project-style-selected = ""; } }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Button { label: "Favorite / Unfavorite"; clicked => { root.manage-project-style("style_favorite", root.project-style-selected, ""); } }
+                            Button { label: root.project-style-confirm-delete ? "Confirm Delete" : "Delete"; clicked => {
+                                if root.project-style-confirm-delete {
+                                    root.manage-project-style("style_delete", root.project-style-selected, "");
+                                    root.project-style-selected = ""; root.project-style-confirm-delete = false;
+                                } else { root.project-style-confirm-delete = true; }
+                            } }
+                        }
                     }
                 }
                 if root.tab == 6 && root.adjustment-page == 3: CanvasPresetLibrary { }
