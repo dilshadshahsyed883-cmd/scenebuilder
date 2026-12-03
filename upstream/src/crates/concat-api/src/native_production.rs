@@ -1023,7 +1023,7 @@ pub fn overlay_operation_schema()->Value{
     media_common["flipH"]=json!({"type":"boolean"});media_common["flipV"]=json!({"type":"boolean"});
     media_common["blend"]=json!({"enum":["normal","multiply","screen","add","lighten","darken"]});
     media_common["crop"]=json!({"type":"object","properties":{"left":num(0.0,0.9),"top":num(0.0,0.9),"right":num(0.0,0.9),"bottom":num(0.0,0.9)},"required":["left","top","right","bottom"],"additionalProperties":false});
-    media_common["mask"]=json!({"type":"object","properties":{"shape":{"enum":["linear","mirror","circle","rectangle","heart","star"]},"x":num(-2.0,2.0),"y":num(-2.0,2.0),"width":num(0.01,4.0),"height":num(0.01,4.0),"rotation":{"type":"number"},"roundness":num(0.0,1.0),"feather":num(0.0,1.0),"invert":{"type":"boolean"}},"required":["shape"],"additionalProperties":false});
+    media_common["mask"]=json!({"type":"object","properties":{"shape":{"enum":["linear","mirror","circle","rectangle","heart","star"]},"x":num(-2.0,2.0),"y":num(-2.0,2.0),"width":num(0.01,4.0),"height":num(0.01,4.0),"rotation":{"type":"number"},"roundness":num(0.0,1.0),"feather":num(0.0,1.0),"expansion":num(-1.0,1.0),"opacity":num(0.0,1.0),"invert":{"type":"boolean"}},"required":["shape"],"additionalProperties":false});
     let param_key=json!({"type":"object","properties":{"at":num(0.0,1.0),"value":{"type":"number"},"ease":{"type":"array","minItems":4,"maxItems":4,"items":num(-10.0,10.0)}},"required":["at","value"],"additionalProperties":false});
     media_common["videoEffects"]=json!({"type":"array","maxItems":32,"items":{"type":"object","properties":{
         "id":{"type":"string","minLength":1,"maxLength":128},"enabled":{"type":"boolean"},

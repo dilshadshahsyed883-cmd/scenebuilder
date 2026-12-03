@@ -162,6 +162,8 @@ class CaptionStyle:
     background_fit: bool = False
     decoration: CaptionAccent | None = None
     backdrop: CaptionAccent | None = None
+    mask: object | None = None
+    mask_motion: tuple | None = None
 
     def __post_init__(self):
         if type(self.background_fit) is not bool:
@@ -527,6 +529,20 @@ class CaptionRenderer:
         values["scale"]=min(8,max(.05,values["scale"]))
         return Transform(**values)
 
+    def _mask_at(self, index):
+        spec = self.style.mask
+        if spec is None or self.style.mask_motion is None:
+            return spec
+        from dataclasses import replace
+        from .project import Picture, MASK_KEYS, MASK_BOUNDS
+        tracks, first, end = self.style.mask_motion
+        fraction = min(1, max(0, (index-first)/(end-first)))
+        values = {}
+        for prop, points in tracks:
+            low, high = MASK_BOUNDS[prop]
+            values[MASK_KEYS[prop]] = min(high, max(low, Picture.sample_keys(points, fraction)))
+        return replace(spec, **values)
+
     def apply(self, frame, frame_index: int, rate: FrameRate):
         frame = rgba(frame)
         active = self.active(frame_index, rate)
@@ -543,14 +559,20 @@ class CaptionRenderer:
             top, left, visible_top, visible_bottom, visible_left, visible_right = _tile_region(
                 result.shape, tile.shape, self.style, offset)
             offset += tile.shape[0] + self.style.padding
+            tile_pixels = tile.astype(cp.float32)/255
+            mask = self._mask_at(frame_index)
+            if mask is not None:
+                from .canvas_shapes import apply_mask
+                scale = self._motion_transform(frame_index).scale if self.style.motion is not None else 1
+                tile_pixels = apply_mask(tile_pixels, mask, (tile.shape[1], tile.shape[0]), scale)
             if self.style.motion is not None:
                 from .animations import apply_transform
                 # Render once at the native centered anchor, then use the
                 # existing alpha-aware CUDA transform, never CPU frame copies.
                 layer=cp.zeros_like(result)
                 if visible_top<visible_bottom and visible_left<visible_right:
-                    layer[visible_top:visible_bottom,visible_left:visible_right]=tile[
-                        visible_top-top:visible_bottom-top,visible_left-left:visible_right-left].astype(cp.float32)/255
+                    layer[visible_top:visible_bottom,visible_left:visible_right]=tile_pixels[
+                        visible_top-top:visible_bottom-top,visible_left-left:visible_right-left]
                 foreground=apply_transform(layer,self._motion_transform(frame_index))
                 src_alpha=foreground[...,3:4]
                 dst_alpha=result[...,3:4]*(1-src_alpha)
@@ -560,8 +582,8 @@ class CaptionRenderer:
                 continue
             if visible_top >= visible_bottom or visible_left >= visible_right:
                 continue
-            foreground = tile[visible_top - top:visible_bottom - top,
-                              visible_left - left:visible_right - left].astype(cp.float32) / 255
+            foreground = tile_pixels[visible_top - top:visible_bottom - top,
+                              visible_left - left:visible_right - left]
             target = result[visible_top:visible_bottom, visible_left:visible_right]
             src_alpha = foreground[..., 3:4]
             dst_alpha = target[..., 3:4] * (1 - src_alpha)

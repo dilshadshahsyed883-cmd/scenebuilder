@@ -70,6 +70,8 @@ class RectangleMask:
     feather: float = 0
     invert: bool = False
     shape: str = "rectangle"
+    expansion: float = 0
+    opacity: float = 1
 
 
 MASK_SHAPES = ("linear", "mirror", "circle", "rectangle", "heart", "star")
@@ -77,7 +79,7 @@ MASK_SHAPES = ("linear", "mirror", "circle", "rectangle", "heart", "star")
 
 def parse_mask(spec):
     if spec is None: return None
-    if not isinstance(spec,dict) or set(spec)-{'shape','x','y','width','height','rotation','roundness','feather','invert'}:
+    if not isinstance(spec,dict) or set(spec)-{'shape','x','y','width','height','rotation','roundness','feather','invert','expansion','opacity'}:
         raise ValueError("Unsupported GPU canvas mask parameters")
     shape = spec.get('shape', 'circle')
     if shape not in MASK_SHAPES: raise ValueError("Unsupported native GPU mask shape")
@@ -88,7 +90,8 @@ def parse_mask(spec):
         number(spec.get('x',0),'mask x',-2,2), number(spec.get('y',0),'mask y',-2,2),
         number(spec.get('width',width),'mask width',.01,4), number(spec.get('height',height),'mask height',.01,4),
         number(spec.get('rotation',0),'mask rotation',-1e6,1e6), number(spec.get('roundness',0),'mask roundness',0,1),
-        number(spec.get('feather',0),'mask feather',0,1),spec.get('invert',False),shape)
+        number(spec.get('feather',0),'mask feather',0,1),spec.get('invert',False),shape,
+        number(spec.get('expansion',0),'mask expansion',-1,1), number(spec.get('opacity',1),'mask opacity',0,1))
 
 
 def rounded_distance(x, y, half_width, half_height, radius):
@@ -129,10 +132,12 @@ def mask_coverage(spec, u, v, source_width, source_height, pixel=1/1080):
         d=hypot(qx-bx*t,qy-by*t)*((s>0)-(s<0))*min(hw,hh)
     else:
         d=rounded_distance(x,y,hw,hh,radius)
+    d -= spec.expansion
     band=max(spec.feather*.5,pixel,1e-6)
     t=min(max((d+band*.5)/band,0),1)
     kept=1-t*t*(3-2*t)
-    return 1-kept if spec.invert else kept
+    coverage = 1-kept if spec.invert else kept
+    return 1-spec.opacity*(1-coverage)
 
 
 _SOURCE=r'''
@@ -223,14 +228,14 @@ __device__ float mask_distance(int kind,float x,float y,float hw,float hh,float 
     return rounded_distance(x,y,hw,hh,radius);
 }
 extern "C" __global__ void canvas_mask(const float4* src,float4* out,int w,int h,
-    float fw,float fh,float mx,float my,float hw,float hh,float co,float si,float radius,float band,int invert,int kind) {
+    float fw,float fh,float mx,float my,float hw,float hh,float co,float si,float radius,float band,float expansion,float opacity,int invert,int kind) {
     long long i=(long long)blockIdx.x*blockDim.x+threadIdx.x;if(i>=(long long)w*h)return;
     float shortside=fminf(fw,fh);
     float dx=((int)(i%w)+.5f-w*.5f-mx*fw)/shortside;
     float dy=((int)(i/w)+.5f-h*.5f-my*fh)/shortside;
-    float d=mask_distance(kind,dx*co+dy*si,-dx*si+dy*co,hw,hh,radius);
+    float d=mask_distance(kind,dx*co+dy*si,-dx*si+dy*co,hw,hh,radius)-expansion;
     float kept=1.f-smooth(-band*.5f,band*.5f,d);if(invert)kept=1.f-kept;
-    float4 value=src[i];value.w*=kept;out[i]=value;
+    float4 value=src[i];value.w*=1.f-opacity*(1.f-kept);out[i]=value;
 }
 '''
 @cache
@@ -256,5 +261,5 @@ def apply_mask(pixels, spec, source_size, scale=1):
     _mask_kernel()(((w*h+255)//256,),(256,),
         (cp.ascontiguousarray(source),out,cp.int32(w),cp.int32(h),
          *(cp.float32(x) for x in (fw,fh,spec.x,spec.y,spec.width/2,spec.height/2,cos(a),sin(a),
-             spec.roundness*min(spec.width,spec.height)/2,band)),cp.int32(spec.invert),cp.int32(MASK_SHAPES.index(spec.shape))))
+             spec.roundness*min(spec.width,spec.height)/2,band,spec.expansion,spec.opacity)),cp.int32(spec.invert),cp.int32(MASK_SHAPES.index(spec.shape))))
     return out

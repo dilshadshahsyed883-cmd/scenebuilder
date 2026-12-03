@@ -318,8 +318,10 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
     if force_opacity:
         transform = replace(transform, opacity=1)
     if clip.mask is not None:
+        mask_index = index if placement_index is None else placement_index
+        mask = clip.mask_at(mask_index)
         dims = cropped_size(sources.dimensions(clip.path), getattr(clip, "crop", None))
-        pixels = apply_mask(pixels, clip.mask, dims, transform.scale)
+        pixels = apply_mask(pixels, mask, dims, transform.scale)
     # Native packages run on the fitted picture before placement. Preserve
     # the old post-placement order for clips with only legacy filters.
     native_chain = any(isinstance(settings, (NativeColorEffect, Adjust, ParticleEffect, MotionBlur, AnimationBlur)) for settings in clip.filters)

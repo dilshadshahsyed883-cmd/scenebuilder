@@ -30,10 +30,12 @@ KEYS = {"scale": "scale", "offsetX": "pan_x", "offsetY": "pan_y",
         "rotation": "rotation_degrees", "opacity": "opacity"}
 MASK_KEYS = {"maskX": "x", "maskY": "y", "maskWidth": "width",
              "maskHeight": "height", "maskRotation": "rotation",
-             "maskRoundness": "roundness", "maskFeather": "feather"}
+             "maskRoundness": "roundness", "maskFeather": "feather",
+             "maskExpansion": "expansion", "maskOpacity": "opacity"}
 MASK_BOUNDS = {"maskX": (-2, 2), "maskY": (-2, 2), "maskWidth": (.01, 4),
                "maskHeight": (.01, 4), "maskRotation": (-36000, 36000),
-               "maskRoundness": (0, 1), "maskFeather": (0, 1)}
+               "maskRoundness": (0, 1), "maskFeather": (0, 1),
+               "maskExpansion": (-1, 1), "maskOpacity": (0, 1)}
 EASE = {"in": (.42, 0, 1, 1), "out": (0, 0, .58, 1), "inOut": (.42, 0, .58, 1)}
 EXPOSURE = "concat.exposure"
 CONTRAST = "concat.contrast"
@@ -157,7 +159,7 @@ def _validated_timeline(document):
             if kind not in ("image","video"): raise ValueError(f"Unsupported Canvas viewport on clip {ident}")
             parse_viewport(clip["canvasViewportV1"])
         if clip.get("mask") is not None:
-            if kind not in ("image", "video"): raise ValueError(f"Unsupported GPU mask on clip {ident}")
+            if kind not in ("image", "video", "text"): raise ValueError(f"Unsupported GPU mask on clip {ident}")
             parse_mask(clip["mask"])
         if kind == "shape": parse_shape(clip.get("shape"))
         elif clip.get("shape") is not None: raise ValueError(f"Unsupported shape on clip {ident}")
@@ -196,8 +198,11 @@ def _validated_timeline(document):
             prop = key.get("property") if isinstance(key, dict) else None
             if prop == "volume" and kind in ("audio", "video"):
                 continue
+            if isinstance(prop, str) and prop in MASK_KEYS and kind in ("image", "video", "text"):
+                continue  # Validated as a native mask track below.
             if kind not in ("image", "video", "layer", "shape", "text") or not isinstance(prop, str) or prop not in KEYS:
                 raise ValueError(f"Unsupported GPU keyframe {prop} on clip {ident}")
+        _mask_tracks(clip, ident)
         if kind in ("audio", "video"):
             _volume_keys(clip)
         effects = clip.get("videoEffects") or []
@@ -895,6 +900,31 @@ def _hanken_font():
     )
 
 
+def _mask_tracks(clip, ident):
+    """Validate native mask channels once; retain dormant keys when a mask is removed."""
+    tracks = {}
+    for key in clip.get("keys") or ():
+        prop = key.get("property")
+        if prop not in MASK_KEYS:
+            continue
+        at = number(key.get("at"), f"mask key position on {ident}")
+        value = number(key.get("value"), f"mask key value on {ident}")
+        low, high = MASK_BOUNDS[prop]
+        if not 0 <= at <= 1 or not low <= value <= high:
+            raise ValueError(f"Invalid mask key {prop} on {ident}")
+        curve = key.get("ease")
+        if isinstance(curve, list):
+            if len(curve) != 4:
+                raise ValueError(f"Invalid mask key ease on {ident}")
+            curve = tuple(number(v, "mask key easing") for v in curve)
+        elif curve not in (None, "linear", "in", "out", "inOut"):
+            raise ValueError(f"Invalid mask key ease on {ident}")
+        if at in tracks.setdefault(prop, {}):
+            raise ValueError(f"Duplicate mask key {prop} on {ident}")
+        tracks[prop][at] = (at, value, curve)
+    return {prop: tuple(sorted(points.values())) for prop, points in tracks.items()}
+
+
 def _caption(clip, first, end, index, track_rank):
     ident = clip["id"]
     style = clip.get("text")
@@ -954,6 +984,8 @@ def _caption(clip, first, end, index, track_rank):
     transform_values={name:number(clip.get(key,getattr(Transform(),name)),key) for key,name in KEYS.items()}
     motion_keys={}
     for key in clip.get("keys") or []:
+        if key["property"] in MASK_KEYS:
+            continue
         prop=KEYS[key["property"]]
         at=number(key.get("at"),"text key position")
         val=number(key.get("value"),"text key value")
@@ -1053,7 +1085,10 @@ def _caption(clip, first, end, index, track_rank):
                                  opacity=opacity * clip_opacity, track_rank=track_rank,
                                  align=align, line_height=line_height, motion=motion,
                                  decoration=accent("decoration"),backdrop=accent("backdrop"),
-                                 background_fit=style.get("backgroundFit",True))
+                                 background_fit=style.get("backgroundFit",True),
+                                 mask=parse_mask(clip.get("mask")),
+                                 mask_motion=(tuple(sorted(_mask_tracks(clip, ident).items())), first, end)
+                                     if clip.get("mask") is not None else None)
     return cue, caption_style
 
 
@@ -1125,6 +1160,8 @@ def _plan_project(document, timeline, resolve_media):
         for key in clip.get("keys") or ():
             if kind == "video" and key.get("property") == "volume":
                 continue
+            if key.get("property") in MASK_KEYS:
+                continue
             name = KEYS.get(key.get("property"))
             if name is None:
                 raise ValueError(f"Unsupported GPU key {key.get('property')} on {ident}")
@@ -1145,7 +1182,7 @@ def _plan_project(document, timeline, resolve_media):
                           canvas_companion="canvasOwner" in clip,
                           viewport=parse_viewport(clip["canvasViewportV1"]) if "canvasViewportV1" in clip else None,
                           crop=parse_crop(clip.get("crop"), ident), blend=clip.get("blend", "") or "normal",
-                          speed_curve=speed_points(clip))
+                          speed_curve=speed_points(clip), mask_keys=_mask_tracks(clip, ident))
         lanes[clip["trackId"]].append(picture)
         media_durations[ident] = item.get("duration")
         if clip.get("transitionIn"):
