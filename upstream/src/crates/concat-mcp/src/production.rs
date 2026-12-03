@@ -396,7 +396,10 @@ pub fn schema(name:&str)->Value{
             props["expectedCandidateRevision"]=json!({"type":"string","description":"Reject if staged project does not match the candidate revision from dry-run."});
             required.push("operations");
         }
-        "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");}
+        "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");
+            props["fontSizePx"]=json!({"type":"number","minimum":6,"maximum":16384});
+            props["wordGroup"]=json!({"type":"object","properties":{"min":{"type":"integer","minimum":1,"maximum":20},"max":{"type":"integer","minimum":1,"maximum":20}},"required":["min","max"],"additionalProperties":false});
+        }
         "c_builder_plan"=>{props["profile"]=json!({"type":"object"});required.push("profile");}
         n if !read_only(n)=>{
             props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":MAX_BULK_CLIPS,"items":{"type":"string"}});

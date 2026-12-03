@@ -66,7 +66,7 @@ impl State{
             let preset=args["presetId"].as_str().ok_or_else(||invalid("Missing CUDA caption preset"))?;
             let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e| ApiError::failed(e.to_string()))?;
             let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let commands=concat_api::caption_presets::builtin_caption_commands(&project,preset,&editable)?;
+            let commands=concat_api::caption_presets::builtin_caption_commands_with_options(&project,preset,&editable,&args)?;
             if commands.len()>2048{return Err(invalid("Caption configuration exceeds bounded native workload"));}
             return api.production_transaction(path,false,|session|{
                 session.apply(concat_project::Command::Batch{commands}).map_err(ApiError::failed)?;

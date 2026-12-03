@@ -219,7 +219,18 @@ pub fn gpu_caption_configuration_with_range(project:&concat_project::model::Proj
 }
 /// Headless has no GUI selection. Only positively identified editable captions are restyled.
 pub fn builtin_caption_commands(project:&concat_project::model::Project,preset:&str,editable:&std::collections::HashSet<&str>)->Result<Vec<Command>,ApiError>{
-    let style=builtin_caption_style(project,preset)?;
+    builtin_caption_commands_with_options(project,preset,editable,&Value::Null)
+}
+
+/// Shared GUI-independent caption configuration, with optional native size and range.
+pub fn builtin_caption_commands_with_options(project:&concat_project::model::Project,preset:&str,editable:&std::collections::HashSet<&str>,options:&Value)->Result<Vec<Command>,ApiError>{
+    let mut style=builtin_caption_style(project,preset)?;
+    if let Some(value)=options.get("fontSizePx") {
+        let height=f64::from(project.active().video.height).max(6.0);
+        let px=value.as_f64().filter(|v|v.is_finite()&&*v>=6.0&&*v<=height).ok_or_else(||invalid("Font size must be within 6 px and frame height"))?;
+        style.font_size=(px/height).clamp(0.005,1.0);
+    }
+    let range=concat_project::gpu_captions::group_range(options.get("wordGroup").or_else(||project.extra.get("captionPreset").and_then(|v|v.get("wordGroup")))).map_err(fail)?;
     let mut commands=Vec::new();
     for clip in &project.active().clips {
         if clip.kind!=ClipKind::Text||!editable.contains(clip.track_id.as_str())||clip.extra.contains_key("canvasOwner")||
@@ -236,7 +247,7 @@ pub fn builtin_caption_commands(project:&concat_project::model::Project,preset:&
             commands.push(Command::UpdateClip{clip_id:clip.id.clone(),patch:ClipPatch{text:Some(Some(next)),..Default::default()}});
         }
     }
-    commands.extend(gpu_caption_configuration(project,preset,&style));
+    commands.extend(gpu_caption_configuration_with_range(project,preset,&style,range));
     Ok(commands)
 }
 

@@ -703,7 +703,7 @@ impl Studio {
             "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId", "settings"],
             "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber", "settings"],
             "bulk_adjustment" => &["action", "clipIds", "target", "mode", "settings"],
-            "caption_configure" => &["action", "presetId"],
+            "caption_configure" => &["action", "presetId", "fontSizePx", "wordGroup"],
             "c_builder_plan" => &["action", "profile"],
             _ => return Err(invalid("Unknown production action")),
         };
@@ -738,11 +738,13 @@ impl Studio {
         }
         if action == "caption_configure" {
             let preset = spec["presetId"].as_str().filter(|p| p.starts_with("cuda-caption.")).ok_or_else(|| invalid("Supply a CUDA caption preset ID"))?;
-            let selection = std::mem::take(&mut self.selection);
-            self.apply_caption_preset(preset, true);
-            let surviving = self.timeline().clips.iter().map(|clip| clip.id.as_str()).collect::<std::collections::HashSet<_>>();
-            let restored = selection.into_iter().filter(|id| surviving.contains(id.as_str())).collect();
-            self.selection = restored;
+            if self.compound_view_bounds().is_some() { return Err(refused("Return to the main timeline before configuring captions")); }
+            let commands = {
+                let editable=self.timeline().tracks.iter().filter(|t|t.visible&&!self.locked(&t.id)).map(|t|t.id.as_str()).collect::<std::collections::HashSet<_>>();
+                concat_api::caption_presets::builtin_caption_commands_with_options(self.project(),preset,&editable,&spec)?
+            };
+            if commands.len()>2048 {return Err(invalid("Caption configuration exceeds bounded native workload"));}
+            self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
         } else {
             let targets = {
                 let timeline = self.timeline();
