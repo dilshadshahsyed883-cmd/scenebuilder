@@ -1159,6 +1159,7 @@ pub fn overlay_operation_schema()->Value{
         "action":{"const":"overlay_add"},"start":num(0.0,14400.0),"duration":num(0.034,14400.0),
         "presetId":{"type":"string","minLength":1,"maxLength":128,"description":"Native overlay ID or custom:<name> from the overlay catalogue; prepare/import portable PNG assets before the batch."},
         "asTemplate":{"type":"boolean","description":"Custom saved scene only; collapse its outer native compound group into one timeline clip."},
+        "templateLinkId":{"type":"string","minLength":1,"maxLength":128},
         "templateOverrides":{"type":"array","minItems":1,"maxItems":96,"description":"Custom preset only. Zero-based layer indices from preset_catalogue includeSettings; replace text, same-kind imported media or colors without changing stored layout.","items":{"type":"object","properties":{"layerIndex":{"type":"integer","minimum":0,"maximum":23},"field":{"enum":["content","mediaId","color","background","strokeColor","fill","stroke"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["layerIndex","field","value"],"additionalProperties":false}},
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
@@ -1817,7 +1818,7 @@ pub fn overlay_group_schema()->Value{
     json!({"type":"object","properties":{
         "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128},
         "mode":{"enum":["transform","remove","ungroup","parameters"]},
-        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
+        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle","typographyLink","typographySync"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
         "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
         "rotation":n(-180.0,180.0),"opacityFactor":n(0.0,1.0)},
         "required":["action","groupId","mode"],"additionalProperties":false})
@@ -2879,6 +2880,60 @@ pub trait NativeEditor {
                 let c=self.clip(&id).filter(|c|concat_project::compound::contains(c,group)&&
                     c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)&&
                     !locked_tracks.contains(&c.track_id)&&!c.extra.contains_key("canvasOwner")).ok_or_else(||refused("Template child is outside the editable overlay compound"))?;
+                if fields.contains_key("typographyLink")||fields.contains_key("typographySync"){
+                    if fields.len()!=1||!(is_title(c)||c.kind==ClipKind::Shape){return Err(refused("Typography links require a single text or shape operation"));}
+                    let current=if is_title(c){
+                        let raw=serde_json::to_value(c.text.as_ref().ok_or_else(||invalid("Missing title style"))?).map_err(|e|ApiError::failed(e.to_string()))?;
+                        let mut style=serde_json::Map::new();
+                        for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop","opacity"]{
+                            style.insert(key.into(),raw.get(key).cloned().unwrap_or(Value::Null));
+                        }
+                        style
+                    }else{
+                        let shape=c.shape.as_ref().ok_or_else(||invalid("Missing shape style"))?;
+                        json!({"fill":shape.fill,"stroke":shape.stroke}).as_object().expect("shape paint object").clone()
+                    };
+                    let existing=c.extra.get("concatTypographyLink");
+                    if let Some(raw)=fields.get("typographyLink"){
+                        let v:Value=serde_json::from_str(raw.as_str().ok_or_else(||invalid("Expected link JSON"))?).map_err(|_|invalid("Invalid link JSON"))?;
+                        let link=if v.is_null(){Value::Null}else{
+                            if !v.as_object().is_some_and(|m|m.len()==2)||!v["id"].as_str().is_some_and(|x|!x.is_empty()&&x.len()<=128)||!v["slot"].as_u64().is_some_and(|x|x<24){return Err(invalid("Invalid template identity"));}
+                            if existing.is_some_and(|old|old["id"]==v["id"]&&old["slot"]==v["slot"]){continue;}
+                            json!({"id":v["id"],"slot":v["slot"],"baseline":current})
+                        };
+                        commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{typography_link:Some(link),..Default::default()}});
+                    }else{
+                        let raw=fields["typographySync"].as_str().ok_or_else(||invalid("Expected sync JSON"))?;
+                        let v:Value=serde_json::from_str(raw).map_err(|_|invalid("Invalid sync JSON"))?;
+                        let old=existing.ok_or_else(||refused("Typography instance is not linked"))?;
+                        if v["id"]!=old["id"]||v["slot"]!=old["slot"]{return Err(refused("Typography identity or slot mismatch"));}
+                        let mut baseline=old["baseline"].as_object().cloned().ok_or_else(||invalid("Missing link baseline"))?;
+                        let desired=v["style"].as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Missing master style"))?;
+                        let mut changes=serde_json::Map::new();
+                        for (key,value) in desired{
+                            if !current.contains_key(key){return Err(invalid("Unsupported linked style field"));}
+                            if current.get(key)==baseline.get(key){changes.insert(key.clone(),value.clone());}
+                        }
+                        if changes.is_empty(){continue;}
+                        let mut patch=ClipPatch::default();
+                        if is_title(c){
+                            let style=title_style(c.text.as_ref().expect("title"),&Value::Object(changes.clone()))?;
+                            let actual=serde_json::to_value(&style).map_err(|e|ApiError::failed(e.to_string()))?;
+                            for key in changes.keys(){baseline.insert(key.clone(),actual.get(key).cloned().unwrap_or(Value::Null));}
+                            patch.text=Some(Some(style));
+                        }else{
+                            for (key,value) in &changes{
+                                let paint=value.as_str().ok_or_else(||invalid("Expected shape color"))?;
+                                if !paint.is_empty(){overlay_hex(value)?;}
+                                if key=="fill"{patch.shape_fill=Some(paint.to_owned());}else{patch.shape_stroke=Some(paint.to_owned());}
+                                baseline.insert(key.clone(),value.clone());
+                            }
+                        }
+                        patch.typography_link=Some(json!({"id":old["id"],"slot":old["slot"],"baseline":baseline}));
+                        commands.push(Command::UpdateClip{clip_id:id,patch});
+                    }
+                    continue;
+                }
                 if let Some(raw)=fields.remove("motionStyle"){
                     if !(is_title(c)||c.kind==ClipKind::Shape){return Err(refused("Typography motion targets text or shape layers only"));}
                     if !c.keys.is_empty()||c.extra.keys().any(|k|{

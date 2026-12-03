@@ -64,6 +64,23 @@ pub(super) fn apply(
                 if member {clip.extra.insert("concatOverlayMember".into(),serde_json::Value::Bool(true));}
                 applied |= old.as_ref()!=clip.extra.get("concatOverlayMember");
             }
+            if let Some(link)=patch.typography_link{
+                if clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)
+                    || !matches!(clip.kind,crate::model::ClipKind::Text|crate::model::ClipKind::Shape)
+                    || clip.extra.contains_key("canvasOwner")||clip.extra.contains_key("gpuCaptionSource")||clip.extra.contains_key("captionWords"){
+                    return Err(CommandError::UnsafeEdit{reason:"Protected typography link target".into()});
+                }
+                if link.is_null(){applied|=clip.extra.remove("concatTypographyLink").is_some();}
+                else{
+                    if !link.as_object().is_some_and(|m|m.len()==3)
+                        || !link["id"].as_str().is_some_and(|v|!v.is_empty()&&v.len()<=128)
+                        || !link["slot"].as_u64().is_some_and(|v|v<24)
+                        || !link["baseline"].is_object() || link.to_string().len()>8192 {
+                        return Err(CommandError::UnsafeEdit{reason:"Invalid typography link".into()});
+                    }
+                    applied|=clip.extra.insert("concatTypographyLink".into(),link.clone()).as_ref()!=Some(&link);
+                }
+            }
             if let Some(g)=patch.overlay_gradient{
                 let color=|key:&str|g[key].as_str().is_some_and(|s|matches!(s.len(),7|9)&&s.starts_with('#')&&s.as_bytes()[1..].iter().all(|b|b.is_ascii_hexdigit()));
                 if clip.kind!=crate::model::ClipKind::Image||clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)

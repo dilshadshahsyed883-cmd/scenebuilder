@@ -24,19 +24,31 @@ fn read_json(path:&Path)->Result<Option<Value>,ApiError>{
     if bytes.len()>MAX{return Err(invalid("Editing-template file too large"));}
     serde_json::from_slice(&bytes).map(Some).map_err(fail)
 }
+// Legacy recipes acquire a deterministic identity on load. Persist it on the
+// next library edit, so rename/update do not invalidate existing instances.
+fn ensure_template_ids(lib:&mut Library){
+    for (name,recipe) in &mut lib.templates{
+        if recipe["templateLinkId"].as_str().is_some_and(|id|!id.is_empty()&&id.len()<=128){continue;}
+        let mut hash=0xcbf29ce484222325u64;
+        for byte in name.bytes().chain(recipe.to_string().bytes()){
+            hash^=u64::from(byte);hash=hash.wrapping_mul(0x100000001b3);
+        }
+        if recipe.is_object(){recipe["templateLinkId"]=json!(format!("typography-{hash:016x}"));}
+    }
+}
 pub fn load(config:&Path)->Result<Library,ApiError>{
     if let Some(raw)=read_json(&config.join(FILE))?{
         if !raw.is_object(){return Err(invalid("Invalid overlay-preset library"));}
-        let lib=Library{
+        let mut lib=Library{
             templates:serde_json::from_value(raw["templates"].clone()).map_err(fail)?,
             favourites:serde_json::from_value(raw["favourites"].clone()).map_err(fail)?,
         };
-        if lib.templates.len()>LIMIT{return Err(invalid("Too many overlay presets"));}return Ok(lib);
+        if lib.templates.len()>LIMIT{return Err(invalid("Too many overlay presets"));}ensure_template_ids(&mut lib);return Ok(lib);
     }
     let old=read_json(&config.join("settings.json"))?.unwrap_or_default();
     let templates=if old["overlayPresets"].is_object(){serde_json::from_value(old["overlayPresets"].clone()).map_err(fail)?}else{BTreeMap::new()};
     let favourites=if old["overlayFavourites"].is_array(){serde_json::from_value(old["overlayFavourites"].clone()).map_err(fail)?}else{Vec::new()};
-    Ok(Library{templates,favourites})
+    let mut lib=Library{templates,favourites};ensure_template_ids(&mut lib);Ok(lib)
 }
 // Hold an OS advisory lock for the whole read/modify/write transaction.
 // The lock file is persistent: removing it would race with other processes.
@@ -74,7 +86,11 @@ pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiErro
                 if lib.templates.contains_key(n)||lib.templates.len()>=LIMIT{return Err(invalid("Preset name exists or library full"));}
                 n
             }else{old.filter(|k|lib.templates.contains_key(*k)).ok_or_else(||invalid("Choose an existing custom preset"))?};
-            let recipe=recipe.ok_or_else(||invalid("Choose an editable source overlay group"))?;
+            let mut recipe=recipe.ok_or_else(||invalid("Choose an editable source overlay group"))?;
+            if !recipe.is_object(){return Err(invalid("Expected editable recipe object"));}
+            let stable_id=if mode=="update"{lib.templates.get(key).and_then(|v|v["templateLinkId"].as_str()).ok_or_else(||invalid("Missing template identity"))?.to_owned()}
+                else{format!("typography-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos())};
+            recipe["templateLinkId"]=json!(stable_id);
             super::validate_overlay_operation(&recipe)?;
             lib.templates.insert(key.to_owned(),recipe);result=format!("custom:{key}");
         },

@@ -5024,6 +5024,66 @@ impl Studio {
         }
     }
 
+    /// Explicit persistent links. Synchronization uses the native three-way
+    /// style merge, not an inferred name match or a destructive replacement.
+    pub(crate) fn typography_link_action(&mut self,id:&str,mode:i32){
+        let result=(||->Result<Vec<serde_json::Value>,String>{
+            if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(mode,0|1|2){return Err("Choose a link action on the main timeline".into());}
+            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
+            let recipe=if mode==2{None}else{
+                Some(lib.templates.get(id.strip_prefix("custom:").ok_or("Choose a master template")?).ok_or("Master template missing")?)
+            };
+            let master=recipe.and_then(|v|v["templateLinkId"].as_str());
+            let layers=recipe.and_then(|v|v["layers"].as_array());
+            if mode!=2&&(master.is_none()||layers.is_none()){return Err("Invalid master template".into());}
+            let groups=if mode==1{
+                self.timeline().clips.iter().filter(|c|c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master).filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned)).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+            }else{vec![self.selected_overlay_group().ok_or("Select one editable typography group")?]};
+            let mut ops=Vec::new();
+            for group in groups{
+                let mut members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group.as_str())).collect::<Vec<_>>();
+                if members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)||c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)){return Err("Linked group contains protected layers".into());}
+                members.sort_by_key(|c|self.timeline().tracks.iter().position(|t|t.id==c.track_id).unwrap_or(usize::MAX));
+                if let Some(layers)=layers{
+                    if members.len()!=layers.len()||members.iter().zip(layers).any(|(c,v)|match c.kind{
+                        model::ClipKind::Text=>v["kind"]!="text",
+                        model::ClipKind::Shape=>v["kind"]!="shape"||c.shape.as_ref().is_none_or(|s|v["shape"].as_str()!=Some(s.kind.id())),
+                        model::ClipKind::Image=>v["kind"]!="image",model::ClipKind::Video=>v["kind"]!="video",model::ClipKind::Layer=>v["kind"]!="blur",_=>true
+                    }){return Err("Master layout changed; relink a compatible composition".into());}
+                }
+                let mut params=Vec::new();
+                for (index,c) in members.iter().enumerate(){
+                    if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
+                    let link=c.extra.get("concatTypographyLink");
+                    let (field,value)=match mode{
+                        0=>("typographyLink",serde_json::json!({"id":master,"slot":index})),
+                        2=>{if link.is_none(){continue;}("typographyLink",serde_json::Value::Null)},
+                        _=>{
+                            if link.is_none_or(|v|v["id"].as_str()!=master||v["slot"].as_u64()!=Some(index as u64)){return Err("Linked layer identity changed; relink the composition".into());}
+                            let layer=&layers.expect("master layers")[index];
+                            let mut style=serde_json::Map::new();
+                            let keys:&[&str]=if c.kind==model::ClipKind::Text{&["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop"]}else{&["fill","stroke"]};
+                            for key in keys{if let Some(v)=layer.get(*key){style.insert((*key).into(),v.clone());}else if matches!(*key,"decoration"|"backdrop"){style.insert((*key).into(),serde_json::Value::Null);}}
+                            if let Some(v)=layer.get("textOpacity"){style.insert("opacity".into(),v.clone());}
+                            if style.is_empty(){continue;}
+                            ("typographySync",serde_json::json!({"id":master,"slot":index,"style":style}))
+                        }
+                    };
+                    params.push(serde_json::json!({"clipId":c.id,"field":field,"value":value.to_string()}));
+                }
+                if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
+            }
+            if ops.is_empty(){return Err("No eligible linked typography groups".into());}
+            Ok(ops)
+        })();
+        match result{
+            Ok(ops)=>{match self.live_production(serde_json::json!({"action":"batch_edit","operations":ops,"requireAll":true})){
+                Ok(_)=>self.notify("Typography links updated",false),Err(e)=>self.notify(&e.message,true)
+            }},
+            Err(e)=>self.notify(&e,true),
+        }
+    }
+
     pub(crate) fn selected_smart_template_media(&self)->Option<String>{
         if self.session.is_none()||self.media.selected.len()!=1{return None;}
         self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&!m.placeholder&&
