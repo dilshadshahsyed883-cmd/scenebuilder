@@ -1881,6 +1881,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             state.apply_physics_bulk(preset, mode, images, videos, selected_only,
                 strength, duration, speed, intensity, auto_fit);
         }));
+        keys.on_apply_smart_motion(on_lanes!(|state, preset: i32, images: bool, videos: bool,
+            selected_only: bool, settings: CanvasMotionData, start: f32, peak: f32, end: f32| {
+            state.apply_smart_motion_bulk(preset, images, videos, selected_only, settings, start, peak, end);
+        }));
         keys.on_apply_canvas_motion(on_lanes!(|state, preset: i32, mode: i32, images: bool,
             videos: bool, selected_only: bool, settings: CanvasMotionData| {
             state.apply_canvas_motion_bulk(preset, mode, images, videos, selected_only, settings);
