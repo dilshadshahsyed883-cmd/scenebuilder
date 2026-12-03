@@ -1817,7 +1817,7 @@ pub fn overlay_group_schema()->Value{
     json!({"type":"object","properties":{
         "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128},
         "mode":{"enum":["transform","remove","ungroup","parameters"]},
-        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
+        "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
         "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
         "rotation":n(-180.0,180.0),"opacityFactor":n(0.0,1.0)},
         "required":["action","groupId","mode"],"additionalProperties":false})
@@ -2875,10 +2875,38 @@ pub trait NativeEditor {
             let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
             let ids=edits.keys().cloned().collect::<Vec<_>>();
             let mut commands=Vec::new();
-            for (id,fields) in edits{
+            for (id,mut fields) in edits{
                 let c=self.clip(&id).filter(|c|concat_project::compound::contains(c,group)&&
                     c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)&&
                     !locked_tracks.contains(&c.track_id)&&!c.extra.contains_key("canvasOwner")).ok_or_else(||refused("Template child is outside the editable overlay compound"))?;
+                if let Some(raw)=fields.remove("motionStyle"){
+                    if !(is_title(c)||c.kind==ClipKind::Shape){return Err(refused("Typography motion targets text or shape layers only"));}
+                    if !c.keys.is_empty()||c.extra.keys().any(|k|{
+                        let k=k.to_ascii_lowercase();k.contains("keyframe")||k.contains("motion")||k.contains("animation")
+                    }){return Err(refused("Existing authored motion is protected; clear it explicitly before applying template motion"));}
+                    let v:Value=serde_json::from_str(raw.as_str().ok_or_else(||invalid("Expected motionStyle JSON"))?).map_err(|_|invalid("Invalid motionStyle JSON"))?;
+                    let map=v.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Expected motion object"))?;
+                    if map.keys().any(|k|!matches!(k.as_str(),"scale"|"offsetX"|"offsetY"|"rotation"|"opacity"|"keys")){return Err(invalid("Unknown typography motion field"));}
+                    let scalar=|k:&str,lo:f64,hi:f64|v.get(k).map(|a|number(a,lo,hi)).transpose();
+                    let scale=scalar("scale",0.05,8.0)?;
+                    let x=scalar("offsetX",-3.0,3.0)?;
+                    let y=scalar("offsetY",-3.0,3.0)?;
+                    let rotation=scalar("rotation",-180.0,180.0)?;
+                    let opacity=scalar("opacity",0.0,1.0)?;
+                    if scale.is_some()||x.is_some()||y.is_some()||rotation.is_some(){
+                        commands.push(Command::SetClipTransform{clip_id:id.clone(),scale,offset_x:x,offset_y:y,rotation,stretch_x:None,stretch_y:None});
+                    }
+                    if let Some(opacity)=opacity{commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{opacity:Some(opacity),..Default::default()}});}
+                    if let Some(keys)=v.get("keys"){
+                        let keys=keys.as_array().filter(|a|a.len()<=128).ok_or_else(||invalid("Expected up to 128 motion keys"))?;
+                        for key in keys{
+                            number(&key["at"],0.0,1.0)?;
+                            if let Some(ease)=key.get("ease"){if ease.as_array().is_none_or(|a|a.len()!=4){return Err(invalid("Invalid motion easing"));}}
+                        }
+                        commands.extend(title_commands(&id,&json!({"keys":keys}))?);
+                    }
+                }
+                if fields.is_empty(){continue;}
                 if is_title(c){
                     if fields.keys().any(|k|!matches!(k.as_str(),"content"|"color"|"background"|"strokeColor"|"textStyle")){return Err(invalid("Invalid text parameter"));}
                     let patch=if let Some(raw)=fields.get("textStyle"){

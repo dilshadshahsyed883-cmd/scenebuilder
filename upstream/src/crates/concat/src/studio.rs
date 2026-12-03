@@ -4945,9 +4945,9 @@ impl Studio {
 
     // Reuse the native compound parameter transaction; never copy text or media
     // into an existing scene. Match the complete ordered layer signature.
-    pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32){
+    pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32,motion_mode:i32){
         let plan=(||->Result<Vec<serde_json::Value>,String>{
-            if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2)||!matches!(style_mode,0|1|2){return Err("Choose a typography scope and style on the main timeline".into());}
+            if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2)||!matches!(style_mode,0|1|2)||!matches!(motion_mode,0|1|2){return Err("Choose a typography scope and style on the main timeline".into());}
             let name=id.strip_prefix("custom:").ok_or("Choose a saved typography template")?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
             let layers=lib.templates.get(name).and_then(|v|v["layers"].as_array()).ok_or("Saved template has no layers")?;
@@ -4997,6 +4997,19 @@ impl Studio {
                             if let Some(value)=layer[key].as_str().filter(|v|!v.is_empty()){
                                 params.push(serde_json::json!({"clipId":c.id,"field":key,"value":value}));
                             }
+                        }
+                    }
+                }
+                if motion_mode!=0{
+                    for (c,layer) in members.iter().zip(layers){
+                        if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
+                        let mut motion=serde_json::Map::new();
+                        for key in ["scale","offsetX","offsetY","rotation","opacity"]{
+                            if let Some(value)=layer.get(key){motion.insert(key.to_owned(),value.clone());}
+                        }
+                        if motion_mode==2{motion.insert("keys".into(),layer.get("keys").cloned().unwrap_or_else(||serde_json::json!([])));}
+                        if !motion.is_empty(){
+                            params.push(serde_json::json!({"clipId":c.id,"field":"motionStyle","value":serde_json::Value::Object(motion).to_string()}));
                         }
                     }
                 }
