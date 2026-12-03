@@ -1811,6 +1811,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         keys.on_remember_animation(on_lanes!(|state,index:i32,strength:f32,duration:f32,speed:f32,intensity:f32,canvas:CanvasMotionData| {
             state.remember_animation_settings(index,strength,duration,speed,intensity,canvas);
         }));
+        keys.on_remember_smart_motion_scales(on_lanes!(|state,index:i32,start:f32,peak:f32,end:f32| {
+            state.remember_smart_motion_scales(index,start,peak,end);
+        }));
+        keys.on_reset_smart_motion_scales(on_lanes!(|state,index:i32| {
+            state.reset_smart_motion_scales(index);
+        }));
         keys.on_reset_animation(on_lanes!(|state,index:i32| {
             state.reset_animation_settings(index);
         }));
@@ -1825,11 +1831,13 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             let mut result=AnimationInspectorData::default();
             Shell::with(|shell,_| {
                 let settings=shell.studio.borrow().animation_settings(index);
+                let [start,peak,end]=shell.studio.borrow().smart_motion_scales(index);
                 let c=settings.canvas;
                 let (start_x,start_y)=c.start_anchor.map_or((0.0,0.0),|v|(v[0],v[1]));
                 let (end_x,end_y)=c.end_anchor.map_or((0.0,0.0),|v|(v[0],v[1]));
                 result=AnimationInspectorData {strength:settings.physics.strength as f32,duration:settings.physics.duration as f32,
                     speed:settings.physics.speed as f32,intensity:settings.physics.intensity as f32,
+                    smart_scales:crate::ui::SmartMotionScales{start:start as f32,peak:peak as f32,end:end as f32},
                     canvas:CanvasMotionData {start_scale:c.start_scale as f32,
                         middle_scale:c.middle_scale as f32,peak_time:c.peak_time as f32,auto_fit:c.auto_fit,
                         end_scale:c.end_scale as f32,duration:c.duration_seconds as f32,
@@ -1881,9 +1889,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             state.apply_physics_bulk(preset, mode, images, videos, selected_only,
                 strength, duration, speed, intensity, auto_fit);
         }));
-        keys.on_apply_smart_motion(on_lanes!(|state, preset: i32, images: bool, videos: bool,
-            selected_only: bool, settings: CanvasMotionData, start: f32, peak: f32, end: f32| {
-            state.apply_smart_motion_bulk(preset, images, videos, selected_only, settings, start, peak, end);
+        keys.on_apply_smart_motion(on_lanes!(|state, preset: i32, mode:i32, images: bool, videos: bool,
+            selected_only: bool, settings: CanvasMotionData, scales:crate::ui::SmartMotionScales, pool:ModelRc<bool>| {
+            let indexes=(0..pool.row_count()).filter(|i|pool.row_data(*i)==Some(true)).map(|i|i as i32).collect::<Vec<_>>();
+            state.apply_smart_motion_bulk(preset, mode, images, videos, selected_only, settings, scales, &indexes);
         }));
         keys.on_apply_canvas_motion(on_lanes!(|state, preset: i32, mode: i32, images: bool,
             videos: bool, selected_only: bool, settings: CanvasMotionData| {
