@@ -10821,12 +10821,12 @@ impl Studio {
     }
 
     /// The Templates shelf saves appearance settings, never the project content.
-    pub(crate) fn save_project_style(&mut self) {
+    pub(crate) fn save_project_style(&mut self,name:&str) {
         self.flush_commit();
         let result=(||->Result<String,String>{
             let session=self.session.as_ref().ok_or("No project is open")?;
             let style=concat_project::project_style::capture(session.project())?;
-            let name=format!("{} style",self.project_name);
+            let name=if name.trim().is_empty(){format!("{} style",self.project_name)}else{name.trim().to_owned()};
             templates::styles::save(&self.host.dirs.config,&name,style)?;
             Ok(format!("Saved project style: {name} (settings only)"))
         })();
