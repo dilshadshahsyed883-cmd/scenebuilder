@@ -1184,6 +1184,7 @@ pub fn overlay_operation_schema()->Value{
         "presetId":{"type":"string","minLength":1,"maxLength":128,"description":"Native overlay ID or custom:<name> from the overlay catalogue; prepare/import portable PNG assets before the batch."},
         "asTemplate":{"type":"boolean","description":"Custom saved scene only; collapse its outer native compound group into one timeline clip."},
         "templateLinkId":{"type":"string","minLength":1,"maxLength":128},
+        "templateLinkBaseline":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"color":{"type":"string","maxLength":9},"strokeColor":{"type":"string","maxLength":9},"background":{"type":"string","maxLength":9},"fill":{"type":"string","maxLength":9},"stroke":{"type":"string","maxLength":9}},"additionalProperties":false}},
         "linkTemplate":{"type":"boolean","description":"Opt-in persistent link for a saved editable composition."},
         "templateOverrides":{"type":"array","minItems":1,"maxItems":96,"description":"Custom preset only. Zero-based layer indices from preset_catalogue includeSettings; replace text, same-kind imported media or colors without changing stored layout.","items":{"type":"object","properties":{"layerIndex":{"type":"integer","minimum":0,"maximum":23},"field":{"enum":["content","mediaId","color","background","strokeColor","fill","stroke"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["layerIndex","field","value"],"additionalProperties":false}},
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
@@ -2596,6 +2597,9 @@ pub trait NativeEditor {
         };
         let background=op["background"].as_str().unwrap_or("original");
         if op.get("templateLinkId").is_some()&&(background!="original"||layers.len()<2){return Err(invalid("Linked placement requires an intact saved composition"));}
+        if let Some(raw)=op.get("templateLinkBaseline"){
+            if op["templateLinkId"].as_str().is_none()||!raw.as_array().is_some_and(|a|a.len()==layers.len()){return Err(invalid("Linked baseline must match saved layer slots"));}
+        }
         if background!="blurred"&&op.get("backgroundBlurRadius").is_some(){return Err(invalid("Blur radius requires blurred background"));}
         if background!="image"&&op.get("backgroundGradient").is_some(){return Err(invalid("Gradient metadata requires an image background"));}
         match background {
@@ -2832,7 +2836,10 @@ pub trait NativeEditor {
                     }
                     Some(Value::Object(map))
                 }else{c.shape.as_ref().map(|shape|json!({"fill":shape.fill,"stroke":shape.stroke}))};
-                if let Some(baseline)=baseline{
+                if let Some(mut baseline)=baseline{
+                    if let Some(paint)=op["templateLinkBaseline"].get(ids.len()).and_then(Value::as_object){
+                        for (key,value) in paint{if baseline.get(key).is_some(){baseline[key]=value.clone();}}
+                    }
                     self.apply_result(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{typography_link:Some(json!({"id":master,"slot":ids.len(),"baseline":baseline})),..Default::default()}}).map_err(ApiError::failed)?;
                 }
             }
@@ -3031,6 +3038,7 @@ pub trait NativeEditor {
                     if c.extra.contains_key("concatOverlayGradient"){return Err(refused("Use overlay_gradient_edit for an authored gradient layer"));}
                     let media_id=fields["mediaId"].as_str().filter(|s|s.len()<=128).ok_or_else(||invalid("Invalid media ID"))?;
                     let media=self.project().media_by_id(media_id).filter(|m|!m.placeholder&&matches!(m.kind,model::MediaKind::Image|model::MediaKind::Video)).ok_or_else(||refused("Choose imported image or video"))?;
+                    if !matches!((c.kind,media.kind),(ClipKind::Image,model::MediaKind::Image)|(ClipKind::Video,model::MediaKind::Video)){return Err(refused("Replacement must retain the original media kind"));}
                     if media.kind==model::MediaKind::Image&&!std::path::Path::new(&media.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")){
                         return Err(refused("Use PNG images for portable templates"));
                     }

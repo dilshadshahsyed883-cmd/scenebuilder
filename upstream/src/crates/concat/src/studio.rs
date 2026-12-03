@@ -5012,6 +5012,8 @@ impl Studio {
                             if let Some(value)=layer.get(key){motion.insert(key.to_owned(),value.clone());}
                         }
                         if motion_mode==2{motion.insert("keys".into(),layer.get("keys").cloned().unwrap_or_else(||serde_json::json!([])));}
+                        let current=serde_json::json!({"scale":c.scale,"offsetX":c.offset_x,"offsetY":c.offset_y,"rotation":c.rotation,"opacity":c.opacity,"keys":c.keys});
+                        if motion.iter().all(|(key,value)|current[key.as_str()]==*value){continue;}
                         if !motion.is_empty(){
                             params.push(serde_json::json!({"clipId":c.id,"field":"motionStyle","value":serde_json::Value::Object(motion).to_string()}));
                         }
@@ -5019,10 +5021,10 @@ impl Studio {
                 }
                 if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
             }
-            if ops.is_empty(){return Err("No editable typography layouts match this template".into());}
             Ok(ops)
         })();
         match plan{
+            Ok(ops) if ops.is_empty()=>self.notify("No changes needed or no editable matching layout",false),
             Ok(ops)=>{if let Err(e)=self.live_production(serde_json::json!({"action":"batch_edit","operations":ops,"requireAll":true})){self.notify(&e.message,true);}},
             Err(e)=>self.notify(&e,true),
         }

@@ -173,7 +173,17 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
         let linked=op.get("linkTemplate").map(|v|v.as_bool().ok_or_else(||invalid("linkTemplate must be boolean"))).transpose()?.unwrap_or(false);
         resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("linkTemplate");
         if linked&&!collapse{return Err(invalid("Linked insertion requires asTemplate"));}
-        if linked{resolved["templateLinkId"]=recipe["templateLinkId"].clone();}
+        if linked{
+            resolved["templateLinkId"]=recipe["templateLinkId"].clone();
+            let baseline=recipe["layers"].as_array().ok_or_else(||invalid("Missing master layers"))?.iter().map(|layer|{
+                let mut paint=serde_json::Map::new();
+                for key in ["color","strokeColor","background","fill","stroke"]{
+                    if let Some(value)=layer.get(key){paint.insert(key.to_owned(),value.clone());}
+                }
+                Value::Object(paint)
+            }).collect::<Vec<_>>();
+            resolved["templateLinkBaseline"]=json!(baseline);
+        }
         if collapse{
             if layers.len()<2{return Err(invalid("A smart template requires at least two layers"));}
             if resolved["background"].as_str().is_some_and(|v|v!="original"){return Err(invalid("Replace a template background through its existing layer parameter"));}
