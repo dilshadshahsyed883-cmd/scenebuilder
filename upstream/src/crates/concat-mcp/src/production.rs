@@ -925,6 +925,15 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "remove":null,"gpuMaskBundleContractVersion":4,
             "verification":"Source capability only; deployed CUDA worker and actual rendering require independent verification."
         });
+        out["projectStyleTemplates"] = json!({
+            "discover":{"tool":"preset_catalogue","family":"project-style","includeSettings":true},
+            "save":{"tool":"smart_template_library","mode":"style_save","name":"Editorial","confirm":true,"expectedRevision":"project_summary.revision"},
+            "apply":{"tool":"smart_template_library","mode":"style_apply","name":"Editorial","confirm":true,"expectedRevision":"project_summary.revision"},
+            "storage":"Settings-only; no source media, narration, text, clip IDs or source placement",
+            "supported":"Native compatible transform, text/caption appearance, effects, filters, particles, transitions, geometric masks, supported motion and non-adaptive Canvas layout settings",
+            "protected":"Locked tracks, manual motion, compound children, authored Canvas conflicts, adaptive Canvas and relational mattes are not silently overwritten",
+            "verification":"Source contract; installed editor and deployed CUDA require separate verification"
+        });
         out["compoundValidation"] = json!({"tool":"timeline_validate","valid":"compoundHierarchyValid","error":"compoundHierarchyError","note":"Structural hierarchy and active parent render-descriptor validation, not filesystem or visual verification."});
     }
     out["revision"] = json!(revision(&view["project"]));
