@@ -240,6 +240,9 @@ impl CanvasMotionPreset {
         }
         let samples = if matches!(self, Self::BreathingLoop | Self::FloatingLoop
             | Self::PinballJourney | Self::WaveSurf | Self::SpiralZoom) { 240 } else { 96 };
+        // Independent IN/OUT can contain two five-channel motions; keep
+        // both phases within the existing 2048-key native contract.
+        let samples=if independent{samples.min(190)}else{samples};
         let steps = ((end - delay) as usize).min(samples).max(1);
         let mut frames: Vec<f64> = (0..=steps)
             .map(|i| (delay + i as f64 * (end - delay) / steps as f64).round())
