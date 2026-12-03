@@ -8,7 +8,7 @@ The user's previously approved desktop UI is the authoritative design baseline. 
 - Library/browsing controls belong in the existing library; contextual settings, parameters and Apply actions belong in the existing right inspector. Preserve existing selection, None/Clear, defaults, bulk scope, Favorites and Undo behavior.
 - Preset and Favorites libraries must follow the established card/grid design (including the approved two-column Favorites arrangement where applicable). New PNG and overlay presets must use equivalent previews and readable names; do not expose internal IDs as user-facing labels.
 - Preserve existing features, categories and controls unless their removal or relocation is explicitly requested. Approved changes to Effects (Filters/Color, Particles, Overlays), independent IN/OUT controls, captions and missing recent projects are scoped exceptions, not permission to alter other panels.
-- Integrate new features into their relevant existing panel. Reuse engines and ensure GUI, Live MCP, Headless MCP and CUDA compatibility where applicable without altering the approved UI for unrelated features.
+- Integrate new features into their relevant existing panel. Reuse engines and ensure GUI, Live MCP, Headless MCP and renderer parity where applicable without altering the approved UI for unrelated features.
 - Before completing UI work, review the UI diff against the approved baseline and list any intentional layout/interaction exceptions. Flag unauthorized changes rather than silently adopting them. During the current consolidated work, do not start tests/builds without the user's instruction; perform the final visual regression check at the approved verification stage. Do not claim visual parity from source inspection alone.
 - Keep all approved current work on the existing consolidated branch; do not create additional branches or merge into main without approval.
 
@@ -23,6 +23,3 @@ These rules govern future changes; they do not certify that the current branch i
 - Do not trigger a test workflow, EXE build, GPU image rebuild or unrelated UI change without user authorization.
 
 MCP discovery extension: clients that support paging may start tools/list with params._meta["scenebuilder.toolsPageBytes"] set to an integer from 16,384 to 262,144. Follow the returned nextCursor in params.cursor until absent. The byte target is soft for a single indivisible tool. Ordinary tools/list requests return the entire catalogue, with no cursor.
-
-## Current rendering scope
-- CUDA rendering/mixing and GPU ZIP/worker/client compatibility are the only renderer development targets. Preserve existing desktop functionality; dedicated desktop renderer development, cross-renderer parity and renderer-specific startup tests are not required for feature closure. GUI startup/project opening and native feature authoring remain in scope. Follow active issues #240/#241. No renderer source deletion, unauthorized tests or builds.
