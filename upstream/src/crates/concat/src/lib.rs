@@ -1565,8 +1565,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_library_edit_smart_template(on_window!(|state, mode: SharedString, name: SharedString, new_name: SharedString, percent: i32, motion: bool, effects: bool| {
         state.smart_template_edit(mode.as_str(), name.as_str(), new_name.as_str(), percent, motion, effects);
     }));
-    editor.on_library_save_template(on_window!(|state| {
-        state.save_project_style();
+    editor.on_library_save_template(on_window!(|state, name: SharedString| {
+        state.save_project_style(name.as_str());
     }));
     editor.on_library_apply_project_style(on_window!(|state, name: SharedString| {
         state.apply_project_style(name.as_str());
