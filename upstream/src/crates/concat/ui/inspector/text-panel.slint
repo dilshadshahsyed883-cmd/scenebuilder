@@ -273,7 +273,7 @@ export component TextPanel inherits VerticalLayout {
         SectionHeader { title: "Caption Font and Size"; }
         SectionBody {
             Select {
-                options: ["Hanken Grotesk SemiBold", "Hanken Grotesk Bold", "Inter Black", "Inter Bold", "Montserrat ExtraBold", "Archivo Black", "Anton", "Hanken Grotesk Regular", "Hanken Grotesk Medium", "Inter Regular", "Inter SemiBold", "Montserrat Regular", "Montserrat Bold", "Montserrat Black"];
+                options: ["Hanken Grotesk SemiBold", "Hanken Grotesk Bold", "Inter Black", "Inter Bold", "Montserrat ExtraBold", "Archivo Black", "Anton", "Hanken Grotesk Regular", "Hanken Grotesk Medium", "Inter Regular", "Inter SemiBold", "Montserrat Regular", "Montserrat Bold", "Montserrat Black", "Space Grotesk Regular", "Space Grotesk Medium", "Space Grotesk Bold", "Londrina Solid Regular", "Londrina Solid Black", "Abril Fatface", "Atomic Age", "Bangers", "Bebas Neue", "Black Ops One", "Bungee Hairline", "Caveat Brush", "DM Serif Display", "Emilys Candy", "Frijole", "Germania One", "Hammersmith One", "Kosugi Maru", "Lobster", "Mystery Quest", "Pacifico", "Permanent Marker", "Rubik Scribble", "Secular One", "Shadows Into Light Two", "Staatliches", "Zen Tokyo Zoo", "Google Sans Code", "Pixelify Sans", "Noto Sans Arabic UI", "Noto Sans Bengali", "Noto Sans CJK SC", "Noto Sans Devanagari", "Noto Sans Hebrew", "Noto Sans Thai"];
                 current: (root.selected.font-family == "Hanken Grotesk" && root.selected.font-weight == 600) ? 0
                     : (root.selected.font-family == "Hanken Grotesk" && root.selected.font-weight == 700) ? 1
                     : (root.selected.font-family == "Inter" && root.selected.font-weight == 900) ? 2
@@ -287,10 +287,45 @@ export component TextPanel inherits VerticalLayout {
                     : (root.selected.font-family == "Inter" && root.selected.font-weight == 600) ? 10
                     : (root.selected.font-family == "Montserrat" && root.selected.font-weight == 400) ? 11
                     : (root.selected.font-family == "Montserrat" && root.selected.font-weight == 700) ? 12
-                    : (root.selected.font-family == "Montserrat" && root.selected.font-weight == 900) ? 13 : 0;
+                    : (root.selected.font-family == "Montserrat" && root.selected.font-weight == 900) ? 13
+                    : (root.selected.font-family == "Space Grotesk" && root.selected.font-weight == 400) ? 14
+                    : (root.selected.font-family == "Space Grotesk" && root.selected.font-weight == 500) ? 15
+                    : (root.selected.font-family == "Space Grotesk" && root.selected.font-weight == 700) ? 16
+                    : (root.selected.font-family == "Londrina Solid" && root.selected.font-weight == 400) ? 17
+                    : (root.selected.font-family == "Londrina Solid" && root.selected.font-weight == 900) ? 18
+                    : (root.selected.font-family == "Abril Fatface" && root.selected.font-weight == 400) ? 19
+                    : (root.selected.font-family == "Atomic Age" && root.selected.font-weight == 400) ? 20
+                    : (root.selected.font-family == "Bangers" && root.selected.font-weight == 400) ? 21
+                    : (root.selected.font-family == "Bebas Neue" && root.selected.font-weight == 400) ? 22
+                    : (root.selected.font-family == "Black Ops One" && root.selected.font-weight == 400) ? 23
+                    : (root.selected.font-family == "Bungee Hairline" && root.selected.font-weight == 400) ? 24
+                    : (root.selected.font-family == "Caveat Brush" && root.selected.font-weight == 400) ? 25
+                    : (root.selected.font-family == "DM Serif Display" && root.selected.font-weight == 400) ? 26
+                    : (root.selected.font-family == "Emilys Candy" && root.selected.font-weight == 400) ? 27
+                    : (root.selected.font-family == "Frijole" && root.selected.font-weight == 400) ? 28
+                    : (root.selected.font-family == "Germania One" && root.selected.font-weight == 400) ? 29
+                    : (root.selected.font-family == "Hammersmith One" && root.selected.font-weight == 400) ? 30
+                    : (root.selected.font-family == "Kosugi Maru" && root.selected.font-weight == 400) ? 31
+                    : (root.selected.font-family == "Lobster" && root.selected.font-weight == 400) ? 32
+                    : (root.selected.font-family == "Mystery Quest" && root.selected.font-weight == 400) ? 33
+                    : (root.selected.font-family == "Pacifico" && root.selected.font-weight == 400) ? 34
+                    : (root.selected.font-family == "Permanent Marker" && root.selected.font-weight == 400) ? 35
+                    : (root.selected.font-family == "Rubik Scribble" && root.selected.font-weight == 400) ? 36
+                    : (root.selected.font-family == "Secular One" && root.selected.font-weight == 400) ? 37
+                    : (root.selected.font-family == "Shadows Into Light Two" && root.selected.font-weight == 400) ? 38
+                    : (root.selected.font-family == "Staatliches" && root.selected.font-weight == 400) ? 39
+                    : (root.selected.font-family == "Zen Tokyo Zoo" && root.selected.font-weight == 400) ? 40
+                    : (root.selected.font-family == "Google Sans Code" && root.selected.font-weight == 400) ? 41
+                    : (root.selected.font-family == "Pixelify Sans" && root.selected.font-weight == 400) ? 42
+                    : (root.selected.font-family == "Noto Sans Arabic UI" && root.selected.font-weight == 400) ? 43
+                    : (root.selected.font-family == "Noto Sans Bengali" && root.selected.font-weight == 400) ? 44
+                    : (root.selected.font-family == "Noto Sans CJK SC" && root.selected.font-weight == 400) ? 45
+                    : (root.selected.font-family == "Noto Sans Devanagari" && root.selected.font-weight == 400) ? 46
+                    : (root.selected.font-family == "Noto Sans Hebrew" && root.selected.font-weight == 400) ? 47
+                    : (root.selected.font-family == "Noto Sans Thai" && root.selected.font-weight == 400) ? 48 : 0;
                 changed(index) => {
-                    root.set-text(ClipTextField.font-family, index == 0 ? "Hanken Grotesk" : index == 1 ? "Hanken Grotesk" : index == 2 ? "Inter" : index == 3 ? "Inter" : index == 4 ? "Montserrat" : index == 5 ? "Archivo Black" : index == 6 ? "Anton" : index == 7 ? "Hanken Grotesk" : index == 8 ? "Hanken Grotesk" : index == 9 ? "Inter" : index == 10 ? "Inter" : index == 11 ? "Montserrat" : index == 12 ? "Montserrat" : index == 13 ? "Montserrat" : "Hanken Grotesk");
-                    root.set(ClipField.font-weight, index == 0 ? 600 : index == 1 ? 700 : index == 2 ? 900 : index == 3 ? 700 : index == 4 ? 800 : index == 5 ? 400 : index == 6 ? 400 : index == 7 ? 400 : index == 8 ? 500 : index == 9 ? 400 : index == 10 ? 600 : index == 11 ? 400 : index == 12 ? 700 : index == 13 ? 900 : 600);
+                    root.set-text(ClipTextField.font-family, index == 0 ? "Hanken Grotesk" : index == 1 ? "Hanken Grotesk" : index == 2 ? "Inter" : index == 3 ? "Inter" : index == 4 ? "Montserrat" : index == 5 ? "Archivo Black" : index == 6 ? "Anton" : index == 7 ? "Hanken Grotesk" : index == 8 ? "Hanken Grotesk" : index == 9 ? "Inter" : index == 10 ? "Inter" : index == 11 ? "Montserrat" : index == 12 ? "Montserrat" : index == 13 ? "Montserrat" : index == 14 ? "Space Grotesk" : index == 15 ? "Space Grotesk" : index == 16 ? "Space Grotesk" : index == 17 ? "Londrina Solid" : index == 18 ? "Londrina Solid" : index == 19 ? "Abril Fatface" : index == 20 ? "Atomic Age" : index == 21 ? "Bangers" : index == 22 ? "Bebas Neue" : index == 23 ? "Black Ops One" : index == 24 ? "Bungee Hairline" : index == 25 ? "Caveat Brush" : index == 26 ? "DM Serif Display" : index == 27 ? "Emilys Candy" : index == 28 ? "Frijole" : index == 29 ? "Germania One" : index == 30 ? "Hammersmith One" : index == 31 ? "Kosugi Maru" : index == 32 ? "Lobster" : index == 33 ? "Mystery Quest" : index == 34 ? "Pacifico" : index == 35 ? "Permanent Marker" : index == 36 ? "Rubik Scribble" : index == 37 ? "Secular One" : index == 38 ? "Shadows Into Light Two" : index == 39 ? "Staatliches" : index == 40 ? "Zen Tokyo Zoo" : index == 41 ? "Google Sans Code" : index == 42 ? "Pixelify Sans" : index == 43 ? "Noto Sans Arabic UI" : index == 44 ? "Noto Sans Bengali" : index == 45 ? "Noto Sans CJK SC" : index == 46 ? "Noto Sans Devanagari" : index == 47 ? "Noto Sans Hebrew" : index == 48 ? "Noto Sans Thai" : "Hanken Grotesk");
+                    root.set(ClipField.font-weight, index == 0 ? 600 : index == 1 ? 700 : index == 2 ? 900 : index == 3 ? 700 : index == 4 ? 800 : index == 5 ? 400 : index == 6 ? 400 : index == 7 ? 400 : index == 8 ? 500 : index == 9 ? 400 : index == 10 ? 600 : index == 11 ? 400 : index == 12 ? 700 : index == 13 ? 900 : index == 14 ? 400 : index == 15 ? 500 : index == 16 ? 700 : index == 17 ? 400 : index == 18 ? 900 : index == 19 ? 400 : index == 20 ? 400 : index == 21 ? 400 : index == 22 ? 400 : index == 23 ? 400 : index == 24 ? 400 : index == 25 ? 400 : index == 26 ? 400 : index == 27 ? 400 : index == 28 ? 400 : index == 29 ? 400 : index == 30 ? 400 : index == 31 ? 400 : index == 32 ? 400 : index == 33 ? 400 : index == 34 ? 400 : index == 35 ? 400 : index == 36 ? 400 : index == 37 ? 400 : index == 38 ? 400 : index == 39 ? 400 : index == 40 ? 400 : index == 41 ? 400 : index == 42 ? 400 : index == 43 ? 400 : index == 44 ? 400 : index == 45 ? 400 : index == 46 ? 400 : index == 47 ? 400 : index == 48 ? 400 : 600);
                     root.commit();
                 }
             }

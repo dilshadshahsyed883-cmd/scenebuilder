@@ -10,6 +10,7 @@ from pathlib import Path
 
 from cloud_render.scenebuilder.gpu.worker import DirectReceiver, Handler, RenderWorker
 from cloud_render.scenebuilder.project_bundle import MAX_PROJECT_MANIFEST_BYTES
+from cloud_render.scenebuilder.hybrid.fonts import FACES, ITALIC_FACES, ALIASES
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -37,6 +38,19 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertEqual(speech["device"], "cuda")
                     self.assertIsInstance(speech["available"], bool)
                     self.assertEqual(speech["request_version"], 1)
+                    fonts = capabilities.pop("font_compatibility")
+                    self.assertEqual(fonts, {
+                        "policy": "bundled-nearest-face-with-logged-portable-substitution",
+                        "weight_range": [100, 900],
+                        "families": {name: {"weights": sorted(faces),
+                                             "italic_weights": sorted(ITALIC_FACES.get(name, {}))}
+                                     for name, faces in FACES.items()},
+                        "aliases": dict(ALIASES),
+                        "unknown_family_fallback": "Hanken Grotesk",
+                        "custom_font_files_supported": False,
+                        "glyph_fallback": "bundled-grapheme-runs",
+                        "missing_glyph_policy": "visible-replacement-with-warning",
+                    })
                     self.assertEqual(capabilities, {
                         "api_version": 1, "bundle_versions": [1],
                         "render_modes": ["cuda-stage1", "cuda-hybrid-v1"],

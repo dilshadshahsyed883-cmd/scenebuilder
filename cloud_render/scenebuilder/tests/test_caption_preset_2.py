@@ -28,13 +28,20 @@ class YellowCaptionTests(unittest.TestCase):
         self.assertEqual(changed.background, (255,68,0,255))
         self.assertEqual(style.background, (255,255,0,255))
 
-    def test_all_exposed_faces_exist_and_unknown_faces_fail(self):
+    def test_all_exposed_faces_exist_and_invalid_paths_fail(self):
         for family, weights in FACES.items():
             for weight in weights:
                 self.assertTrue(resolve_font(family, weight).is_file())
         self.assertEqual(resolve_font("Archivo Black", 900), resolve_font("Archivo Black", 400))
-        with self.assertRaises(ValueError): resolve_font('../../etc/passwd',600)
-        with self.assertRaises(ValueError): resolve_font('Inter',333)
+        for family in ("../../etc/passwd", r"C:\Windows\Fonts\arial.ttf",
+                       "/tmp/font.ttf", "file:font.ttf", "..", "", "bad\x00name"):
+            with self.subTest(family=family), self.assertRaises(ValueError):
+                resolve_font(family, 600)
+        self.assertEqual(resolve_font("Inter", 333), resolve_font("Inter", 400))
+        self.assertEqual(resolve_font("Unknown Portable Font", 600),
+                         resolve_font("Hanken Grotesk", 600))
+        with self.assertRaises(ValueError):
+            resolve_font("Inter", 99)
 
     def test_desktop_caption_font_choices_match_worker_faces(self):
         root = Path(__file__).resolve().parents[3]

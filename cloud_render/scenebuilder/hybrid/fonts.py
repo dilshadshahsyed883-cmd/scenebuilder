@@ -127,7 +127,13 @@ def resolve_font(family, weight, italic=False):
             or type(weight) not in (int, float) or not isfinite(weight)
             or not 100 <= weight <= 900 or type(italic) is not bool):
         raise ValueError("Invalid caption styling fontFamily or fontWeight or italic")
-    return _resolve_font(family.strip().strip('"').strip("'").strip(), float(weight), italic)
+    family = family.strip().strip('"').strip("'").strip()
+    # The manifest accepts family names, never filesystem paths or URI-like
+    # values. Unknown *names* may use the documented portable substitute.
+    if (not family or family in (".", "..") or any(c in family for c in ("/", "\\", ":"))
+            or any(ord(c) < 32 or ord(c) == 127 for c in family)):
+        raise ValueError("Invalid caption font family: expected a family name, not a path")
+    return _resolve_font(family, float(weight), italic)
 
 
 def font_capabilities():
