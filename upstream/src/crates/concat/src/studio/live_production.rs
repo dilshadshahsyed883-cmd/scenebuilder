@@ -17,7 +17,7 @@ fn candidate_replay_mode(spec: &Value) -> bool {
 
 fn native_replay_random(spec:&Value)->bool {
     matches!((spec["action"].as_str(),spec["mode"].as_str()),
-        (Some("bulk_animation"),Some("random"|"favorites"|"canvas_random"|"canvas_favorites"))|
+        (Some("bulk_animation"),Some("random"|"favorites"|"canvas_random"|"canvas_favorites"|"smart_random"|"smart_favorites"))|
         (Some("bulk_transition"),Some("random"|"favorites"))|
         (Some("bulk_effects"),Some("random")))
 }
@@ -33,9 +33,9 @@ fn refused(message: &str) -> ApiError { ApiError::new(ErrorCode::Refused, messag
 // Do not silently ignore a supplied preset or duration in an incompatible mode.
 fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), ApiError> {
     let incompatible = match action {
-        "bulk_animation" => (mode != "apply" && spec.get("presetIndex").is_some())
-            || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random" | "in_out") && spec.get("settings").is_some())
-            || (mode!="apply" && spec.get("durationSeconds").is_some()),
+        "bulk_animation" => (!matches!(mode,"apply"|"smart_apply") && spec.get("presetIndex").is_some())
+            || (!matches!(mode, "apply" | "random" | "favorites" | "canvas_random" | "in_out" | "smart_apply" | "smart_random" | "smart_favorites") && spec.get("settings").is_some())
+            || (!matches!(mode,"apply"|"smart_apply") && spec.get("durationSeconds").is_some()),
         "bulk_transition" => (mode != "apply" && spec.get("presetId").is_some())
             || (mode == "remove" && spec.get("duration").is_some())
             || (mode != "apply" && (spec.get("settings").is_some() || spec.get("intensity").is_some())),
@@ -243,6 +243,18 @@ impl Studio {
                         if canvas { controls["corners"] = json!(native.corners); }
                         else { controls["auto_fit"] = json!(native.canvas.auto_fit); }
                         entry["settings"] = controls;
+                    }
+                    if canvas{
+                        let mut smart=json!({"id":id.replacen("canvas-motion.","smart-motion.",1),"mode":"smart_apply","presetIndex":index,"scaleUnit":"relative to existing content scale","preserves":["background","mask","canvas viewport","base rotation"]});
+                        if settings{
+                            let native=self.animation_settings(index);
+                            let [start,peak,end]=self.smart_motion_scales(index);
+                            let controls=concat_project::canvas_motion::CanvasMotionControls{start_scale:start,middle_scale:peak,end_scale:end,..native.canvas};
+                            let mut raw=serde_json::to_value(controls).map_err(|e|ApiError::failed(e.to_string()))?;
+                            if let Some(fields)=raw.as_object_mut(){fields.remove("blur");fields.insert("smart_extra".into(),json!(self.smart_motion_extra(index)));}
+                            smart["settings"]=raw;
+                        }
+                        entry["smartMotion"]=smart;
                     }
                     entries.push(entry);
                 }
@@ -482,7 +494,7 @@ impl Studio {
                         if !matches!(action,"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_adjustment"){return Err(invalid("Unsupported scoped bulk action"));}
                         validate_mode_fields(action,operation["mode"].as_str().ok_or_else(||invalid("Missing mode"))?,operation)?;
                     }
-                    let prefs=serde_json::json!({"favourites":&self.prefs.favourites,"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"canvasPresetFavourites":&self.prefs.canvas_preset_favourites});
+                    let prefs=serde_json::json!({"favourites":&self.prefs.favourites,"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"canvasPresetFavourites":&self.prefs.canvas_preset_favourites,"animationPresetSettings":&self.prefs.animation_preset_settings,"animationPresetDefaults":&self.prefs.animation_preset_defaults});
                     concat_api::native_production::NativeEditor::saved_preset_operation(self,operation,&prefs,std::path::Path::new(""),&[])
                 } else {
                     self.live_production_operation(operation.clone(), candidate_bound)
@@ -716,11 +728,12 @@ impl Studio {
         // Both explicit seconds and independent IN/OUT use the same native
         // composer as saved sessions. A direct Live call needs a compact
         // project response, whereas a transaction needs only its report.
-        if action=="bulk_animation" && (spec["mode"]=="in_out" || spec.get("durationSeconds").is_some()){
+        if action=="bulk_animation" && (matches!(spec["mode"].as_str(),Some("in_out"|"smart_apply"|"smart_random"|"smart_favorites")) || spec.get("durationSeconds").is_some()){
             let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing animation mode"))?;
             validate_mode_fields(action,mode,&spec)?;
+            let prefs=serde_json::json!({"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"animationPresetSettings":&self.prefs.animation_preset_settings,"animationPresetDefaults":&self.prefs.animation_preset_defaults});
             let reply=concat_api::native_production::NativeEditor::saved_preset_operation(
-                self,&spec,&serde_json::json!({}),std::path::Path::new(""),&[])?;
+                self,&spec,&prefs,std::path::Path::new(""),&[])?;
             if self.production_transaction{return Ok(reply);}
             let Reply::Document(report)=reply else{return Err(invalid("Missing animation report"));};
             if report["productionReport"]["changed"].as_u64().unwrap_or(0)==0{return Err(refused("No eligible animation change"));}
