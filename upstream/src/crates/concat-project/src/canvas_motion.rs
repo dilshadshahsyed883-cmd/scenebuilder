@@ -165,7 +165,7 @@ impl CanvasMotionPreset {
         frame: f64,
         controls: CanvasMotionControls,
     ) -> Result<Vec<ClipKey>, PresetError> {
-        self.keys_impl(clip, frame, controls, false)
+        self.keys_impl(clip, frame, controls, None)
     }
 
     /// Independent Smart Motion: scale is relative to the existing content
@@ -177,7 +177,11 @@ impl CanvasMotionPreset {
         frame: f64,
         controls: CanvasMotionControls,
     ) -> Result<Vec<ClipKey>, PresetError> {
-        self.keys_impl(clip, frame, controls, true)
+        self.smart_keys_with(clip, frame, controls, SmartMotionExtra::default())
+    }
+
+    pub fn smart_keys_with(self, clip:&Clip, frame:f64, controls:CanvasMotionControls, extra:SmartMotionExtra)->Result<Vec<ClipKey>,PresetError>{
+        self.keys_impl(clip,frame,controls,Some(extra))
     }
 
     fn keys_impl(
@@ -185,8 +189,11 @@ impl CanvasMotionPreset {
         clip: &Clip,
         frame: f64,
         controls: CanvasMotionControls,
-        independent: bool,
+        extra: Option<SmartMotionExtra>,
     ) -> Result<Vec<ClipKey>, PresetError> {
+        let independent=extra.is_some();
+        if extra.is_some_and(|v|!v.valid()){return Err(PresetError::NoChange);}
+        if extra.is_some_and(|v|v.rotation_degrees!=0.0) && clip.is_keyed(KeyProperty::Rotation){return Err(PresetError::AlreadyKeyed);}
         if !clip.kind.is_visual() {
             return Err(PresetError::NeedsPicture);
         }
@@ -258,13 +265,22 @@ impl CanvasMotionPreset {
         frames.dedup();
         let ease = |u: f64| -> f64 {
             let u = u.clamp(0.0, 1.0);
+            if let Some(extra)=extra {
+                let ease=match extra.easing {
+                    1=>Some(KeyEase::IN),
+                    2=>Some(KeyEase::OUT),
+                    3=>Some(KeyEase::IN_OUT),
+                    _=>None,
+                };
+                if let Some(ease)=ease{return concat_core::animate::Ease::from(ease).apply(u);}
+            }
             match controls.easing {
                 MotionEasing::Linear => u,
                 MotionEasing::Smooth => u * u * (3.0 - 2.0 * u),
                 MotionEasing::Cinematic => u * u * u * (u * (u * 6.0 - 15.0) + 10.0),
             }
         };
-        let mut keys = Vec::with_capacity(frames.len() * 4);
+        let mut keys = Vec::with_capacity(frames.len() * if extra.is_some_and(|v|v.rotation_degrees!=0.0){5}else{4});
         for f in frames {
             let u = ((f - delay) / (end - delay)).clamp(0.0, 1.0);
             let peak = ((peak_frame - delay) / (end - delay)).clamp(0.01, 0.99);
@@ -440,6 +456,11 @@ impl CanvasMotionPreset {
                 clip.opacity * ease((f - delay) / entry)
                     * (1.0 - ease((f - exit_at) / exit))
             } else { clip.opacity };
+            if let Some(extra)=extra.filter(|v|v.rotation_degrees!=0.0){
+                let tilt=if u<=peak{ease(u/peak)}else{1.0-ease((u-peak)/(1.0-peak))};
+                keys.push(ClipKey{property:KeyProperty::Rotation,at:f*frame/clip.duration,
+                    value:(clip.rotation+extra.rotation_degrees*tilt).clamp(-360.0,360.0),ease:KeyEase::LINEAR});
+            }
             for (property, value) in [
                 (KeyProperty::Scale, scale),
                 (KeyProperty::OffsetX, x),
@@ -466,6 +487,10 @@ impl CanvasMotionPreset {
         frame: f64,
         controls: CanvasMotionControls,
     ) -> Result<Command, PresetError> {
+        self.smart_command_with(clip,frame,controls,SmartMotionExtra::default())
+    }
+
+    pub fn smart_command_with(self,clip:&Clip,frame:f64,controls:CanvasMotionControls,extra:SmartMotionExtra)->Result<Command,PresetError>{
         if clip.extra.contains_key("canvasOwner")
             || crate::motion_preset::generated_ownership(clip).is_some_and(|owned| owned.style.is_some())
         {
@@ -473,14 +498,14 @@ impl CanvasMotionPreset {
         }
         let base = crate::motion_preset::preset_base(clip, std::iter::empty())
             .ok_or(PresetError::AlreadyKeyed)?;
-        let keys = self.smart_keys(&base, frame, controls)?;
+        let keys = self.smart_keys_with(&base, frame, controls,extra)?;
         Ok(Command::ApplyGeneratedMotion {
             clip_id: clip.id.clone(),
             expected_keys: clip.keys.clone(),
             keys,
             preset: self.id().replacen("canvas-motion.", "smart-motion.", 1),
             canvas_style: None,
-            recipe: Some(serde_json::json!({"version": 1, "mode": "independent", "frame": frame, "controls": controls})),
+            recipe: Some(serde_json::json!({"version": 1, "mode": "independent", "frame": frame, "controls": controls,"extra":extra})),
         })
     }
 
@@ -512,6 +537,18 @@ impl CanvasMotionPreset {
         });
         Ok(Command::Batch { commands })
     }
+}
+/// Additional independent-motion controls; legacy Canvas recipes are unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default,deny_unknown_fields)]
+pub struct SmartMotionExtra {
+    /// Relative peak tilt in degrees; returns to the authored rotation.
+    pub rotation_degrees:f64,
+    /// 0 = existing easing; 1/2/3 = native cubic ease-in/out/in-out.
+    pub easing:u8,
+}
+impl SmartMotionExtra {
+    pub fn valid(self)->bool{self.rotation_degrees.is_finite()&&(-45.0..=45.0).contains(&self.rotation_degrees)&&self.easing<=3}
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MotionEasing {
@@ -663,6 +700,18 @@ mod tests {
     use crate::{DocumentSettings, Editor};
     use std::sync::Arc;
 
+
+    #[test]
+    fn independent_tilt_returns_to_baseline_and_uses_native_ease(){
+        let mut clip=Clip::blank("smart","T1",ClipKind::Video,"video",0.0,4.0);
+        clip.rotation=3.0;
+        let keys=CanvasMotionPreset::TopLeft.smart_keys_with(&clip,1.0/30.0,CanvasMotionControls::smart_defaults(),
+            SmartMotionExtra{rotation_degrees:12.0,easing:3}).unwrap();
+        let tilt:Vec<_>=keys.iter().filter(|k|k.property==KeyProperty::Rotation).collect();
+        assert_eq!(tilt.first().unwrap().value,3.0);
+        assert_eq!(tilt.last().unwrap().value,3.0);
+        assert!(tilt.iter().any(|k|(k.value-15.0).abs()<1e-8));
+    }
 
     #[test]
     fn independent_motion_retains_baseline_and_uses_no_canvas_style() {
