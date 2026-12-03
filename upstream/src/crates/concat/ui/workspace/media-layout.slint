@@ -32,6 +32,8 @@ export global Adjustment {
     in-out property <bool> flip-h: false;
     in-out property <bool> flip-v: false;
     in-out property <bool> live-selected: false;
+    // A GUI-only targeting mode; both modes reuse the existing transform draft.
+    in-out property <bool> canvas-content-only: false;
     in-out property <int> background-mode: 1;
     in-out property <float> blur: 0.5;
     in-out property <color> colour: #ffffff;
@@ -50,8 +52,10 @@ export global Adjustment {
     }
 }
 export component MediaLayoutPanel inherits VerticalLayout {
-    // 0 Transform, 1 Mirror / Flip, 2 Canvas, 3 content viewport.
+    // 0 Transform (including Canvas content), 1 Mirror / Flip, 2 Canvas.
+    // Keep page 3 as an internal compatibility route to the original content operation.
     in property <int> page;
+    property <int> effective-page: root.page == 0 && Adjustment.canvas-content-only ? 3 : root.page;
     property <LayoutSelectionData> selected: Keyframes.layout-clip;
     property <bool> can-edit: Keyframes.animation-scope == 1 && root.selected.present && root.selected.editable && root.selected.count == 1
         && ((root.selected.kind == ClipKind.image && Keyframes.animation-images) || (root.selected.kind == ClipKind.video && Keyframes.animation-videos));
@@ -60,6 +64,12 @@ export component MediaLayoutPanel inherits VerticalLayout {
     }
     spacing: 8px;
     if root.page == 0: VerticalLayout {
+        spacing: 8px;
+        Text { text: "Transform mode"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+        Select { options: ["Standard Transform", "Canvas Content Only"]; current: Adjustment.canvas-content-only ? 1 : 0;
+            changed(index) => { Adjustment.canvas-content-only = index == 1; } }
+    }
+    if root.effective-page == 0: VerticalLayout {
         spacing: 8px;
         HorizontalLayout {
             Check { checked: Adjustment.live-selected; enabled: root.can-edit; toggled(on) => { Adjustment.live-selected = on; } }
@@ -88,25 +98,26 @@ export component MediaLayoutPanel inherits VerticalLayout {
         if Adjustment.background-mode == 1: Param { label: "Softness"; value <=> Adjustment.blur; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
         if Adjustment.background-mode == 2: ColourField { label: "Background color"; value: Adjustment.colour; alpha: false; changed(c) => { Adjustment.colour = c; } }
     }
-    if root.page == 3: VerticalLayout {
+    if root.effective-page == 3: VerticalLayout {
         spacing: 8px;
         Text {text:"Zoom and pan video inside its fixed Canvas frame. Content outside the opening is hidden.";color:Theme.fg-muted;wrap:word-wrap;font-size:Theme.fs-sm;}
-        Param {label:"Video Zoom";value <=> Adjustment.scale;minimum:0.05;maximum:8;step:0.01;default-value:1.2;unit:"%";unit-scale:100;fmt:ParamFormat.fraction;}
+        Param {label:"Content Zoom";value <=> Adjustment.scale;minimum:0.05;maximum:8;step:0.01;default-value:1.2;unit:"%";unit-scale:100;fmt:ParamFormat.fraction;}
         Param {label:"Content X";value <=> Adjustment.position-x;minimum:-1;maximum:1;step:0.005;default-value:0;unit:"%";unit-scale:100;fmt:ParamFormat.centred;}
         Param {label:"Content Y";value <=> Adjustment.position-y;minimum:-1;maximum:1;step:0.005;default-value:0.09;unit:"%";unit-scale:100;fmt:ParamFormat.centred;}
-        Text {text:"This page targets Canvas-framed video clips. Transform exposes the same content values.";color:Theme.fg-muted;wrap:word-wrap;font-size:Theme.fs-sm;}
+        Text {text:"Only Canvas-framed video clips are affected. Rotation and opacity are preserved. Switch to Standard Transform for live editing and keyframes.";color:Theme.fg-muted;wrap:word-wrap;font-size:Theme.fs-sm;}
     }
     Text { text: "Only eligible original media are targeted. Locked/hidden tracks and authored keys are protected. Apply is one Undo step."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
 }
 export component MediaLayoutApplyBar inherits VerticalLayout {
     in property <int> page;
+    property <int> effective-page: root.page == 0 && Adjustment.canvas-content-only ? 3 : root.page;
     function apply(selected: bool) {
         if root.page == 2 { Backdrop.apply-bulk(Adjustment.background-mode,Adjustment.blur,Adjustment.colour,Keyframes.animation-images,Keyframes.animation-videos,selected); }
-        else { Keyframes.apply-adjustment(root.page,Keyframes.animation-images,Keyframes.animation-videos,selected,Adjustment.scale,Adjustment.position-x,Adjustment.position-y,Adjustment.rotation,Adjustment.opacity,Adjustment.flip-h,Adjustment.flip-v); }
+        else { Keyframes.apply-adjustment(root.effective-page,Keyframes.animation-images,Keyframes.animation-videos,selected,Adjustment.scale,Adjustment.position-x,Adjustment.position-y,Adjustment.rotation,Adjustment.opacity,Adjustment.flip-h,Adjustment.flip-v); }
     }
     padding: 8px; spacing: 8px;
-    Button { label: "Apply Selected"; primary: true; enabled: (root.page != 3 && Keyframes.animation-images) || Keyframes.animation-videos; clicked => { root.apply(true); } }
-    Button { label: "Apply All"; enabled: (root.page != 3 && Keyframes.animation-images) || Keyframes.animation-videos; clicked => { root.apply(false); } }
-    if root.page == 3: Button { label:"Reset Fit"; enabled:Keyframes.animation-videos;
+    Button { label: "Apply Selected"; primary: true; enabled: (root.effective-page != 3 && Keyframes.animation-images) || Keyframes.animation-videos; clicked => { root.apply(true); } }
+    Button { label: "Apply All"; enabled: (root.effective-page != 3 && Keyframes.animation-images) || Keyframes.animation-videos; clicked => { root.apply(false); } }
+    if root.effective-page == 3: Button { label:"Reset Fit"; enabled:Keyframes.animation-videos;
         clicked => {Keyframes.apply-adjustment(3,false,Keyframes.animation-videos,Keyframes.animation-scope == 1,1,0,0,Adjustment.rotation,Adjustment.opacity,Adjustment.flip-h,Adjustment.flip-v);} }
 }

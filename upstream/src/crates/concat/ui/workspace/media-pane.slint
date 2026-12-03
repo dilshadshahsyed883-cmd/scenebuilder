@@ -2159,7 +2159,7 @@ export component MediaPane inherits Rectangle {
             : root.tab == 8 && root.template-category != 1 ? 7
             : root.tab == 7 && root.adjustments-category == 1 ? 5
             : root.tab == 1 && root.text-category >= 1 ? 6
-            : root.tab == 6 ? (root.adjustment-page == 3 ? 8 : root.adjustment-page == 0 ? 10 : root.adjustment-page == 1 ? 11 : root.adjustment-page == 2 ? 12 : 13)
+            : root.tab == 6 ? (root.adjustment-page == 3 ? 8 : root.adjustment-page == 1 ? 11 : root.adjustment-page == 2 ? 12 : 10)
             : -1;
         LibraryFocus.selected-id = "";
         LibraryFocus.selected-name = "";
@@ -2854,7 +2854,7 @@ export component MediaPane inherits Rectangle {
                     }
                     if root.tab == 6: VerticalLayout {
                         spacing: 1px;
-                        for label[index] in ["Transform", "Mirror / Flip", "Canvas", "Canvas Presets", "Content Zoom / Crop"]: CategoryRow {
+                        for label[index] in ["Transform", "Mirror / Flip", "Canvas", "Canvas Presets"]: CategoryRow {
                             label: label; height: 30px;
                             current: root.adjustment-page == index;
                             clicked => { root.adjustment-page = index; }
@@ -3545,7 +3545,7 @@ export component MediaPane inherits Rectangle {
                 if root.tab == 6 && root.adjustment-page == 3: CanvasPresetLibrary { }
                 if root.tab == 6 && root.adjustment-page != 3: VerticalLayout {
                     padding: 8px; spacing: 8px;
-                    Text { text: root.adjustment-page == 0 ? "Transform" : root.adjustment-page == 1 ? "Mirror / Flip" : root.adjustment-page == 2 ? "Canvas" : "Content Zoom / Crop";
+                    Text { text: root.adjustment-page == 1 ? "Mirror / Flip" : root.adjustment-page == 2 ? "Canvas" : "Transform";
                         color: Theme.fg; font-size: Theme.fs-lg; font-weight: Theme.weight-title; }
                     Text { text: "Choose eligible media with the shared controls in Details, adjust its settings, then use Apply Selected or Apply All.";
                         color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
