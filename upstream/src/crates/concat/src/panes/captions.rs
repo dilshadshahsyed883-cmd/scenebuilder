@@ -836,10 +836,9 @@ impl CaptionsPane {
         file.take(MAX+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
         if bytes.len() as u64>MAX{return Err("Caption JSON exceeds 32 MiB".into());}
         let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|format!("Invalid caption JSON: {e}"))?;
-        if value["timeBase"].is_null() && (clip.source_start!=0.0 || clip.speed!=1.0) {
-            return Err("Raw JSON requires untrimmed normal-speed audio".into());
-        }
-        concat_speech::groq::import_transcript(&value,(clip.duration*1000.0).round() as u64)
+        let media=studio.project().media_by_id(&clip.media_id).ok_or("Narration media missing")?;
+        concat_speech::groq::import_transcript_for_clip(&value,media.duration,
+            clip.source_start,clip.duration,clip.speed)
     }
 
     /// Only project-local sidecars and the exact narration media sibling in
