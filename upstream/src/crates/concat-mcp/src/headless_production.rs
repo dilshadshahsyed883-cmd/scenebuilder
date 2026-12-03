@@ -19,7 +19,7 @@ fn favorite_preferences(api:&Api)->Value{
     let mut bytes=Vec::new();
     if file.take(1024*1024+1).read_to_end(&mut bytes).is_err()||bytes.len()>1024*1024{return json!({});}
     let Ok(value)=serde_json::from_slice::<Value>(&bytes) else{return json!({});};
-    json!({"favourites":value["favourites"],"physicsMotionFavourites":value["physicsMotionFavourites"],"canvasPresetFavourites":value["canvasPresetFavourites"],"overlayPresets":value["overlayPresets"],"overlayFavourites":value["overlayFavourites"]})
+    json!({"favourites":value["favourites"],"physicsMotionFavourites":value["physicsMotionFavourites"],"canvasPresetFavourites":value["canvasPresetFavourites"],"overlayPresets":value["overlayPresets"],"overlayFavourites":value["overlayFavourites"],"animationPresetSettings":value["animationPresetSettings"],"animationPresetDefaults":value["animationPresetDefaults"]})
 }
 #[derive(Default)]
 pub struct State;
