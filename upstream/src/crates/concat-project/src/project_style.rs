@@ -35,6 +35,32 @@ pub struct AuthoringSettings {
     pub transition_duration: f64,
     pub transition_intensity: Option<f64>,
     pub selected_effect: Option<AppliedFilter>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub animation: Option<AnimationDraft>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct AnimationDraft {
+    pub selected:i32,pub phase:i32,pub full:i32,pub entrance:i32,pub exit:i32,
+    pub entrance_seconds:f64,pub exit_seconds:f64,
+    pub smart:bool,pub smart_scales:[f64;3],
+    pub smart_extra:crate::canvas_motion::SmartMotionExtra,
+    // Native typed settings are canonicalized at capture and validation.
+    pub settings:Value,
+}
+impl AnimationDraft {
+    pub fn validate(&self)->Result<(),String>{
+        if [self.selected,self.full,self.entrance,self.exit].into_iter().any(|n|!(-1..=58).contains(&n))
+            ||!(0..=2).contains(&self.phase)
+            ||[self.entrance_seconds,self.exit_seconds].into_iter().any(|v|!v.is_finite()||!(0.1..=3600.0).contains(&v))
+            ||self.smart_scales.iter().any(|v|!v.is_finite()||!(1.0..=2.0).contains(v))
+            ||!self.smart_extra.valid(){return Err("Invalid animation draft selection or controls".into());}
+        let parsed:crate::animation_settings::Settings=serde_json::from_value(self.settings.clone()).map_err(|e|e.to_string())?;
+        if !parsed.valid()||serde_json::to_value(parsed).map_err(|e|e.to_string())?!=self.settings{
+            return Err("Invalid or noncanonical animation draft settings".into());
+        }
+        Ok(())
+    }
 }
 impl AuthoringSettings {
     pub fn validate(&self)->Result<(),String>{
@@ -42,6 +68,7 @@ impl AuthoringSettings {
             ||self.transition_intensity.is_some_and(|v|!v.is_finite()||!(0.0..=1.0).contains(&v)){
             return Err("Invalid transition draft controls".into());
         }
+        if let Some(animation)=&self.animation{animation.validate()?;}
         if let Some(effect)=&self.selected_effect{
             if !portable_id(&effect.id)||!effect.keys.is_empty()||effect.params.len()>128
                 ||effect.params.iter().any(|(k,v)|!portable_id(k)||!v.is_finite()){
