@@ -1814,6 +1814,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         keys.on_remember_smart_motion_scales(on_lanes!(|state,index:i32,data:crate::ui::SmartMotionScales| {
             state.remember_smart_motion_scales(index,data);
         }));
+        keys.on_save_named_smart_motion(on_lanes!(|state,name:SharedString,index:i32,settings:CanvasMotionData,data:crate::ui::SmartMotionScales,images:bool,videos:bool,update:bool| {
+            state.save_named_smart_motion(name.as_str(),index,settings,data,images,videos,update);
+        }));
         keys.on_reset_smart_motion_scales(on_lanes!(|state,index:i32| {
             state.reset_smart_motion_scales(index);
         }));
