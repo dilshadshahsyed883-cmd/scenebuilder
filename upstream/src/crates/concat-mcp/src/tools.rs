@@ -1710,6 +1710,23 @@ mod tests {
     }
 
     #[test]
+    fn mask_compound_scope_preserves_the_native_command_envelope() {
+        let plain = mask(json!({"path":"/p","clipId":"c1","mask":null})).unwrap();
+        let plain = serde_json::to_value(plain).unwrap();
+        assert_eq!(plain["command"]["op"], "updateClip");
+        assert!(plain["command"]["patch"]["mask"].is_null());
+        let scoped = mask(json!({"path":"/p","clipId":"c1","compoundGroupId":"g1",
+            "mask":{"shape":"rectangle","roundness":0.4}})).unwrap();
+        let scoped = serde_json::to_value(scoped).unwrap();
+        assert_eq!(scoped["command"]["op"], "editCompoundChildren");
+        assert_eq!(scoped["command"]["groupId"], "g1");
+        assert_eq!(scoped["command"]["command"]["clipId"], "c1");
+        assert_eq!(scoped["command"]["command"]["patch"]["mask"]["shape"], "rectangle");
+        assert!(mask(json!({"path":"/p","clipId":"c1","mask":null,"compoundGroupId":""})).is_err());
+        assert!(mask(json!({"path":"/p","clipId":"c1","mask":null,"compoundGroupId":12})).is_err());
+    }
+
+    #[test]
     fn sequential_preview_validates_bounds_and_order() {
         let valid = json!({"path":"/p","times":[0.0,0.5,1.0]});
         let (_, times, side) = preview_frame_samples(&valid).unwrap();
