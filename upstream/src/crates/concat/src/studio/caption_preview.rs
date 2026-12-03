@@ -372,6 +372,9 @@ impl Studio {
                 _ => 0,
             };
             ui.set_font_index(index);
+            let height = f64::from(self.project().active().video.height).max(6.0);
+            ui.set_max_font_size_px(height as f32);
+            ui.set_font_size_px((style.font_size * height) as f32);
             ui.set_text_hex(style.color.into());
             ui.set_background_hex(if style.background.is_empty() {
                 "#000000".into()
@@ -677,6 +680,19 @@ pub(crate) fn install(app: &App) {
                     };
                     style.font_family = family.into();
                     style.font_weight = weight;
+                });
+            }
+            shell.studio.borrow().publish(&app, &shell.models);
+        })
+    });
+    ui.on_style_size(|px| {
+        if !px.is_finite() { return; }
+        crate::host::Shell::with(|shell, app| {
+            {
+                let mut studio = shell.studio.borrow_mut();
+                let height = f64::from(studio.project().active().video.height).max(6.0);
+                studio.edit_caption_preview_style(|style| {
+                    style.font_size = (f64::from(px) / height).clamp(0.005, 1.0);
                 });
             }
             shell.studio.borrow().publish(&app, &shell.models);

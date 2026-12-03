@@ -3,7 +3,7 @@
 import { Theme } from "../theme/theme.slint";
 import { Fmt } from "../util.slint";
 import { Select } from "../primitives/select.slint";
-import { ColourField } from "../inspector/controls.slint";
+import { ColourField, Param, ParamFormat } from "../inspector/controls.slint";
 import { Button, Field } from "../primitives/modal.slint";
 import { IconButton } from "../primitives/panel.slint";
 import { Glyph } from "../icons.slint";
@@ -22,6 +22,9 @@ export global CaptionPresetPreview {
     in property <string> status;
     in property <bool> previewing;
     in property <int> font-index;
+    in property <float> font-size-px: 48;
+    in property <float> max-font-size-px: 1080;
+    callback style-size(px: float);
     in property <string> text-hex;
     in property <string> background-hex;
     in property <bool> sample;
@@ -57,6 +60,13 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             options: ["Hanken Grotesk SemiBold", "Hanken Grotesk Bold", "Inter Black", "Inter Bold", "Montserrat ExtraBold", "Archivo Black", "Anton", "Hanken Grotesk Regular", "Hanken Grotesk Medium", "Inter Regular", "Inter SemiBold", "Montserrat Regular", "Montserrat Bold", "Montserrat Black", "Space Grotesk Regular", "Space Grotesk Medium", "Space Grotesk Bold", "Londrina Solid Regular", "Londrina Solid Black", "Abril Fatface", "Atomic Age", "Bangers", "Bebas Neue", "Black Ops One", "Bungee Hairline", "Caveat Brush", "DM Serif Display", "Emilys Candy", "Frijole", "Germania One", "Hammersmith One", "Kosugi Maru", "Lobster", "Mystery Quest", "Pacifico", "Permanent Marker", "Rubik Scribble", "Secular One", "Shadows Into Light Two", "Staatliches", "Zen Tokyo Zoo", "Google Sans Code", "Pixelify Sans", "Noto Sans Arabic UI", "Noto Sans Bengali", "Noto Sans CJK SC", "Noto Sans Devanagari", "Noto Sans Hebrew", "Noto Sans Thai"];
             current: CaptionPresetPreview.font-index;
             changed(index) => { CaptionPresetPreview.style-font(index); }
+        }
+        Param {
+            label: "Font Size"; value: CaptionPresetPreview.font-size-px;
+            minimum: 6; maximum: CaptionPresetPreview.max-font-size-px;
+            step: 1; default-value: 48; fmt: ParamFormat.plain;
+            unit: "px"; rail: true;
+            changed(v) => { CaptionPresetPreview.style-size(v); }
         }
         ColourField {
             label: "Text color";
