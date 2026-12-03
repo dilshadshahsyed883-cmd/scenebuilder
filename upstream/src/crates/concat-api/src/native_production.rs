@@ -3144,6 +3144,32 @@ mod tests{
 
     use super::*;
     #[test]
+    fn smart_slots_are_native_bounded_and_preserve_the_neutral_transform(){
+        let mut clip=Clip::blank("smart","t",ClipKind::Image,"image",0.0,24.0);
+        clip.scale=1.3;clip.offset_y=0.09;clip.rotation=3.0;
+        let pair:MotionPair=serde_json::from_value(json!({
+            "in":{"presetIndex":46,"durationSeconds":10.0,"smart":true,"settings":{"smart_extra":{"rotation_degrees":8.0,"easing":4}}},
+            "out":{"presetIndex":50,"durationSeconds":10.0,"smart":true,"settings":{"smart_extra":{"rotation_degrees":-5.0,"easing":7,"bezier":[0.42,0.0,0.58,1.0]}}}
+        })).unwrap();
+        let keys=motion_pair_keys(&clip,&pair,1.0/30.0).unwrap();
+        assert!(keys.len()<=2048);
+        assert!(keys.iter().all(|k|k.value.is_finite()&&(0.0..=1.0).contains(&k.at)));
+        assert!(keys.iter().any(|k|k.property==KeyProperty::Rotation&&(k.value-3.0).abs()<1e-9));
+        assert!(keys.iter().any(|k|k.property==KeyProperty::Rotation&&(k.value-3.0).abs()>0.1));
+    }
+    #[test]
+    fn smart_catalogue_reads_saved_scales_and_extra_controls(){
+        let prefs=json!({"animationPresetSettings":{
+            "smart-motion.top-left":[1.0,1.25,1.05],
+            "smart-motion.top-left.extra":{"rotation_degrees":8.0,"easing":7,"bezier":[0.2,0.1,0.8,0.9]}
+        }});
+        let settings=smart_motion_catalogue_settings(&prefs,9).unwrap();
+        assert_eq!(settings["middle_scale"],1.25);
+        assert_eq!(settings["smart_extra"]["rotation_degrees"],8.0);
+        assert!(settings.get("blur").is_none());
+        assert!(smart_motion_override(smart_motion_saved_controls(&prefs,9),Some(&settings)).is_ok());
+    }
+    #[test]
     fn explicit_seconds_and_slot_speed_preserve_native_frame_timing(){
         let frame=1.0/30.0;
         let clip=Clip::blank("c","t",ClipKind::Image,"image",0.0,10.0);
