@@ -2132,10 +2132,16 @@ export component MediaPane inherits Rectangle {
             root.ordinary-overlay-section = root.overlay-section;
             root.smart-template-shelf-active = true;
             root.overlay-section = 2;
+            OverlayControls.selected-custom = "";
+            OverlayControls.preset = "";
+            OverlayControls.preset-label = "Choose typography";
             OverlayControls.refresh();
         } else if !root.typography-shelf && root.smart-template-shelf-active {
             root.smart-template-shelf-active = false;
             root.overlay-section = root.ordinary-overlay-section;
+            OverlayControls.selected-custom = "";
+            OverlayControls.preset = "newspaper";
+            OverlayControls.preset-label = "Newspaper";
             OverlayControls.refresh();
         }
     }

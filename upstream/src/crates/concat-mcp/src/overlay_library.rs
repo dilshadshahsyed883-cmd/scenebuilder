@@ -170,6 +170,10 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
             Some(v)=>v.as_bool().ok_or_else(||invalid("asTemplate must be boolean"))?,
         };
         resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("asTemplate");
+        let linked=op.get("linkTemplate").map(|v|v.as_bool().ok_or_else(||invalid("linkTemplate must be boolean"))).transpose()?.unwrap_or(false);
+        resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("linkTemplate");
+        if linked&&!collapse{return Err(invalid("Linked insertion requires asTemplate"));}
+        if linked{resolved["templateLinkId"]=recipe["templateLinkId"].clone();}
         if collapse{
             if layers.len()<2{return Err(invalid("A smart template requires at least two layers"));}
             if resolved["background"].as_str().is_some_and(|v|v!="original"){return Err(invalid("Replace a template background through its existing layer parameter"));}

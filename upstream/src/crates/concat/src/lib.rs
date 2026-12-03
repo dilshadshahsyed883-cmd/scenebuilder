@@ -943,13 +943,13 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             }
         });
     }
-    app.global::<OverlayControls>().on_apply_template(move |id:SharedString,duration:f32|{
+    app.global::<OverlayControls>().on_apply_template(move |id:SharedString,duration:f32,linked:bool|{
         Shell::with(|shell,app|{
             let controls=app.global::<OverlayControls>();
             if !controls.get_smart_template_mode()||id.as_str().strip_prefix("custom:")!=Some(controls.get_selected_custom().as_str()){return;}
             let model=controls.get_template_fields();
             let rows=(0..model.row_count()).filter_map(|i|model.row_data(i)).collect::<Vec<_>>();
-            shell.studio.borrow_mut().apply_editable_scene_template(id.as_str(),duration,&rows);
+            shell.studio.borrow_mut().apply_editable_scene_template(id.as_str(),duration,&rows,linked);
             shell.studio.borrow_mut().refresh_art();
             shell.studio.borrow().publish(&app,&shell.models);
         });
@@ -968,9 +968,30 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             state.edit_smart_template_instance(group.as_str(),clip.as_str(),"mediaId",&media);
         }
     }));
-    app.global::<OverlayControls>().on_library_edit(on_window!(|state, mode:SharedString,id:SharedString,name:SharedString| {
-        state.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str());
-    }));
+    app.global::<OverlayControls>().on_library_edit(move |mode:SharedString,id:SharedString,name:SharedString|{
+        Shell::with(|shell,app|{
+            let controls=app.global::<OverlayControls>();
+            let mut studio=shell.studio.borrow_mut();
+            if let Some(updated)=studio.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str()){
+                if mode.as_str()=="delete"&&controls.get_preset().as_str()==id.as_str(){
+                    controls.set_selected_custom("".into());
+                    controls.set_preset("".into());
+                    controls.set_preset_label("Choose a preset".into());
+                    controls.set_template_fields(ModelRc::new(VecModel::from(Vec::new())));
+                }else if matches!(mode.as_str(),"save"|"update"|"rename"){
+                    if let Some(name)=updated.strip_prefix("custom:"){
+                        controls.set_selected_custom(name.into());
+                        controls.set_preset(updated.as_str().into());
+                        controls.set_preset_label(name.into());
+                        if controls.get_smart_template_mode(){
+                            controls.set_template_fields(ModelRc::new(VecModel::from(studio.smart_template_fields(&updated).unwrap_or_default())));
+                        }
+                    }
+                }
+            }
+            studio.publish(&app,&shell.models);
+        });
+    });
     app.global::<OverlayControls>().on_apply_preset(on_window!(|state, id:SharedString, duration:f32, background:i32, color:SharedString, opacity:f32, fade_in:f32, fade_out:f32,motion_in:i32,motion_out:i32,in_seconds:f32,out_seconds:f32,strength:f32| {
         state.apply_overlay_with_motion(id.as_str(),duration,background,color.as_str(),opacity,fade_in,fade_out,motion_in,motion_out,in_seconds,out_seconds,strength);
     }));

@@ -28,7 +28,8 @@ export global OverlayControls {
     in property <[CatalogueEntryData]> template-fields;
     callback template-field-edit(int,string);
     callback template-use-media(int);
-    callback apply-template(string,float);
+    callback apply-template(string,float,bool);
+    in-out property <bool> link-on-insert: false;
     callback apply-typography-style(string,int,int,int);
     callback typography-link-action(string,int);
     in-out property <int> typography-motion-mode: 0;
@@ -62,7 +63,7 @@ export component OverlayInspector inherits VerticalLayout {
     Text { text: (OverlayControls.smart-template-mode ? "Typography: " : "New overlay: ") + OverlayControls.preset-label; color: Theme.fg; wrap: word-wrap; }
     if !OverlayControls.smart-template-mode: Button { label: "Toggle Preset Favorite"; clicked => { OverlayControls.library-edit("favorite",OverlayControls.preset,""); } }
     Text { text: "Select a preset in the library, configure it, then apply at the playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
-    Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }
+    if !OverlayControls.smart-template-mode || OverlayControls.typography-scope == 0: Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }
     if OverlayControls.smart-template-mode: VerticalLayout {
         spacing: 6px;
         Text { text: "Template management"; color: Theme.fg; font-weight: Theme.weight-title; }
@@ -97,6 +98,8 @@ export component OverlayInspector inherits VerticalLayout {
             SegmentedControl { options: ["Keep", "Transform", "With keys"]; current: OverlayControls.typography-motion-mode; changed(index) => { OverlayControls.typography-motion-mode = index; } }
             if OverlayControls.typography-motion-mode != 0: Text { text: "Text and shapes only. Existing authored motion is protected."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
         }
+        if OverlayControls.selected-custom != "" && OverlayControls.typography-scope == 0: VerticalLayout {
+        spacing: 4px;
         Text { text: "Editable parameters"; color: Theme.fg; }
         Text { text: "Replace content without changing the saved layout. Media replacement uses an imported PNG or video of the same kind."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
         for parameter[index] in OverlayControls.template-fields: VerticalLayout {
@@ -116,7 +119,12 @@ export component OverlayInspector inherits VerticalLayout {
                 }
             }
         }
-        if OverlayControls.typography-scope == 0: Button { label: "Apply as single clip"; enabled: OverlayControls.selected-custom != ""; clicked => { OverlayControls.apply-template(OverlayControls.preset,OverlayControls.duration); } }
+        }
+        if OverlayControls.typography-scope == 0: HorizontalLayout {
+            spacing: 4px;
+            Button { horizontal-stretch: 1; label: OverlayControls.link-on-insert ? "Linked: On" : "Linked: Off"; clicked => { OverlayControls.link-on-insert = !OverlayControls.link-on-insert; } }
+            Button { horizontal-stretch: 1; label: "Apply Template"; enabled: OverlayControls.selected-custom != ""; clicked => { OverlayControls.apply-template(OverlayControls.preset,OverlayControls.duration,OverlayControls.link-on-insert); } }
+        }
         if OverlayControls.typography-scope != 0: Button { label: "Apply Saved Style"; enabled: OverlayControls.selected-custom != ""; clicked => { OverlayControls.apply-typography-style(OverlayControls.preset,OverlayControls.typography-scope,OverlayControls.typography-style-mode,OverlayControls.typography-motion-mode); } }
     }
     if !OverlayControls.smart-template-mode: VerticalLayout {

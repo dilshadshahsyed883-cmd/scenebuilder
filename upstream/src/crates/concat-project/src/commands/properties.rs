@@ -62,6 +62,7 @@ pub(super) fn apply(
                 }
                 let old=clip.extra.remove("concatOverlayMember");
                 if member {clip.extra.insert("concatOverlayMember".into(),serde_json::Value::Bool(true));}
+                else{applied|=clip.extra.remove("concatTypographyLink").is_some();}
                 applied |= old.as_ref()!=clip.extra.get("concatOverlayMember");
             }
             if let Some(link)=patch.typography_link{

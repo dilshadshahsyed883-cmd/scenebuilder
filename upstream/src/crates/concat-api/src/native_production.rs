@@ -1184,6 +1184,7 @@ pub fn overlay_operation_schema()->Value{
         "presetId":{"type":"string","minLength":1,"maxLength":128,"description":"Native overlay ID or custom:<name> from the overlay catalogue; prepare/import portable PNG assets before the batch."},
         "asTemplate":{"type":"boolean","description":"Custom saved scene only; collapse its outer native compound group into one timeline clip."},
         "templateLinkId":{"type":"string","minLength":1,"maxLength":128},
+        "linkTemplate":{"type":"boolean","description":"Opt-in persistent link for a saved editable composition."},
         "templateOverrides":{"type":"array","minItems":1,"maxItems":96,"description":"Custom preset only. Zero-based layer indices from preset_catalogue includeSettings; replace text, same-kind imported media or colors without changing stored layout.","items":{"type":"object","properties":{"layerIndex":{"type":"integer","minimum":0,"maximum":23},"field":{"enum":["content","mediaId","color","background","strokeColor","fill","stroke"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["layerIndex","field","value"],"additionalProperties":false}},
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
@@ -2567,7 +2568,7 @@ pub trait NativeEditor {
     /// Create editable native overlay children and group them in one production
     /// transaction. A shared opacity envelope is applied to each child.
     fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{
-        if op.get("templateOverrides").is_some()||op.get("asTemplate").is_some(){return Err(invalid("Resolve custom template parameters before native placement"));}
+        if op.get("templateOverrides").is_some()||op.get("asTemplate").is_some()||op.get("linkTemplate").is_some(){return Err(invalid("Resolve custom template parameters before native placement"));}
         let hierarchy=portable_overlay_hierarchy(op)?;
         let parent_style=op.get("parentStyle").map(portable_overlay_parent).transpose()?;
         if parent_style.is_some() && !op["layers"].as_array().is_some_and(|layers|layers.len()>=2){
@@ -2594,6 +2595,7 @@ pub trait NativeEditor {
             _=>return Err(invalid("Supply exactly one preset or a custom layer list")),
         };
         let background=op["background"].as_str().unwrap_or("original");
+        if op.get("templateLinkId").is_some()&&(background!="original"||layers.len()<2){return Err(invalid("Linked placement requires an intact saved composition"));}
         if background!="blurred"&&op.get("backgroundBlurRadius").is_some(){return Err(invalid("Blur radius requires blurred background"));}
         if background!="image"&&op.get("backgroundGradient").is_some(){return Err(invalid("Gradient metadata requires an image background"));}
         match background {
@@ -2820,6 +2822,20 @@ pub trait NativeEditor {
                 commands.extend(title_commands(&id,&json!({"keys":keys}))?);
             }
             self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
+            if let Some(master)=op["templateLinkId"].as_str(){
+                let c=self.clip(&id).ok_or_else(||refused("Linked child missing"))?;
+                let baseline=if is_title(c){
+                    let raw=serde_json::to_value(c.text.as_ref().expect("title")).map_err(|e|ApiError::failed(e.to_string()))?;
+                    let mut map=serde_json::Map::new();
+                    for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop","opacity"]{
+                        map.insert(key.into(),raw.get(key).cloned().unwrap_or(Value::Null));
+                    }
+                    Some(Value::Object(map))
+                }else{c.shape.as_ref().map(|shape|json!({"fill":shape.fill,"stroke":shape.stroke}))};
+                if let Some(baseline)=baseline{
+                    self.apply_result(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{typography_link:Some(json!({"id":master,"slot":ids.len(),"baseline":baseline})),..Default::default()}}).map_err(ApiError::failed)?;
+                }
+            }
             ids.push(id);
         }
         if !hierarchy.is_empty(){
@@ -3001,8 +3017,9 @@ pub trait NativeEditor {
                     commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
                 }else if c.kind==ClipKind::Shape{
                     if fields.keys().any(|k|!matches!(k.as_str(),"fill"|"stroke")){return Err(invalid("Shape parameters accept fill or stroke"));}
-                    let fill=fields.get("fill").map(overlay_hex).transpose()?;
-                    let stroke=fields.get("stroke").map(overlay_hex).transpose()?;
+                    let paint=|value:&Value|if value.as_str()==Some(""){Ok(String::new())}else{overlay_hex(value)};
+                    let fill=fields.get("fill").map(paint).transpose()?;
+                    let stroke=fields.get("stroke").map(paint).transpose()?;
                     commands.push(Command::UpdateClip{clip_id:id,patch:ClipPatch{shape_fill:fill,shape_stroke:stroke,..Default::default()}});
                 }else if c.kind==ClipKind::Layer{
                     if fields.len()!=1||!fields.contains_key("blurRadius")||c.video_effects.len()!=1||c.video_effects[0].id!="concat.gaussian-blur"||!c.video_effects[0].keys.is_empty(){return Err(refused("Expected a static native blur background"));}

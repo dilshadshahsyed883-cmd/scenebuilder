@@ -4989,12 +4989,16 @@ impl Studio {
                             }
                             if let Some(value)=layer.get("textOpacity"){patch.insert("opacity".into(),value.clone());}
                         }
+                        let current=serde_json::to_value(c.text.as_ref().ok_or("Missing title style")?).map_err(|e|e.to_string())?;
+                        patch.retain(|key,value|current[key.as_str()]!=*value);
                         if !patch.is_empty(){
                             params.push(serde_json::json!({"clipId":c.id,"field":"textStyle","value":serde_json::Value::Object(patch).to_string()}));
                         }
                     }else if c.kind==model::ClipKind::Shape&&style_mode!=1{
                         for key in ["fill","stroke"]{
-                            if let Some(value)=layer[key].as_str().filter(|v|!v.is_empty()){
+                            let shape=c.shape.as_ref().ok_or("Missing shape style")?;
+                            let current=if key=="fill"{shape.fill.as_str()}else{shape.stroke.as_str()};
+                            if let Some(value)=layer[key].as_str().filter(|v|*v!=current){
                                 params.push(serde_json::json!({"clipId":c.id,"field":key,"value":value}));
                             }
                         }
@@ -5056,7 +5060,7 @@ impl Studio {
                     if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
                     let link=c.extra.get("concatTypographyLink");
                     let (field,value)=match mode{
-                        0=>("typographyLink",serde_json::json!({"id":master,"slot":index})),
+                        0=>{if link.is_some_and(|v|v["id"].as_str()==master&&v["slot"].as_u64()==Some(index as u64)){continue;}("typographyLink",serde_json::json!({"id":master,"slot":index}))},
                         2=>{if link.is_none(){continue;}("typographyLink",serde_json::Value::Null)},
                         _=>{
                             if link.is_none_or(|v|v["id"].as_str()!=master||v["slot"].as_u64()!=Some(index as u64)){return Err("Linked layer identity changed; relink the composition".into());}
@@ -5065,6 +5069,9 @@ impl Studio {
                             let keys:&[&str]=if c.kind==model::ClipKind::Text{&["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop"]}else{&["fill","stroke"]};
                             for key in keys{if let Some(v)=layer.get(*key){style.insert((*key).into(),v.clone());}else if matches!(*key,"decoration"|"backdrop"){style.insert((*key).into(),serde_json::Value::Null);}}
                             if let Some(v)=layer.get("textOpacity"){style.insert("opacity".into(),v.clone());}
+                            let current=if c.kind==model::ClipKind::Text{serde_json::to_value(c.text.as_ref().ok_or("Missing title style")?).map_err(|e|e.to_string())?}else{let shape=c.shape.as_ref().ok_or("Missing shape style")?;serde_json::json!({"fill":shape.fill,"stroke":shape.stroke})};
+                            let old=&link.expect("checked link")["baseline"];
+                            style.retain(|key,value|current[key.as_str()]==old[key.as_str()]&&current[key.as_str()]!=*value);
                             if style.is_empty(){continue;}
                             ("typographySync",serde_json::json!({"id":master,"slot":index,"style":style}))
                         }
@@ -5073,10 +5080,10 @@ impl Studio {
                 }
                 if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
             }
-            if ops.is_empty(){return Err("No eligible linked typography groups".into());}
             Ok(ops)
         })();
         match result{
+            Ok(ops) if ops.is_empty()=>self.notify("No typography link changes needed",false),
             Ok(ops)=>{match self.live_production(serde_json::json!({"action":"batch_edit","operations":ops,"requireAll":true})){
                 Ok(_)=>self.notify("Typography links updated",false),Err(e)=>self.notify(&e.message,true)
             }},
@@ -5090,14 +5097,14 @@ impl Studio {
             matches!(m.kind,model::MediaKind::Image|model::MediaKind::Video)).map(|m|m.id.clone())
     }
 
-    pub(crate) fn apply_editable_scene_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData]){
+    pub(crate) fn apply_editable_scene_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData],linked:bool){
         if self.session.is_none(){return;}
         if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting templates",true);return;}
         let start=f64::from(self.playhead.max(0.0));
         let overrides=fields.iter().filter(|row|!row.description.is_empty()).map(|row|serde_json::json!({
             "layerIndex":row.group,"field":row.category.as_str(),"value":row.description.as_str()
         })).collect::<Vec<_>>();
-        let mut op=serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration,"asTemplate":true});
+        let mut op=serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration,"asTemplate":true,"linkTemplate":linked});
         if !overrides.is_empty(){op["templateOverrides"]=serde_json::json!(overrides);}
         let mut resolved=match concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,&[op]){
             Ok(ops)=>ops,Err(e)=>{self.notify(&e.message,true);return;}
@@ -5377,19 +5384,19 @@ impl Studio {
         rows
     }
 
-    pub(crate) fn overlay_library_edit(&mut self,mode:&str,id:&str,name:&str){
-        let result=(||->Result<(),String>{
+    pub(crate) fn overlay_library_edit(&mut self,mode:&str,id:&str,name:&str)->Option<String>{
+        let result=(||->Result<String,String>{
             let recipe=if matches!(mode,"save"|"update"){
                 let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
                 Some(concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?)
             }else{None};
             let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
-            concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe).map_err(|e|e.message)?;
+            let edited=concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe).map_err(|e|e.message)?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
             self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
-            Ok(())
+            Ok(edited["id"].as_str().unwrap_or("").to_owned())
         })();
-        match result{Ok(())=>self.notify("Overlay library updated",false),Err(error)=>self.notify(&error,true)}
+        match result{Ok(id)=>{self.notify("Overlay library updated",false);Some(id)},Err(error)=>{self.notify(&error,true);None}}
     }
 
     fn selected_overlay_group(&self)->Option<String>{

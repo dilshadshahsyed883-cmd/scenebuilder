@@ -653,6 +653,8 @@ pub(super) fn apply(
                     let mut collapsed = crate::drag_edit::collapsed_group_ids(clip);
                     let old = clip.extra.remove(crate::drag_edit::GROUP_KEY);
                     if !grouped {
+                        // Removing an outer composition invalidates its slot linkage.
+                        applied |= clip.extra.remove("concatTypographyLink").is_some();
                         if let Some(g) = old.as_ref().and_then(serde_json::Value::as_str) {
                             collapsed.retain(|v| v != g);
                         }
