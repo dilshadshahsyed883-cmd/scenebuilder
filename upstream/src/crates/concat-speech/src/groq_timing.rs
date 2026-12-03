@@ -52,6 +52,103 @@ pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
     Ok(imported)
 }
 
+/// Raw provider timestamps belong to the original media clock, while portable
+/// caption JSON belongs to the exact clip playback clock. Validate before
+/// projecting; never stretch the full transcript to fit a trimmed clip.
+pub fn import_transcript_for_clip(value:&Value,media_duration:Option<f64>,
+    source_start:f64,playback_duration:f64,speed:f64)->Result<Value,String>{
+    if !source_start.is_finite() || source_start<0.0 || !playback_duration.is_finite()
+        || playback_duration<=0.0 || playback_duration>14400.0
+        || !speed.is_finite() || !(0.01..=100.0).contains(&speed) {
+        return Err("Invalid narration playback window".into());
+    }
+    let limit=(playback_duration*1000.0).round() as u64;
+    if limit==0 {return Err("Invalid narration duration".into());}
+    if !value["timeBase"].is_null(){return import_transcript(value,limit);}
+    let original=media_duration.filter(|v|v.is_finite()&&*v>0.0&&*v<=14400.0)
+        .ok_or("Original narration media duration is unavailable")?;
+    let original_limit=(original*1000.0).round() as u64;
+    let window_end=source_start+playback_duration*speed;
+    if !window_end.is_finite() || window_end>original+0.05 || source_start>=original {
+        return Err("Narration playback window exceeds original media duration".into());
+    }
+    let full=import_transcript(value,original_limit)?;
+    if source_start==0.0 && speed==1.0 && limit==original_limit {return Ok(full);}
+    let project=|a:u64,b:u64|->Result<Option<(u64,u64)>,String>{
+        let start=(a as f64/1000.0).max(source_start);
+        let end=(b as f64/1000.0).min(window_end);
+        if end<=start{return Ok(None);}
+        let x=(((start-source_start)/speed)*1000.0).round().clamp(0.0,limit as f64) as u64;
+        let y=(((end-source_start)/speed)*1000.0).round().clamp(0.0,limit as f64) as u64;
+        if y<=x{return Err("Narration interval cannot be represented at this playback speed".into());}
+        Ok(Some((x,y)))
+    };
+    let cues=full["cues"].as_array().ok_or("Missing validated narration cues")?;
+    let mut mapped=if full["timing"]=="segment-timestamps" {
+        let mut segments=Vec::new();
+        for cue in cues {
+            if let Some((a,b))=project(cue["startMs"].as_u64().ok_or("Missing segment start")?,
+                cue["endMs"].as_u64().ok_or("Missing segment end")?)? {
+                segments.push(json!({"startMs":a,"endMs":b,"text":cue["text"]}));
+            }
+        }
+        import_segments(&json!(segments),limit)?
+    }else{
+        let mut words=Vec::new();
+        for cue in cues {
+            for word in cue["words"].as_array().ok_or("Missing validated words")? {
+                if let Some((a,b))=project(word["startMs"].as_u64().ok_or("Missing word start")?,
+                    word["endMs"].as_u64().ok_or("Missing word end")?)? {
+                    words.push(json!({"text":word["text"],"startMs":a,"endMs":b}));
+                }
+            }
+        }
+        let mut transcript=make_transcript(&words)?;
+        transcript["timing"]=json!("imported-word-timestamps");
+        if !valid_transcript(&transcript,limit){return Err("Invalid projected narration timings".into());}
+        transcript
+    };
+    if let Some(report)=full.get("normalization"){mapped["normalization"]=report.clone();}
+    // Source segments use original-media time, so do not attach them to a
+    // playback-clock portable export.
+    Ok(mapped)
+}
+
+#[cfg(test)]
+mod clip_import_tests {
+    use super::*;
+    #[test]
+    fn original_clock_trim_split_and_speed() {
+        let raw=json!({"duration":10.0,"words":[
+            {"word":"before","start":0.0,"end":1.0},
+            {"word":"inside","start":3.0,"end":4.0},
+            {"word":"edge","start":5.5,"end":7.0},
+            {"word":"after","start":8.0,"end":9.0}]});
+        let before=raw.clone();
+        let t=import_transcript_for_clip(&raw,Some(10.0),2.0,2.0,2.0).unwrap();
+        let words:Vec<_>=t["cues"].as_array().unwrap().iter()
+            .flat_map(|c|c["words"].as_array().unwrap().iter()).collect();
+        assert_eq!(words.len(),2);
+        assert_eq!(words[0]["startMs"],500);
+        assert_eq!(words[0]["endMs"],1000);
+        assert_eq!(words[1]["startMs"],1750);
+        assert_eq!(words[1]["endMs"],2000);
+        assert!(valid_transcript(&t,2000));
+        assert_eq!(raw,before);
+        assert!(import_transcript_for_clip(&raw,Some(9.0),2.0,2.0,2.0).is_err());
+        assert!(import_transcript_for_clip(&raw,Some(10.0),9.0,2.0,1.0).is_err());
+    }
+    #[test]
+    fn trim_from_zero_uses_full_media_duration() {
+        let raw=json!({"duration":1091.474,"words":[
+            {"word":"opening","start":0.22,"end":0.32},
+            {"word":"ending","start":1090.6655,"end":1091.474}]});
+        let t=import_transcript_for_clip(&raw,Some(1091.496),0.0,31.6932,1.0).unwrap();
+        assert_eq!(t["cues"][0]["text"],"opening");
+        assert!(valid_transcript(&t,31693));
+    }
+}
+
 /// Timed phrases from a shared narration sidecar; never invent word timing.
 /// A phrase-only transcript is analysis-only, not a trusted Groq/GPU cache.
 fn import_segments(value:&Value,duration:u64)->Result<Value,String>{
