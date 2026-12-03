@@ -12,10 +12,7 @@ export component CanvasMotionPanel inherits VerticalLayout {
     in-out property <int> preset: 0;
     in property <bool> inspector-mode: false;
     property <CanvasMotionData> settings <=> Keyframes.canvas-motion;
-    in-out property <bool> smart-mode: false;
-    in-out property <float> smart-start: 1.0;
-    in-out property <float> smart-peak: 1.12;
-    in-out property <float> smart-end: 1.04;
+    in-out property <bool> smart-mode <=> Keyframes.smart-motion-mode;
     spacing: 8px;
 
     if !root.inspector-mode: Text {
@@ -36,10 +33,10 @@ export component CanvasMotionPanel inherits VerticalLayout {
     }
     if root.smart-mode: VerticalLayout {
         spacing: 8px;
-        Text { text: "Relative to existing scale; background, mask and frame stay unchanged. Use Apply Smart Motion below."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-        Param { label: "Smart Start Scale"; value <=> root.smart-start; minimum: 1; maximum: 2; step: 0.01; default-value: 1; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
-        Param { label: "Smart Peak Scale"; value <=> root.smart-peak; minimum: 1; maximum: 2; step: 0.01; default-value: 1.12; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
-        Param { label: "Smart End Scale"; value <=> root.smart-end; minimum: 1; maximum: 2; step: 0.01; default-value: 1.04; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
+        Text { text: "Relative to existing scale; background, mask and frame stay unchanged. Use the existing Apply buttons."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+        Param { label: "Smart Start Scale"; value <=> Keyframes.smart-motion-scales.start; minimum: 1; maximum: 2; step: 0.01; default-value: 1; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
+        Param { label: "Smart Peak Scale"; value <=> Keyframes.smart-motion-scales.peak; minimum: 1; maximum: 2; step: 0.01; default-value: 1.12; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
+        Param { label: "Smart End Scale"; value <=> Keyframes.smart-motion-scales.end; minimum: 1; maximum: 2; step: 0.01; default-value: 1.04; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
     }
     if !root.smart-mode: Text {
         text: "Full-frame picture scale • 90% start / 100% peak / 90% end by default";
@@ -150,10 +147,6 @@ export component CanvasMotionPanel inherits VerticalLayout {
         options: ["Linear", "Smooth", "Cinematic"];
         current: root.settings.easing;
         changed(index) => { root.settings.easing = index; }
-    }
-    if root.smart-mode: Button {
-        label: "Apply Smart Motion";
-        clicked => { Keyframes.apply-smart-motion(root.preset, root.images, root.videos, root.selected-only, root.settings, root.smart-start, root.smart-peak, root.smart-end); }
     }
     // Save Default / Reset Default are rendered once by the shared
     // animation inspector, which applies to Basic, Physics and Canvas.
