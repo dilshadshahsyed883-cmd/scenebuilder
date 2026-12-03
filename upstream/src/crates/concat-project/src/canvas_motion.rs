@@ -165,6 +165,28 @@ impl CanvasMotionPreset {
         frame: f64,
         controls: CanvasMotionControls,
     ) -> Result<Vec<ClipKey>, PresetError> {
+        self.keys_impl(clip, frame, controls, false)
+    }
+
+    /// Independent Smart Motion: scale is relative to the existing content
+    /// transform, and the background, mask and fixed Canvas viewport are not
+    /// changed. The legacy inset motion path remains byte-for-byte compatible.
+    pub fn smart_keys(
+        self,
+        clip: &Clip,
+        frame: f64,
+        controls: CanvasMotionControls,
+    ) -> Result<Vec<ClipKey>, PresetError> {
+        self.keys_impl(clip, frame, controls, true)
+    }
+
+    fn keys_impl(
+        self,
+        clip: &Clip,
+        frame: f64,
+        controls: CanvasMotionControls,
+        independent: bool,
+    ) -> Result<Vec<ClipKey>, PresetError> {
         if !clip.kind.is_visual() {
             return Err(PresetError::NeedsPicture);
         }
@@ -179,7 +201,8 @@ impl CanvasMotionPreset {
         ].iter().any(|property| clip.is_keyed(*property)) {
             return Err(PresetError::AlreadyKeyed);
         }
-        if !controls.valid() {
+        let valid = if independent { controls.valid_smart() } else { controls.valid() };
+        if !valid {
             return Err(PresetError::NoChange);
         }
         let last = (clip.duration / frame - 1e-9).ceil() - 1.0;
@@ -286,7 +309,7 @@ impl CanvasMotionPreset {
                 let envelope = u * (1.0 - u) * (u - peak).abs();
                 scale += 0.12 * controls.strength * wave * envelope;
             }
-            scale = scale.clamp(0.05, 1.0);
+            scale = if independent { scale.clamp(1.0, 2.0) } else { scale.clamp(0.05, 1.0) };
             let reverse = controls.reverse ^ (self == Self::ReverseCorner);
             let path_time = if reverse { 1.0 - u } else { u };
             // Speed changes trajectory cadence but never shortens Auto Fit or
@@ -383,9 +406,22 @@ impl CanvasMotionPreset {
                 }
                 _ => interpolate(from, to, t),
             };
-            let room = (1.0 - scale) / 2.0;
-            let x = (path[0] * controls.strength).clamp(-room, room);
-            let y = (path[1] * controls.strength).clamp(-room, room);
+            let (scale, x, y) = if independent {
+                // Retain the authored baseline (e.g. video scale 130%, Y +9).
+                // Conservative zoom-derived travel budget; exact crop coverage
+                // remains dependent on source aspect and the fixed viewport.
+                let base = clip.scale.max(1.0);
+                let target = (base * scale).clamp(1.0, crate::model::ranges::MAX_SCALE);
+                let room = ((target / base - 1.0) / 2.0).max(0.0);
+                let limit = crate::model::ranges::MAX_OFFSET;
+                (target,
+                    (clip.offset_x + (path[0] * controls.strength).clamp(-room, room)).clamp(-limit, limit),
+                    (clip.offset_y + (path[1] * controls.strength).clamp(-room, room)).clamp(-limit, limit))
+            } else {
+                let room = (1.0 - scale) / 2.0;
+                (scale, (path[0] * controls.strength).clamp(-room, room),
+                    (path[1] * controls.strength).clamp(-room, room))
+            };
             let opacity = if self == Self::FadeScale {
                 clip.opacity * ease(u)
             } else if self == Self::InHoldOut {
@@ -421,6 +457,33 @@ impl CanvasMotionPreset {
         canonical.sort_keys();
         Ok(canonical.keys)
     }
+    /// Build an undoable independent native animation. Keep a separate stable
+    /// ownership namespace so Canvas layout changes do not delete Smart Motion.
+    /// Legacy styled Canvas motion must be resolved explicitly before switching.
+    pub fn smart_command(
+        self,
+        clip: &Clip,
+        frame: f64,
+        controls: CanvasMotionControls,
+    ) -> Result<Command, PresetError> {
+        if clip.extra.contains_key("canvasOwner")
+            || crate::motion_preset::generated_ownership(clip).is_some_and(|owned| owned.style.is_some())
+        {
+            return Err(PresetError::AlreadyKeyed);
+        }
+        let base = crate::motion_preset::preset_base(clip, std::iter::empty())
+            .ok_or(PresetError::AlreadyKeyed)?;
+        let keys = self.smart_keys(&base, frame, controls)?;
+        Ok(Command::ApplyGeneratedMotion {
+            clip_id: clip.id.clone(),
+            expected_keys: clip.keys.clone(),
+            keys,
+            preset: self.id().replacen("canvas-motion.", "smart-motion.", 1),
+            canvas_style: None,
+            recipe: Some(serde_json::json!({"version": 1, "mode": "independent", "frame": frame, "controls": controls})),
+        })
+    }
+
     pub fn command(
         self,
         clip: &Clip,
@@ -519,6 +582,19 @@ impl Default for CanvasMotionControls {
     }
 }
 impl CanvasMotionControls {
+    /// Defaults for independent motion, relative to the existing clip scale.
+    pub fn smart_defaults() -> Self {
+        Self { start_scale: 1.0, middle_scale: 1.12, end_scale: 1.04,
+            strength: 0.65, ..Self::default() }
+    }
+
+    /// Reuse all legacy validation except the independent zoom envelope.
+    pub fn valid_smart(self) -> bool {
+        [self.start_scale, self.middle_scale, self.end_scale].into_iter()
+            .all(|v| v.is_finite() && (1.0..=2.0).contains(&v))
+            && Self { start_scale: 1.0, middle_scale: 1.0, end_scale: 1.0, ..self }.valid()
+    }
+
     pub fn valid(self) -> bool {
         // Older saved values below the new inspector's 40% floor remain
         // loadable rather than being silently discarded on upgrade.
@@ -587,6 +663,27 @@ mod tests {
     use crate::{DocumentSettings, Editor};
     use std::sync::Arc;
 
+
+    #[test]
+    fn independent_motion_retains_baseline_and_uses_no_canvas_style() {
+        let mut clip = Clip::blank("smart", "T1", ClipKind::Video, "video", 0.0, 4.0);
+        clip.scale = 1.3;
+        clip.offset_y = 0.09;
+        clip.background = Some(Background::Blur { amount: 0.7 });
+        let controls = CanvasMotionControls::smart_defaults();
+        let keys = CanvasMotionPreset::TopLeft.smart_keys(&clip, 1.0/30.0, controls).unwrap();
+        let scales: Vec<_> = keys.iter().filter(|k| k.property == KeyProperty::Scale).collect();
+        assert!((scales.first().unwrap().value - 1.3).abs() < 1e-9);
+        assert!(scales.iter().all(|k| k.value >= 1.3));
+        assert!(scales.iter().any(|k| k.value > 1.4));
+        match CanvasMotionPreset::TopLeft.smart_command(&clip, 1.0/30.0, controls).unwrap() {
+            Command::ApplyGeneratedMotion { preset, canvas_style, .. } => {
+                assert_eq!(preset, "smart-motion.top-left");
+                assert!(canvas_style.is_none());
+            }
+            _ => panic!("expected native generated motion"),
+        }
+    }
 
     #[test]
     fn fewer_than_three_visible_frames_never_fake_a_middle_peak() {
