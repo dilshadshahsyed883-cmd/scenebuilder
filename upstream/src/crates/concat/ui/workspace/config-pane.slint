@@ -577,6 +577,8 @@ export component ConfigPane inherits Rectangle {
                     if Keyframes.animation-phase != 0 && Keyframes.animation-selected >= 0: VerticalLayout {
                         spacing: 8px;
                         Text { text: "IN / OUT Settings"; color: Theme.fg; font-size: Theme.fs; font-weight: Theme.weight-title; }
+                        HorizontalLayout { spacing:8px; Check { checked:Keyframes.smart-motion-mode; toggled(on) => { Keyframes.smart-motion-mode=on; } } Text { text:"Independent Smart Motion for Canvas slots"; color:Theme.fg; } }
+                        if Keyframes.smart-motion-mode: Text { text:"Each Canvas slot uses its saved Smart Motion defaults. Configure and save them in Full Clip first."; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
                         Text { text: "IN: " + root.motion-name(Keyframes.animation-in-index); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
                         if Keyframes.animation-in-index >= 0: Param { label: "IN duration"; value <=> Keyframes.animation-in-seconds; minimum: 0.1; maximum: 10; step: 0.1; default-value: 0.6; unit: "s"; }
                         Text { text: "OUT: " + root.motion-name(Keyframes.animation-out-index); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
