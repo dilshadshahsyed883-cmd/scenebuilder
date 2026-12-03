@@ -947,6 +947,35 @@ impl Studio {
         }
     }
     /// Smart scale overrides use separate stable preference keys.
+    /// Save a portable single-operation Smart Motion preset using the existing
+    /// versioned editing-template library (shared with Live and Headless MCP).
+    pub fn save_named_smart_motion(&mut self,name:&str,index:i32,settings:crate::ui::CanvasMotionData,data:crate::ui::SmartMotionScales,images:bool,videos:bool,update:bool){
+        let result=(||->Result<(),String>{
+            let name=name.trim();
+            if name.is_empty()||name.chars().count()>128||name.chars().any(char::is_control){return Err("Enter a valid custom preset name".into());}
+            if canvas_preset_index(index).is_none(){return Err("Choose a Smart Motion preset".into());}
+            let kind=match (images,videos){(true,true)=>"both",(true,false)=>"image",(false,true)=>"video",_=>return Err("Choose Images or Video Clips first".into())};
+            let mut controls=canvas_controls(&settings);
+            controls.start_scale=f64::from(data.start);controls.middle_scale=f64::from(data.peak);controls.end_scale=f64::from(data.end);
+            let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(data.rotation),
+                easing:u8::try_from(data.easing).unwrap_or(255),bezier:[data.x1,data.y1,data.x2,data.y2].map(f64::from)};
+            if !controls.valid_smart()||!extra.valid(){return Err("Invalid Smart Motion settings".into());}
+            let mut raw=serde_json::to_value(controls).map_err(|e|e.to_string())?;
+            if let Some(fields)=raw.as_object_mut(){fields.remove("blur");fields.insert("smart_extra".into(),serde_json::json!(extra));}
+            if update{
+                let existing=concat_mcp::production::smart_templates::get(&self.host.dirs.config,name).map_err(|e|e.message)?;
+                if !existing["operations"].as_array().is_some_and(|ops|ops.len()==1&&ops[0]["action"]=="bulk_animation"&&ops[0]["mode"]=="smart_apply"){
+                    return Err("Only named Smart Motion presets may be updated here".into());
+                }
+            }
+            let recipe=serde_json::json!({"version":1,"name":name,"seed":"smart-motion-preset-v1","samplePercent":100,"adaptive":false,
+                "operations":[{"action":"bulk_animation","mode":"smart_apply","presetIndex":index,"target":{"kind":kind},"settings":raw}]});
+            let spec=serde_json::json!({"mode":if update{"update"}else{"save"},"id":name,"name":name,"confirm":true,"recipe":recipe});
+            concat_mcp::production::smart_templates::edit(&self.host.dirs.config,&spec).map_err(|e|e.message)?;
+            Ok(())
+        })();
+        match result{Ok(())=>self.notify("Smart Motion preset saved in Templates; use Custom Templates to apply, rename or delete.",false),Err(error)=>self.notify(&error,true)}
+    }
     pub fn smart_motion_scales(&self,index:i32)->[f64;3] {
         let factory=[1.0,1.12,1.04];
         let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return factory;};
