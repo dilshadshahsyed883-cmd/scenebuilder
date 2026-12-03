@@ -351,6 +351,7 @@ pub fn schema(name:&str)->Value{
             props["confirm"]=json!({"const":true});required.extend(["clipId","gradient","confirm","expectedRevision"]);
         },
         "overlay_asset_prepare"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
+            props["name"]=json!({"type":"string","minLength":1,"maxLength":80});
             props["gradient"]=json!({"type":"object","properties":{"from":{"type":"string","minLength":7,"maxLength":9},"to":{"type":"string","minLength":7,"maxLength":9},"angle":{"type":"number","minimum":-360,"maximum":360}},"required":["from","to"],"additionalProperties":false});
             props["confirm"]=json!({"const":true});required.push("confirm");},
         "sfx_library"=>{props["mode"]=json!({"type":"string","enum":["prepare","favorite"]});props["id"]=json!({"type":"string","minLength":1,"maxLength":128});props["favorite"]=json!({"type":"boolean"});props["confirm"]=json!({"type":"boolean","enum":[true]});required.extend(["mode","id","confirm"]);},

@@ -30,7 +30,7 @@ impl State{
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            let mut entries=if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::overlay_asset_catalogue()?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
+            let mut entries=if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::shared_overlay_asset_catalogue(&api.dirs().config)?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
                 {let settings=args["includeSettings"]==true;let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));json!(rows)}
             }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let mut prefs=favorite_preferences(api);
@@ -151,10 +151,8 @@ impl State{
             if let Some(expected)=args.get("expectedRevision"){if expected.as_str()!=Some(production::revision(&view["project"]).as_str()){return Err(refused("Project revision changed"));}}
             let project=std::path::Path::new(path).canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
             if !api.roots().iter().any(|root|project.starts_with(root)){return Err(refused("Overlay project outside authorized roots"));}
-            if args.get("gradient").is_some()||args["id"].as_str().is_some_and(|id|id.starts_with("custom-")||id.starts_with("video-")){
-                let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
-                if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Custom overlay library outside authorized roots"));}
-            }
+            let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+            if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Shared overlay library outside authorized roots"));}
             return native_production::prepare_overlay_asset(&api.dirs().config,&project,&args);
         }
         if spec["action"]=="sfx_library"{

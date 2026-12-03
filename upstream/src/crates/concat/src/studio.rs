@@ -4795,8 +4795,7 @@ impl Studio {
         }
         let (file,width,height)=concat_api::native_production::materialize_portable_overlay_asset(
             &self.host.dirs.config,std::path::Path::new(project.path()),id).map_err(|e|e.message)?;
-        let name=concat_project::overlay_assets::builtin_catalog().ok().and_then(|v|v.into_iter().find(|a|a.id==id).map(|a|a.name))
-            .unwrap_or_else(||"Custom overlay PNG".into());
+        let name=concat_api::native_production::overlay_display_name(&file,id);
         let path = file.to_string_lossy().into_owned();
         let existing = self.project().media.iter().find(|m| m.path == path).map(|m| m.id.clone());
         let media_id = match existing {

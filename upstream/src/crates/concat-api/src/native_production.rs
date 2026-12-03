@@ -1283,6 +1283,37 @@ pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
         "placementAction":"overlay_add","layerKind":"image"})).collect::<Vec<_>>()))
 }
 
+/// Discover shared custom PNGs as well as the embedded catalogue.
+pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,ApiError>{
+    let mut rows=overlay_asset_catalogue()?.as_array().cloned().unwrap_or_default();
+    if !config.join("overlay-assets").exists(){return Ok(json!(rows));}
+    let folder=video_asset_folder(config,false)?;
+    let mut custom=std::collections::BTreeMap::<String,std::path::PathBuf>::new();
+    for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+        let Some(filename)=path.file_name().and_then(|s|s.to_str()) else{continue;};
+        let filename=filename.rsplit_once("--").map_or(filename,|(_,id)|id);
+        let Some(id)=filename.strip_suffix(".png") else{continue;};
+        if !id.starts_with("custom-")||!concat_project::overlay_assets::valid_asset_id(id){continue;}
+        let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
+        if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe shared overlay PNG"));}
+        let id=id.to_owned();
+        if let Some(existing)=custom.get(&id){
+            if existing.file_name().and_then(|s|s.to_str())==Some(filename){continue;}
+        }
+        custom.insert(id,path);
+    }
+    for (id,path) in custom{
+        let bytes=overlay_png_bytes(&path)?;
+        if overlay_hash(&bytes)!=id{return Err(refused("Shared overlay content hash mismatch"));}
+        let (width,height)=overlay_png_dimensions(&bytes)?;
+        rows.push(json!({"id":id,"name":overlay_display_name(&path,&id),"category":"Custom",
+            "family":"overlay-asset","width":width,"height":height,
+            "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"}));
+    }
+    Ok(json!(rows))
+}
+
 /// Asset preparation does not edit the timeline or import media. It must run
 /// outside dry runs so the user can explicitly import a known path afterward.
 const OVERLAY_ASSET_LIMIT: usize=16*1024*1024;
@@ -1324,48 +1355,111 @@ fn save_portable_overlay_asset(config:&std::path::Path,path:&std::path::Path)->R
             return Ok(asset.id.clone());
         }
     }
-    store_portable_overlay_bytes(config,&bytes)
+    let name=path.file_stem().and_then(|s|s.to_str()).unwrap_or("Custom overlay");
+    store_portable_overlay_bytes(config,&bytes,name)
 }
-fn store_portable_overlay_bytes(config:&std::path::Path,bytes:&[u8])->Result<String,ApiError>{
+/// Immutable content IDs are independent of readable filenames. Accept the
+/// old hash-only filenames so previously saved presets remain usable.
+fn named_asset_matches(path:&std::path::Path,filename:&str)->bool{
+    path.parent().and_then(|p|p.file_name()).and_then(|v|v.to_str())==Some("overlay-assets")
+        &&path.file_name().and_then(|v|v.to_str()).is_some_and(|v|v==filename
+            ||v.rsplit_once("--").is_some_and(|(name,id)|!name.is_empty()&&id==filename))
+}
+fn shared_asset_path(folder:&std::path::Path,filename:&str)->Result<Option<std::path::PathBuf>,ApiError>{
+    let legacy=folder.join(filename);
+    if std::fs::symlink_metadata(&legacy).is_ok(){return Ok(Some(legacy));}
+    let mut found=None;
+    for entry in std::fs::read_dir(folder).map_err(|e|ApiError::failed(e.to_string()))?{
+        let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+        if named_asset_matches(&path,filename){
+            if found.is_some(){return Err(refused("Duplicate overlay content IDs in asset library"));}
+            found=Some(path);
+        }
+    }
+    Ok(found)
+}
+fn readable_asset_slug(name:&str)->String{
+    let mut slug=String::new();
+    for ch in name.chars().take(80){
+        if ch.is_ascii_alphanumeric(){slug.push(ch.to_ascii_lowercase());}
+        else if !slug.is_empty()&&!slug.ends_with('-'){slug.push('-');}
+    }
+    let slug=slug.trim_end_matches('-');
+    if slug.is_empty(){"custom-overlay".into()}else{slug.to_owned()}
+}
+fn asset_library_lock(folder:&std::path::Path)->Result<std::fs::File,ApiError>{
+    let path=folder.join(".assets.lock");
+    if let Ok(meta)=std::fs::symlink_metadata(&path){
+        if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe overlay library lock"));}
+    }
+    let file=std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)
+        .map_err(|e|ApiError::failed(e.to_string()))?;
+    file.try_lock().map_err(|_|refused("Overlay asset library busy; retry"))?;
+    Ok(file)
+}
+fn write_shared_asset(folder:&std::path::Path,filename:&str,name:&str,bytes:&[u8])->Result<std::path::PathBuf,ApiError>{
+    use std::io::Write;
+    let path=folder.join(format!("{}--{filename}",readable_asset_slug(name)));
+    let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+        .map_err(|e|ApiError::failed(e.to_string()))?;
+    if let Err(e)=file.write_all(bytes).and_then(|_|file.sync_all()){
+        drop(file);let _=std::fs::remove_file(&path);return Err(ApiError::failed(e.to_string()));
+    }
+    Ok(path)
+}
+pub fn overlay_display_name(path:&std::path::Path,id:&str)->String{
+    if let Ok(catalog)=concat_project::overlay_assets::builtin_catalog(){
+        if let Some(asset)=catalog.into_iter().find(|a|a.id==id){return asset.name;}
+    }
+    if let Some((label,_))=path.file_name().and_then(|s|s.to_str()).and_then(|s|s.rsplit_once("--")){
+        return label.split('-').filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" ");
+    }
+    format!("Custom overlay {}",id.split('-').nth(1).unwrap_or(id).chars().take(8).collect::<String>())
+}
+fn store_portable_overlay_bytes(config:&std::path::Path,bytes:&[u8],name:&str)->Result<String,ApiError>{
     let id=overlay_hash(bytes);
-    let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
-    let folder=config.join("overlay-assets");
-    std::fs::create_dir_all(&folder).map_err(|e|ApiError::failed(e.to_string()))?;
-    if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder{
-        return Err(refused("Unsafe overlay library directory"));
+    let folder=video_asset_folder(config,true)?;
+    let _lock=asset_library_lock(&folder)?;
+    let filename=format!("{id}.png");
+    if let Some(path)=shared_asset_path(&folder,&filename)?{
+        if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path||overlay_png_bytes(&path)?!=bytes{
+            return Err(refused("Existing overlay asset differs; refusing overwrite"));
+        }
+        return Ok(id);
     }
     let mut total=0u64;let mut count=0usize;
     for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
         let entry=entry.map_err(|e|ApiError::failed(e.to_string()))?;
-        if entry.file_name().to_string_lossy().starts_with("custom-"){
+        let file=entry.file_name();let file=file.to_string_lossy();
+        if file.rsplit_once("--").map_or(file.as_ref(),|(_,id)|id).starts_with("custom-"){
             let meta=std::fs::symlink_metadata(entry.path()).map_err(|e|ApiError::failed(e.to_string()))?;
             if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe overlay library entry"));}
             count+=1;total=total.saturating_add(meta.len());
         }
     }
-    if !folder.join(format!("{id}.png")).exists()&&(count>=256||total.saturating_add(bytes.len() as u64)>256*1024*1024){
-        return Err(refused("Portable overlay asset library is full"));
-    }
-    concat_project::overlay_assets::materialize_bytes(&config,&id,&bytes).map_err(ApiError::failed)?;
+    if count>=256||total.saturating_add(bytes.len() as u64)>256*1024*1024{return Err(refused("Portable overlay asset library is full"));}
+    write_shared_asset(&folder,&filename,name,bytes)?;
     Ok(id)
 }
-pub fn materialize_portable_overlay_asset(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<(std::path::PathBuf,u32,u32),ApiError>{
+/// Prepare in the shared AppData library rather than duplicating into each
+/// project. Keep the project parameter for existing recipe callers.
+pub fn materialize_portable_overlay_asset(config:&std::path::Path,_project:&std::path::Path,id:&str)->Result<(std::path::PathBuf,u32,u32),ApiError>{
     use concat_project::overlay_assets::{builtin_png,materialize_bytes,valid_asset_id};
     if !valid_asset_id(id){return Err(invalid("Unknown overlay asset ID"));}
-    let bytes=if let Some(bytes)=builtin_png(id){bytes.to_vec()}else{
-        let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
-        let folder=config.join("overlay-assets");
-        if folder.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=folder{
-            return Err(refused("Unsafe overlay library directory"));
-        }
-        let path=folder.join(format!("{id}.png"));
-        if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path{return Err(refused("Unsafe overlay asset path"));}
-        let bytes=overlay_png_bytes(&path)?;
-        if overlay_hash(&bytes)!=id{return Err(refused("Portable PNG content hash mismatch"));}
-        bytes
+    std::fs::create_dir_all(config).map_err(|e|ApiError::failed(e.to_string()))?;
+    let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    let path=if let Some(bytes)=builtin_png(id){
+        materialize_bytes(&config,id,bytes).map_err(ApiError::failed)?
+    }else{
+        let folder=video_asset_folder(&config,false)?;
+        shared_asset_path(&folder,&format!("{id}.png"))?.ok_or_else(||refused("Shared overlay asset missing"))?
     };
+    if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path{return Err(refused("Unsafe overlay asset path"));}
+    let bytes=overlay_png_bytes(&path)?;
+    if builtin_png(id).map_or_else(||overlay_hash(&bytes)!=id,|expected|expected!=bytes.as_slice()){
+        return Err(refused("Portable PNG content hash mismatch"));
+    }
     let (w,h)=overlay_png_dimensions(&bytes)?;
-    let path=materialize_bytes(project,id,&bytes).map_err(ApiError::failed)?;
     Ok((path,w,h))
 }
 
@@ -1405,61 +1499,52 @@ fn video_asset_folder(root:&std::path::Path,create:bool)->Result<std::path::Path
     }
     Ok(folder)
 }
-fn write_video_asset(folder:&std::path::Path,id:&str,bytes:&[u8])->Result<std::path::PathBuf,ApiError>{
-    use std::io::Write;
-    let path=folder.join(video_asset_filename(id)?);
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path){
-        Ok(mut file)=>{
-            if let Err(e)=file.write_all(bytes).and_then(|_|file.sync_all()){
-                drop(file);let _=std::fs::remove_file(&path);return Err(ApiError::failed(e.to_string()));
-            }
-        },
-        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{
-            if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path||video_asset_bytes(&path)?!=bytes{
-                return Err(refused("Existing overlay video differs; refusing overwrite"));
-            }
-        },
-        Err(e)=>return Err(ApiError::failed(e.to_string())),
-    }
-    Ok(path)
-}
 fn save_portable_overlay_video(config:&std::path::Path,path:&std::path::Path)->Result<String,ApiError>{
     let ext=path.extension().and_then(|s|s.to_str()).map(|s|s.to_ascii_lowercase())
         .filter(|s|matches!(s.as_str(),"mp4"|"mov"|"mkv"|"webm")).ok_or_else(||invalid("Use MP4, MOV, MKV or WebM for portable overlays"))?;
     let bytes=video_asset_bytes(path)?;
     let id=video_asset_id(&bytes,&ext);
     let folder=video_asset_folder(config,true)?;
+    let _lock=asset_library_lock(&folder)?;
     let filename=video_asset_filename(&id)?;
+    if let Some(existing)=shared_asset_path(&folder,&filename)?{
+        if existing.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=existing||video_asset_bytes(&existing)?!=bytes{
+            return Err(refused("Existing overlay video differs; refusing overwrite"));
+        }
+        return Ok(id);
+    }
     let mut count=0usize;let mut total=0u64;
     for entry in std::fs::read_dir(&folder).map_err(|e|ApiError::failed(e.to_string()))?{
         let entry=entry.map_err(|e|ApiError::failed(e.to_string()))?;
-        if entry.file_name().to_string_lossy().starts_with("video-"){
+        let file=entry.file_name();let file=file.to_string_lossy();
+        if file.rsplit_once("--").map_or(file.as_ref(),|(_,id)|id).starts_with("video-"){
             let meta=std::fs::symlink_metadata(entry.path()).map_err(|e|ApiError::failed(e.to_string()))?;
             if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe overlay video entry"));}
             count+=1;total=total.saturating_add(meta.len());
         }
     }
-    if !folder.join(filename).exists()&&(count>=128||total.saturating_add(bytes.len() as u64)>2*1024*1024*1024){
+    if count>=128||total.saturating_add(bytes.len() as u64)>2*1024*1024*1024{
         return Err(refused("Portable video overlay library is full"));
     }
-    write_video_asset(&folder,&id,&bytes)?;
+    let name=path.file_stem().and_then(|s|s.to_str()).unwrap_or("Custom overlay video");
+    write_shared_asset(&folder,&filename,name,&bytes)?;
     Ok(id)
 }
-pub fn materialize_portable_overlay_video(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<concat_project::commands::NewMedia,ApiError>{
+pub fn materialize_portable_overlay_video(config:&std::path::Path,_project:&std::path::Path,id:&str)->Result<concat_project::commands::NewMedia,ApiError>{
     let filename=video_asset_filename(id)?;
-    let source=video_asset_folder(config,false)?.join(filename);
+    let folder=video_asset_folder(config,false)?;
+    let source=shared_asset_path(&folder,&filename)?.ok_or_else(||refused("Shared overlay video missing"))?;
     if source.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=source{return Err(refused("Unsafe portable video path"));}
     let bytes=video_asset_bytes(&source)?;
     let ext=source.extension().and_then(|s|s.to_str()).ok_or_else(||invalid("Missing video extension"))?;
     if video_asset_id(&bytes,ext)!=id{return Err(refused("Portable video content hash mismatch"));}
-    let path=write_video_asset(&video_asset_folder(project,true)?,id,&bytes)?;
     drop(bytes);
-    let mut item=crate::media::probe(path.to_str().ok_or_else(||invalid("Invalid overlay video path"))?)
+    let mut item=crate::media::probe(source.to_str().ok_or_else(||invalid("Invalid overlay video path"))?)
         .map_err(ApiError::failed)?.to_new_media();
     if item.kind!=model::MediaKind::Video||!item.duration.is_some_and(|d|d.is_finite()&&d>0.0){
         return Err(refused("Portable asset must contain valid video"));
     }
-    item.name="Custom overlay video".into();
+    item.name=overlay_display_name(&source,id);
     Ok(item)
 }
 
@@ -1467,6 +1552,9 @@ pub fn materialize_portable_overlay_video(config:&std::path::Path,project:&std::
 /// PNG media; its stable content ID can be persisted in custom recipes.
 /// Generation is deliberately outside timeline dry runs.
 pub fn prepare_overlay_gradient(config:&std::path::Path,from:&str,to:&str,angle:f64)->Result<String,ApiError>{
+    prepare_named_overlay_gradient(config,from,to,angle,None)
+}
+fn prepare_named_overlay_gradient(config:&std::path::Path,from:&str,to:&str,angle:f64,name:Option<&str>)->Result<String,ApiError>{
     let rgba=|color:&str|->Result<[u8;4],ApiError>{
         let text=overlay_hex(&json!(color))?;
         let mut value=[0,0,0,255];
@@ -1492,7 +1580,8 @@ pub fn prepare_overlay_gradient(config:&std::path::Path,from:&str,to:&str,angle:
         let mut writer=encoder.write_header().map_err(|e|ApiError::failed(e.to_string()))?;
         writer.write_image_data(&pixels).map_err(|e|ApiError::failed(e.to_string()))?;
     }
-    store_portable_overlay_bytes(config,&bytes)
+    let default_name=format!("Gradient {} to {} {} deg",from.trim_start_matches('#'),to.trim_start_matches('#'),angle);
+    store_portable_overlay_bytes(config,&bytes,name.unwrap_or(&default_name))
 }
 
 /// Repoint only the selected overlay PNG; immutable assets retain undo and other clips.
@@ -1506,7 +1595,7 @@ pub fn overlay_gradient_edit_command(project:&Project,config:&std::path::Path,pr
     let asset=prepare_overlay_gradient(config,g["from"].as_str().unwrap_or(""),g["to"].as_str().unwrap_or(""),g["angle"].as_f64().unwrap_or(0.0))?;
     let (path,w,h)=materialize_portable_overlay_asset(config,project_dir,&asset)?;
     let item=concat_project::commands::NewMedia{
-        path:path.to_string_lossy().into_owned(),name:"Overlay gradient".into(),duration:None,kind:model::MediaKind::Image,
+        path:path.to_string_lossy().into_owned(),name:overlay_display_name(&path,&asset),duration:None,kind:model::MediaKind::Image,
         width:Some(w),height:Some(h),frame_rate:None,frame_rate_fraction:None,video_codec:Some("png".into()),
         audio_codec:None,has_audio:false,audio_tracks:Vec::new(),origin:None,color_space:Default::default(),
     };
@@ -1517,6 +1606,8 @@ pub fn overlay_gradient_edit_command(project:&Project,config:&std::path::Path,pr
 }
 pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,spec:&Value)->Result<Value,ApiError>{
     if spec["confirm"]!=true{return Err(invalid("Confirm local PNG preparation"));}
+    let name=spec.get("name").map(|v|v.as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=80&&!s.chars().any(char::is_control))
+        .ok_or_else(||invalid("Invalid overlay asset name"))).transpose()?;
     let id=match (spec["id"].as_str(),spec["gradient"].as_object()){
         (Some(id),None)=>id.to_owned(),
         (None,Some(g))=>{
@@ -1524,16 +1615,16 @@ pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,sp
             let from=spec["gradient"]["from"].as_str().ok_or_else(||invalid("Missing start color"))?;
             let to=spec["gradient"]["to"].as_str().ok_or_else(||invalid("Missing end color"))?;
             let angle=overlay_num(&spec["gradient"],"angle",-360.0,360.0,0.0)?;
-            prepare_overlay_gradient(config,from,to,angle)?
+            prepare_named_overlay_gradient(config,from,to,angle,name)?
         },
         _=>return Err(invalid("Specify one asset ID or a gradient")),
     };
     if id.starts_with("video-"){
         let item=materialize_portable_overlay_video(config,project,&id)?;
-        return Ok(json!({"id":id,"path":item.path,"width":item.width,"height":item.height,"duration":item.duration,"kind":"video","prepared":true,"timelineChanged":false,"next":"Import this video as media, then apply the custom preset or use its mediaId in overlay_add."}));
+        return Ok(json!({"id":id,"name":item.name,"path":item.path,"width":item.width,"height":item.height,"duration":item.duration,"kind":"video","prepared":true,"timelineChanged":false,"next":"Import this video as media, then apply the custom preset or use its mediaId in overlay_add."}));
     }
     let (path,width,height)=materialize_portable_overlay_asset(config,project,&id)?;
-    Ok(json!({"id":id,"path":path,"width":width,"height":height,"prepared":true,"timelineChanged":false,
+    Ok(json!({"id":id,"name":overlay_display_name(&path,&id),"path":path,"width":width,"height":height,"prepared":true,"timelineChanged":false,
         "next":"Import this PNG as media, then use its mediaId in an overlay_add image layer."}))
 }
 
@@ -2395,8 +2486,7 @@ pub trait NativeEditor {
                             let filename=video_asset_filename(asset)?;
                             let matches=self.project().media.iter().filter(|m|{
                                 let path=std::path::Path::new(&m.path);
-                                path.file_name().and_then(|s|s.to_str())==Some(filename.as_str())&&
-                                    path.parent().and_then(|p|p.file_name()).and_then(|s|s.to_str())==Some("overlay-assets")
+                                named_asset_matches(path,&filename)
                             }).collect::<Vec<_>>();
                             if matches.len()!=1{return Err(refused("Prepare and import the portable video before applying the preset"));}
                             resolved=matches[0].id.clone();resolved.as_str()
@@ -2422,8 +2512,7 @@ pub trait NativeEditor {
                             let filename=format!("{asset}.png");
                             let matches=self.project().media.iter().filter(|m|{
                                 let path=std::path::Path::new(&m.path);
-                                path.file_name().and_then(|v|v.to_str())==Some(filename.as_str())
-                                    &&path.parent().and_then(|p|p.file_name()).and_then(|v|v.to_str())==Some("overlay-assets")
+                                named_asset_matches(path,&filename)
                             }).collect::<Vec<_>>();
                             if matches.len()!=1{return Err(refused("Prepare and import the portable PNG asset before applying this recipe"));}
                             resolved=matches[0].id.clone();resolved.as_str()
@@ -2806,6 +2895,16 @@ impl NativeEditor for SavedEditor<'_>{
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn shared_asset_names_keep_legacy_and_content_identity(){
+        let old=std::path::Path::new("overlay-assets/custom-hash.png");
+        let new=std::path::Path::new("overlay-assets/sports-editorial-gradient--custom-hash.png");
+        assert!(named_asset_matches(old,"custom-hash.png"));
+        assert!(named_asset_matches(new,"custom-hash.png"));
+        assert!(!named_asset_matches(new,"custom-other.png"));
+        assert!(!named_asset_matches(std::path::Path::new("unrelated/custom-hash.png"),"custom-hash.png"));
+        assert_eq!(readable_asset_slug("Sports Editorial / Navy Gradient"),"sports-editorial-navy-gradient");
+    }
     #[test]
     fn partial_motion_edit_preserves_other_slot_and_null_removes_only_one(){
         let original=json!({"in":{"presetIndex":8,"durationSeconds":0.4},"out":{"presetIndex":41,"durationSeconds":0.6}});
