@@ -1056,6 +1056,7 @@ pub fn overlay_operation_schema()->Value{
     json!({"type":"object","properties":{
         "action":{"const":"overlay_add"},"start":num(0.0,14400.0),"duration":num(0.034,14400.0),
         "presetId":{"type":"string","minLength":1,"maxLength":128,"description":"Native overlay ID or custom:<name> from the overlay catalogue; prepare/import portable PNG assets before the batch."},
+        "asTemplate":{"type":"boolean","description":"Custom saved scene only; collapse its outer native compound group into one timeline clip."},
         "templateOverrides":{"type":"array","minItems":1,"maxItems":96,"description":"Custom preset only. Zero-based layer indices from preset_catalogue includeSettings; replace text, same-kind imported media or colors without changing stored layout.","items":{"type":"object","properties":{"layerIndex":{"type":"integer","minimum":0,"maximum":23},"field":{"enum":["content","mediaId","color","background","strokeColor","fill","stroke"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["layerIndex","field","value"],"additionalProperties":false}},
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
@@ -2396,7 +2397,7 @@ pub trait NativeEditor {
     /// Create editable native overlay children and group them in one production
     /// transaction. A shared opacity envelope is applied to each child.
     fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{
-        if op.get("templateOverrides").is_some(){return Err(invalid("Resolve custom template overrides before native placement"));}
+        if op.get("templateOverrides").is_some()||op.get("asTemplate").is_some(){return Err(invalid("Resolve custom template parameters before native placement"));}
         let hierarchy=portable_overlay_hierarchy(op)?;
         let parent_style=op.get("parentStyle").map(portable_overlay_parent).transpose()?;
         if parent_style.is_some() && !op["layers"].as_array().is_some_and(|layers|layers.len()>=2){
