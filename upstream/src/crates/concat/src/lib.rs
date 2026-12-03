@@ -909,10 +909,51 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let weak=app.as_weak();
         app.global::<OverlayControls>().on_choose_custom(move |id:SharedString| {
             if let Some(app)=weak.upgrade(){
-                if let Some(name)=id.as_str().strip_prefix("custom:"){app.global::<OverlayControls>().set_selected_custom(name.into());}
+                if let Some(name)=id.as_str().strip_prefix("custom:"){
+                    let controls=app.global::<OverlayControls>();
+                    controls.set_selected_custom(name.into());
+                    if controls.get_smart_template_mode(){
+                        let mut rows=Vec::new();
+                        Shell::with(|shell,_|{rows=shell.studio.borrow().smart_template_fields(id.as_str()).unwrap_or_default();});
+                        controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
+                    }
+                }
             }
         });
     }
+    {
+        let weak=app.as_weak();
+        app.global::<OverlayControls>().on_template_field_edit(move |index:i32,value:SharedString|{
+            if let (Some(app),Ok(i))=(weak.upgrade(),usize::try_from(index)){
+                let model=app.global::<OverlayControls>().get_template_fields();
+                if let Some(mut row)=model.row_data(i){row.description=value;model.set_row_data(i,row);}
+            }
+        });
+    }
+    {
+        let weak=app.as_weak();
+        app.global::<OverlayControls>().on_template_use_media(move |index:i32|{
+            if let (Some(app),Ok(i))=(weak.upgrade(),usize::try_from(index)){
+                let mut media=None;
+                Shell::with(|shell,_|{media=shell.studio.borrow().selected_smart_template_media();});
+                let model=app.global::<OverlayControls>().get_template_fields();
+                if let (Some(id),Some(mut row))=(media,model.row_data(i)){
+                    if row.category.as_str()=="mediaId"{row.description=id.into();model.set_row_data(i,row);}
+                }
+            }
+        });
+    }
+    app.global::<OverlayControls>().on_apply_template(move |id:SharedString,duration:f32|{
+        Shell::with(|shell,app|{
+            let controls=app.global::<OverlayControls>();
+            if !controls.get_smart_template_mode()||id.as_str().strip_prefix("custom:")!=Some(controls.get_selected_custom().as_str()){return;}
+            let model=controls.get_template_fields();
+            let rows=(0..model.row_count()).filter_map(|i|model.row_data(i)).collect::<Vec<_>>();
+            shell.studio.borrow_mut().apply_smart_template(id.as_str(),duration,&rows);
+            shell.studio.borrow_mut().refresh_art();
+            shell.studio.borrow().publish(&app,&shell.models);
+        });
+    });
     app.global::<OverlayControls>().on_library_edit(on_window!(|state, mode:SharedString,id:SharedString,name:SharedString| {
         state.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str());
     }));
