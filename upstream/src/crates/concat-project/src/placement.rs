@@ -24,6 +24,47 @@ fn covers(a_start: f64, a_end: f64, b_start: f64, b_end: f64) -> bool {
 }
 
 impl Timeline {
+    /// Reuse the lowest eligible lane above all overlapping content. The
+    /// temporary placement span can exceed the requested overlay duration
+    /// (media insertion uses its full native duration before trimming).
+    /// Never change the existing stacking order, use a protected lane or
+    /// put a visual layer on an audio lane.
+    pub fn free_overlay_track(
+        &self, start: f64, duration: f64, placement_duration: f64, locked: &[String],
+    ) -> Option<String> {
+        let floor = self.tracks.iter().enumerate()
+            .filter(|(_, track)| !self.is_free(&track.id, start, duration, &[]))
+            .map(|(index, _)| index + 1).max().unwrap_or(0);
+        self.tracks.iter().skip(floor).find(|track| {
+            track.visible && !track.muted && track.extra.is_empty()
+                && !locked.contains(&track.id)
+                && !self.clips.iter().any(|clip| clip.track_id == track.id
+                    && clip.kind == crate::model::ClipKind::Audio)
+                && self.is_free(&track.id, start, placement_duration.max(duration), &[])
+        }).map(|track| track.id.clone())
+    }
+
+    /// Only disposable, completely empty ordinary dynamic lanes qualify.
+    /// Starter lanes and authored/typed/hidden/muted/locked lanes survive.
+    /// Keep Canvas restoration destinations and companion lane references.
+    pub fn disposable_empty_tracks(&self, locked: &[String]) -> Vec<String> {
+        let occupied: HashSet<&str> = self.clips.iter().map(|c| c.track_id.as_str()).collect();
+        self.tracks.iter().filter(|track| {
+            let dynamic = track.id.strip_prefix('t').is_some_and(|id|
+                !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
+            dynamic && track.visible && !track.muted && track.extra.is_empty()
+                && !locked.contains(&track.id) && !occupied.contains(track.id.as_str())
+                && !self.clips.iter().any(|clip| {
+                    clip.extra.get("canvasOriginal").and_then(|v| v.get("trackId"))
+                        .and_then(serde_json::Value::as_str) == Some(track.id.as_str())
+                })
+                && !self.tracks.iter().any(|other| {
+                    other.extra.get("canvasTrack").and_then(serde_json::Value::as_str)
+                        == Some(track.id.as_str())
+                })
+        }).map(|track| track.id.clone()).collect()
+    }
+
     /// Whether `[start, start + duration)` on `track_id` is clear of every
     /// clip but the ones in `ignore`.
     pub fn is_free(&self, track_id: &str, start: f64, duration: f64, ignore: &[&str]) -> bool {

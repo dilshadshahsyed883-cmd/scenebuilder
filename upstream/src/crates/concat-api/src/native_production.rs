@@ -2278,6 +2278,19 @@ pub trait NativeEditor {
     }
 
 
+    /// Prefer an existing compatible lane. Media commands insert at native
+    /// duration before trimming, so reserve both the final and insertion span.
+    fn native_overlay_track(&mut self, start: f64, duration: f64, insertion_duration: f64)
+        -> Result<String, ApiError> {
+        let locked = self.timeline().tracks.iter()
+            .filter(|track| self.locked(&track.id)).map(|track| track.id.clone()).collect::<Vec<_>>();
+        if let Some(id) = self.timeline().free_overlay_track(start, duration, insertion_duration, &locked) {
+            return Ok(id);
+        }
+        self.apply_result(Command::AddTrack { bottom: false }).map_err(ApiError::failed)?
+            .created_id.ok_or_else(|| refused("Overlay track was not created"))
+    }
+
     /// Create editable native overlay children and group them in one production
     /// transaction. A shared opacity envelope is applied to each child.
     fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{
@@ -2371,7 +2384,8 @@ pub trait NativeEditor {
                 Some("blur")=>{
                     let _=number(&layer["radius"],1.0,50.0)?;
                     if ids.len()!=0{return Err(invalid("Blur must be the bottommost overlay layer"));}
-                    Command::AddLayerClip{track_id:None,start,duration:Some(duration),effect_id:"concat.gaussian-blur".into(),name:"Overlay Background Blur".into()}
+                    let track_id=Some(self.native_overlay_track(start,duration,duration)?);
+                    Command::AddLayerClip{track_id,start,duration:Some(duration),effect_id:"concat.gaussian-blur".into(),name:"Overlay Background Blur".into()}
                 },
                 Some("video")=>{
                     let resolved;
@@ -2395,8 +2409,8 @@ pub trait NativeEditor {
                         return Err(refused("Overlay video must be at least as long as the overlay; looping is not automatic"));
                     }
                     let media_id=media.id.clone();
-                    let track_id=self.apply_result(Command::AddTrack{bottom:false}).map_err(ApiError::failed)?
-                        .created_id.ok_or_else(||refused("Overlay video track was not created"))?;
+                    let insertion_duration=media.duration.unwrap_or(duration);
+                    let track_id=self.native_overlay_track(start,duration,insertion_duration)?;
                     Command::AddClip{media_id,track_id,start,ripple:false}
                 },
                 Some("image")=>{
@@ -2420,8 +2434,8 @@ pub trait NativeEditor {
                         &&std::path::Path::new(&m.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")))
                         .ok_or_else(||refused("Import the transparent PNG into the project first"))?;
                     let media_id=media.id.clone();
-                    let track_id=self.apply_result(Command::AddTrack{bottom:false}).map_err(ApiError::failed)?
-                        .created_id.ok_or_else(||refused("Overlay image track was not created"))?;
+                    // The shared AddClip command initially places stills for five seconds.
+                    let track_id=self.native_overlay_track(start,duration,5.0)?;
                     Command::AddClip{media_id,track_id,start,ripple:false}
                 },
                 Some("shape")=>{
@@ -2435,7 +2449,8 @@ pub trait NativeEditor {
                         corner_radius:overlay_num(layer,"cornerRadius",0.0,0.5,0.0)?,..Default::default()};
                     let name=layer["name"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=128)
                         .ok_or_else(||invalid("Invalid overlay shape name"))?;
-                    Command::AddShapeClip{track_id:None,above:true,start,duration:Some(duration),style:Some(style),name:name.into()}
+                    let track_id=Some(self.native_overlay_track(start,duration,duration)?);
+                    Command::AddShapeClip{track_id,above:true,start,duration:Some(duration),style:Some(style),name:name.into()}
                 },
                 Some("text")=>{
                     let content=layer["content"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=2048)
@@ -2451,7 +2466,8 @@ pub trait NativeEditor {
                     }
                     if let Some(value)=layer.get("textOpacity"){patch["opacity"]=value.clone();}
                     let style=title_style(&style,&patch)?;
-                    Command::AddTextClip{track_id:None,above:true,start,duration:Some(duration),style:Some(style),offset_y:None}
+                    let track_id=Some(self.native_overlay_track(start,duration,duration)?);
+                    Command::AddTextClip{track_id,above:true,start,duration:Some(duration),style:Some(style),offset_y:None}
                 },
                 _=>return Err(invalid("Unsupported overlay layer")),
             };
@@ -2571,8 +2587,22 @@ pub trait NativeEditor {
             let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
             self.apply_result(Command::SetCompoundStyle{group_id,style:Some(style),locked_tracks}).map_err(ApiError::failed)?;
         }
+        // Once placement is complete, compact legacy orphan lanes as well.
+        // No occupied lane or protected metadata may be removed; this is
+        // inside the same GUI/headless transaction and candidate revision.
+        let locked=self.timeline().tracks.iter().filter(|track| self.locked(&track.id))
+            .map(|track|track.id.clone()).collect::<Vec<_>>();
+        let empty=self.timeline().disposable_empty_tracks(&locked);
+        let mut removed=Vec::new();
+        for track_id in empty {
+            if self.timeline().tracks.len()<=1 {break;}
+            if !self.timeline().disposable_empty_tracks(&locked).contains(&track_id) {continue;}
+            self.apply_result(Command::RemoveTrack{track_id:track_id.clone()}).map_err(ApiError::failed)?;
+            if self.timeline().track(&track_id).is_none(){removed.push(track_id);}
+        }
         Ok(Reply::Document(json!({"productionReport":{"requested":ids.len(),"changed":ids.len(),
-            "createdClipIds":ids,"groupId":group,"start":start,"duration":duration}})))
+            "createdClipIds":ids,"groupId":group,"start":start,"duration":duration,
+            "removedEmptyTrackIds":removed}})))
     }
 
 

@@ -31,6 +31,36 @@ use crate::model::{Clip, Project};
 
 const UNDO_DEPTH: usize = 200;
 
+/// Automatic cleanup follows structural move/delete edits, not AddTrack,
+/// so a newly opened blank lane is available for the next placement.
+fn track_cleanup_scope(command: &Command, locked: &mut Vec<String>) -> bool {
+    match command {
+        Command::MoveClips { .. } | Command::RemoveClips { .. } => true,
+        Command::ScopedMoveClips { locked_tracks, .. } => {
+            locked.extend(locked_tracks.iter().cloned());
+            true
+        }
+        Command::DragClips { request } => {
+            locked.extend(request.locked_tracks.iter().cloned());
+            !request.duplicate
+        }
+        Command::ProtectTrackLocks { locked_tracks, command, .. }
+        | Command::ProtectCanvasTracks { locked_tracks, command, .. } => {
+            locked.extend(locked_tracks.iter().cloned());
+            track_cleanup_scope(command, locked)
+        }
+        Command::Batch { commands } => {
+            let mut structural = false;
+            for command in commands {
+                structural |= track_cleanup_scope(command, locked);
+            }
+            structural
+        }
+        // Compound child editing may not change the outer track structure.
+        _ => false,
+    }
+}
+
 /// The state before one recorded step, and the gesture it belonged to.
 #[derive(Clone)]
 struct Snapshot {
@@ -272,6 +302,8 @@ impl Editor {
         }
         let before = self.project.clone();
         let before_mint = self.mint.clone();
+        let mut cleanup_locks = Vec::new();
+        let clean_tracks = track_cleanup_scope(&command, &mut cleanup_locks);
         let outcome = match apply(&mut self.project, &mut self.mint, command) {
             Ok(outcome) => outcome,
             Err(error) => { self.project = before; self.mint = before_mint; return Err(error); }
@@ -312,6 +344,26 @@ impl Editor {
         for timeline in &mut self.project.timelines {
             if timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY) {
                 crate::compound::prune_orphan_styles(std::sync::Arc::make_mut(timeline));
+            }
+        }
+        if clean_tracks && before.active().id == self.project.active().id {
+            // Prune only lanes vacated by this edit. Preserve intentionally
+            // empty lanes while the user is preparing a new placement.
+            // The cleanup is part of the same undo snapshot, after native
+            // lock checks, companion reconciliation and compound validation.
+            let occupied_before: std::collections::HashSet<&str> =
+                before.active().clips.iter().map(|c| c.track_id.as_str()).collect();
+            let mut empty = self.project.active().disposable_empty_tracks(&cleanup_locks);
+            empty.retain(|id| occupied_before.contains(id.as_str()));
+            if !empty.is_empty() {
+                let timeline = self.project.active_mut();
+                let mut remaining = timeline.tracks.len();
+                timeline.tracks.retain(|track| {
+                    if remaining > 1 && empty.contains(&track.id) {
+                        remaining -= 1;
+                        false
+                    } else { true }
+                });
             }
         }
         self.follow_first_hdr(&before);
@@ -740,6 +792,25 @@ mod transaction_tests {
         assert!(editor.can_redo());
         let actual_id=editor.apply(Command::AddTrack { bottom: true }).unwrap().created_id;
         assert_eq!(actual_id,expected_id);
+    }
+
+    #[test]
+    fn vacated_dynamic_lane_is_removed_and_restored_by_undo() {
+        let mut editor = Editor::new();
+        let lane = editor.apply(Command::AddTrack { bottom: false }).unwrap().created_id.unwrap();
+        let spare = editor.apply(Command::AddTrack { bottom: false }).unwrap().created_id.unwrap();
+        let title = editor.apply(Command::AddTextClip {
+            track_id: Some(lane.clone()), start: 0.0, duration: Some(2.0),
+            above: true, style: None, offset_y: None,
+        }).unwrap().created_id.unwrap();
+        let before = editor.project().clone();
+        editor.apply(Command::RemoveClips { clip_ids: vec![title], ripple: false }).unwrap();
+        assert!(editor.project().active().track(&lane).is_none());
+        assert!(editor.project().active().track(&spare).is_some());
+        assert!(editor.undo());
+        assert_eq!(editor.project(), &before);
+        assert!(editor.redo());
+        assert!(editor.project().active().track(&lane).is_none());
     }
 
     #[test]
