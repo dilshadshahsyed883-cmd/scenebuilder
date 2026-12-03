@@ -29,6 +29,10 @@ export global OverlayControls {
     callback template-field-edit(int,string);
     callback template-use-media(int);
     callback apply-template(string,float);
+    in property <string> instance-group;
+    in property <[CatalogueEntryData]> instance-fields;
+    callback instance-edit(string,string,string,string);
+    callback instance-use-media(string,string);
     in property <[string]> favourites;
     in-out property <string> custom-name;
     in-out property <string> selected-custom;
@@ -119,5 +123,22 @@ export component OverlayInspector inherits VerticalLayout {
         if OverlayControls.selected-custom != "": Button { label: "Update Selected Custom Preset"; clicked => { OverlayControls.library-edit("update","custom:" + OverlayControls.selected-custom,""); } }
         Button { label: "Ungroup"; clicked => { OverlayControls.edit-group(OverlayControls.group-id,"ungroup",0,0,1,0,1); } }
         Button { label: "Remove Overlay Group"; clicked => { OverlayControls.edit-group(OverlayControls.group-id,"remove",0,0,1,0,1); } }
+    }
+}
+
+export component SmartTemplateInstanceInspector inherits VerticalLayout {
+    spacing: 6px;
+    Text { text: "Template parameters"; color: Theme.fg; font-weight: Theme.weight-title; }
+    for parameter in OverlayControls.instance-fields: VerticalLayout {
+        spacing: 3px;
+        Text { text: parameter.name; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+        if parameter.category != "mediaId": VerticalLayout {
+            field := SearchField { text: parameter.description; placeholder: "Value"; }
+            Button { label: "Update"; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,field.text); } }
+        }
+        if parameter.category == "mediaId": VerticalLayout {
+            Text { text: parameter.description; color: Theme.fg-muted; wrap: word-wrap; }
+            Button { label: "Replace with selected media"; clicked => { OverlayControls.instance-use-media(OverlayControls.instance-group,parameter.id); } }
+        }
     }
 }
