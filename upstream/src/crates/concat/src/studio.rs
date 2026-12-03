@@ -4860,6 +4860,71 @@ impl Studio {
 
     }
 
+    // Smart template inspector uses the existing catalogue row model, with
+    // group = native layer index, category = override field and description = draft value.
+    pub(crate) fn smart_template_fields(&self,id:&str)->Result<Vec<CatalogueEntryData>,String>{
+        let name=id.strip_prefix("custom:").ok_or("Choose a saved template")?;
+        let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
+        let recipe=lib.templates.get(name).ok_or("Template no longer exists")?;
+        let layers=recipe["layers"].as_array().ok_or("Template has no layers")?;
+        let mut rows=Vec::new();
+        for (index,layer) in layers.iter().enumerate(){
+            let kind=layer["kind"].as_str().unwrap_or("");
+            let fields:&[&str]=match kind{
+                "text"=>&["content","color"],
+                "shape"=>&["fill"],
+                "image"|"video"=>&["mediaId"],
+                _=>&[],
+            };
+            for &field in fields{
+                let value=if field=="mediaId"{""}else{layer[field].as_str().unwrap_or("")};
+                if field!="mediaId"&&value.is_empty(){continue;}
+                let label=if field=="mediaId"{format!("Layer {} · Replace {kind}",index+1)}
+                    else if field=="content"{format!("Layer {} · Text",index+1)}
+                    else{format!("Layer {} · {} · {field}",index+1,layer["name"].as_str().unwrap_or(kind))};
+                rows.push(CatalogueEntryData{id:format!("{index}:{field}").into(),name:label.into(),
+                    category:field.into(),group:index as i32,description:value.into(),art:slint::Image::default(),favourite:false});
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(crate) fn selected_smart_template_media(&self)->Option<String>{
+        if self.session.is_none()||self.media.selected.len()!=1{return None;}
+        self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&!m.placeholder&&
+            matches!(m.kind,model::MediaKind::Image|model::MediaKind::Video)).map(|m|m.id.clone())
+    }
+
+    pub(crate) fn apply_smart_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData]){
+        if self.session.is_none(){return;}
+        if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting templates",true);return;}
+        let start=f64::from(self.playhead.max(0.0));
+        let overrides=fields.iter().filter(|row|!row.description.is_empty()).map(|row|serde_json::json!({
+            "layerIndex":row.group,"field":row.category.as_str(),"value":row.description.as_str()
+        })).collect::<Vec<_>>();
+        let mut op=serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration,"asTemplate":true});
+        if !overrides.is_empty(){op["templateOverrides"]=serde_json::json!(overrides);}
+        let mut resolved=match concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,&[op]){
+            Ok(ops)=>ops,Err(e)=>{self.notify(&e.message,true);return;}
+        };
+        let Some(mut op)=resolved.pop()else{return;};
+        if let Some(layers)=op["layers"].as_array_mut(){
+            for layer in layers{
+                if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
+                    match self.import_portable_overlay_asset(&asset){
+                        Ok(media)=>{layer.as_object_mut().expect("layer object").remove("assetId");layer["mediaId"]=serde_json::json!(media);},
+                        Err(error)=>{self.notify(&error,true);return;}
+                    }
+                }
+            }
+        }
+        let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
+        match self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
+            Ok(_)=>{self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect();},
+            Err(error)=>self.notify(&error.message,true),
+        }
+    }
+
     /// Insert native overlay presets through the same atomic path as MCP.
     pub(crate) fn place_overlay_preset(&mut self, id: &str) {
         if self.session.is_none() { return; }
