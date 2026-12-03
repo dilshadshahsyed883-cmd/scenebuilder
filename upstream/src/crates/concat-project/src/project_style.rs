@@ -22,6 +22,8 @@ pub struct ProjectStyle {
     pub caption_preset: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline_background: Option<Background>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compound_styles: Vec<crate::compound::CompoundStyle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,12 +182,23 @@ pub fn capture(project: &Project) -> Result<ProjectStyle, String> {
     for pool in roles.values_mut() {
         pool.sort_by_cached_key(|s|serde_json::to_string(s).unwrap_or_default());
     }
+    // Parent appearances are independent of source compound identities.
+    let mut compound_styles=Vec::new();
+    for (_,mut parent) in crate::compound::parent_styles(timeline).map_err(|e|e.to_string())?{
+        parent.effects=portable_chain(&parent.effects)?;
+        // Native normalized keys are style controls, not timeline placement.
+        // Never retain generated ownership snapshots/recipes with source identity.
+        parent.motion=None;
+        if !compound_styles.contains(&parent){compound_styles.push(parent);}
+    }
+    compound_styles.sort_by_cached_key(|s|serde_json::to_string(s).unwrap_or_default());
+    if compound_styles.len()>MAX_VARIANTS{return Err("Too many compound styles".into());}
     let caption_preset=project.extra.get("captionPreset").map(caption_config).transpose()?;
     let timeline_background=portable_background(&timeline.background).then(||timeline.background.clone());
-    if roles.is_empty() && caption_preset.is_none() && timeline_background.as_ref().is_none_or(Background::is_none) {
+    if roles.is_empty() && compound_styles.is_empty() && caption_preset.is_none() && timeline_background.as_ref().is_none_or(Background::is_none) {
         return Err("No project feature settings to save".into());
     }
-    Ok(ProjectStyle {version:1,roles,caption_preset,timeline_background})
+    Ok(ProjectStyle {version:1,roles,caption_preset,timeline_background,compound_styles})
 }
 
 pub struct ApplyPlan { pub commands: Vec<Command>, pub targets: usize, pub skipped: usize }
@@ -195,7 +208,7 @@ pub struct ApplyPlan { pub commands: Vec<Command>, pub targets: usize, pub skipp
 /// or original placement. Locked/generated Canvas/compound children are
 /// protected; source timing and target text/word timing are never rewritten.
 pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Result<ApplyPlan,String> {
-    if style.version!=1 || style.roles.values().any(|v|v.is_empty()||v.len()>MAX_VARIANTS) {
+    if style.version!=1 || style.compound_styles.len()>MAX_VARIANTS || style.roles.values().any(|v|v.is_empty()||v.len()>MAX_VARIANTS) {
         return Err("Unsupported project style schema".into());
     }
     let timeline=project.active();
@@ -210,7 +223,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         let Some(role)=role(c) else {continue;};
         let Some(pool)=style.roles.get(role) else {continue;};
         if locked.contains(&c.track_id) || timeline.track(&c.track_id).is_none_or(|t|!t.visible)
-            || crate::drag_edit::group_of(c).is_some()
+            || (crate::drag_edit::group_of(c).is_some() && !role.starts_with("overlay"))
             || c.extra.contains_key("maskStack") || c.extra.contains_key("matteBinding") {
             skipped+=1;continue;
         }
@@ -224,11 +237,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         // existing Canvas command. Never copy their generated companion IDs.
         if crate::motion_preset::has_canvas_preset(c)&&a.canvas.is_none(){skipped+=1;continue;}
         let canvas=if let Some(config)=&a.canvas{
-            if !c.kind.is_visual()||config.background=="adaptive" {
-                // Adaptive requires destination pixel analysis on the host.
-                // Do not substitute source colors or invent an approximation.
-                skipped+=1;continue;
-            }
+            if !c.kind.is_visual() {skipped+=1;continue;}
             let mut config=config.clone();
             if !config.headline.text.is_empty()||!config.badge.text.is_empty()||config.adaptive_palette.is_some(){
                 return Err("Project style contains source Canvas content".into());
@@ -312,6 +321,26 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
             commands.push(Command::ApplyCanvasPreset{config,targets:vec![c.id.clone()],locked_tracks:locked.to_vec()});
         }
         targets+=1;
+    }
+    if !style.compound_styles.is_empty(){
+        let nodes=crate::compound::nodes(timeline).map_err(|e|e.to_string())?;
+        let current=crate::compound::parent_styles(timeline).map_err(|e|e.to_string())?;
+        let mut eligible:Vec<_>=nodes.values().filter(|n|n.member_ids.len()>=2).collect();
+        eligible.sort_by(|a,b|a.origin.total_cmp(&b.origin).then_with(||a.id.cmp(&b.id)));
+        let mut index=0;
+        for node in eligible{
+            if node.member_ids.iter().any(|id|timeline.clip(id).is_none_or(|c|
+                locked.contains(&c.track_id)||timeline.track(&c.track_id).is_none_or(|t|!t.visible)
+                ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.kind==ClipKind::Audio))
+                ||current.get(&node.id).is_some_and(|s|!s.keys.is_empty()){
+                skipped+=1;continue;
+            }
+            let parent=style.compound_styles[index%style.compound_styles.len()].clone();index+=1;
+            if parent.motion.is_some(){return Err("Nonportable compound motion ownership".into());}
+            portable_chain(&parent.effects)?;parent.validate().map_err(|e|e.to_string())?;
+            commands.push(Command::SetCompoundStyle{group_id:node.id.clone(),style:Some(parent),locked_tracks:locked.to_vec()});
+            targets+=1;
+        }
     }
     if let Some(value)=&style.caption_preset {
         commands.push(Command::SetCaptionPresetSettings{settings:caption_config(value)?});
