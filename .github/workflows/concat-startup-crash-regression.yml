@@ -1,0 +1,142 @@
+name: SceneBuilder Windows startup and project-open crash regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/concat-startup-crash-regression.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: scenebuilder-startup-crash-regression
+  cancel-in-progress: false
+jobs:
+  test-binary:
+    name: Compile isolated Windows test binary
+    uses: ./.github/workflows/concat-windows-exe-engine.yml
+    with:
+      build_gpu: false
+      exe_only: true
+  startup-regression:
+    name: Launch Home and open blank project twice
+    needs: test-binary
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SceneBuilder-Windows-x64-dev
+          path: test-bundle
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify actual GUI process, project opening, responsiveness and clean exit
+        shell: python
+        run: |
+          import ctypes as c
+          from ctypes import wintypes as w
+          import json, os, subprocess, tempfile, time
+          from pathlib import Path
+
+          exe = next(Path("test-bundle").resolve().rglob("SceneBuilder.exe"))
+          metadata = json.loads((exe.parent / "release-metadata.json").read_text(encoding="utf-8-sig"))
+          assert metadata["source_sha"] == os.environ["GITHUB_SHA"], metadata
+          user32 = c.WinDLL("user32", use_last_error=True)
+          callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+          user32.EnumWindows.argtypes = [callback, w.LPARAM]
+          user32.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+          user32.IsWindowVisible.argtypes = [w.HWND]
+          user32.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, c.POINTER(c.c_size_t)]
+          user32.SendMessageTimeoutW.restype = w.LPARAM
+          user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+
+          def window_for(pid):
+              found = []
+              @callback
+              def visit(hwnd, _):
+                  owner = w.DWORD()
+                  user32.GetWindowThreadProcessId(hwnd, c.byref(owner))
+                  if owner.value == pid and user32.IsWindowVisible(hwnd):
+                      found.append(hwnd)
+                  return True
+              user32.EnumWindows(visit, 0)
+              return next(iter(found), None)
+
+          with tempfile.TemporaryDirectory(prefix="startup-crash-") as tmp:
+              root = Path(tmp)
+              env = os.environ.copy()
+              env.update(HOME=tmp, USERPROFILE=tmp, APPDATA=str(root/"roaming"),
+                         LOCALAPPDATA=str(root/"local"), CONCAT_MCP_ROOTS=tmp,
+                         CONCAT_GPU="software", CONCAT_LOG="debug", RUST_BACKTRACE="1")
+              for key in ("CONCAT_API_ADDRESS", "CONCAT_API_TOKEN", "CONCAT_MCP_MODE"):
+                  env.pop(key, None)
+              project = root / "Blank startup regression"
+              requests = [
+                  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"startup-regression","version":"1"}}},
+                  {"jsonrpc":"2.0","method":"notifications/initialized"},
+                  {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"project_create","arguments":{"location":tmp,"name":project.name}}},
+                  {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_save","arguments":{"path":str(project)}}},
+                  {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"project_close","arguments":{"path":str(project),"save":False}}}
+              ]
+              setup = subprocess.run([str(exe),"--mcp","headless"], cwd=exe.parent, env=env,
+                  input="".join(json.dumps(x)+"\n" for x in requests), capture_output=True,
+                  text=True, encoding="utf-8", errors="replace", timeout=90)
+              assert setup.returncode == 0, setup.stderr
+              replies = {x["id"]:x for x in map(json.loads, setup.stdout.splitlines()) if "id" in x}
+              for request_id in (1,2,3,4):
+                  reply = replies[request_id]
+                  assert "error" not in reply and not reply.get("result",{}).get("isError"), reply
+              assert (project/"concat.json").is_file(), "Fixture was not saved"
+              print("BLANK_PROJECT_FIXTURE=PASS", flush=True)
+
+              def run_gui(label, args, expect_project=False):
+                  # Separate application log directory for each run.
+                  run_env = env.copy()
+                  run_env["LOCALAPPDATA"] = str(root/label/"local")
+                  run_env["APPDATA"] = str(root/label/"roaming")
+                  log_dir = Path(run_env["LOCALAPPDATA"])/"app.concat.editor"/"logs"
+                  def logs():
+                      return "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                                       for p in sorted(log_dir.glob("*.log")))
+                  with (root/(label+".stderr")).open("wb") as err:
+                      proc = subprocess.Popen([str(exe),*args], cwd=exe.parent,
+                                              env=run_env, stdout=err, stderr=err)
+                      try:
+                          deadline = time.monotonic()+90
+                          hwnd = None
+                          while time.monotonic()<deadline:
+                              assert proc.poll() is None, f"{label}: exited {proc.returncode}"
+                              hwnd = window_for(proc.pid)
+                              if hwnd:
+                                  break
+                              time.sleep(.5)
+                          assert hwnd, f"{label}: no visible GUI window"
+                          # Confirm the event loop answers across repeated probes.
+                          for _ in range(10):
+                              assert proc.poll() is None, f"{label}: exited {proc.returncode}"
+                              answer = c.c_size_t()
+                              assert user32.SendMessageTimeoutW(hwnd,0,0,0,2,3000,c.byref(answer)), f"{label}: UI not responsive"
+                              time.sleep(1)
+                          log = logs()
+                          assert "FATAL" not in log and "panic at " not in log, log
+                          assert "could not open launch project" not in log, log
+                          if expect_project:
+                              assert "project: opening" in log and project.name in log, log
+                          assert user32.PostMessageW(hwnd,0x0010,0,0), f"{label}: close failed"
+                          assert proc.wait(timeout=30)==0, f"{label}: nonzero exit {proc.returncode}"
+                          log = logs()
+                          if expect_project:
+                              assert "project: closing" in log, log
+                          assert "FATAL" not in log and "panic at " not in log, log
+                          print(label+"=PASS", flush=True)
+                      finally:
+                          if proc.poll() is None:
+                              proc.kill()
+                              proc.wait(timeout=10)
+                          print(logs()[-24000:], flush=True)
+
+              run_gui("HOME_STARTUP", [])
+              run_gui("BLANK_PROJECT_OPEN_1", ["--project",str(project)], True)
+              run_gui("BLANK_PROJECT_OPEN_2", ["--project",str(project)], True)
+              print("STARTUP_CRASH_REGRESSION=PASS", flush=True)
