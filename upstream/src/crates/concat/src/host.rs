@@ -531,6 +531,12 @@ fn check_live_command(command: &concat_project::Command, depth: usize) -> Result
             for command in commands { check_live_command(command, depth + 1)?; }
             Ok(())
         }
+        // Permit only the advertised independent audio operation in an explicit
+        // compound scope; the studio adds its authoritative track locks.
+        C::EditCompoundChildren { command, locked_tracks, .. }
+            if locked_tracks.is_empty() && matches!(command.as_ref(), C::ExtractAudio { .. }) => {
+            check_live_command(command, depth + 1)
+        }
         C::RemoveMedia { .. } | C::SetMediaPlaceholder { .. } |
         C::AddClip { .. } | C::AddClipAtFirstFree { .. } | C::AddClipsInSequence { .. } |
         C::AddTextClip { .. } | C::AddShapeClip { .. } | C::AddLayerClip { .. } |
@@ -543,7 +549,7 @@ fn check_live_command(command: &concat_project::Command, depth: usize) -> Result
         C::MoveClips { .. } | C::TrimClip { .. } | C::SplitClips { .. } |
         C::SetClipEnhanced { .. } | C::MergeClips { .. } | C::RemoveClips { .. } |
         C::UpdateClip { .. } | C::SetClipSpeed { .. } | C::SetClipTransform { .. } |
-        C::FrameClip { .. } | C::DetachAudio { .. } | C::ReattachAudio { .. } |
+        C::FrameClip { .. } | C::DetachAudio { .. } | C::ExtractAudio { .. } | C::ReattachAudio { .. } |
         C::AddTrack { .. } | C::RemoveTrack { .. } | C::SetTrackFlag { .. } |
         C::AddTimeline | C::RemoveTimeline { .. } | C::SetTimelineVideo { .. } |
         C::SetTimelineBackground { .. } | C::RenameTimeline { .. } |
@@ -1067,6 +1073,21 @@ mod live_access_tests {
         set_live_access(&grant, LIVE_REVOKED);
         downgrade_live_access(&grant);
         assert_eq!(live_level(grant.load(Ordering::Acquire)), LIVE_REVOKED);
+    }
+    #[test]
+    fn live_access_allows_native_independent_audio_extraction() {
+        use concat_project::Command as C;
+        let extract = C::ExtractAudio { clip_id: "c1".into() };
+        assert!(check_live_command(&extract, 0).is_ok());
+        let scoped = C::EditCompoundChildren {
+            group_id: "g1".into(), locked_tracks: Vec::new(), command: Box::new(extract),
+        };
+        assert!(check_live_command(&scoped, 0).is_ok());
+        let unrelated = C::EditCompoundChildren {
+            group_id: "g1".into(), locked_tracks: Vec::new(),
+            command: Box::new(C::SetTimelineMagnetic { enabled: true }),
+        };
+        assert!(check_live_command(&unrelated, 0).is_err());
     }
     #[test]
     fn live_access_rejects_nested_unreviewed_commands() {
