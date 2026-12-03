@@ -211,13 +211,13 @@ fn animation_settings_schema()->Value {
         "blur":n(0.0,1.0),"corners":n(0.0,0.2),"reverse":{"type":"boolean"},
         "start_anchor":nullable_anchor.clone(),"end_anchor":nullable_anchor,"easing":{"type":"string","enum":["Linear","Smooth","Cinematic"]},
         "seed":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-        "smart_extra":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"rotation_degrees":n(-45.0,45.0),"easing":{"type":"integer","minimum":0,"maximum":3}}}
+        "smart_extra":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"rotation_degrees":n(-45.0,45.0),"easing":{"type":"integer","minimum":0,"maximum":7},"bezier":{"type":"array","minItems":4,"maxItems":4,"items":n(0.0,1.0)}}}
     }});
     let mut phase_controls=controls.clone();
-    if let Some(p)=phase_controls["properties"].as_object_mut(){for key in ["duration","duration_seconds","auto_fit","blur","corners","smart_extra"]{p.remove(key);}}
+    if let Some(p)=phase_controls["properties"].as_object_mut(){for key in ["duration","duration_seconds","auto_fit","blur","corners"]{p.remove(key);}}
     let slot=json!({"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
         "required":["presetIndex","durationSeconds"],"properties":{"presetIndex":{"type":"integer","minimum":0,"maximum":58},
-        "durationSeconds":n(0.1,3600.0),"settings":phase_controls}}]});
+        "durationSeconds":n(0.1,3600.0),"smart":{"type":"boolean"},"settings":phase_controls}}]});
     json!({"description":"Family-specific native settings for apply, or independent in/out slots for in_out. Omit a slot to retain it; null removes it. Native validation enforces family applicability.",
         "anyOf":[controls,{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"in":slot.clone(),"out":slot}}]})
 }
