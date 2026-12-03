@@ -933,6 +933,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "storage":"Settings-only; no source media, narration, text, clip IDs or source placement",
             "supported":"Native transform, text/caption appearance, effects, filters, particles, transitions, geometric masks and normalized mask keys, Smart Motion and IN/OUT, adaptive and ordinary Canvas, existing overlay layers and compound parent appearance",
             "protected":"Locked tracks, existing manual motion, non-overlay compound children, authored Canvas conflicts and relational mattes are not silently overwritten",
+            "authoring":"Live and GUI capture and restore transition/effect/animation/Canvas inspector drafts without global default writes. Headless preserves portable draft settings in the template and returns them in the apply response.",
             "verification":"Source contract; installed editor and deployed CUDA require separate verification"
         });
         out["compoundValidation"] = json!({"tool":"timeline_validate","valid":"compoundHierarchyValid","error":"compoundHierarchyError","note":"Structural hierarchy and active parent render-descriptor validation, not filesystem or visual verification."});
