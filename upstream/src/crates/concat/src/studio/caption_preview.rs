@@ -111,6 +111,9 @@ impl Studio {
 
     pub(crate) fn caption_group_range(&self) -> Option<(usize, usize)> {
         self.caption_preview.group_override.or_else(|| {
+            if let Some(custom)=self.caption_preview.preset.as_deref().and_then(|id|self.text_presets.iter().find(|p|p.id==id)).and_then(|p|p.custom.as_ref()) {
+                return concat_project::gpu_captions::group_range(custom.word_group.as_ref()).ok().flatten();
+            }
             concat_project::gpu_captions::group_range(self.project().extra.get("captionPreset").and_then(|v| v.get("wordGroup"))).ok().flatten()
         })
     }
@@ -505,7 +508,8 @@ pub(crate) fn install(app: &App) {
                         clip.text=Some(style.clone());
                     }
                 }
-                let spec=serde_json::json!({"mode":mode.as_str(),"name":label.as_str(),"id":chosen,"confirm":true});
+                let mut spec=serde_json::json!({"mode":mode.as_str(),"name":label.as_str(),"id":chosen,"confirm":true});
+                if matches!(mode.as_str(),"save"|"update"){if let Some((min,max))=studio.caption_group_range(){spec["wordGroup"]=serde_json::json!({"min":min,"max":max});}}
                 match concat_api::caption_presets::edit(&studio.host.dirs.config,&spec,source.as_ref()){
                     Ok(result)=>{
                         studio.reload_custom_caption_presets();
@@ -714,7 +718,6 @@ pub(crate) fn install(app: &App) {
             {
                 let mut studio = shell.studio.borrow_mut();
                 let Some(id) = studio.caption_preview.preset.clone().or_else(|| studio.applied_caption_id().map(str::to_owned)) else { return; };
-                if concat_api::caption_presets::is_custom(&id) { return; }
                 let (min, max) = studio.caption_group_range().unwrap_or((3, 7));
                 let value = value.round().clamp(1.0, 20.0) as usize;
                 let range = match which.as_str() { "min" => (value.min(max), max), "max" => (min, value.max(min)), _ => return };

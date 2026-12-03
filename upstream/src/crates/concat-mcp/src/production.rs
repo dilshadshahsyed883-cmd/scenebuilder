@@ -328,6 +328,7 @@ pub fn schema(name:&str)->Value{
             required.extend(["mode","confirm","expectedRevision"]);
         },
         "caption_preset_library"=>{
+            props["wordGroup"]=json!({"type":"object","properties":{"min":{"type":"integer","minimum":1,"maximum":20},"max":{"type":"integer","minimum":1,"maximum":20}},"required":["min","max"],"additionalProperties":false});
             props["mode"]=json!({"type":"string","enum":["save","rename","update","delete","apply"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["name"]=json!({"type":"string","minLength":1,"maxLength":80});

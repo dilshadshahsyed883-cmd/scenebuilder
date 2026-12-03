@@ -105,6 +105,8 @@ impl State{
                     if commands.len()>2048{return Err(invalid("Split caption batch into smaller groups"));}
                 }
                 let count=ids.len();
+                let scope:Vec<String>=ids.iter().map(|id|id.to_string()).collect();
+                if let Some(regroup)=preset.regroup_command(&project,&scope)?{commands.push(regroup);}
                 return api.production_transaction(path,false,|session|{
                     session.apply(concat_project::Command::Batch{commands}).map_err(ApiError::failed)?;
                     Ok(json!({"applied":count,"presetId":preset.id,"revision":production::revision(&serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?),"saved":true}))

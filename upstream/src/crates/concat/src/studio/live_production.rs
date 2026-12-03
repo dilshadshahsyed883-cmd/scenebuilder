@@ -589,7 +589,7 @@ impl Studio {
         }
         if action=="caption_preset_library"{
             if self.production_transaction{return Err(refused("Edit preset library outside production batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"sourceClipId"|"clipIds"|"confirm"|"expectedRevision")){return Err(invalid("Unknown caption preset library field"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"sourceClipId"|"clipIds"|"wordGroup"|"confirm"|"expectedRevision")){return Err(invalid("Unknown caption preset library field"));}
             if spec["confirm"]!=true{return Err(invalid("Confirm caption preset library action"));}
             self.flush_commit();
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
@@ -606,6 +606,8 @@ impl Studio {
                     commands.extend(preset.commands(clip)?);
                     if commands.len()>2048{return Err(invalid("Split caption batch into smaller groups"));}
                 }
+                let scope:Vec<String>=ids.iter().map(|id|id.to_string()).collect();
+                if let Some(regroup)=preset.regroup_command(self.project(),&scope)?{commands.push(regroup);}
                 self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;
                 return Ok(Reply::Document(serde_json::json!({"applied":ids.len(),"presetId":preset.id,"revision":concat_mcp::production::revision(&serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?)})));
             }

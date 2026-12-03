@@ -655,6 +655,8 @@ pub enum Command {
     SetGpuCaptionRequest { request: Option<serde_json::Value> },
     /// Undoable project-wide GPU caption styling. Does not create caption clips.
     SetCaptionPresetSettings { settings: serde_json::Value },
+    /// Repartition explicitly selected generated captions without changing project defaults.
+    RegroupCaptions { clip_ids: Vec<String>, min_words: usize, max_words: usize },
     /// Persists a validated per-project runtime C Builder profile.
     SetPlanningProfile { profile: serde_json::Value },
     /// Persists the independent magnetic-edit setting with this timeline.
@@ -1218,6 +1220,7 @@ impl Command {
                             style.stroke_width,
                             style.line_height,
                             style.tracking,
+                            style.word_spacing,
                             style.max_width,
                             style.max_height,
                         ])
@@ -1303,6 +1306,7 @@ impl Command {
                             style.stroke_width,
                             style.line_height,
                             style.tracking,
+                            style.word_spacing,
                             style.max_width,
                             style.max_height,
                         ])
@@ -1517,7 +1521,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         Command::EditCompoundChildren {group_id,locked_tracks,command} => crate::compound::apply(project,mint,&group_id,&locked_tracks,*command),
         Command::ApplyCanvasPreset { config, targets, locked_tracks } => crate::canvas_preset::apply(project, mint, config, targets, locked_tracks),
         command @ (Command::InsertMedia { .. } | Command::ReplaceMediaInSlot { .. }
-            | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetClipGroupCollapsed { .. } | Command::SetNestedClipGroupCollapsed { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),
+            | Command::CloseTrackGaps { .. } | Command::CloseAllTrackGaps { .. } | Command::SetClipGroup { .. } | Command::SetClipGroupCollapsed { .. } | Command::SetNestedClipGroupCollapsed { .. } | Command::SetTimelineMagnetic { .. } | Command::SetGpuCaptionRequest { .. } | Command::SetCaptionPresetSettings { .. } | Command::RegroupCaptions { .. } | Command::SetPlanningProfile { .. } | Command::ImportGpuCaptions { .. } | Command::ScopedMoveClips { .. } | Command::ReplaceMediaFromFile { .. }) => editing::apply(project, mint, command),
         command @ (Command::AddMedia { .. }
         | Command::SetMediaPlaceholder { .. }
         | Command::FillSlot { .. }

@@ -110,7 +110,7 @@ fn regroup_existing(project:&mut Project,mint:&mut IdMint,ids:&[String],min:usiz
     use crate::gpu_captions::{Artifact,ArtifactCue};
     use crate::model::CaptionWord;
     let selected:HashSet<&str>=ids.iter().map(String::as_str).collect();
-    if ids.len()>100_000||selected.len()!=ids.len(){return Err(refused("Invalid caption regroup scope"));}
+    if min<1||max>20||min>max||ids.is_empty()||ids.len()>100_000||selected.len()!=ids.len(){return Err(refused("Invalid caption regroup scope"));}
     let mut lanes=std::collections::BTreeMap::<(String,String),Vec<Arc<Clip>>>::new();
     for id in ids {
         let c=project.active().clips.iter().find(|c|&c.id==id).ok_or_else(||refused("Caption regroup target no longer exists"))?;
@@ -807,6 +807,10 @@ pub(super) fn apply(
                 created_id: None,
                 applied: previous.as_ref() != Some(&profile),
             }
+        }
+        Command::RegroupCaptions { clip_ids, min_words, max_words } => {
+            regroup_existing(&mut staged,mint,&clip_ids,min_words,max_words)?;
+            Outcome{created_id:None,applied:true}
         }
         Command::SetCaptionPresetSettings { settings } => {
             let obj = settings

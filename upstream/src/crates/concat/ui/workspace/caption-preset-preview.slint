@@ -86,12 +86,12 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
         }
         Param { label: "Word Spacing"; value: CaptionPresetPreview.word-spacing-px; minimum: 0; maximum: CaptionPresetPreview.max-word-spacing-px; step: 1; default-value: 0; unit: "px"; fmt: ParamFormat.plain; rail: true; changed(v) => { CaptionPresetPreview.style-word-spacing(v); } }
         Param { label: "Maximum Lines (0 = Auto)"; value: CaptionPresetPreview.max-lines; minimum: 0; maximum: 3; step: 1; default-value: 0; fmt: ParamFormat.plain; single-value: true; changed(v) => { CaptionPresetPreview.style-max-lines(v); } }
-        if !CaptionPresetPreview.custom-selected: VerticalLayout {
+        VerticalLayout {
             spacing: 3px;
             Text { text: "Words per Group"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
             Param { label: "Min words"; value: CaptionPresetPreview.group-min; minimum: 1; maximum: CaptionPresetPreview.group-max; step: 1; default-value: 3; fmt: ParamFormat.plain; single-value: true; changed(v) => { CaptionPresetPreview.group-range("min", v); } }
             Param { label: "Max words"; value: CaptionPresetPreview.group-max; minimum: CaptionPresetPreview.group-min; maximum: 20; step: 1; default-value: 7; fmt: ParamFormat.plain; single-value: true; changed(v) => { CaptionPresetPreview.group-range("max", v); } }
-            Text { text: "Apply All regroups eligible generated captions and saves the range for future generation. Short phrases may contain fewer words."; color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap; }
+            Text { text: "Apply regroups eligible generated captions. Apply All with a built-in look saves the range for future generation. Short phrases may contain fewer words."; color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap; }
         }
         ColourField {
             label: "Text color";

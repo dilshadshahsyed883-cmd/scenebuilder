@@ -296,6 +296,8 @@ pub struct Preset{
     pub offset_x:f64,pub offset_y:f64,pub scale:f64,pub rotation:f64,pub opacity:f64,
     /// IN/OUT and any native title motion, stored as editable normalized keys.
     pub keys:Vec<ClipKey>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub word_group:Option<Value>,
 }
 const CHANNELS:[KeyProperty;5]=[KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity];
 fn name(value:&str)->Result<String,ApiError>{
@@ -309,7 +311,7 @@ impl Preset{
         if !eligible(clip){return Err(invalid("Choose an existing caption or independent text clip"));}
         let mut style=clip.text.clone().expect("eligible title");
         style.content.clear();style.karaoke_words.clear();style.karaoke_word=None;style.background_fit=true;
-        let preset=Self{id,name:name(label)?,style,offset_x:clip.offset_x,offset_y:clip.offset_y,
+        let preset=Self{id,name:name(label)?,style,word_group:None,offset_x:clip.offset_x,offset_y:clip.offset_y,
             scale:clip.scale,rotation:clip.rotation,opacity:clip.opacity,
             keys:clip.keys.iter().filter(|k|CHANNELS.contains(&k.property)).copied().collect()};
         preset.validate()?;Ok(preset)
@@ -317,6 +319,7 @@ impl Preset{
     fn validate(&self)->Result<(),ApiError>{
         if !is_custom(&self.id){return Err(invalid("Invalid custom caption preset ID"));}
         name(&self.name)?;
+        concat_project::gpu_captions::group_range(self.word_group.as_ref()).map_err(fail)?;
         if self.keys.len()>2048||!self.style.content.is_empty()||!self.style.karaoke_words.is_empty()||
             ![self.offset_x,self.offset_y,self.scale,self.rotation,self.opacity].iter().all(|v|v.is_finite())||
             !(-3.0..=3.0).contains(&self.offset_x)||!(-3.0..=3.0).contains(&self.offset_y)||
@@ -353,6 +356,11 @@ impl Preset{
             offset_y:Some(next.offset_y),rotation:Some(next.rotation),stretch_x:None,stretch_y:None});
         for k in &self.keys{out.push(Command::SetClipKey{clip_id:id.clone(),property:k.property,at:k.at,value:k.value,ease:k.ease});}
         Ok(out)
+    }
+    pub fn regroup_command(&self,project:&concat_project::model::Project,ids:&[String])->Result<Option<Command>,ApiError>{
+        let Some((min,max))=concat_project::gpu_captions::group_range(self.word_group.as_ref()).map_err(fail)? else{return Ok(None);};
+        let clip_ids:Vec<_>=ids.iter().filter(|id|project.active().clip(id).is_some_and(|c|c.extra.contains_key("gpuCaptionSource"))).cloned().collect();
+        Ok((!clip_ids.is_empty()).then_some(Command::RegroupCaptions{clip_ids,min_words:min,max_words:max}))
     }
     pub fn catalogue(&self,settings:bool)->Value{
         let mut row=json!({"id":self.id,"name":self.name,"family":"caption","custom":true,"tool":"caption_preset_library","mode":"apply"});
@@ -430,14 +438,16 @@ pub fn edit(config:&Path,spec:&Value,source:Option<&Clip>)->Result<Value,ApiErro
     let source=||source.ok_or_else(||invalid("Specify a source caption"));
     let mut preset=match mode{
         "save"=>Preset::capture(unique_id()?,label()?,source()?)?,
-        "update"=>{let old=get(config,id()?)?;Preset::capture(old.id,&old.name,source()?)?},
+        "update"=>{let old=get(config,id()?)?;let mut next=Preset::capture(old.id,&old.name,source()?)?;next.word_group=old.word_group;next},
         "rename"=>{let mut old=get(config,id()?)?;old.name=name(label()?)?;old},
         "delete"=>{let old=get(config,id()?)?;let r=root(config,false)?.ok_or_else(||invalid("No custom presets"))?;
             fs::remove_file(path(&r,&old.id)?).map_err(fail)?;
             return Ok(json!({"deleted":old.id,"projectChanged":false}));},
         _=>return Err(invalid("Unknown caption preset library action")),
     };
+    if matches!(mode,"save"|"update") {if let Some(group)=spec.get("wordGroup"){concat_project::gpu_captions::group_range(Some(group)).map_err(fail)?;preset.word_group=Some(group.clone());}}
     preset.style.background_fit=true;
+    preset.validate()?;
     let existing=list(config)?;
     if mode=="save"&&existing.len()>=LIMIT{return Err(invalid("Caption preset library is full"));}
     if existing.iter().any(|p|p.id!=preset.id&&p.name.eq_ignore_ascii_case(&preset.name)){return Err(invalid("Caption preset name already exists"));}

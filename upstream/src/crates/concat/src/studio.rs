@@ -4688,6 +4688,8 @@ impl Studio {
             let Some(mut custom)=self.text_presets.iter().find(|p|p.id==preset).and_then(|p|p.custom.clone()) else{return;};
             if ids.is_empty(){self.notify("Generate or select captions before applying a custom preset",true);return;}
             custom.style=style.clone();custom.style.content.clear();custom.style.karaoke_words.clear();custom.style.karaoke_word=None;
+            if let Some((min,max))=self.caption_preview.group_override {custom.word_group=Some(serde_json::json!({"min":min,"max":max}));}
+            let regroup=match custom.regroup_command(self.project(),&ids){Ok(v)=>v,Err(e)=>{self.notify(&format!("{:?}",e),true);return;}};
             let mut commands=Vec::new();
             for id in ids{
                 let Some(clip)=self.clip(&id) else{continue;};
@@ -4697,11 +4699,12 @@ impl Studio {
                 }
                 if commands.len()>2048{self.notify("Apply custom preset in smaller caption groups",true);return;}
             }
+            if let Some(regroup)=regroup{commands.push(regroup);}
             self.ensure_font(&custom.style.font_family);
             self.apply(Command::Batch{commands});
             return;
         }
-        let regroup_ids:Vec<String>=if all && self.caption_preview.group_override.is_some(){ids.iter().filter(|id|self.clip(id).is_some_and(|c|c.extra.contains_key("gpuCaptionSource"))).cloned().collect()}else{Vec::new()};
+        let regroup_ids:Vec<String>=if self.caption_preview.group_override.is_some(){ids.iter().filter(|id|self.clip(id).is_some_and(|c|c.extra.contains_key("gpuCaptionSource"))).cloned().collect()}else{Vec::new()};
         let mut commands = Vec::new();
         for id in ids {
             let Some(clip) = self.clip(&id) else { continue; };
@@ -4732,6 +4735,8 @@ impl Studio {
             let mut config=concat_api::caption_presets::gpu_caption_configuration_with_range(self.project(),preset,&style,self.caption_group_range().or(Some((3,7))));
             concat_api::caption_presets::set_regroup_scope(&mut config,&regroup_ids);
             commands.extend(config);
+        } else if let Some((min,max))=self.caption_preview.group_override {
+            if !regroup_ids.is_empty(){commands.push(Command::RegroupCaptions{clip_ids:regroup_ids,min_words:min,max_words:max});}
         }
         if commands.is_empty() { return; }
         if let Some((family, path)) = self.text_presets.iter()
