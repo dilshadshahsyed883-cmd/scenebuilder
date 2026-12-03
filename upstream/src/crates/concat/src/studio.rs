@@ -10830,6 +10830,65 @@ impl Studio {
     }
 
     /// The Templates shelf saves appearance settings, never the project content.
+    fn capture_animation_draft(&self)->Result<Option<concat_project::project_style::AnimationDraft>,String>{
+        use concat_project::{animation_settings::{Settings,ui_endpoint},physics_motion::PhysicsControls,canvas_motion::SmartMotionExtra,project_style::AnimationDraft};
+        let mut result=Ok(None);
+        crate::host::Shell::with(|_,app|{
+            let k=app.global::<Keyframes>();
+            let raw=k.get_canvas_motion();
+            let scales=k.get_smart_motion_scales();
+            let settings=Settings{
+                physics:PhysicsControls{strength:ui_endpoint(k.get_physics_strength(),0.1,2.0),
+                    duration:ui_endpoint(k.get_physics_duration(),0.1,1.0),
+                    speed:ui_endpoint(k.get_physics_speed(),0.25,3.0),
+                    intensity:ui_endpoint(k.get_physics_intensity(),0.2,2.0)},
+                canvas:bulk_presets::canvas_controls(&raw),
+                corners:ui_endpoint(raw.corner_radius,0.0,0.2),
+            };
+            result=(||{
+                let draft=AnimationDraft{selected:k.get_animation_selected(),phase:k.get_animation_phase(),
+                    full:k.get_animation_full_index(),entrance:k.get_animation_in_index(),exit:k.get_animation_out_index(),
+                    entrance_seconds:ui_endpoint(k.get_animation_in_seconds(),0.1,3600.0),
+                    exit_seconds:ui_endpoint(k.get_animation_out_seconds(),0.1,3600.0),
+                    smart:k.get_smart_motion_mode(),smart_scales:[scales.start as f64,scales.peak as f64,scales.end as f64],
+                    smart_extra:SmartMotionExtra{rotation_degrees:scales.rotation as f64,easing:u8::try_from(scales.easing).map_err(|_|"Invalid easing")?,bezier:[scales.x1 as f64,scales.y1 as f64,scales.x2 as f64,scales.y2 as f64]},
+                    settings:serde_json::to_value(settings).map_err(|e|e.to_string())?};
+                draft.validate()?;Ok(Some(draft))
+            })();
+        });
+        result
+    }
+
+    fn restore_animation_draft(draft:concat_project::project_style::AnimationDraft){
+        use concat_project::canvas_motion::MotionEasing;
+        let Ok(settings)=serde_json::from_value::<concat_project::animation_settings::Settings>(draft.settings)else{return;};
+        let c=settings.canvas;
+        let (sx,sy)=c.start_anchor.map_or((0.0,0.0),|v|(v[0],v[1]));
+        let (ex,ey)=c.end_anchor.map_or((0.0,0.0),|v|(v[0],v[1]));
+        crate::host::Shell::with(|_,app|{
+            let k=app.global::<Keyframes>();
+            k.set_animation_phase(draft.phase);k.set_animation_full_index(draft.full);
+            k.set_animation_in_index(draft.entrance);k.set_animation_out_index(draft.exit);
+            k.set_animation_in_seconds(draft.entrance_seconds as f32);k.set_animation_out_seconds(draft.exit_seconds as f32);
+            k.set_animation_selected(draft.selected);k.set_smart_motion_mode(draft.smart);
+            k.set_physics_strength(settings.physics.strength as f32);k.set_physics_duration(settings.physics.duration as f32);
+            k.set_physics_speed(settings.physics.speed as f32);k.set_physics_intensity(settings.physics.intensity as f32);
+            k.set_canvas_motion(CanvasMotionData{start_scale:c.start_scale as f32,middle_scale:c.middle_scale as f32,
+                peak_time:c.peak_time as f32,auto_fit:c.auto_fit,end_scale:c.end_scale as f32,duration:c.duration_seconds as f32,
+                delay:c.delay_seconds as f32,entry_seconds:c.entry_seconds as f32,hold_seconds:c.hold_seconds as f32,exit_seconds:c.exit_seconds as f32,
+                focus_middle_x:c.focus_middle[0] as f32,focus_middle_y:c.focus_middle[1] as f32,focus_hold:c.focus_hold_seconds as f32,
+                speed:c.speed as f32,strength:c.strength as f32,intensity:c.intensity as f32,blur:c.blur as f32,reverse:c.reverse,
+                custom_anchors:c.start_anchor.is_some()||c.end_anchor.is_some(),start_x:sx as f32,start_y:sy as f32,end_x:ex as f32,end_y:ey as f32,
+                easing:match c.easing{MotionEasing::Linear=>0,MotionEasing::Smooth=>1,MotionEasing::Cinematic=>2},
+                seed:c.seed.min(i32::MAX as u64) as i32,corner_radius:settings.corners as f32});
+            let e=draft.smart_extra;let [start,peak,end]=draft.smart_scales;
+            k.set_smart_motion_scales(SmartMotionScales{start:start as f32,peak:peak as f32,end:end as f32,rotation:e.rotation_degrees as f32,
+                easing:i32::from(e.easing),x1:e.bezier[0] as f32,y1:e.bezier[1] as f32,x2:e.bezier[2] as f32,y2:e.bezier[3] as f32});
+            // Do not invoke restore-current: it reloads global defaults and
+            // calls back into the Studio while the apply transaction is active.
+        });
+    }
+
     fn capture_project_style(&self)->Result<concat_project::project_style::ProjectStyle,String>{
         let session=self.session.as_ref().ok_or("No project is open")?;
         let mut style=concat_project::project_style::capture(session.project())?;
@@ -10837,6 +10896,7 @@ impl Studio {
             transition_duration:self.transition_draft_duration,
             transition_intensity:self.transition_draft_intensity,
             selected_effect:self.effect_selected.as_deref().map(|id|self.effect_application(id)),
+            animation:self.capture_animation_draft()?,
         };
         draft.validate()?;
         style.authoring=Some(draft);
@@ -10851,6 +10911,7 @@ impl Studio {
             self.effect_drafts.insert(effect.id.clone(),effect.params);
             self.effect_selected=Some(effect.id);
         }
+        if let Some(animation)=draft.animation{Self::restore_animation_draft(animation);}
         // Do not save these values as application-wide defaults.
     }
 
