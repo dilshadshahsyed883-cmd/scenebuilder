@@ -864,6 +864,20 @@ fn motion_pair_keys(base:&Clip,pair:&MotionPair,frame:f64)->Result<Vec<model::Cl
 
 /// Parent animation uses the same native generators, slots and ownership as
 /// ordinary clips, but writes only the persisted compound appearance.
+/// Use the same per-preset saved defaults as the desktop inspector.
+fn smart_motion_saved_controls(prefs:&Value,index:i32)->concat_project::canvas_motion::CanvasMotionControls{
+    use concat_project::{animation_settings::Settings,canvas_motion::CanvasMotionControls};
+    let Some(id)=animation_favourite_id(index).filter(|id|id.starts_with("canvas-motion.")) else{return CanvasMotionControls::smart_defaults();};
+    let settings=Settings::from_value(prefs["animationPresetSettings"].get(id)
+        .or_else(||prefs["animationPresetDefaults"].get(id)));
+    let key=id.replacen("canvas-motion.","smart-motion.",1);
+    let scales=prefs["animationPresetSettings"].get(&key)
+        .and_then(|v|serde_json::from_value::<[f64;3]>(v.clone()).ok())
+        .filter(|scales|scales.iter().all(|v|v.is_finite()&&(1.0..=2.0).contains(v)))
+        .unwrap_or([1.0,1.12,1.04]);
+    CanvasMotionControls{start_scale:scales[0],middle_scale:scales[1],end_scale:scales[2],..settings.canvas}
+}
+
 /// Independent motion overrides use the same native validation for clips and parents.
 fn smart_motion_override(mut controls:concat_project::canvas_motion::CanvasMotionControls,raw:Option<&Value>)->Result<concat_project::canvas_motion::CanvasMotionControls,ApiError>{
     if let Some(raw)=raw{
@@ -1871,13 +1885,11 @@ pub trait NativeEditor {
                 }
             }
             ("bulk_animation","smart_apply"|"smart_random"|"smart_favorites")=>{
-                use concat_project::canvas_motion::{CanvasMotionControls,CanvasMotionPreset};
+                use concat_project::canvas_motion::CanvasMotionPreset;
                 if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
                 if explicit_seconds.is_some() && op.get("settings").and_then(Value::as_object).is_some_and(|fields|fields.keys().any(|k|matches!(k.as_str(),"duration_seconds"|"auto_fit"))){
                     return Err(invalid("durationSeconds replaces duration_seconds and auto_fit"));
                 }
-                let mut controls=smart_motion_override(CanvasMotionControls::smart_defaults(),op.get("settings"))?;
-                if let Some(seconds)=explicit_seconds{controls.auto_fit=false;controls.duration_seconds=seconds;}
                 let pool:Vec<i32>=if mode=="smart_apply"{
                     vec![op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok())
                         .filter(|i|canvas_preset_index(*i).is_some()).ok_or_else(||invalid("Smart Motion requires a Canvas motion catalogue index"))?]
@@ -1887,6 +1899,13 @@ pub trait NativeEditor {
                         .filter(|i|mode!="smart_favorites"||animation_favourite_id(*i).is_some_and(|id|starred(prefs,"physicsMotionFavourites",id))).collect()
                 };
                 if pool.is_empty(){return Err(refused("Star a Canvas Motion preset first"));}
+                let mut configured=std::collections::BTreeMap::new();
+                for index in &pool{
+                    let defaults=smart_motion_saved_controls(prefs,*index);
+                    let mut controls=smart_motion_override(defaults,op.get("settings"))?;
+                    if let Some(seconds)=explicit_seconds{controls.auto_fit=false;controls.duration_seconds=seconds;}
+                    configured.insert(*index,controls);
+                }
                 let frame=1.0/self.timeline().video.rate();
                 let salt=format!("{mode}:{}",stable_project_seed(&before)?);
                 let mut previous=None;
@@ -1895,8 +1914,8 @@ pub trait NativeEditor {
                     let Some(index)=deterministic_pick(&pool,&salt,id,previous) else{continue;};
                     let preset=canvas_preset_index(index).and_then(CanvasMotionPreset::from_index)
                         .ok_or_else(||invalid("Unknown Smart Motion preset"))?;
-                    let mut per_clip=controls;
-                    per_clip.seed=clip.id.bytes().fold(controls.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+                    let mut per_clip=*configured.get(&index).ok_or_else(||invalid("Missing Smart Motion configuration"))?;
+                    per_clip.seed=clip.id.bytes().fold(per_clip.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
                     // Never silently remove a legacy motion-owned background or
                     // manually authored animation. Abort the entire explicit batch.
                     let command=preset.smart_command(clip,frame,per_clip).map_err(|e|refused(&format!("Smart Motion target {id}: {e:?}")))?;
