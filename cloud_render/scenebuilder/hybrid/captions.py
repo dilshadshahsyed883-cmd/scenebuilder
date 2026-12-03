@@ -306,9 +306,16 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
             else ImageFont.load_default(size=style.font_size))
     px = style.padding if style.padding_x is None else style.padding_x
     py = style.padding if style.padding_y is None else style.padding_y
-    safe_width = frame_width if style.anchor is None else int(2 * min(style.anchor[0], 1-style.anchor[0]) * frame_width)
+    # Native text is laid out in canvas coordinates independently of its
+    # placement. The compositor clips the translated tile at the frame edges;
+    # moving a title must not shrink its wrap box or reject a valid native box.
+    # SRT retains its existing frame-margin layout and validation.
+    safe_width = frame_width
     if style.max_width > safe_width - 2*style.margin:
-        raise ValueError("Caption box exceeds safe frame bounds")
+        raise ValueError(
+            f"Cue {cue.number} at {cue.start_ms} ms: Caption box exceeds safe frame bounds "
+            f"(width={style.max_width}, frame={frame_width}, margin={style.margin}, "
+            f"anchor={style.anchor})")
     available = (style.max_width or safe_width) - 2 * (style.margin + px + style.outline_width)
     if available < 1:
         raise ValueError("Frame too narrow for the caption style")
