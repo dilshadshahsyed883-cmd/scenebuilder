@@ -399,6 +399,7 @@ pub fn schema(name:&str)->Value{
         }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");
             props["fontSizePx"]=json!({"type":"number","minimum":6,"maximum":16384});
+            props["lineSpacing"]=json!({"type":"number","minimum":0.5,"maximum":3});
             props["wordGroup"]=json!({"type":"object","properties":{"min":{"type":"integer","minimum":1,"maximum":20},"max":{"type":"integer","minimum":1,"maximum":20}},"required":["min","max"],"additionalProperties":false});
         }
         "c_builder_plan"=>{props["profile"]=json!({"type":"object"});required.push("profile");}

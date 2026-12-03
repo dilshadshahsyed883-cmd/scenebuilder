@@ -149,7 +149,7 @@ pub fn gpu_caption_configuration_with_range(project:&concat_project::model::Proj
     // Keep the complete editable native style in captionPreset, but
     // transmit only renderer-supported fields to the Salad worker.
     // The worker's v1 validator rejects native-only fields such as
-    // italic, align, tracking and lineHeight.
+    // italic, align and tracking.
     let mut gpu_style = wire_style.clone();
     if let Some(fields) = gpu_style.as_object_mut() {
         fields.retain(|field, _| matches!(field.as_str(),
@@ -157,7 +157,7 @@ pub fn gpu_caption_configuration_with_range(project:&concat_project::model::Proj
             "strokeColor" | "strokeWidth" | "shadow" | "opacity" |
             "background" | "backgroundRadius" | "backgroundPaddingX" |
             "backgroundPaddingY" | "backgroundFit" | "decoration" | "backdrop" | "karaoke" | "karaokeColor" |
-            "karaokeBackground" | "maxWidth" | "maxHeight"
+            "karaokeBackground" | "maxWidth" | "maxHeight" | "lineHeight"
         ));
     }
     let position = project.extra.get("captionPreset")
@@ -229,6 +229,9 @@ pub fn builtin_caption_commands_with_options(project:&concat_project::model::Pro
         let height=f64::from(project.active().video.height).max(6.0);
         let px=value.as_f64().filter(|v|v.is_finite()&&*v>=6.0&&*v<=height).ok_or_else(||invalid("Font size must be within 6 px and frame height"))?;
         style.font_size=(px/height).clamp(0.005,1.0);
+    }
+    if let Some(value)=options.get("lineSpacing") {
+        style.line_height=value.as_f64().filter(|v|v.is_finite()&&(0.5..=3.0).contains(v)).ok_or_else(||invalid("Line spacing must be between 0.5 and 3"))?;
     }
     let range=concat_project::gpu_captions::group_range(options.get("wordGroup").or_else(||project.extra.get("captionPreset").and_then(|v|v.get("wordGroup")))).map_err(fail)?;
     let mut commands=Vec::new();

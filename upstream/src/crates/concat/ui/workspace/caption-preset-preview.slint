@@ -25,6 +25,8 @@ export global CaptionPresetPreview {
     in property <float> font-size-px: 48;
     in property <float> max-font-size-px: 1080;
     callback style-size(px: float);
+    in property <float> line-spacing: 1.2;
+    callback style-line-spacing(value: float);
     in property <float> group-min: 3;
     in property <float> group-max: 7;
     callback group-range(which: string, value: float);
@@ -70,6 +72,12 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             step: 1; default-value: 48; fmt: ParamFormat.plain;
             unit: "px"; rail: true;
             changed(v) => { CaptionPresetPreview.style-size(v); }
+        }
+        Param {
+            label: "Line Spacing"; value: CaptionPresetPreview.line-spacing;
+            minimum: 0.5; maximum: 3; step: 0.05; default-value: 1.2;
+            fmt: ParamFormat.plain; single-value: true; rail: true;
+            changed(v) => { CaptionPresetPreview.style-line-spacing(v); }
         }
         if !CaptionPresetPreview.custom-selected: VerticalLayout {
             spacing: 3px;

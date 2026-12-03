@@ -35,7 +35,7 @@ STYLE_FIELDS = {
     "fontFamily", "fontSize", "fontWeight", "color", "strokeColor", "strokeWidth",
     "shadow", "opacity", "background", "backgroundRadius", "backgroundPaddingX",
     "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground",
-    "maxWidth", "maxHeight", "backgroundFit", "decoration", "backdrop",
+    "maxWidth", "maxHeight", "backgroundFit", "decoration", "backdrop", "lineHeight",
 }
 ENGINE_VERSION = 2
 
@@ -185,6 +185,8 @@ def validate_request(value):
     style = value.get("style", {})
     if not isinstance(style, dict) or set(style) - STYLE_FIELDS:
         raise ValueError("Unsupported GPU caption style overrides")
+    if "lineHeight" in style and not .5 <= _finite(style["lineHeight"], "caption line height") <= 10:
+        raise ValueError("Invalid caption line height")
     # A position is a normalized video-frame anchor, never simulated text.
     position = value.get("position", {"x": 0.5, "y": 0.86})
     if (not isinstance(position, dict) or set(position) != {"x", "y"}

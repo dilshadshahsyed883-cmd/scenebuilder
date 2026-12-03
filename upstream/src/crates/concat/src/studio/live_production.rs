@@ -703,7 +703,7 @@ impl Studio {
             "bulk_effects" => &["action", "clipIds", "target", "mode", "presetId", "settings"],
             "bulk_canvas" => &["action", "clipIds", "target", "mode", "presetNumber", "settings"],
             "bulk_adjustment" => &["action", "clipIds", "target", "mode", "settings"],
-            "caption_configure" => &["action", "presetId", "fontSizePx", "wordGroup"],
+            "caption_configure" => &["action", "presetId", "fontSizePx", "wordGroup", "lineSpacing"],
             "c_builder_plan" => &["action", "profile"],
             _ => return Err(invalid("Unknown production action")),
         };

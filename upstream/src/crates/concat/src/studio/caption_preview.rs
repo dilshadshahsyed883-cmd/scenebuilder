@@ -383,6 +383,7 @@ impl Studio {
                 _ => 0,
             };
             ui.set_font_index(index);
+            ui.set_line_spacing(style.line_height as f32);
             let height = f64::from(self.project().active().video.height).max(6.0);
             ui.set_max_font_size_px(height as f32);
             ui.set_font_size_px((style.font_size * height) as f32);
@@ -494,7 +495,12 @@ pub(crate) fn install(app: &App) {
                 let mut studio=shell.studio.borrow_mut();
                 studio.flush_commit();
                 let chosen=studio.caption_preview.preset.clone().or_else(||studio.applied_caption_id().map(str::to_owned));
-                let source=studio.sole_selection().and_then(|id|studio.clip(&id)).filter(|c|!studio.locked(&c.track_id)).cloned();
+                let mut source=studio.sole_selection().and_then(|id|studio.clip(&id)).filter(|c|!studio.locked(&c.track_id)).cloned();
+                if matches!(mode.as_str(),"save"|"update") {
+                    if let (Some(clip),Some(style))=(source.as_mut(),studio.caption_preview.style_override.as_ref()) {
+                        clip.text=Some(style.clone());
+                    }
+                }
                 let spec=serde_json::json!({"mode":mode.as_str(),"name":label.as_str(),"id":chosen,"confirm":true});
                 match concat_api::caption_presets::edit(&studio.host.dirs.config,&spec,source.as_ref()){
                     Ok(result)=>{
@@ -713,6 +719,16 @@ pub(crate) fn install(app: &App) {
                 studio.request_preview();
             }
             shell.studio.borrow().publish(&app, &shell.models);
+        })
+    });
+    ui.on_style_line_spacing(|value| {
+        if !value.is_finite() { return; }
+        crate::host::Shell::with(|shell, app| {
+            {
+                let mut studio = shell.studio.borrow_mut();
+                studio.edit_caption_preview_style(|style| style.line_height=f64::from(value).clamp(0.5,3.0));
+            }
+            shell.studio.borrow().publish(&app,&shell.models);
         })
     });
     ui.on_style_size(|px| {
