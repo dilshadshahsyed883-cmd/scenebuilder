@@ -192,7 +192,7 @@ export enum ClipField {
     /// picture's shorter side, the turn in degrees, the corners' roundness
     /// and the edge's softness 0..1
     mask-shape, mask-invert,
-    mask-x, mask-y, mask-width, mask-height, mask-rotation, mask-roundness, mask-feather,
+    mask-x, mask-y, mask-width, mask-height, mask-rotation, mask-roundness, mask-feather, mask-expansion, mask-opacity,
 }
 
 /// One keyable property's state at the playhead, as the inspector needs it.
@@ -412,7 +412,7 @@ export global Keyframes {
     /// long, so the order Rust publishes them in *is* the index; `blank`
     /// covers the moment before the first publish.
     pure public function row(field: ClipField) -> ClipKeyData {
-        if (Keyframes.rows.length < 13) {
+        if (Keyframes.rows.length < 15) {
             return Keyframes.blank(field);
         }
         return field == ClipField.scale ? Keyframes.rows[0]
@@ -428,6 +428,8 @@ export global Keyframes {
             : field == ClipField.mask-rotation ? Keyframes.rows[10]
             : field == ClipField.mask-roundness ? Keyframes.rows[11]
             : field == ClipField.mask-feather ? Keyframes.rows[12]
+            : field == ClipField.mask-expansion ? Keyframes.rows[13]
+            : field == ClipField.mask-opacity ? Keyframes.rows[14]
             : Keyframes.blank(field);
     }
 }
@@ -570,6 +572,8 @@ export struct SelectedClipData {
     mask-rotation: float,
     mask-roundness: float,
     mask-feather: float,
+    mask-expansion: float,
+    mask-opacity: float,
     fade-in: float,
     fade-out: float,
 

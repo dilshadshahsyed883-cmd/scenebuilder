@@ -477,7 +477,7 @@ pub(crate) fn animation_of(keys: &[ExportKey]) -> Option<Animation> {
     if keys.is_empty() {
         return None;
     }
-    let mut tracks: [Vec<Key>; 13] = Default::default();
+    let mut tracks: [Vec<Key>; 15] = Default::default();
     for key in keys {
         let slot = match key.property.as_str() {
             "scale" => 0,
@@ -493,6 +493,8 @@ pub(crate) fn animation_of(keys: &[ExportKey]) -> Option<Animation> {
             "maskRotation" => 10,
             "maskRoundness" => 11,
             "maskFeather" => 12,
+            "maskExpansion" => 13,
+            "maskOpacity" => 14,
             _ => continue,
         };
         let [x1, y1, x2, y2] = key.ease;
@@ -516,6 +518,8 @@ pub(crate) fn animation_of(keys: &[ExportKey]) -> Option<Animation> {
         mask_rotation,
         mask_roundness,
         mask_feather,
+        mask_expansion,
+        mask_opacity,
     ] = tracks;
     let animation = Animation {
         scale: Track::new(scale),
@@ -532,6 +536,8 @@ pub(crate) fn animation_of(keys: &[ExportKey]) -> Option<Animation> {
             rotation: Track::new(mask_rotation),
             roundness: Track::new(mask_roundness),
             feather: Track::new(mask_feather),
+            expansion: Track::new(mask_expansion),
+            opacity: Track::new(mask_opacity),
         },
     };
     (!animation.is_empty()).then_some(animation)

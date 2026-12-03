@@ -68,6 +68,7 @@ struct Vertex {
     aperture_b:[f32;4],
     aperture_c:[f32;4],
     frame_uv:[f32;2],
+    shape_extra:[f32;2],
 }
 
 /// Vertex data as raw bytes. `Vertex` is `repr(C)` and all `f32`, so its byte
@@ -164,16 +165,17 @@ fn mask_distance(code: f32, p: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
     return -1.0;
 }
 
-fn mask_coverage(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, pic: vec2<f32>) -> f32 {
+fn mask_coverage(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, extra: vec2<f32>, pic: vec2<f32>) -> f32 {
     if (a.x < 0.5) {
         return 1.0;
     }
     let dx = (pic.x - 0.5 - b.x) * c.z;
     let dy = (pic.y - 0.5 - b.y) * c.w;
     let p = vec2<f32>(dx * c.x + dy * c.y, -dx * c.y + dy * c.x);
-    let d = mask_distance(a.x, p, b.zw, a.w);
+    let d = mask_distance(a.x, p, b.zw, a.w) - extra.x;
     let kept = 1.0 - smoothstep(-a.z * 0.5, a.z * 0.5, d);
-    return select(kept, 1.0 - kept, a.y > 0.5);
+    let coverage = select(kept, 1.0 - kept, a.y > 0.5);
+    return 1.0 - extra.y * (1.0 - coverage);
 }
 "#;
 
@@ -193,6 +195,7 @@ struct VsIn {
     @location(11) aperture_b:vec4<f32>,
     @location(12) aperture_c:vec4<f32>,
     @location(13) frame_uv:vec2<f32>,
+    @location(14) shape_extra:vec2<f32>,
 }
 
 struct VsOut {
@@ -210,6 +213,7 @@ struct VsOut {
     @location(10) @interpolate(flat) aperture_b:vec4<f32>,
     @location(11) @interpolate(flat) aperture_c:vec4<f32>,
     @location(12) frame_uv:vec2<f32>,
+    @location(13) @interpolate(flat) shape_extra:vec2<f32>,
 }
 
 @vertex
@@ -227,6 +231,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.shape_c = in.shape_c;
     out.aperture_a=in.aperture_a;out.aperture_b=in.aperture_b;out.aperture_c=in.aperture_c;
     out.frame_uv=in.frame_uv;
+    out.shape_extra=in.shape_extra;
     return out;
 }
 
@@ -247,8 +252,8 @@ fn shade(in: VsOut) -> vec4<f32> {
     // The wipes: a pixel past the moving edge is not drawn at all.
     let kept = select(0.0, 1.0, in.pic.x < in.edges.x && in.pic.x >= in.edges.y);
     // The shape mask, multiplied in with the matte, the wipes and the rest.
-    let shaped = mask_coverage(in.shape_a, in.shape_b, in.shape_c, in.pic);
-    let aperture=mask_coverage(in.aperture_a,in.aperture_b,in.aperture_c,in.frame_uv);
+    let shaped = mask_coverage(in.shape_a, in.shape_b, in.shape_c, in.shape_extra, in.pic);
+    let aperture=mask_coverage(in.aperture_a,in.aperture_b,in.aperture_c,vec2<f32>(0.0,1.0),in.frame_uv);
     let alpha = colour.a * in.opacity * mask.a * kept * shaped * aperture;
     // The fades: the colour scaled and offset.
     let shaded = colour.rgb * in.scale + in.offset;
@@ -1201,7 +1206,7 @@ impl WgpuCompositor {
                 0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Float32,
                 4 => Float32x3, 5 => Float32x2, 6 => Float32x2,
                 7 => Float32x4, 8 => Float32x4, 9 => Float32x4,
-                10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Float32x2
+                10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Float32x2, 14 => Float32x2
             ],
         };
 
@@ -1835,6 +1840,7 @@ impl WgpuCompositor {
                 shape_c: MaskUniform::NONE.c,
                 aperture_a:MaskUniform::NONE.a,aperture_b:MaskUniform::NONE.b,aperture_c:MaskUniform::NONE.c,
                 frame_uv:[u,v],
+                shape_extra:MaskUniform::NONE.extra,
             }
         };
         let vertices = [
@@ -1893,6 +1899,7 @@ impl WgpuCompositor {
             shape_c: MaskUniform::NONE.c,
             aperture_a:MaskUniform::NONE.a,aperture_b:MaskUniform::NONE.b,aperture_c:MaskUniform::NONE.c,
             frame_uv:[u,v],
+                shape_extra:MaskUniform::NONE.extra,
         };
         vertices.extend_from_slice(&[
             corner(-1.0, 1.0, 0.0, 0.0),
@@ -3623,6 +3630,7 @@ impl WgpuCompositor {
                 shape_c: shape.c,
                 aperture_a:aperture.a,aperture_b:aperture.b,aperture_c:aperture.c,
                 frame_uv:[px/out_width as f32,py/out_height as f32],
+                shape_extra:shape.extra,
             }
         };
 

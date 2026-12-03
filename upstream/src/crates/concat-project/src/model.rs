@@ -1011,10 +1011,18 @@ pub struct ClipMask {
     /// How soft the edge is, `0..=1`: one fades across half the picture's
     /// shorter side.
     pub feather: f64,
+    /// Signed expansion as a fraction of the picture's shorter side.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub expansion: f64,
+    /// Strength of the mask, independent of the clip's opacity (0 bypass, 1 full).
+    #[serde(skip_serializing_if = "mask_full_opacity")]
+    pub opacity: f64,
     /// Keeps the outside of the shape instead of the inside.
     #[serde(skip_serializing_if = "is_false")]
     pub invert: bool,
 }
+
+fn mask_full_opacity(value: &f64) -> bool { *value == 1.0 }
 
 impl Default for ClipMask {
     fn default() -> Self {
@@ -1050,6 +1058,8 @@ impl ClipMask {
             rotation: 0.0,
             roundness: 0.0,
             feather: 0.0,
+            expansion: 0.0,
+            opacity: 1.0,
             invert: false,
         }
     }
@@ -1064,7 +1074,8 @@ impl ClipMask {
             KeyProperty::MaskWidth | KeyProperty::MaskHeight => {
                 value.clamp(Self::MIN_SIZE, Self::MAX_SIZE)
             }
-            KeyProperty::MaskRoundness | KeyProperty::MaskFeather => value.clamp(0.0, 1.0),
+            KeyProperty::MaskRoundness | KeyProperty::MaskFeather | KeyProperty::MaskOpacity => value.clamp(0.0, 1.0),
+            KeyProperty::MaskExpansion => value.clamp(-1.0, 1.0),
             // A turn is a turn however many times round; a key past one is
             // a spin, so neither is wrapped.
             _ => value,
@@ -1082,6 +1093,8 @@ impl ClipMask {
             KeyProperty::MaskRotation => self.rotation,
             KeyProperty::MaskRoundness => self.roundness,
             KeyProperty::MaskFeather => self.feather,
+            KeyProperty::MaskExpansion => self.expansion,
+            KeyProperty::MaskOpacity => self.opacity,
             _ => return None,
         })
     }
@@ -1101,6 +1114,8 @@ impl ClipMask {
             KeyProperty::MaskRotation => self.rotation = value,
             KeyProperty::MaskRoundness => self.roundness = value,
             KeyProperty::MaskFeather => self.feather = value,
+            KeyProperty::MaskExpansion => self.expansion = value,
+            KeyProperty::MaskOpacity => self.opacity = value,
             _ => {}
         }
     }
@@ -1129,6 +1144,8 @@ impl ClipMask {
             rotation: self.rotation,
             roundness: self.roundness,
             feather: self.feather,
+            expansion: self.expansion,
+            opacity: self.opacity,
             invert: self.invert,
         }
     }
@@ -1172,6 +1189,10 @@ pub enum KeyProperty {
     MaskRoundness,
     /// `ClipMask::feather`.
     MaskFeather,
+    /// Signed mask edge expansion.
+    MaskExpansion,
+    /// Independent mask strength.
+    MaskOpacity,
 }
 
 impl KeyProperty {
@@ -1192,6 +1213,8 @@ impl KeyProperty {
             KeyProperty::MaskRotation => "maskRotation",
             KeyProperty::MaskRoundness => "maskRoundness",
             KeyProperty::MaskFeather => "maskFeather",
+            KeyProperty::MaskExpansion => "maskExpansion",
+            KeyProperty::MaskOpacity => "maskOpacity",
         }
     }
 
@@ -1211,12 +1234,14 @@ impl KeyProperty {
             "maskRotation" => KeyProperty::MaskRotation,
             "maskRoundness" => KeyProperty::MaskRoundness,
             "maskFeather" => KeyProperty::MaskFeather,
+            "maskExpansion" => KeyProperty::MaskExpansion,
+            "maskOpacity" => KeyProperty::MaskOpacity,
             _ => return None,
         })
     }
 
     /// Every property that can be keyed, in the order a panel lists them.
-    pub const ALL: [KeyProperty; 13] = [
+    pub const ALL: [KeyProperty; 15] = [
         KeyProperty::Scale,
         KeyProperty::OffsetX,
         KeyProperty::OffsetY,
@@ -1230,10 +1255,12 @@ impl KeyProperty {
         KeyProperty::MaskRotation,
         KeyProperty::MaskRoundness,
         KeyProperty::MaskFeather,
+        KeyProperty::MaskExpansion,
+        KeyProperty::MaskOpacity,
     ];
 
     /// The mask's numbers: the properties a clip's mask carries.
-    pub const MASK: [KeyProperty; 7] = [
+    pub const MASK: [KeyProperty; 9] = [
         KeyProperty::MaskX,
         KeyProperty::MaskY,
         KeyProperty::MaskWidth,
@@ -1241,6 +1268,8 @@ impl KeyProperty {
         KeyProperty::MaskRotation,
         KeyProperty::MaskRoundness,
         KeyProperty::MaskFeather,
+        KeyProperty::MaskExpansion,
+        KeyProperty::MaskOpacity,
     ];
 
     /// Whether this is one of the mask's numbers.

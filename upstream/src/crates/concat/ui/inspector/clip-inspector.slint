@@ -1039,6 +1039,8 @@ export component MaskPanel inherits VerticalLayout {
     property <float> mask-rotation;
     property <float> mask-roundness;
     property <float> mask-feather;
+    property <float> mask-expansion;
+    property <float> mask-opacity;
     /// The mask's shape, as the picker orders them: -1 for none.
     property <int> mask: root.selected.mask;
     property <[string]> mask-names: [
@@ -1063,6 +1065,8 @@ export component MaskPanel inherits VerticalLayout {
         root.mask-rotation = root.selected.mask-rotation;
         root.mask-roundness = root.selected.mask-roundness;
         root.mask-feather = root.selected.mask-feather;
+        root.mask-expansion = root.selected.mask-expansion;
+        root.mask-opacity = root.selected.mask-opacity;
     }
     init => { root.seed(); }
     changed selected => { root.seed(); }
@@ -1263,6 +1267,34 @@ export component MaskPanel inherits VerticalLayout {
                 unit: "%";
                 unit-scale: 100;
                 changed(v) => { root.set(ClipField.mask-feather, v); root.commit(); }
+            }
+            if root.mask >= 0: Param {
+                label: I18n.t("mask.expansion");
+                keyable: true;
+                field: ClipField.mask-expansion;
+                value <=> root.mask-expansion;
+                minimum: -1;
+                maximum: 1;
+                step: 0.01;
+                default-value: 0;
+                fmt: ParamFormat.centred;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set(ClipField.mask-expansion, v); root.commit(); }
+            }
+            if root.mask >= 0: Param {
+                label: I18n.t("mask.opacity");
+                keyable: true;
+                field: ClipField.mask-opacity;
+                value <=> root.mask-opacity;
+                minimum: 0;
+                maximum: 1;
+                step: 0.01;
+                default-value: 1;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set(ClipField.mask-opacity, v); root.commit(); }
             }
         }
     }

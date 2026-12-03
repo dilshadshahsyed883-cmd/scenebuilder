@@ -269,6 +269,8 @@ pub struct MaskTracks {
     pub roundness: Track,
     /// The edge's softness.
     pub feather: Track,
+    pub expansion: Track,
+    pub opacity: Track,
 }
 
 impl MaskTracks {
@@ -281,6 +283,8 @@ impl MaskTracks {
             && self.rotation.is_empty()
             && self.roundness.is_empty()
             && self.feather.is_empty()
+            && self.expansion.is_empty()
+            && self.opacity.is_empty()
     }
 
     /// `base` at `x`, a fraction of the clip: each keyed number its ride's
@@ -294,6 +298,8 @@ impl MaskTracks {
             rotation: self.rotation.value_at(x, base.rotation),
             roundness: self.roundness.value_at(x, base.roundness).clamp(0.0, 1.0),
             feather: self.feather.value_at(x, base.feather).clamp(0.0, 1.0),
+            expansion: self.expansion.value_at(x, base.expansion).clamp(-1.0, 1.0),
+            opacity: self.opacity.value_at(x, base.opacity).clamp(0.0, 1.0),
             ..base
         }
     }

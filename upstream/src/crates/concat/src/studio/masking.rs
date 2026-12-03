@@ -186,13 +186,15 @@ impl MaskFrame {
     /// compositor draws, so a heart's outline is the heart that is kept.
     pub fn outline(&self) -> String {
         let (_, hh) = self.half();
+        let expansion = self.mask.expansion * self.short;
+        let hh = (hh + expansion).max(0.0);
         // Long enough to cross any picture the mask sits on.
         let reach = self.size.0.hypot(self.size.1);
         match self.mask.shape {
             MaskShape::Linear => format!(
                 "M {} L {}",
-                self.path_point(self.point((-reach, 0.0))),
-                self.path_point(self.point((reach, 0.0)))
+                self.path_point(self.point((-reach, expansion))),
+                self.path_point(self.point((reach, expansion)))
             ),
             MaskShape::Mirror => format!(
                 "M {} L {} M {} L {}",
@@ -219,13 +221,14 @@ impl MaskFrame {
         let uniform: MaskUniform = self.mask.engine().uniform(1.0, 1.0, 0.0);
         let [code, _, _, radius] = uniform.a;
         let half = [uniform.b[2], uniform.b[3]];
-        let reach = f64::from(half[0].max(half[1])) * 2.0;
+        let expansion = uniform.extra[0];
+        let reach = f64::from(half[0].max(half[1])) * 2.0 + f64::from(expansion.max(0.0)) * 2.0;
         (0..count)
             .map(|index| {
                 let angle = index as f64 / count as f64 * std::f64::consts::TAU;
                 let (sin, cos) = angle.sin_cos();
                 let inside = |r: f64| {
-                    mask::distance(code, [(cos * r) as f32, (sin * r) as f32], half, radius) < 0.0
+                    mask::distance(code, [(cos * r) as f32, (sin * r) as f32], half, radius) < expansion
                 };
                 // Walk out to the first point outside, then halve the step.
                 let steps = 64;

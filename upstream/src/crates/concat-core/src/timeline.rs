@@ -89,7 +89,7 @@ impl CanvasFrame {
     pub fn aperture(self)->ShapeMask {
         ShapeMask {shape:self.aperture_shape,x:self.x,y:self.y,width:self.width*self.aspect/self.aspect.min(1.0),height:self.height/self.aspect.min(1.0),
             rotation:self.rotation,roundness:(2.0*self.radius/(self.width*self.aspect).min(self.height)).clamp(0.0,1.0),
-            feather:0.0,invert:false}
+            feather:0.0,expansion:0.0,opacity:1.0,invert:false}
     }
 }
 

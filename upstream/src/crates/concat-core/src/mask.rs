@@ -119,6 +119,10 @@ pub struct ShapeMask {
     /// How soft the edge is, `0..=1`: the band the coverage falls across,
     /// as a fraction of half the picture's shorter side.
     pub feather: f64,
+    /// Signed edge expansion in units of the picture's shorter side.
+    pub expansion: f64,
+    /// Mask strength: zero bypasses this mask; one applies full coverage.
+    pub opacity: f64,
     /// Keeps the outside of the shape instead of the inside.
     pub invert: bool,
 }
@@ -136,13 +140,15 @@ impl Default for ShapeMask {
             rotation: 0.0,
             roundness: 0.0,
             feather: 0.0,
+            expansion: 0.0,
+            opacity: 1.0,
             invert: false,
         }
     }
 }
 
-/// The parts of a mask the shader takes, packed as it takes them: three
-/// four-vectors, so a layer's mask rides along on its vertices.
+/// The parts of a mask the shader takes: three four-vectors plus expansion
+/// and strength, so a layer's mask rides along on its vertices.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct MaskUniform {
     /// Shape code, invert (0 or 1), the feather band and the corner radius,
@@ -154,6 +160,8 @@ pub struct MaskUniform {
     /// The cosine and sine of the turn, and the picture's width and height
     /// over its shorter side.
     pub c: [f32; 4],
+    /// Signed edge expansion in short-side units and mask strength.
+    pub extra: [f32; 2],
 }
 
 impl MaskUniform {
@@ -162,6 +170,7 @@ impl MaskUniform {
         a: [0.0; 4],
         b: [0.0; 4],
         c: [1.0, 0.0, 1.0, 1.0],
+        extra: [0.0, 1.0],
     };
 }
 
@@ -193,6 +202,7 @@ impl ShapeMask {
             ],
             b: [finite(self.x, 0.0), finite(self.y, 0.0), half_w, half_h],
             c: [cos, sin, width / short, height / short],
+            extra: [finite(self.expansion, 0.0).clamp(-1.0, 1.0), finite(self.opacity, 1.0).clamp(0.0, 1.0)],
         }
     }
 
@@ -218,9 +228,11 @@ pub fn coverage(mask: &MaskUniform, u: f32, v: f32) -> f32 {
     let dx = (u - 0.5 - x) * aspect_w;
     let dy = (v - 0.5 - y) * aspect_h;
     let p = [dx * cos + dy * sin, -dx * sin + dy * cos];
-    let d = distance(code, p, [half_w, half_h], radius);
+    let [expansion, opacity] = mask.extra;
+    let d = distance(code, p, [half_w, half_h], radius) - expansion;
     let kept = 1.0 - smoothstep(-band * 0.5, band * 0.5, d);
-    if invert > 0.5 { 1.0 - kept } else { kept }
+    let coverage = if invert > 0.5 { 1.0 - kept } else { kept };
+    1.0 - opacity * (1.0 - coverage)
 }
 
 /// The signed distance from the shape's edge at `p`, in the mask's own
@@ -488,6 +500,22 @@ mod tests {
         };
         assert!(kept(&moved, 0.75, 0.25) > 0.999);
         assert!(kept(&moved, 0.5, 0.5) < 0.001);
+    }
+
+    #[test]
+    fn independent_strength_and_signed_expansion() {
+        let base = ShapeMask { width: 0.4, height: 0.4, ..mask(MaskShape::Circle) };
+        let expanded = ShapeMask { expansion: 0.1, ..base };
+        let contracted = ShapeMask { expansion: -0.1, ..base };
+        assert!(kept(&base, 0.75, 0.5) < 0.001);
+        assert!(kept(&expanded, 0.75, 0.5) > 0.999);
+        assert!(kept(&contracted, 0.65, 0.5) < 0.001);
+        let half = ShapeMask { opacity: 0.5, ..base };
+        assert!((kept(&half, 0.95, 0.95) - 0.5).abs() < 1e-5);
+        let inverted = ShapeMask { invert: true, ..half };
+        assert!((kept(&inverted, 0.5, 0.5) - 0.5).abs() < 1e-5);
+        let bypass = ShapeMask { opacity: 0.0, ..inverted };
+        assert_eq!(kept(&bypass, 0.5, 0.5), 1.0);
     }
 
     #[test]

@@ -1252,7 +1252,7 @@ impl Command {
                 expected_keys.iter().chain(keys).any(|key| bad([key.at, key.value]) || bad(key.ease.0))
                     || canvas_style.as_ref().is_some_and(|(blur, mask)| {
                         bad([*blur]) || mask.as_ref().is_some_and(|m|
-                            bad([m.x, m.y, m.width, m.height, m.rotation, m.roundness, m.feather]))
+                            bad([m.x, m.y, m.width, m.height, m.rotation, m.roundness, m.feather, m.expansion, m.opacity]))
                     })
             }
             Command::UpdateClip { patch, .. } => {
@@ -1274,6 +1274,8 @@ impl Command {
                             mask.rotation,
                             mask.roundness,
                             mask.feather,
+                            mask.expansion,
+                            mask.opacity,
                         ])
                     })
                     || patch.filters.as_deref().is_some_and(bad_chain)

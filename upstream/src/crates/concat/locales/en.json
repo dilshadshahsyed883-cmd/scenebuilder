@@ -314,6 +314,8 @@
   "mask.rectangle": "Rectangle",
   "mask.lockProportions": "Lock proportions",
   "mask.roundness": "Roundness",
+  "mask.expansion": "Expansion",
+  "mask.opacity": "Mask opacity",
   "mask.row": "Mask · {0}",
   "mask.star": "Star",
   "mask.thickness": "Thickness",

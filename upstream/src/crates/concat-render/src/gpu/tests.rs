@@ -515,6 +515,8 @@ fn shape_masks_match_the_cpu_reference() {
                 rotation: 20.0,
                 roundness: 0.5,
                 feather: 0.15,
+                expansion: 0.03,
+                opacity: 0.7,
                 invert,
             });
             let mut matte = Frame::transparent(16, 16);

@@ -1030,7 +1030,7 @@ pub fn overlay_operation_schema()->Value{
         "params":{"type":"object","maxProperties":128,"additionalProperties":{"type":"number"}},
         "keys":{"type":"object","maxProperties":128,"additionalProperties":{"type":"array","maxItems":128,"items":param_key}}},
         "required":["id"],"additionalProperties":false}});
-    media_common["keys"]["items"]["properties"]["property"]["enum"]=json!(["scale","offsetX","offsetY","rotation","opacity","maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather"]);
+    media_common["keys"]["items"]["properties"]["property"]["enum"]=json!(["scale","offsetX","offsetY","rotation","opacity","maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather","maskExpansion","maskOpacity"]);
     let mut image=media_common.clone();
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
     image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});

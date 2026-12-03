@@ -143,7 +143,8 @@ impl CompoundStyle{
             MaskX|MaskY=>between(value,-crate::model::ClipMask::MAX_OFFSET,crate::model::ClipMask::MAX_OFFSET),
             MaskWidth|MaskHeight=>between(value,crate::model::ClipMask::MIN_SIZE,crate::model::ClipMask::MAX_SIZE),
             MaskRotation=>between(value,-36000.0,36000.0),
-            MaskRoundness|MaskFeather=>between(value,0.0,1.0),
+            MaskRoundness|MaskFeather|MaskOpacity=>between(value,0.0,1.0),
+            MaskExpansion=>between(value,-1.0,1.0),
             _=>false,
         };
         if let Some(mask)=&self.mask{

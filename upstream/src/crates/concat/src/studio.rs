@@ -1454,6 +1454,8 @@ fn key_field_of(property: model::KeyProperty) -> ClipField {
         model::KeyProperty::MaskRotation => ClipField::MaskRotation,
         model::KeyProperty::MaskRoundness => ClipField::MaskRoundness,
         model::KeyProperty::MaskFeather => ClipField::MaskFeather,
+        model::KeyProperty::MaskExpansion => ClipField::MaskExpansion,
+        model::KeyProperty::MaskOpacity => ClipField::MaskOpacity,
     }
 }
 
@@ -1550,7 +1552,8 @@ fn knob_range(property: model::KeyProperty) -> (f64, f64) {
         model::KeyProperty::MaskX | model::KeyProperty::MaskY => (-model::ClipMask::MAX_OFFSET, model::ClipMask::MAX_OFFSET),
         model::KeyProperty::MaskWidth | model::KeyProperty::MaskHeight => (0.01, 4.0),
         model::KeyProperty::MaskRotation => (-180.0, 180.0),
-        model::KeyProperty::MaskRoundness | model::KeyProperty::MaskFeather => (0.0, 1.0),
+        model::KeyProperty::MaskRoundness | model::KeyProperty::MaskFeather | model::KeyProperty::MaskOpacity => (0.0, 1.0),
+        model::KeyProperty::MaskExpansion => (-1.0, 1.0),
     }
 }
 
@@ -6746,7 +6749,7 @@ impl Studio {
                     let shape=(value>=0.0).then(||model::MaskShape::ALL.get(value as usize).copied()).flatten();
                     clip.mask=shape.map(|shape|match clip.mask{
                         Some(held) if held.shape==shape=>held,
-                        Some(held)=>model::ClipMask{x:held.x,y:held.y,rotation:held.rotation,roundness:held.roundness,feather:held.feather,invert:held.invert,..model::ClipMask::of(shape)},
+                        Some(held)=>model::ClipMask{x:held.x,y:held.y,rotation:held.rotation,roundness:held.roundness,feather:held.feather,expansion:held.expansion,opacity:held.opacity,invert:held.invert,..model::ClipMask::of(shape)},
                         None=>model::ClipMask::of(shape)
                     });
                     if clip.mask.is_none(){clip.keys.retain(|k|!k.property.is_mask());}
@@ -6908,6 +6911,8 @@ impl Studio {
                             rotation: held.rotation,
                             roundness: held.roundness,
                             feather: held.feather,
+                            expansion: held.expansion,
+                            opacity: held.opacity,
                             invert: held.invert,
                             ..model::ClipMask::of(shape)
                         },
@@ -6925,7 +6930,9 @@ impl Studio {
                 | ClipField::MaskHeight
                 | ClipField::MaskRotation
                 | ClipField::MaskRoundness
-                | ClipField::MaskFeather => {
+                | ClipField::MaskFeather
+                | ClipField::MaskExpansion
+                | ClipField::MaskOpacity => {
                     if let Some(property) = Self::key_property_of(field) {
                         write_keyable(clip, property, model::ClipMask::clamp(property, value), at);
                     }
@@ -11240,6 +11247,8 @@ impl Studio {
             ClipField::MaskRotation => model::KeyProperty::MaskRotation,
             ClipField::MaskRoundness => model::KeyProperty::MaskRoundness,
             ClipField::MaskFeather => model::KeyProperty::MaskFeather,
+            ClipField::MaskExpansion => model::KeyProperty::MaskExpansion,
+            ClipField::MaskOpacity => model::KeyProperty::MaskOpacity,
             _ => return None,
         })
     }
@@ -11502,6 +11511,14 @@ impl Studio {
                         ParamFormat::Fraction,
                         "%",
                         100.0,
+                    ),
+                    model::KeyProperty::MaskExpansion => (
+                        tf("mask.row", &[&t("mask.expansion")]),
+                        -1.0, 1.0, 0.01, 0.0, ParamFormat::Centred, "%", 100.0,
+                    ),
+                    model::KeyProperty::MaskOpacity => (
+                        tf("mask.row", &[&t("mask.opacity")]),
+                        0.0, 1.0, 0.01, 1.0, ParamFormat::Fraction, "%", 100.0,
                     ),
                 };
             let to_knob = |value: f64| knob_value(property, value);
@@ -12288,6 +12305,7 @@ impl Studio {
                 mask_invert:clip.mask.is_some_and(|m|m.invert),mask_x:shown(&clip,model::KeyProperty::MaskX,at) as f32,mask_y:shown(&clip,model::KeyProperty::MaskY,at) as f32,
                 mask_width:shown(&clip,model::KeyProperty::MaskWidth,at) as f32,mask_height:shown(&clip,model::KeyProperty::MaskHeight,at) as f32,
                 mask_rotation:shown(&clip,model::KeyProperty::MaskRotation,at) as f32,mask_roundness:shown(&clip,model::KeyProperty::MaskRoundness,at) as f32,mask_feather:shown(&clip,model::KeyProperty::MaskFeather,at) as f32,
+                mask_expansion:shown(&clip,model::KeyProperty::MaskExpansion,at) as f32,mask_opacity:shown(&clip,model::KeyProperty::MaskOpacity,at) as f32,
                 ..Default::default()};
         }
         // Titles share their styling controls; a sound batch exposes volume
@@ -12388,6 +12406,8 @@ impl Studio {
             mask_rotation: shown(clip, model::KeyProperty::MaskRotation, at) as f32,
             mask_roundness: shown(clip, model::KeyProperty::MaskRoundness, at) as f32,
             mask_feather: shown(clip, model::KeyProperty::MaskFeather, at) as f32,
+            mask_expansion: shown(clip, model::KeyProperty::MaskExpansion, at) as f32,
+            mask_opacity: shown(clip, model::KeyProperty::MaskOpacity, at) as f32,
             fade_in: clip.fade_in as f32,
             fade_out: clip.fade_out as f32,
             content: text.content.as_str().into(),
