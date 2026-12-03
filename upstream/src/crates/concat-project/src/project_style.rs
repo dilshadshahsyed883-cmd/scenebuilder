@@ -230,7 +230,14 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
                 }
             }
         }
+        let restores_label=patch.text.is_some();
         commands.push(Command::UpdateClip {clip_id:c.id.clone(),patch});
+        // Text style updates normally derive the label from the words; a
+        // style transfer must preserve the destination's existing label.
+        if restores_label {
+            commands.push(Command::UpdateClip{clip_id:c.id.clone(),patch:ClipPatch{
+                name:Some(c.name.clone()),..Default::default()}});
+        }
         commands.push(Command::SetClipTransform {clip_id:c.id.clone(),scale:Some(a.scale),
             offset_x:Some(a.x),offset_y:Some(a.y),rotation:Some(a.rotation),
             stretch_x:Some(a.stretch_x),stretch_y:Some(a.stretch_y)});
@@ -268,4 +275,30 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
     }
     if commands.is_empty(){return Err("No compatible editable destination settings".into());}
     Ok(ApplyPlan{commands,targets,skipped})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn text_settings_never_contain_source_words() {
+        let mut source=TextStyle::default();
+        source.content="PRIVATE SOURCE TRANSCRIPT".into();
+        source.font_size=0.05; source.color="#ffff00".into();
+        let saved=style_only(&source).unwrap();
+        assert!(saved.get("content").is_none());
+        assert!(saved.get("karaokeWords").is_none());
+        assert!(!saved.to_string().contains("PRIVATE SOURCE TRANSCRIPT"));
+        let mut destination=TextStyle::default();
+        destination.content="DESTINATION WORDS".into();
+        let applied=decode_text(&saved,&destination).unwrap();
+        assert_eq!(applied.content,destination.content);
+        assert_eq!(applied.font_size,source.font_size);
+        assert_eq!(applied.color,source.color);
+    }
+    #[test]
+    fn source_media_reference_cannot_be_a_background_setting() {
+        assert!(!portable_background(&Background::Image{media_id:"source-media-id".into()}));
+        assert!(portable_background(&Background::Blur{amount:0.65}));
+    }
 }
