@@ -203,7 +203,7 @@ fn denied(message:&str)->ApiError { ApiError::new(ErrorCode::Refused,message) }
 // an absolute media path. Explicit imports from other projects remain portable.
 fn source_binding(fingerprint:&Value)->Value {
     let mut binding=fingerprint.clone();
-    if let Some(fields)=binding.as_object_mut(){fields.remove("path");}
+    if let Some(fields)=binding.as_object_mut(){fields.remove("path");fields.remove("mediaDuration");}
     binding
 }
 
