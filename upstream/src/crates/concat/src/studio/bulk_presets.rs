@@ -1279,9 +1279,6 @@ impl Studio {
         scales:crate::ui::SmartMotionScales, pool:&[i32]) {
         if !images && !videos { self.notify("Choose Images or Video Clips first.", true); return; }
         if !self.gpu_bulk_ready() { return; }
-        if selected_only && self.selected_parent_id().is_some() {
-            self.notify("Select original media in the compound to apply Smart Motion.", true); return;
-        }
         if !matches!(mode,0|2|3|4){return;}
         let choices:Vec<_>=CanvasMotionPreset::ALL.into_iter().enumerate().filter_map(|(n,preset)|{
             let row=if n<21{n as i32+9}else{n as i32+24};
@@ -1300,6 +1297,18 @@ impl Studio {
         controls.middle_scale=f64::from(scales.peak);
         controls.end_scale=f64::from(scales.end);
         if !controls.valid_smart(){self.notify("Invalid Smart Motion settings.",true);return;}
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            let (_,row)=choices[if mode==0{0}else{fresh_draw()(choices.len())}];
+            let parent_controls=if matches!(mode,3|4){
+                let saved=self.animation_settings(row);
+                let [start,peak,end]=self.smart_motion_scales(row);
+                CanvasMotionControls{start_scale:start,middle_scale:peak,end_scale:end,..saved.canvas}
+            }else{controls};
+            let mut raw=serde_json::to_value(parent_controls).unwrap_or_default();
+            if let Some(fields)=raw.as_object_mut(){fields.remove("blur");}
+            self.apply_parent_motion(&serde_json::json!({"mode":"smart_preset","presetIndex":row,"settings":raw}));
+            return;
+        }
         self.flush_commit();
         let selected:HashSet<_>=self.selection.iter().cloned().collect();
         let media=self.gpu_picture_media();
