@@ -36,6 +36,16 @@ impl State{
             let mut prefs=favorite_preferences(api);
             if family=="overlay"{let lib=production::overlay_library::load(&api.dirs().config)?;prefs["overlayFavourites"]=json!(lib.favourites);if let Some(rows)=entries.as_array_mut(){let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));}}
             if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            if family=="animation" && args["includeSettings"]==true{
+                if let Some(rows)=entries.as_array_mut(){
+                    for row in rows.iter_mut(){
+                        if row.get("smartMotion").is_some(){
+                            let index=row["presetIndex"].as_i64().and_then(|i|i32::try_from(i).ok()).ok_or_else(||invalid("Invalid Smart Motion index"))?;
+                            row["smartMotion"]["settings"]=native_production::smart_motion_catalogue_settings(&prefs,index)?;
+                        }
+                    }
+                }
+            }
             let query=args["query"].as_str().unwrap_or("").to_lowercase();
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
