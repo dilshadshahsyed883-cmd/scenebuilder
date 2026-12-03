@@ -4889,6 +4889,42 @@ impl Studio {
         Ok(rows)
     }
 
+    fn selected_template_instance(&self)->Option<(String,Vec<CatalogueEntryData>)>{
+        let group=self.selected_parent_id()?;
+        let mut children=self.timeline().clips.iter().filter(|c|concat_project::compound::contains(c,&group)).collect::<Vec<_>>();
+        if children.len()<2||children.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||
+            self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){return None;}
+        children.sort_by_key(|c|self.timeline().tracks.iter().position(|t|t.id==c.track_id).unwrap_or(usize::MAX));
+        let mut rows=Vec::new();
+        for (index,clip) in children.iter().enumerate(){
+            let fields:Vec<(&str,String)>=if clip.kind==model::ClipKind::Text{
+                let style=clip.text.as_ref()?;
+                let raw=serde_json::to_value(style).ok()?;
+                ["content","color","background","strokeColor"].iter().filter_map(|field|{
+                    raw[*field].as_str().filter(|s|!s.is_empty()).map(|value|(*field,value.to_owned()))
+                }).collect()
+            }else if matches!(clip.kind,model::ClipKind::Image|model::ClipKind::Video)&&!clip.extra.contains_key("concatOverlayGradient"){
+                vec![("mediaId",clip.name.clone())]
+            }else{Vec::new()};
+            for (field,value) in fields{
+                rows.push(CatalogueEntryData{id:clip.id.as_str().into(),name:format!("Layer {} · {field}",index+1).into(),
+                    category:field.into(),group:index as i32,description:value.into(),art:slint::Image::default(),favourite:false});
+            }
+        }
+        Some((group,rows))
+    }
+
+    pub(crate) fn edit_smart_template_instance(&mut self,group:&str,clip:&str,field:&str,value:&str){
+        if self.selected_template_instance().as_ref().map(|(id,_)|id.as_str())!=Some(group){
+            self.notify("Select the current template compound first",true);return;
+        }
+        let op=serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters",
+            "parameters":[{"clipId":clip,"field":field,"value":value}]});
+        if let Err(error)=self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
+            self.notify(&error.message,true);
+        }
+    }
+
     pub(crate) fn selected_smart_template_media(&self)->Option<String>{
         if self.session.is_none()||self.media.selected.len()!=1{return None;}
         self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&!m.placeholder&&
@@ -10976,6 +11012,14 @@ impl Studio {
         app.global::<crate::ui::TimelineDrag>().set_group_selected(self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())));
         let overlays=app.global::<crate::ui::OverlayControls>();
         overlays.set_group_id(self.selected_overlay_group().unwrap_or_default().into());
+        let (instance_group,instance_fields)=self.selected_template_instance().unwrap_or_default();
+        let old_fields=overlays.get_instance_fields();
+        if overlays.get_instance_group().as_str()!=instance_group.as_str()||old_fields.row_count()!=instance_fields.len()||
+            instance_fields.iter().enumerate().any(|(i,row)|old_fields.row_data(i).is_none_or(|old|
+                old.id!=row.id||old.category!=row.category||old.description!=row.description)){
+            overlays.set_instance_group(instance_group.into());
+            overlays.set_instance_fields(ModelRc::new(VecModel::from(instance_fields)));
+        }
         overlays.set_mask_target(self.selected_parent_id().is_none() && self.sole_selection()
             .and_then(|id| self.clip(&id)).is_some_and(|c| self.scoped_clip(c)
                 && self.scoped_collapsed(c).is_none()
