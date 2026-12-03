@@ -27,6 +27,7 @@ pub mod editor;
 pub mod model;
 pub mod motion_preset;
 pub mod motion_wire;
+pub mod project_style;
 pub mod physics_motion;
 pub mod placement;
 pub mod planning;
