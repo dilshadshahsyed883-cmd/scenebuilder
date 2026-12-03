@@ -4935,7 +4935,7 @@ impl Studio {
             matches!(m.kind,model::MediaKind::Image|model::MediaKind::Video)).map(|m|m.id.clone())
     }
 
-    pub(crate) fn apply_smart_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData]){
+    pub(crate) fn apply_editable_scene_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData]){
         if self.session.is_none(){return;}
         if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting templates",true);return;}
         let start=f64::from(self.playhead.max(0.0));
