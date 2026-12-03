@@ -606,7 +606,7 @@ impl Studio {
                 }
                 let style=concat_host::templates::styles::load(config,name).map_err(ApiError::failed)?;
                 let locked:Vec<String>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-                let mut plan=concat_project::project_style::plan(&style,self.project(),&locked).map_err(ApiError::failed)?;
+                let mut plan=concat_api::native_production::project_style_plan(&style,self.project(),&locked).map_err(ApiError::failed)?;
                 let path=self.session.as_ref().ok_or_else(||refused("No project is open"))?.path();
                 concat_host::templates::styles::resolve_adaptive(self.project(),std::path::Path::new(path),None,&mut plan).map_err(ApiError::failed)?;
                 let (targets,skipped)=(plan.targets,plan.skipped);
