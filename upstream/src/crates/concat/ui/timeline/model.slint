@@ -280,6 +280,7 @@ export global Keyframes {
     callback reset-animation(index:int);
     callback remember-smart-motion-scales(index:int, data:SmartMotionScales);
     callback reset-smart-motion-scales(index:int);
+    callback save-named-smart-motion(name:string,index:int,settings:CanvasMotionData,data:SmartMotionScales,images:bool,videos:bool,update:bool);
     in-out property <bool> smart-motion-mode: false;
     in-out property <SmartMotionScales> smart-motion-scales: {start:1.0,peak:1.12,end:1.04,rotation:0,easing:0,x1:0.42,y1:0,x2:0.58,y2:1};
     callback has-animation-default(index:int)->bool;
