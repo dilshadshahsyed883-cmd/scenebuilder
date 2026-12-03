@@ -344,6 +344,22 @@ mod tests {
         assert_eq!(applied.color,source.color);
     }
     #[test]
+    fn canvas_settings_drop_source_labels_and_sampled_colors() {
+        let mut clip=Clip::blank("source-clip", "source-track", ClipKind::Image, "source image", 0.0, 2.0);
+        let mut config=crate::canvas_preset::Config::preset(1).unwrap();
+        config.headline.text="PRIVATE HEADLINE".into();
+        config.badge.text="PRIVATE BADGE".into();
+        config.adaptive_palette=Some(["#112233".into(),"#445566".into()]);
+        clip.extra.insert("canvasPreset".into(),serde_json::to_value(config).unwrap());
+        let portable=portable_canvas(&clip).unwrap().unwrap();
+        assert!(portable.headline.text.is_empty());
+        assert!(portable.badge.text.is_empty());
+        assert!(portable.adaptive_palette.is_none());
+        let saved=serde_json::to_string(&portable).unwrap();
+        assert!(!saved.contains("PRIVATE"));
+        assert!(!saved.contains("source-clip"));
+    }
+    #[test]
     fn source_media_reference_cannot_be_a_background_setting() {
         assert!(!portable_background(&Background::Image{media_id:"source-media-id".into()}));
         assert!(portable_background(&Background::Blur{amount:0.65}));
