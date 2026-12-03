@@ -19,6 +19,9 @@ RENDER_CONTRACT_VERSION = 2
 COMPOUND_PARENT_VERSION = 1
 # Styled bundles require this contract; unstyled bundles keep version 2.
 COMPOUND_BUNDLE_CONTRACT_VERSION = 3
+# Explicit admission for animated and extended native masks.
+MASK_RENDER_VERSION = 1
+MASK_BUNDLE_CONTRACT_VERSION = 4
 
 
 @dataclass(frozen=True)

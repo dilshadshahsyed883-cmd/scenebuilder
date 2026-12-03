@@ -14,9 +14,9 @@ from pathlib import Path
 
 # Works both as a Python module and when invoked directly as an offline CLI.
 try:
-    from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION
+    from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION
 except ModuleNotFoundError:
-    from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION
+    from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION
 
 PROJECT_NAMES = ("concat.json", "wolfcut.json")
 SAFE_MEDIA = re.compile(r"media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?")
@@ -62,6 +62,27 @@ def requires_compound_renderer(project: dict) -> bool:
     return bool(styles)
 
 
+def requires_mask_renderer(project: dict) -> bool:
+    timelines = project.get("timelines") or [project]
+    if not isinstance(timelines, list) or not timelines or not all(isinstance(t, dict) for t in timelines):
+        raise TransferError("Invalid project timelines")
+    active = next((t for t in timelines if t.get("id") == project.get("activeTimelineId")), timelines[0])
+    styles = active.get("concatCompoundStylesV1") or {}
+    if not isinstance(styles, dict):
+        raise TransferError("Invalid compound styles")
+    for clip in [*(active.get("clips") or []), *styles.values()]:
+        if not isinstance(clip, dict):
+            raise TransferError("Invalid mask owner")
+        mask = clip.get("mask")
+        if mask is not None and (clip.get("kind") in ("text", "shape") or
+                not isinstance(mask, dict) or "expansion" in mask or "opacity" in mask):
+            return True
+        if any(isinstance(key, dict) and isinstance(key.get("property"), str)
+               and key["property"].startswith("mask") for key in clip.get("keys") or []):
+            return True
+    return False
+
+
 def pack(root: Path, destination: Path) -> dict:
     root = root.expanduser().resolve(strict=True)
     destination = destination.expanduser().absolute()
@@ -99,7 +120,7 @@ def pack(root: Path, destination: Path) -> dict:
         member, _, digest, size = seen[identity]
         references.append({"index": index, "member": member, "sha256": digest, "size": size})
     control = {"version": 1, "project_file": manifest_name, "references": references,
-               "render_contract": {"id": RENDER_CONTRACT_ID, "version": COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
+               "render_contract": {"id": RENDER_CONTRACT_ID, "version": MASK_BUNDLE_CONTRACT_VERSION if requires_mask_renderer(project) else COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
         with zipfile.ZipFile(destination, "x", allowZip64=True) as bundle:
@@ -138,7 +159,7 @@ def restore(archive: Path, destination: Path) -> dict:
             if "render_contract" in control and (not isinstance(declared, dict)
                     or declared.get("id") != RENDER_CONTRACT_ID
                     or type(declared.get("version")) is not int
-                    or declared["version"] not in (1, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION)):
+                    or declared["version"] not in (1, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION)):
                 raise TransferError("Concat ZIP render contract does not match this Salad worker image")
             project_name = control["project_file"]
             refs = control.get("references")

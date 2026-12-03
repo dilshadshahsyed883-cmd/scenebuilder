@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cloud_render.scenebuilder.gpu.worker import RenderWorker
-from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION
+from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION
 from cloud_render.scenebuilder.project_bundle import TransferError, pack, restore
 
 
@@ -43,12 +43,23 @@ class RenderContractTests(unittest.TestCase):
         restore(archive, output)
         self.assertTrue((output / "concat.json").is_file())
 
+    def test_extended_mask_bundle_declares_worker_contract(self):
+        (self.project / "concat.json").write_text(json.dumps({
+            "version":1,"media":[],"clips":[{"kind":"text","mask":{"shape":"circle","opacity":.4}}]
+        }), encoding="utf-8")
+        archive = self.root / "masked.zip"
+        pack(self.project, archive)
+        with zipfile.ZipFile(archive) as file:
+            self.assertEqual(json.loads(file.read("bundle.json"))["render_contract"]["version"],
+                             MASK_BUNDLE_CONTRACT_VERSION)
+        restore(archive, self.root / "masked-restored")
+
     def test_mismatched_or_malformed_render_contract_is_rejected_by_worker_restore(self):
         source = self.root / "source.zip"
         pack(self.project, source)
         for name, change in (
             ("wrong-id", lambda c: c.update(render_contract={"id": "wrong", "version": 1})),
-            ("wrong-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": max(RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION) + 1})),
+            ("wrong-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": max(RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION) + 1})),
             ("boolean-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": True})),
             ("string-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": "1"})),
             ("float-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": 1.0})),

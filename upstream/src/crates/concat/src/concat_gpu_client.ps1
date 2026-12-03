@@ -196,6 +196,26 @@ function Requires-CompoundRenderer($document) {
     return (@($styles.PSObject.Properties).Count -gt 0)
 }
 
+function Requires-MaskRenderer($document) {
+    $active=@($document.timelines | Where-Object {$_.id -ceq $document.activeTimelineId} | Select-Object -First 1)
+    if ($active.Count -eq 0) {$active=@($document.timelines | Select-Object -First 1)}
+    $timeline=if ($active.Count -gt 0 -and $null -ne $active[0]) {$active[0]} else {$document}
+    $owners=@($timeline.clips)
+    if ($null -ne $timeline.concatCompoundStylesV1) {
+        $owners+=@($timeline.concatCompoundStylesV1.PSObject.Properties | ForEach-Object {$_.Value})
+    }
+    foreach ($owner in $owners) {
+        if ($null -eq $owner) {continue}
+        if ($null -ne $owner.mask -and ($owner.kind -in @("text","shape") -or
+            $null -ne $owner.mask.PSObject.Properties["expansion"] -or
+            $null -ne $owner.mask.PSObject.Properties["opacity"])) {return $true}
+        foreach ($key in @($owner.keys)) {
+            if ($null -ne $key -and $key.property -is [string] -and $key.property.StartsWith("mask",[StringComparison]::Ordinal)) {return $true}
+        }
+    }
+    return $false
+}
+
 function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     $dir=Convert-ConcatFilesystemPath $dir
     $zip=Convert-ConcatFilesystemPath $zip
@@ -252,6 +272,7 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
         try {
             $controlData=[ordered]@{version=1;project_file=[IO.Path]::GetFileName($manifest);references=@($refs.ToArray());render_contract=[ordered]@{id="concat-cuda-hybrid-v1";version=2}}
             if (Requires-CompoundRenderer $project) {$controlData.render_contract.version=3}
+            if (Requires-MaskRenderer $project) {$controlData.render_contract.version=4}
             $names=Project-Names $project ([IO.Path]::GetFileName($dir.TrimEnd([char[]]'\/')))
             foreach ($key in @($names.Keys | Sort-Object)) {$controlData[$key]=$names[$key]}
             $control=$controlData | ConvertTo-Json -Depth 8 -Compress
@@ -532,10 +553,13 @@ function Validate-WorkerProject([string]$manifest,[string]$domain,$headers,$capa
         throw "GPU project JSON is $(Format-ByteSize $size), above worker limit $(Format-ByteSize $maxBytes). Reduce the project or update the Salad worker image."
     }
     $payload=[IO.File]::ReadAllBytes($manifest)
+    $document=[Text.Encoding]::UTF8.GetString($payload).TrimStart([char]0xFEFF) | ConvertFrom-Json
+    if ($capabilities.mask_render_version -ne 1 -and (Requires-MaskRenderer $document)) {
+        throw "The Salad worker lacks animated/native mask rendering. Start a matching GPU image before uploading this project."
+    }
     # Older hybrid workers may silently ignore the new parent style metadata.
     # Check only the active timeline; legacy grouping-only projects still work.
     if ($capabilities.compound_parent_version -ne 1) {
-        $document=[Text.Encoding]::UTF8.GetString($payload).TrimStart([char]0xFEFF) | ConvertFrom-Json
         if (Requires-CompoundRenderer $document) {
             throw "The Salad worker lacks compound parent rendering. Start a matching GPU image before uploading this project."
         }
