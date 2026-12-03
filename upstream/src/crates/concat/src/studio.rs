@@ -5320,7 +5320,7 @@ impl Studio {
             }).collect()
     }
 
-    pub(crate) fn apply_selected_music_ducking(&mut self, music: &str, narration: &str, gain: f64, attack: f64, release: f64) {
+    pub(crate) fn apply_selected_music_ducking(&mut self, music: &str, narration: &str, gain: f64, attack: f64, release: f64, threshold: f64, minimum: f64) {
         self.flush_commit();
         if self.sole_selection().as_deref() != Some(music) {
             self.notify("Select one music clip and choose the narration track again", true);
@@ -5336,11 +5336,12 @@ impl Studio {
             self.notify("Narration does not overlap this music clip", true);
             return;
         }
-        match self.apply_result(Command::ApplyMusicDucking {
+        match self.apply_result(Command::ApplySpeechDucking {
             music_clip_ids: vec![music.into()], narration_clip_ids,
             duck_gain: gain, attack_seconds: attack, release_seconds: release,
+            threshold_db: threshold, minimum_speech_seconds: minimum, activity: None,
         }) {
-            Ok(_) => self.notify("Music ducking applied as editable volume keyframes", false),
+            Ok(_) => self.notify("Speech activity ducking applied as editable volume keyframes", false),
             Err(error) => self.notify(&error, true),
         }
     }

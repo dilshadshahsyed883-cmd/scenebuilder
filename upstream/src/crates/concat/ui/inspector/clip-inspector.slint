@@ -2311,7 +2311,7 @@ export global MusicDucking {
     in property <[string]> narration-tracks;
     in property <bool> owned;
     callback clear(music-id: string);
-    callback apply(music-id: string, narration-track: string, gain: float, attack: float, release: float);
+    callback apply(music-id: string, narration-track: string, gain: float, attack: float, release: float, threshold: float, minimum: float);
 }
 
 /// Audio: the level, the fades, and whether the pitch follows the speed.
@@ -2349,6 +2349,8 @@ export component AudioPanel inherits VerticalLayout {
     property <float> reduction: 0.75;
     property <float> attack: 0.25;
     property <float> release: 0.5;
+    property <float> speech-threshold: -38;
+    property <float> minimum-speech: 0.12;
     changed choices => { root.narration-row = -1; root.narration-choice = ""; }
     changed music-id => { root.narration-row = -1; root.narration-choice = ""; }
 
@@ -2523,13 +2525,32 @@ export component AudioPanel inherits VerticalLayout {
                 fmt: ParamFormat.seconds2;
                 unit: "s";
             }
+            Param {
+                label: "Speech threshold";
+                value <=> root.speech-threshold;
+                minimum: -80;
+                maximum: -6;
+                step: 1;
+                default-value: -38;
+                fmt: ParamFormat.decibels;
+            }
+            Param {
+                label: "Minimum speech";
+                value <=> root.minimum-speech;
+                minimum: 0.02;
+                maximum: 2;
+                step: 0.02;
+                default-value: 0.12;
+                fmt: ParamFormat.seconds2;
+                unit: "s";
+            }
             Button {
                 label: MusicDucking.owned ? "Update Ducking" : "Apply Ducking";
                 primary: true;
                 block: true;
                 enabled: root.narration-choice != "" && (MusicDucking.owned || !Keyframes.row(ClipField.volume).keyed);
                 clicked => {
-                    MusicDucking.apply(root.selected.id, root.narration-choice, 1 - root.reduction, root.attack, root.release);
+                    MusicDucking.apply(root.selected.id, root.narration-choice, 1 - root.reduction, root.attack, root.release, root.speech-threshold, root.minimum-speech);
                 }
             }
             if MusicDucking.owned: Button {
@@ -2538,7 +2559,7 @@ export component AudioPanel inherits VerticalLayout {
                 clicked => { MusicDucking.clear(root.selected.id); }
             }
             Text {
-                text: "Uses selected narration timing. Intact generated keys update when those clips move; manual keys are protected.";
+                text: "Detects audible narration from its waveform. Intact generated keys follow clip movement; manual keys are protected.";
                 color: Theme.fg-muted;
                 font-size: Theme.fs-sm;
                 wrap: word-wrap;

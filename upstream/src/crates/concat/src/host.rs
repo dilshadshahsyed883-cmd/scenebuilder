@@ -550,7 +550,7 @@ fn check_live_command(command: &concat_project::Command, depth: usize) -> Result
         C::SetClipEnhanced { .. } | C::MergeClips { .. } | C::RemoveClips { .. } |
         C::UpdateClip { .. } | C::SetClipSpeed { .. } | C::SetClipTransform { .. } |
         C::FrameClip { .. } | C::DetachAudio { .. } | C::ExtractAudio { .. } | C::ReattachAudio { .. } |
-        C::ApplyMusicDucking { .. } | C::ClearMusicDucking { .. } |
+        C::ApplyMusicDucking { .. } | C::ApplySpeechDucking { .. } | C::ClearMusicDucking { .. } |
         C::AddTrack { .. } | C::RemoveTrack { .. } | C::SetTrackFlag { .. } |
         C::AddTimeline | C::RemoveTimeline { .. } | C::SetTimelineVideo { .. } |
         C::SetTimelineBackground { .. } | C::RenameTimeline { .. } |

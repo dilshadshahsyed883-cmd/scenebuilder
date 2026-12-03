@@ -84,6 +84,25 @@ pub struct ClipMove {
     pub track_id: String,
 }
 
+/// Host-decoded narration activity, expressed in original source seconds.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuckingActivity {
+    /// Narration clip identity.
+    pub clip_id: String,
+    /// Original media identity.
+    pub media_id: String,
+    /// Selected audio stream.
+    pub audio_stream: Option<u32>,
+    /// Start of the analyzed source window.
+    pub source_start: f64,
+    /// End of the analyzed source window.
+    pub source_end: f64,
+    /// Ordered nonoverlapping active source intervals.
+    pub spans: Vec<(f64, f64)>,
+}
+
 /// A partial update to one clip. Every field optional; `transition_in` and
 /// `text` are double-optional so "clear it" and "leave it alone" stay
 /// distinct on the wire (absent = untouched, null = cleared).
@@ -836,6 +855,20 @@ pub enum Command {
         attack_seconds: f64,
         release_seconds: f64,
     },
+    /// Decode selected narration and generate ducking from audible waveform activity.
+    /// Use a dBFS RMS threshold, minimum active duration, and attack/release in seconds.
+    /// The host supplies fresh activity; callers omit that field.
+    ApplySpeechDucking {
+        music_clip_ids: Vec<String>,
+        narration_clip_ids: Vec<String>,
+        duck_gain: f64,
+        attack_seconds: f64,
+        release_seconds: f64,
+        threshold_db: f64,
+        minimum_speech_seconds: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<Vec<DuckingActivity>>,
+    },
     /// Remove only intact generated ducking keys, preserving the base gain and other properties.
     ClearMusicDucking { music_clip_ids: Vec<String> },
     /// Undoes a detach: deletes the detached sound clip(s), unmutes the
@@ -1269,6 +1302,7 @@ impl Command {
             }
             Command::SetClipSpeed { speed, .. } => bad([*speed]),
             Command::ApplyMusicDucking { duck_gain, attack_seconds, release_seconds, .. } => bad([*duck_gain, *attack_seconds, *release_seconds]),
+            Command::ApplySpeechDucking { duck_gain, attack_seconds, release_seconds, threshold_db, minimum_speech_seconds, .. } => bad([*duck_gain, *attack_seconds, *release_seconds, *threshold_db, *minimum_speech_seconds]),
             Command::RetimeCompound { factor, .. } => bad([*factor]),
             Command::FrameClip { at, .. } => bad([*at]),
             Command::SetTimelineBackground {
@@ -1400,7 +1434,7 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
         command @ (Command::AddClipAtFirstFree {..} | Command::AddClipsInSequence {..}
             | Command::AddTextClip {..} | Command::AddShapeClip {..} | Command::AddLayerClip {..}) =>
             clips::apply_with_locks(project, mint, command, locked),
-        command @ (Command::DetachAudio {..} | Command::ExtractAudio {..} | Command::ApplyMusicDucking {..} | Command::ClearMusicDucking {..}) => audio::apply_with_locks(project, mint, command, locked),
+        command @ (Command::DetachAudio {..} | Command::ExtractAudio {..} | Command::ApplyMusicDucking {..} | Command::ApplySpeechDucking {..} | Command::ClearMusicDucking {..}) => audio::apply_with_locks(project, mint, command, locked),
         Command::EditCompoundChildren{group_id,locked_tracks,command} => {
             let mut all=locked_tracks;all.extend_from_slice(locked);
             apply(project,mint,Command::EditCompoundChildren{group_id,locked_tracks:all,command})
@@ -1514,7 +1548,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         | Command::SetClipSpeedCurve { .. }
         | Command::SetClipTransform { .. }
         | Command::FrameClip { .. }) => properties::apply(project, mint, command),
-        command @ (Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::ReattachAudio { .. } | Command::ApplyMusicDucking { .. } | Command::ClearMusicDucking { .. }) => {
+        command @ (Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::ReattachAudio { .. } | Command::ApplyMusicDucking { .. } | Command::ApplySpeechDucking { .. } | Command::ClearMusicDucking { .. }) => {
             audio::apply(project, mint, command)
         }
         command @ (Command::AddTrack { .. }

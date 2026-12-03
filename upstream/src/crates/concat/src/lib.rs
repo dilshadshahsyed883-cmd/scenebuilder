@@ -897,8 +897,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.global::<MusicDucking>().on_clear(on_window!(|state, music:SharedString| {
         state.clear_selected_music_ducking(music.as_str());
     }));
-    app.global::<MusicDucking>().on_apply(on_window!(|state, music:SharedString, narration:SharedString, gain:f32, attack:f32, release:f32| {
-        state.apply_selected_music_ducking(music.as_str(), narration.as_str(), gain as f64, attack as f64, release as f64);
+    app.global::<MusicDucking>().on_apply(on_window!(|state, music:SharedString, narration:SharedString, gain:f32, attack:f32, release:f32, threshold:f32, minimum:f32| {
+        state.apply_selected_music_ducking(music.as_str(), narration.as_str(), gain as f64, attack as f64, release as f64, threshold as f64, minimum as f64);
     }));
     app.global::<TransitionControls>().on_apply(on_window!(|state, json:SharedString| {
         state.set_transition_controls(&json);

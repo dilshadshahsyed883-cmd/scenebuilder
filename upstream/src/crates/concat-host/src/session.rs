@@ -90,6 +90,16 @@ fn safe_detach_batch(command: &Command) -> bool {
     }
 }
 
+fn contains_speech_ducking(command: &Command) -> bool {
+    match command {
+        Command::ApplySpeechDucking { .. } => true,
+        Command::Batch { commands } => commands.iter().any(contains_speech_ducking),
+        Command::ProtectTrackLocks { command, .. } | Command::ProtectCanvasTracks { command, .. }
+            | Command::EditCompoundChildren { command, .. } => contains_speech_ducking(command),
+        _ => false,
+    }
+}
+
 impl Session {
     /// Opens a project folder as the editing session.
     ///
@@ -277,11 +287,63 @@ impl Session {
         if contains_audio_detach(&command) {
             return self.apply_persistent_detach(command);
         }
+        let command = if contains_speech_ducking(&command) { self.prepare_speech_ducking(command)? } else { command };
         let outcome = self
             .editor
             .apply_within(gesture, command)
             .map_err(|error| error.to_string())?;
         Ok(self.view_with(outcome.created_id))
+    }
+
+    // Prepare the native command using the session's actual decoded media.
+    // External activity fields are ignored; callers cannot substitute fake PCM results.
+    fn prepare_speech_ducking(&self, command: Command) -> Result<Command, String> {
+        use concat_project::commands::DuckingActivity;
+        match command {
+            Command::ApplySpeechDucking { music_clip_ids, narration_clip_ids, duck_gain, attack_seconds,
+                release_seconds, threshold_db, minimum_speech_seconds, .. } => {
+                if music_clip_ids.is_empty() || music_clip_ids.len() > 256 || narration_clip_ids.is_empty()
+                    || narration_clip_ids.len() > 256 || !(-80.0..=-6.0).contains(&threshold_db)
+                    || !(0.02..=2.0).contains(&minimum_speech_seconds) || !(0.0..1.0).contains(&duck_gain)
+                    || !(0.01..=10.0).contains(&attack_seconds) || !(0.01..=10.0).contains(&release_seconds) {
+                    return Err("Invalid speech ducking selection or settings".into());
+                }
+                let project = self.editor.project();
+                let mut activity = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                let mut total = 0.0;
+                for id in &narration_clip_ids {
+                    if !seen.insert(id) || music_clip_ids.contains(id) {
+                        return Err("Narration and music IDs must be unique and distinct".into());
+                    }
+                    let clip = project.active().clip(id).ok_or("Narration clip missing")?;
+                    let media = project.media_by_id(&clip.media_id).ok_or("Narration media missing")?;
+                    let end = clip.source_start + clip.duration * clip.speed;
+                    if media.placeholder || !media.has_audio || clip.speed_curve.is_some()
+                        || !(0.0625..=16.0).contains(&clip.speed) || !end.is_finite()
+                        || clip.source_start < 0.0 || end <= clip.source_start {
+                        return Err("Speech ducking needs original audio and constant forward speed".into());
+                    }
+                    total += end - clip.source_start;
+                    if total > 7200.0 { return Err("Analyze at most two source hours per ducking operation".into()); }
+                    let path = std::path::Path::new(&self.path).join(&media.path);
+                    let spans = concat_media::peaks::narration_activity(&path,
+                        clip.audio_stream.map(|index| index as usize), clip.source_start, end,
+                        threshold_db, minimum_speech_seconds * clip.speed)?;
+                    activity.push(DuckingActivity { clip_id: id.clone(), media_id: clip.media_id.clone(),
+                        audio_stream: clip.audio_stream, source_start: clip.source_start, source_end: end, spans });
+                }
+                Ok(Command::ApplySpeechDucking { music_clip_ids, narration_clip_ids, duck_gain, attack_seconds,
+                    release_seconds, threshold_db, minimum_speech_seconds, activity: Some(activity) })
+            }
+            Command::ProtectTrackLocks { timeline_id, locked_tracks, command } => Ok(Command::ProtectTrackLocks {
+                timeline_id, locked_tracks, command: Box::new(self.prepare_speech_ducking(*command)?),
+            }),
+            Command::ProtectCanvasTracks { timeline_id, locked_tracks, command } => Ok(Command::ProtectCanvasTracks {
+                timeline_id, locked_tracks, command: Box::new(self.prepare_speech_ducking(*command)?),
+            }),
+            _ => Err("Analyze speech ducking as one separate main-timeline operation".into()),
+        }
     }
 
     /// Both the GUI and headless API use this session. Stage the native

@@ -168,7 +168,15 @@ pub(crate) fn apply_with_scope(
             if scope.is_some() {
                 return Err(duck_error("Music ducking requires independent clips on the main timeline"));
             }
-            apply_music_ducking(project, locked, &music_clip_ids, &narration_clip_ids, duck_gain, attack_seconds, release_seconds)
+            apply_music_ducking(project, locked, &music_clip_ids, &narration_clip_ids, duck_gain, attack_seconds, release_seconds, None)
+        }
+
+        Command::ApplySpeechDucking { music_clip_ids, narration_clip_ids, duck_gain, attack_seconds, release_seconds, threshold_db, minimum_speech_seconds, activity } => {
+            if scope.is_some() || !(-80.0..=-6.0).contains(&threshold_db) || !(0.02..=2.0).contains(&minimum_speech_seconds) {
+                return Err(duck_error("Invalid speech ducking scope or detection settings"));
+            }
+            let activity = activity.ok_or_else(|| duck_error("Speech ducking requires host-decoded audio activity"))?;
+            apply_music_ducking(project, locked, &music_clip_ids, &narration_clip_ids, duck_gain, attack_seconds, release_seconds, Some(activity))
         }
 
         Command::ClearMusicDucking { music_clip_ids } => {
@@ -281,6 +289,8 @@ struct DuckOwner {
     release: f64,
     base: f64,
     keys: Vec<crate::model::ClipKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    activity: Option<Vec<DuckingActivity>>,
 }
 
 fn owner(clip: &Clip) -> Option<DuckOwner> {
@@ -291,6 +301,51 @@ fn owner(clip: &Clip) -> Option<DuckOwner> {
         && (0.01..=10.0).contains(&data.attack) && (0.01..=10.0).contains(&data.release)
         && !data.narration_ids.is_empty() && data.narration_ids.len() <= 256
         && !data.narration_ids.contains(&clip.id)).then_some(data)
+}
+
+fn validate_activity(rows: &[DuckingActivity], ids: &[String]) -> Result<(), CommandError> {
+    if rows.len() != ids.len() || rows.iter().map(|row| &row.clip_id).collect::<HashSet<_>>().len() != ids.len()
+        || rows.iter().any(|row| !ids.contains(&row.clip_id) || row.media_id.is_empty()
+            || !row.source_start.is_finite() || !row.source_end.is_finite()
+            || row.source_start < 0.0 || row.source_end <= row.source_start || row.spans.len() > 8192
+            || row.spans.iter().any(|&(s,e)| !s.is_finite() || !e.is_finite() || s < row.source_start || e > row.source_end || e <= s)
+            || row.spans.windows(2).any(|pair| pair[0].1 > pair[1].0)) {
+        return Err(duck_error("Invalid or stale narration activity"));
+    }
+    Ok(())
+}
+
+fn speech_spans(timeline: &Timeline, ids: &[String], activity: Option<&[DuckingActivity]>) -> Result<Vec<(f64,f64)>, CommandError> {
+    if let Some(rows) = activity { validate_activity(rows, ids)?; }
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(clip) = timeline.clip(id) else { continue; };
+        if clip.muted == Some(true) || !timeline.track(&clip.track_id).is_some_and(|lane| !lane.muted)
+            || (clip.volume <= 0.0 && !clip.is_keyed(KeyProperty::Volume))
+            || crate::drag_edit::visible_compound_group(clip).is_some() || clip.duration <= 0.0 {
+            continue;
+        }
+        if let Some(rows) = activity {
+            let row = rows.iter().find(|row| &row.clip_id == id).ok_or_else(|| duck_error("Narration activity is missing"))?;
+            let end = clip.source_start + clip.duration * clip.speed;
+            if clip.media_id != row.media_id || clip.audio_stream != row.audio_stream
+                || clip.speed_curve.is_some() || !(0.0625..=16.0).contains(&clip.speed)
+                || !end.is_finite() || clip.source_start < row.source_start - 1e-6 || end > row.source_end + 1e-6 {
+                return Err(duck_error("Narration source changed beyond analyzed audio; clear or reanalyze ducking first"));
+            }
+            for &(s,e) in &row.spans {
+                let left = s.max(clip.source_start);
+                let right = e.min(end);
+                if right > left {
+                    out.push((clip.start + (left - clip.source_start)/clip.speed,
+                              clip.start + (right - clip.source_start)/clip.speed));
+                }
+            }
+        } else {
+            out.push((clip.start, clip.start + clip.duration));
+        }
+    }
+    Ok(out)
 }
 
 /// True only for intact generated ducking; manually changed keys are not owned.
@@ -346,17 +401,9 @@ pub(crate) fn refresh_music_ducking(before: &Project, project: &mut Project, loc
             let Some(previous) = old.clip(&clip.id) else { continue; };
             // A direct apply/clear has its own freshly generated envelope.
             if owner(previous).as_ref() != Some(&data) { continue; }
-            let speech = |t: &Timeline| -> Vec<(f64, f64)> {
-                data.narration_ids.iter().filter_map(|id| {
-                    let n = t.clip(id)?;
-                    (n.muted != Some(true) && t.track(&n.track_id).is_some_and(|lane| !lane.muted)
-                        && (n.volume > 0.0 || n.is_keyed(KeyProperty::Volume))
-                        && crate::drag_edit::visible_compound_group(n).is_none()
-                        && n.duration > 0.0).then_some((n.start, n.start + n.duration))
-                }).collect()
-            };
-            let now = speech(timeline);
-            if previous.start == clip.start && previous.duration == clip.duration && speech(old) == now { continue; }
+            let now = speech_spans(timeline, &data.narration_ids, data.activity.as_deref())?;
+            let then = speech_spans(old, &data.narration_ids, data.activity.as_deref())?;
+            if previous.start == clip.start && previous.duration == clip.duration && then == now { continue; }
             if !editable_music(timeline, clip, if timeline.id == before.active().id { locked } else { &[] }) {
                 return Err(duck_error("A dependent music ducking track is locked or not editable"));
             }
@@ -381,7 +428,7 @@ pub(crate) fn refresh_music_ducking(before: &Project, project: &mut Project, loc
 
 fn apply_music_ducking(
     project: &mut Project, locked: &[String], music: &[String], narration: &[String],
-    gain: f64, attack: f64, release: f64,
+    gain: f64, attack: f64, release: f64, activity: Option<Vec<DuckingActivity>>,
 ) -> Result<Outcome, CommandError> {
     if music.is_empty() || narration.is_empty() || music.len() > 256 || narration.len() > 256
         || !gain.is_finite() || !(0.0..1.0).contains(&gain)
@@ -402,14 +449,13 @@ fn apply_music_ducking(
                 && (clip.kind == ClipKind::Audio || (clip.kind == ClipKind::Video && media.has_audio)))
             && crate::drag_edit::visible_compound_group(clip).is_none()
     };
-    let mut speech = Vec::with_capacity(narration.len());
     for id in narration {
         let clip = timeline.clip(id).ok_or_else(|| duck_error("Narration clip is missing"))?;
         if !audible(clip) || (!clip.is_keyed(KeyProperty::Volume) && clip.volume <= 0.0) {
             return Err(duck_error("Narration must be an audible independent audio or video clip"));
         }
-        speech.push((clip.start, clip.start + clip.duration));
     }
+    let speech = speech_spans(timeline, narration, activity.as_deref())?;
     let mut edits = Vec::new();
     for id in music {
         let clip = timeline.clip(id).ok_or_else(|| duck_error("Music clip is missing"))?;
@@ -421,7 +467,7 @@ fn apply_music_ducking(
             return Err(duck_error("Music must be editable with positive volume and no manual volume keys"));
         }
         let points = duck_envelope(&speech, clip.start, clip.duration, gain, attack, release);
-        if !points.is_empty() || owner(clip).is_some() {
+        if !points.is_empty() || owner(clip).is_some() || activity.is_some() {
             // Existing owned keys are replaced rather than counted twice.
             if clip.keys.len() - owner(clip).map_or(0, |data| data.keys.len()) + points.len() > 2048 {
                 return Err(duck_error("Ducking exceeds the GPU keyframe limit; split the music clip first"));
@@ -429,7 +475,7 @@ fn apply_music_ducking(
             let keys: Vec<_> = points.into_iter().map(|(at, factor)| crate::model::ClipKey {
                 property: KeyProperty::Volume, at, value: clip.volume * factor, ease: KeyEase::LINEAR,
             }).collect();
-            let data = DuckOwner { music_id: id.clone(), narration_ids: narration.to_vec(), gain, attack, release, base: clip.volume, keys };
+            let data = DuckOwner { music_id: id.clone(), narration_ids: narration.to_vec(), gain, attack, release, base: clip.volume, keys, activity: activity.clone() };
             if owner(clip).as_ref() != Some(&data) { edits.push((id.clone(), data)); }
         }
     }

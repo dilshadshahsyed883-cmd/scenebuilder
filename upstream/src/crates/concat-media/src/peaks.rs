@@ -398,3 +398,92 @@ mod tests {
         assert_eq!(coarse.extremes(2.0, 1.0), (0.0, 0.0));
     }
 }
+
+
+/// Stream narration PCM into 20ms RMS activity windows. Returns absolute
+/// source seconds; stereo energy avoids cancelling opposite-phase channels.
+/// This is level-based silence detection, not semantic speaker recognition.
+pub fn narration_activity(path: &Path, stream: Option<usize>, start: f64, end: f64,
+    threshold_db: f64, minimum_seconds: f64) -> std::result::Result<Vec<(f64,f64)>, String> {
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start
+        || end - start > 7200.0 || !(-80.0..=-6.0).contains(&threshold_db)
+        || !minimum_seconds.is_finite() || minimum_seconds <= 0.0 {
+        return Err("Invalid narration analysis window or threshold (maximum two source hours per clip)".into());
+    }
+    const RATE: u32 = 16_000;
+    const WINDOW: usize = 320;
+    let mut decoder = AudioDecoder::open(path, &AudioOptions {
+        start: Some(start), duration: Some(end-start), rate: RATE, channels: 2,
+        format: SampleFormat::I16, stream, ..AudioOptions::default()
+    }).map_err(|e| e.to_string())?;
+    let max = ((end-start)*f64::from(RATE)).ceil() as usize;
+    let threshold = 10_f64.powf(threshold_db/10.0);
+    let mut detector = ActivityDetector { threshold, minimum: minimum_seconds, start, end,
+        total: 0, filled: 0, energy: 0.0, open: None, spans: Vec::new() };
+    while detector.total < max {
+        let Some(chunk) = decoder.next_i16().map_err(|e| e.to_string())? else { break; };
+        for pair in chunk.chunks_exact(2) {
+            if detector.total >= max { break; }
+            let l = f64::from(pair[0])/32768.0;
+            let r = f64::from(pair[1])/32768.0;
+            detector.push((l*l+r*r)/2.0, WINDOW, RATE);
+        }
+        if detector.spans.len() > 8192 { return Err("Too many narration activity intervals; raise minimum speech duration".into()); }
+    }
+    if detector.total == 0 { return Err("Narration decode produced no audio samples".into()); }
+    Ok(detector.finish(RATE))
+}
+
+struct ActivityDetector {
+    threshold: f64, minimum: f64, start: f64, end: f64,
+    total: usize, filled: usize, energy: f64, open: Option<f64>,
+    spans: Vec<(f64,f64)>,
+}
+impl ActivityDetector {
+    fn push(&mut self, energy: f64, window: usize, rate: u32) {
+        self.total += 1;
+        self.filled += 1;
+        self.energy += energy;
+        if self.filled == window { self.flush(rate); }
+    }
+    fn close(&mut self, end: f64) {
+        if let Some(start) = self.open.take() {
+            if end-start+1e-9 >= self.minimum { self.spans.push((start,end)); }
+        }
+    }
+    fn flush(&mut self, rate: u32) {
+        if self.filled == 0 { return; }
+        let start = self.start + (self.total-self.filled) as f64/f64::from(rate);
+        if self.energy/self.filled as f64 >= self.threshold {
+            self.open.get_or_insert(start.min(self.end));
+        } else { self.close(start.min(self.end)); }
+        self.filled = 0;
+        self.energy = 0.0;
+    }
+    fn finish(mut self, rate: u32) -> Vec<(f64,f64)> {
+        self.flush(rate);
+        let end = (self.start + self.total as f64/f64::from(rate)).min(self.end);
+        self.close(end);
+        self.spans
+    }
+}
+
+#[cfg(test)]
+mod narration_activity_tests {
+    use super::ActivityDetector;
+    #[test]
+    fn silence_and_short_clicks_do_not_trigger_ducking() {
+        let mut detector = ActivityDetector { threshold: 0.001, minimum: 0.06,
+            start: 5.0, end: 6.0, total: 0, filled: 0, energy: 0.0,
+            open: None, spans: Vec::new() };
+        // 100 Hz test clock, two samples per 20ms bucket.
+        for (count, energy) in [(10,0.0),(2,0.2),(8,0.0),(20,0.2),(20,0.0),(20,0.2),(20,0.0)] {
+            for _ in 0..count { detector.push(energy, 2, 100); }
+        }
+        let spans = detector.finish(100);
+        assert_eq!(spans.len(), 2);
+        for (actual, expected) in spans.iter().zip([(5.2,5.4),(5.6,5.8)]) {
+            assert!((actual.0-expected.0).abs()<1e-9 && (actual.1-expected.1).abs()<1e-9);
+        }
+    }
+}
