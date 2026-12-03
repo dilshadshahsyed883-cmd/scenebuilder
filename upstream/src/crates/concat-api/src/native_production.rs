@@ -669,6 +669,15 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                     if canvas{controls["corners"]=json!(native.corners);}else{controls["auto_fit"]=json!(native.canvas.auto_fit);}
                     row["settings"]=controls;
                 }
+                if canvas{
+                    let mut smart=json!({"id":id.replacen("canvas-motion.","smart-motion.",1),"mode":"smart_apply","presetIndex":i,"scaleUnit":"relative to existing content scale","preserves":["background","mask","canvas viewport","rotation"]});
+                    if settings{
+                        let mut controls=serde_json::to_value(concat_project::canvas_motion::CanvasMotionControls::smart_defaults()).map_err(|e|ApiError::failed(e.to_string()))?;
+                        if let Some(fields)=controls.as_object_mut(){fields.remove("blur");}
+                        smart["settings"]=controls;
+                    }
+                    row["smartMotion"]=smart;
+                }
                 rows.push(row);
             }
         },
@@ -1749,7 +1758,7 @@ pub trait NativeEditor {
         }
         let mut commands=Vec::new();
         let explicit_seconds=if action=="bulk_animation" {
-            if op.get("durationSeconds").is_some() && mode!="apply" {return Err(invalid("durationSeconds is for apply; IN/OUT duration belongs in each slot"));}
+            if op.get("durationSeconds").is_some() && !matches!(mode,"apply"|"smart_apply") {return Err(invalid("durationSeconds is for apply; IN/OUT duration belongs in each slot"));}
             op.get("durationSeconds").map(|v|number(v,0.1,3600.0)).transpose()?
         } else {None};
         match (action,mode){
@@ -1830,6 +1839,51 @@ pub trait NativeEditor {
                     // introduce a new style engine or overwrite authored mask/background.
                     let preset=if canvas{"canvas-motion.in-out"}else{"motion.in-out"};
                     commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:preset.into(),canvas_style:None,recipe:Some(json!({"version":1,"slotSettings":merged}))});
+                }
+            }
+            ("bulk_animation","smart_apply"|"smart_random"|"smart_favorites")=>{
+                use concat_project::canvas_motion::{CanvasMotionControls,CanvasMotionPreset};
+                if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
+                let mut controls=CanvasMotionControls::smart_defaults();
+                if let Some(raw)=op.get("settings"){
+                    let fields=raw.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Supply Smart Motion settings object"))?;
+                    if explicit_seconds.is_some() && fields.keys().any(|k|matches!(k.as_str(),"duration_seconds"|"auto_fit")){
+                        return Err(invalid("durationSeconds replaces duration_seconds and auto_fit"));
+                    }
+                    let mut value=serde_json::to_value(controls).map_err(|e|ApiError::failed(e.to_string()))?;
+                    for (key,entry) in fields{
+                        if key=="blur" || key=="corners"{return Err(invalid("Smart Motion does not change background or mask"));}
+                        let dst=value.get_mut(key).ok_or_else(||invalid("Unknown Smart Motion setting"))?;
+                        *dst=entry.clone();
+                    }
+                    controls=serde_json::from_value(value).map_err(|e|invalid(&e.to_string()))?;
+                }
+                if let Some(seconds)=explicit_seconds{controls.auto_fit=false;controls.duration_seconds=seconds;}
+                if !controls.valid_smart(){return Err(invalid("Smart Motion settings out of native range"));}
+                let pool:Vec<i32>=if mode=="smart_apply"{
+                    vec![op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok())
+                        .filter(|i|canvas_preset_index(*i).is_some()).ok_or_else(||invalid("Smart Motion requires a Canvas motion catalogue index"))?]
+                }else{
+                    if op.get("presetIndex").is_some(){return Err(invalid("Random Smart Motion does not take a fixed preset index"));}
+                    (0..=58).filter(|i|canvas_preset_index(*i).is_some())
+                        .filter(|i|mode!="smart_favorites"||animation_favourite_id(*i).is_some_and(|id|starred(prefs,"physicsMotionFavourites",id))).collect()
+                };
+                if pool.is_empty(){return Err(refused("Star a Canvas Motion preset first"));}
+                let frame=1.0/self.timeline().video.rate();
+                let salt=format!("{mode}:{}",stable_project_seed(&before)?);
+                let mut previous=None;
+                for id in &ids{
+                    let clip=self.clip(id).ok_or_else(||refused("Missing clip"))?;
+                    let Some(index)=deterministic_pick(&pool,&salt,id,previous) else{continue;};
+                    let preset=canvas_preset_index(index).and_then(CanvasMotionPreset::from_index)
+                        .ok_or_else(||invalid("Unknown Smart Motion preset"))?;
+                    let mut per_clip=controls;
+                    per_clip.seed=clip.id.bytes().fold(controls.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+                    // Never silently remove a legacy motion-owned background or
+                    // manually authored animation. Abort the entire explicit batch.
+                    let command=preset.smart_command(clip,frame,per_clip).map_err(|e|refused(&format!("Smart Motion target {id}: {e:?}")))?;
+                    commands.push(command);
+                    previous=Some(index);
                 }
             }
             ("bulk_animation","apply"|"random"|"favorites"|"canvas_random"|"canvas_favorites")=>{
