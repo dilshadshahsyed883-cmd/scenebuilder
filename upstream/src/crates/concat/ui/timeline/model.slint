@@ -242,7 +242,7 @@ export global TimelineDrag {
     callback modes-changed(ripple: bool, duplicate: bool);
 }
 
-export struct SmartMotionScales { start: float, peak: float, end: float }
+export struct SmartMotionScales { start: float, peak: float, end: float, rotation: float, easing: int }
 export struct AnimationInspectorData { strength: float, duration: float, speed: float, intensity: float, canvas: CanvasMotionData, smart-scales: SmartMotionScales }
 export global Keyframes {
     in property <LayoutSelectionData> layout-clip;
@@ -278,10 +278,10 @@ export global Keyframes {
     // Working edits stay local until the explicit Save Default action.
     callback remember-animation(index:int,strength:float,duration:float,speed:float,intensity:float,canvas:CanvasMotionData);
     callback reset-animation(index:int);
-    callback remember-smart-motion-scales(index:int, start:float, peak:float, end:float);
+    callback remember-smart-motion-scales(index:int, start:float, peak:float, end:float, rotation:float, easing:int);
     callback reset-smart-motion-scales(index:int);
     in-out property <bool> smart-motion-mode: false;
-    in-out property <SmartMotionScales> smart-motion-scales: {start:1.0,peak:1.12,end:1.04};
+    in-out property <SmartMotionScales> smart-motion-scales: {start:1.0,peak:1.12,end:1.04,rotation:0,easing:0};
     callback has-animation-default(index:int)->bool;
     callback load-animation(index:int)->AnimationInspectorData;
     callback clear-generated-motion(images: bool, videos: bool, selected-only: bool);
@@ -295,7 +295,7 @@ export global Keyframes {
             || physics-speed != animation-saved.speed
             || ((animation-selected < 6 || (animation-selected >= 30 && animation-selected < 37)) && physics-intensity != animation-saved.intensity)
             || canvas-motion.auto-fit != animation-saved.canvas.auto-fit)
-        : ((smart-motion-mode && (smart-motion-scales.start != animation-saved.smart-scales.start || smart-motion-scales.peak != animation-saved.smart-scales.peak || smart-motion-scales.end != animation-saved.smart-scales.end))
+        : ((smart-motion-mode && (smart-motion-scales.start != animation-saved.smart-scales.start || smart-motion-scales.peak != animation-saved.smart-scales.peak || smart-motion-scales.end != animation-saved.smart-scales.end || smart-motion-scales.rotation != animation-saved.smart-scales.rotation || smart-motion-scales.easing != animation-saved.smart-scales.easing))
             || canvas-motion.start-scale != animation-saved.canvas.start-scale
             || canvas-motion.middle-scale != animation-saved.canvas.middle-scale
             || canvas-motion.peak-time != animation-saved.canvas.peak-time
@@ -325,7 +325,7 @@ export global Keyframes {
     public function save-current() {
         if animation-selected < 0 { return; }
         Keyframes.remember-animation(animation-selected,physics-strength,physics-duration,physics-speed,physics-intensity,canvas-motion);
-        if smart-motion-mode { Keyframes.remember-smart-motion-scales(animation-selected,smart-motion-scales.start,smart-motion-scales.peak,smart-motion-scales.end); }
+        if smart-motion-mode { Keyframes.remember-smart-motion-scales(animation-selected,smart-motion-scales.start,smart-motion-scales.peak,smart-motion-scales.end,smart-motion-scales.rotation,smart-motion-scales.easing); }
         Keyframes.restore-current();
     }
     public function reset-current() {
