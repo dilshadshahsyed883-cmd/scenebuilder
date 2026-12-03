@@ -31,6 +31,8 @@ pub struct PresetStyle {
     background_padding_y: Option<f64>,
     line_height: Option<f64>,
     tracking: Option<f64>,
+    word_spacing: Option<f64>,
+    max_lines: Option<u32>,
     max_width: Option<f64>,
     max_height: Option<f64>,
 }
@@ -80,6 +82,8 @@ impl PresetStyle {
                 .max(0.0),
             line_height: self.line_height.unwrap_or(base.line_height).max(0.5),
             tracking: self.tracking.unwrap_or(0.0),
+            word_spacing: self.word_spacing.unwrap_or(0.0).clamp(0.0,0.1),
+            max_lines: self.max_lines.unwrap_or(0).min(3),
             max_width: self.max_width.unwrap_or(0.0).max(0.0),
             max_height: self.max_height.unwrap_or(0.0).max(0.0),
         }
@@ -157,7 +161,7 @@ pub fn gpu_caption_configuration_with_range(project:&concat_project::model::Proj
             "strokeColor" | "strokeWidth" | "shadow" | "opacity" |
             "background" | "backgroundRadius" | "backgroundPaddingX" |
             "backgroundPaddingY" | "backgroundFit" | "decoration" | "backdrop" | "karaoke" | "karaokeColor" |
-            "karaokeBackground" | "maxWidth" | "maxHeight" | "lineHeight"
+            "karaokeBackground" | "maxWidth" | "maxHeight" | "lineHeight" | "wordSpacing" | "maxLines"
         ));
     }
     let position = project.extra.get("captionPreset")
@@ -229,6 +233,14 @@ pub fn builtin_caption_commands_with_options(project:&concat_project::model::Pro
         let height=f64::from(project.active().video.height).max(6.0);
         let px=value.as_f64().filter(|v|v.is_finite()&&*v>=6.0&&*v<=height).ok_or_else(||invalid("Font size must be within 6 px and frame height"))?;
         style.font_size=(px/height).clamp(0.005,1.0);
+    }
+    if let Some(value)=options.get("maxLines") {
+        style.max_lines=value.as_u64().filter(|v|*v<=3).ok_or_else(||invalid("Maximum lines must be 0–3"))? as u32;
+    }
+    if let Some(value)=options.get("wordSpacingPx") {
+        let height=f64::from(project.active().video.height).max(1.0);
+        let px=value.as_f64().filter(|v|v.is_finite()&&*v>=0.0&&*v<=height*0.1).ok_or_else(||invalid("Word spacing exceeds frame height limit"))?;
+        style.word_spacing=px/height;
     }
     if let Some(value)=options.get("lineSpacing") {
         style.line_height=value.as_f64().filter(|v|v.is_finite()&&(0.5..=3.0).contains(v)).ok_or_else(||invalid("Line spacing must be between 0.5 and 3"))?;

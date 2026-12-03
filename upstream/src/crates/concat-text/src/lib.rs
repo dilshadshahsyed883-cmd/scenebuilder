@@ -98,6 +98,8 @@ pub struct TitleStyle {
     pub line_height: f64,
     /// Extra advance after every glyph, as a fraction of frame height.
     pub tracking: f64,
+    pub word_spacing: f64,
+    pub max_lines: u32,
     /// The widest a line may run, as a fraction of frame width, before its
     /// words wrap; zero for no limit. With a limit the block is a box that
     /// wide - a word no line can hold still widens it - and the lines
@@ -968,6 +970,7 @@ struct Setter<'a> {
     faces: &'a [rustybuzz::Face<'a>],
     em: f32,
     tracking: f32,
+    word_spacing: f32,
     /// The words' colour, for the `COLR` palette entry that means "paint
     /// it with the text's own colour".
     foreground: ttf_parser::RgbaColor,
@@ -1103,7 +1106,9 @@ impl Setter<'_> {
                     }
                     let advance = position.x_advance as f32 * scale;
                     spans.push((piece.start + info.cluster as usize, pen, pen + advance));
-                    pen += advance + self.tracking;
+                    let cluster=piece.start+info.cluster as usize;
+                    let gap=if para.text.get(cluster..).and_then(|s|s.chars().next()).is_some_and(char::is_whitespace) && advance>0.0 {self.word_spacing}else{0.0};
+                    pen += advance + self.tracking + gap;
                 }
             }
         }
@@ -1498,6 +1503,7 @@ fn paint(
             faces: &faces,
             em,
             tracking: tracking * (em / requested_em),
+            word_spacing: style.word_spacing.max(0.0) as f32 * frame_h * (em / requested_em),
             foreground: rgba(fill),
         };
         let lines: Vec<Line> = style.content.lines().zip(&casting.paragraphs)
@@ -1512,7 +1518,8 @@ fn paint(
         let rows = lines.len().max(1);
         let words_w = lines.iter().map(|line| line.width).fold(0.0, f32::max);
         let words_h = (rows as f32 - 1.0) * pitch + ascent + descent;
-        if (words_w <= available_w && words_h <= available_h) || em <= min_em {
+        let line_limit_ok=style.max_lines==0||rows<=style.max_lines as usize;
+        if (words_w <= available_w && words_h <= available_h && line_limit_ok) || em <= min_em {
             break (em, pitch, ascent, descent, lines, words_w, words_h);
         }
         let ratio = (available_w / words_w.max(1.0))
@@ -2122,6 +2129,8 @@ mod tests {
             background_padding_y: 0.018,
             line_height: 1.2,
             tracking: 0.0,
+            word_spacing: 0.0,
+            max_lines: 0,
             max_width: 0.0,
             max_height: 0.0,
         }

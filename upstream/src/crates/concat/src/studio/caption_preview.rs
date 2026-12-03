@@ -384,6 +384,10 @@ impl Studio {
             };
             ui.set_font_index(index);
             ui.set_line_spacing(style.line_height as f32);
+            let frame_h=f64::from(self.project().active().video.height).max(1.0);
+            ui.set_word_spacing_px((style.word_spacing*frame_h) as f32);
+            ui.set_max_word_spacing_px((frame_h*0.1) as f32);
+            ui.set_max_lines(style.max_lines as f32);
             let height = f64::from(self.project().active().video.height).max(6.0);
             ui.set_max_font_size_px(height as f32);
             ui.set_font_size_px((style.font_size * height) as f32);
@@ -719,6 +723,20 @@ pub(crate) fn install(app: &App) {
                 studio.request_preview();
             }
             shell.studio.borrow().publish(&app, &shell.models);
+        })
+    });
+    ui.on_style_word_spacing(|value| {
+        if !value.is_finite(){return;}
+        crate::host::Shell::with(|shell,app|{
+            {let mut studio=shell.studio.borrow_mut();let height=f64::from(studio.project().active().video.height).max(1.0);studio.edit_caption_preview_style(|style|style.word_spacing=(f64::from(value)/height).clamp(0.0,0.1));}
+            shell.studio.borrow().publish(&app,&shell.models);
+        })
+    });
+    ui.on_style_max_lines(|value| {
+        if !value.is_finite(){return;}
+        crate::host::Shell::with(|shell,app|{
+            shell.studio.borrow_mut().edit_caption_preview_style(|style|style.max_lines=value.round().clamp(0.0,3.0) as u32);
+            shell.studio.borrow().publish(&app,&shell.models);
         })
     });
     ui.on_style_line_spacing(|value| {

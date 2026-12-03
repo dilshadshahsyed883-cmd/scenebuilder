@@ -35,7 +35,7 @@ STYLE_FIELDS = {
     "fontFamily", "fontSize", "fontWeight", "color", "strokeColor", "strokeWidth",
     "shadow", "opacity", "background", "backgroundRadius", "backgroundPaddingX",
     "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground",
-    "maxWidth", "maxHeight", "backgroundFit", "decoration", "backdrop", "lineHeight",
+    "maxWidth", "maxHeight", "backgroundFit", "decoration", "backdrop", "lineHeight", "wordSpacing", "maxLines",
 }
 ENGINE_VERSION = 2
 
@@ -185,6 +185,10 @@ def validate_request(value):
     style = value.get("style", {})
     if not isinstance(style, dict) or set(style) - STYLE_FIELDS:
         raise ValueError("Unsupported GPU caption style overrides")
+    if "wordSpacing" in style and not 0 <= _finite(style["wordSpacing"], "caption word spacing") <= .1:
+        raise ValueError("Invalid caption word spacing")
+    if "maxLines" in style and (type(style["maxLines"]) is not int or not 0 <= style["maxLines"] <= 3):
+        raise ValueError("Invalid caption maximum lines")
     if "lineHeight" in style and not .5 <= _finite(style["lineHeight"], "caption line height") <= 10:
         raise ValueError("Invalid caption line height")
     # A position is a normalized video-frame anchor, never simulated text.

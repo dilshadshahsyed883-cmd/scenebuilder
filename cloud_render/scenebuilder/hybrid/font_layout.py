@@ -6,6 +6,7 @@ Only shipped font paths can enter the fallback catalogue.
 """
 from functools import lru_cache
 import logging
+import re
 from math import ceil, floor
 from pathlib import Path
 import unicodedata
@@ -58,10 +59,11 @@ def _fallback_paths(primary):
 class FontLayout:
     """Per-cue font/layout cache; no mutable FreeType face shared by threads."""
 
-    def __init__(self, primary, size):
+    def __init__(self, primary, size, word_spacing=0.0):
         from PIL import ImageFont
         self.primary = str(primary)
         self.size = size
+        self.word_spacing = word_spacing
         self._fonts = {self.primary: ImageFont.truetype(self.primary, size)}
         self._fallback = None
         self._choices = {}
@@ -194,12 +196,22 @@ class FontLayout:
         for path, value, direction in self.runs(text):
             font = self._font(path)
             kwargs = {"direction": direction} if direction is not None else {}
-            yield x, font, value, kwargs
-            x += font.getlength(value, **kwargs)
+            if not self.word_spacing:
+                yield x, font, value, kwargs
+                x += font.getlength(value, **kwargs)
+                continue
+            parts = re.findall(r"\s+|\S+", value)
+            if direction == "rtl":
+                parts.reverse()
+            for part in parts:
+                yield x, font, part, kwargs
+                x += font.getlength(part, **kwargs)
+                if part.isspace():
+                    x += self.word_spacing * len(part)
 
     def getlength(self, text):
-        return sum(font.getlength(value, **kwargs)
-                   for _, font, value, kwargs in self._positioned(text))
+        return max((x + font.getlength(value, **kwargs) + (self.word_spacing * len(value) if value.isspace() else 0)
+                    for x, font, value, kwargs in self._positioned(text)), default=0.0)
 
     def getbbox(self, text, anchor="ls", stroke_width=0):
         boxes = []

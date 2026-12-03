@@ -157,6 +157,8 @@ class CaptionStyle:
     track_rank: int = 0
     align: str = "center"
     line_height: float = 1.2
+    word_spacing: float = 0.0
+    max_lines: int = 0
     # Hashable (constants, keyed tracks, first frame, end frame).
     motion: tuple | None = None
     background_fit: bool = False
@@ -168,6 +170,8 @@ class CaptionStyle:
     def __post_init__(self):
         if type(self.background_fit) is not bool:
             raise ValueError("Invalid caption background fit flag")
+        if type(self.max_lines) is not int or not 0 <= self.max_lines <= 3 or not isfinite(self.word_spacing) or not 0 <= self.word_spacing <= 16384:
+            raise ValueError("Invalid caption line limit or word spacing")
         if self.align not in ("left","center","right") or not .5 <= self.line_height <= 10:
             raise ValueError("Invalid text alignment or line height")
         for color in (self.fill, self.highlight, self.outline, self.background, self.word_background):
@@ -333,7 +337,7 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
     words = cue.text.split()
     font_size = style.font_size
     while True:
-        font = (FontLayout(style.font, font_size) if style.font
+        font = (FontLayout(style.font, font_size, style.word_spacing * font_size / style.font_size) if style.font
                 else ImageFont.load_default(size=font_size))
         longest = max(_text_width(font, word) for word in words)
         effective_limit = min(relaxed_limit, max(box_limit, ceil(longest) + reserve, reserve + 1))
@@ -366,7 +370,8 @@ def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
         width = max(1, width, effective_limit if style.max_width else 0)
         height = max(1, natural_height, style.max_height)
         vertical_extra = (height - natural_height) // 2
-        if width - 2 * extra <= safe_width and height - 2 * extra <= safe_height:
+        line_limit_ok = not style.max_lines or len(lines) <= style.max_lines
+        if width - 2 * extra <= safe_width and height - 2 * extra <= safe_height and (line_limit_ok or font_size == 1):
             break
         if font_size == 1:
             raise ValueError(f"Cue {cue.number} at {cue.start_ms} ms: caption cannot fit the available frame area")

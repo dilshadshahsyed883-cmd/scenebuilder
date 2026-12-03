@@ -1718,6 +1718,10 @@ pub struct TextStyle {
     /// Extra letter spacing, in the same frame-height fractions as
     /// `font_size`. Zero is the font's natural fit.
     pub tracking: f64,
+    /// Additional whitespace advance, normalized by frame height.
+    pub word_spacing: f64,
+    /// Maximum automatic wrap lines; zero keeps legacy wrapping.
+    pub max_lines: u32,
     /// The widest a line may run, as a fraction of frame width, before its
     /// words wrap onto the next; the stage's side grips set it. Zero - the
     /// default - is no limit: a line is as long as its words. With a limit
@@ -1750,6 +1754,8 @@ impl TextStyle {
         self.stroke_width = finite(self.stroke_width, base.stroke_width).max(0.0);
         self.line_height = finite(self.line_height, base.line_height).max(0.5);
         self.tracking = finite(self.tracking, base.tracking);
+        self.word_spacing=finite(self.word_spacing,0.0).clamp(0.0,0.1);
+        self.max_lines=self.max_lines.min(3);
         self.max_width = finite(self.max_width, base.max_width).max(0.0);
         self.max_height = finite(self.max_height, base.max_height).max(0.0);
         self.background_radius = finite(self.background_radius, base.background_radius).max(0.0);
@@ -1789,6 +1795,8 @@ impl Default for TextStyle {
             background_padding_y: 0.018,
             line_height: 1.2,
             tracking: 0.0,
+            word_spacing: 0.0,
+            max_lines: 0,
             max_width: 0.0,
             max_height: 0.0,
         }

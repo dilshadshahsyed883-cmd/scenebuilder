@@ -936,7 +936,7 @@ def _caption(clip, first, end, index, track_rank):
     neutral = {"tracking": 0}
     supported = {"content", "fontFamily", "fontSize", "fontWeight", "italic", "color",
                  "opacity", "strokeWidth", "strokeColor", "shadow", "align",
-                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "decoration", "backdrop", "backgroundFit"}
+                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "wordSpacing", "maxLines", "decoration", "backdrop", "backgroundFit"}
     for name, value in style.items():
         if name not in supported and (name not in neutral or value != neutral[name]):
             raise ValueError(f"Unsupported caption styling {name} on clip {ident}")
@@ -951,6 +951,10 @@ def _caption(clip, first, end, index, track_rank):
     line_height=number(style.get("lineHeight",1.2),"text lineHeight")
     if not .5 <= line_height <= 10:
         raise ValueError(f"Invalid text line height on {ident}")
+    word_spacing=number(style.get("wordSpacing",0),"text wordSpacing")
+    max_lines=style.get("maxLines",0)
+    if not 0 <= word_spacing <= .1 or type(max_lines) is not int or not 0 <= max_lines <= 3:
+        raise ValueError(f"Invalid caption wrapping settings on {ident}")
     karaoke = style.get("karaoke", False)
     if type(karaoke) is not bool:
         raise ValueError(f"Invalid caption karaoke on clip {ident}")
@@ -1083,7 +1087,7 @@ def _caption(clip, first, end, index, track_rank):
                                  plate_radius=(round(radius * HEIGHT) if background[3] or word_background[3] else 0),
                                  anchor=(anchor_x, anchor_y), shadow=shadow,
                                  opacity=opacity * clip_opacity, track_rank=track_rank,
-                                 align=align, line_height=line_height, motion=motion,
+                                 align=align, line_height=line_height, word_spacing=word_spacing*HEIGHT, max_lines=max_lines, motion=motion,
                                  decoration=accent("decoration"),backdrop=accent("backdrop"),
                                  background_fit=style.get("backgroundFit",True),
                                  mask=parse_mask(clip.get("mask")),
