@@ -864,12 +864,28 @@ fn motion_pair_keys(base:&Clip,pair:&MotionPair,frame:f64)->Result<Vec<model::Cl
 
 /// Parent animation uses the same native generators, slots and ownership as
 /// ordinary clips, but writes only the persisted compound appearance.
+/// Independent motion overrides use the same native validation for clips and parents.
+fn smart_motion_override(mut controls:concat_project::canvas_motion::CanvasMotionControls,raw:Option<&Value>)->Result<concat_project::canvas_motion::CanvasMotionControls,ApiError>{
+    if let Some(raw)=raw{
+        let fields=raw.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Supply Smart Motion settings object"))?;
+        let mut value=serde_json::to_value(controls).map_err(|e|ApiError::failed(e.to_string()))?;
+        for (key,entry) in fields{
+            if key=="blur"||key=="corners"{return Err(invalid("Smart Motion does not change background or mask"));}
+            let dst=value.get_mut(key).ok_or_else(||invalid("Unknown Smart Motion setting"))?;
+            *dst=entry.clone();
+        }
+        controls=serde_json::from_value(value).map_err(|e|invalid(&e.to_string()))?;
+    }
+    if !controls.valid_smart(){return Err(invalid("Smart Motion settings out of native range"));}
+    Ok(controls)
+}
+
 pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,duration:f64,frame:f64,size:(u32,u32),raw:&Value)->Result<concat_project::compound::CompoundStyle,ApiError>{
     let mut target=style.motion_target(duration).map_err(|e|refused(&e.to_string()))?;
     let expected=target.keys.clone();
     let mode=raw["mode"].as_str().ok_or_else(||invalid("Missing parent motion mode"))?;
     if !frame.is_finite()||frame<=0.0{return Err(invalid("Invalid parent frame interval"));}
-    if mode!="preset"&&(raw.get("presetId").is_some()||raw.get("presetIndex").is_some())||mode=="clear"&&raw.get("settings").is_some(){return Err(invalid("Unexpected settings for parent motion mode"));}
+    if !matches!(mode,"preset"|"smart_preset")&&(raw.get("presetId").is_some()||raw.get("presetIndex").is_some())||mode=="clear"&&raw.get("settings").is_some(){return Err(invalid("Unexpected settings for parent motion mode"));}
     if mode=="clear"{
         if concat_project::motion_preset::generated_ownership(&target).is_none(){return Err(refused("No intact generated parent motion; authored keys are protected"));}
         concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;
@@ -886,6 +902,19 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
                 let keys=motion_pair_keys(&base,&pair,frame)?;
                 concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,"motion.in-out".into(),None,Some(json!({"version":1,"slotSettings":merged}))).map_err(|e|refused(&e.to_string()))?;
             }
+        }else if mode=="smart_preset"{
+            use concat_project::canvas_motion::{CanvasMotionControls,CanvasMotionPreset};
+            let index=match (raw.get("presetId"),raw.get("presetIndex")){
+                (Some(id),None)=>(0..59).find(|i|canvas_preset_index(*i).is_some()&&animation_favourite_id(*i).is_some_and(|legacy|id.as_str()==Some(legacy)||id.as_str()==Some(legacy.replacen("canvas-motion.","smart-motion.",1).as_str()))).ok_or_else(||invalid("Unknown Smart Motion preset ID"))?,
+                (None,Some(index))=>index.as_i64().and_then(|i|i32::try_from(i).ok()).ok_or_else(||invalid("Invalid parent preset index"))?,
+                _=>return Err(invalid("Specify exactly one presetId or presetIndex")),
+            };
+            let preset=canvas_preset_index(index).and_then(CanvasMotionPreset::from_index).ok_or_else(||invalid("Unknown Smart Motion preset"))?;
+            let controls=smart_motion_override(CanvasMotionControls::smart_defaults(),raw.get("settings"))?;
+            let command=preset.smart_command(&target,frame,controls).map_err(|e|refused(&format!("Smart Motion parent: {e:?}")))?;
+            if let Command::ApplyGeneratedMotion{expected_keys,keys,preset,canvas_style,recipe,..}=command{
+                concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected_keys,keys,preset,canvas_style,recipe).map_err(|e|refused(&e.to_string()))?;
+            }else{return Err(refused("Unexpected Smart Motion authoring command"));}
         }else if mode=="preset"{
             let index=match (raw.get("presetId"),raw.get("presetIndex")){
                 (Some(id),None)=>(0..59).find(|i|animation_favourite_id(*i)==id.as_str()).ok_or_else(||invalid("Unknown parent animation preset ID"))?,
@@ -1844,22 +1873,11 @@ pub trait NativeEditor {
             ("bulk_animation","smart_apply"|"smart_random"|"smart_favorites")=>{
                 use concat_project::canvas_motion::{CanvasMotionControls,CanvasMotionPreset};
                 if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
-                let mut controls=CanvasMotionControls::smart_defaults();
-                if let Some(raw)=op.get("settings"){
-                    let fields=raw.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Supply Smart Motion settings object"))?;
-                    if explicit_seconds.is_some() && fields.keys().any(|k|matches!(k.as_str(),"duration_seconds"|"auto_fit")){
-                        return Err(invalid("durationSeconds replaces duration_seconds and auto_fit"));
-                    }
-                    let mut value=serde_json::to_value(controls).map_err(|e|ApiError::failed(e.to_string()))?;
-                    for (key,entry) in fields{
-                        if key=="blur" || key=="corners"{return Err(invalid("Smart Motion does not change background or mask"));}
-                        let dst=value.get_mut(key).ok_or_else(||invalid("Unknown Smart Motion setting"))?;
-                        *dst=entry.clone();
-                    }
-                    controls=serde_json::from_value(value).map_err(|e|invalid(&e.to_string()))?;
+                if explicit_seconds.is_some() && op.get("settings").and_then(Value::as_object).is_some_and(|fields|fields.keys().any(|k|matches!(k.as_str(),"duration_seconds"|"auto_fit"))){
+                    return Err(invalid("durationSeconds replaces duration_seconds and auto_fit"));
                 }
+                let mut controls=smart_motion_override(CanvasMotionControls::smart_defaults(),op.get("settings"))?;
                 if let Some(seconds)=explicit_seconds{controls.auto_fit=false;controls.duration_seconds=seconds;}
-                if !controls.valid_smart(){return Err(invalid("Smart Motion settings out of native range"));}
                 let pool:Vec<i32>=if mode=="smart_apply"{
                     vec![op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok())
                         .filter(|i|canvas_preset_index(*i).is_some()).ok_or_else(||invalid("Smart Motion requires a Canvas motion catalogue index"))?]
