@@ -7556,7 +7556,7 @@ impl Studio {
     /// numbers at their ride's values; None for a clip with no mask or one
     /// that is not a picture.
     fn mask_frame(&self, clip: &Clip) -> Option<MaskFrame> {
-        let held = clip.mask.filter(|_| clip.kind.is_visual())?;
+        let held = clip.mask.filter(|_| clip.kind.is_visual() || matches!(clip.kind, model::ClipKind::Text | model::ClipKind::Shape))?;
         let at = place_in(clip, self.playhead);
         let mut mask = held;
         for property in model::KeyProperty::MASK {
