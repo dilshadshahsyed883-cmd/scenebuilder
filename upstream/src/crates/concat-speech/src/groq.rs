@@ -7,7 +7,7 @@ use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ord
 pub const MODEL:&str="whisper-large-v3-turbo";
 
 // One pure parser is shared by GUI, Live MCP, Headless MCP and C Builder.
-pub use crate::groq_timing::{import_transcript,import_raw_words};
+pub use crate::groq_timing::{import_transcript,import_raw_words,import_transcript_for_clip};
 
 /// Produce a bounded diagnostic-only response; never return the full source
 /// transcript or claim a failed parse is ready for timeline timing.
