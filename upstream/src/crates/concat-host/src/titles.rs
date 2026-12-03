@@ -304,6 +304,33 @@ impl Titles {
                     continue;
                 }
             };
+            // Title/figure painters return a full-frame transparent image, while
+            // inspector masks live in the painted block's coordinate system.
+            // Convert both constants and absolute key values to that source image.
+            let fw = f64::from(width.max(1));
+            let fh = f64::from(height.max(1));
+            let bw = f64::from(art.block.0.max(1));
+            let bh = f64::from(art.block.1.max(1));
+            let short_ratio = bw.min(bh) / fw.min(fh);
+            let map_mask = |property: &str, value: f64| match property {
+                "maskX" => (f64::from(art.offset.0) + value * bw) / fw,
+                "maskY" => (f64::from(art.offset.1) + value * bh) / fh,
+                "maskWidth" | "maskHeight" | "maskFeather" | "maskExpansion" => value * short_ratio,
+                _ => value,
+            };
+            let mask = clip.mask.map(|mut mask| {
+                mask.x = map_mask("maskX", mask.x);
+                mask.y = map_mask("maskY", mask.y);
+                mask.width = map_mask("maskWidth", mask.width);
+                mask.height = map_mask("maskHeight", mask.height);
+                mask.feather = map_mask("maskFeather", mask.feather);
+                mask.expansion = map_mask("maskExpansion", mask.expansion);
+                mask
+            });
+            let mut animation = concat_export::flatten::export_keys(clip);
+            for key in &mut animation {
+                key.value = map_mask(&key.property, key.value);
+            }
             out.push(TitleClip {
                 clip_id: clip.id.clone(),
                 clip: ExportClip {
@@ -312,7 +339,8 @@ impl Titles {
                     hidden: !track.visible,
                     muted: true,
                     volume: 0.0,
-                    animation: concat_export::flatten::export_keys(clip),
+                    animation,
+                    mask,
                     flip_h: clip.flip_h,
                     flip_v: clip.flip_v,
                     blend: clip.blend.clone(),

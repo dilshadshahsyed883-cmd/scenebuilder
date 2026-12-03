@@ -253,9 +253,26 @@ def render_shape(shape, width, height):
     return out
 
 
-def apply_mask(pixels, spec, source_size, scale=1):
+def shape_mask_box(shape, width, height):
+    """Logical vector bounds in the existing CUDA shape painter's coordinates."""
+    side = shape.size * height
+    if shape.kind == "square":
+        return max(1., shape.width*width), max(1., shape.height*height)
+    if shape.kind == "circle":
+        return max(1., side), max(1., side)
+    if shape.kind in ("triangle", "parallelogram", "trapezoid"):
+        return max(1., side), max(1., side*(.866 if shape.kind == "triangle" else .6))
+    stroke = max(shape.stroke_width*height,1.) if shape.stroke_width>0 else 0.
+    return max(1.,side), max(1.,stroke if shape.kind == "line" else max(stroke*4,side*.18))
+
+
+def apply_mask(pixels, spec, source_size, scale=1, *, box_size=None):
     cp=cuda();source=rgba(pixels);h,w=source.shape[:2]
-    _,_,fw,fh=fitted_rect(*source_size,w,h);a=radians(spec.rotation)
+    if box_size is None:
+        _,_,fw,fh=fitted_rect(*source_size,w,h)
+    else:
+        fw,fh=box_size
+    a=radians(spec.rotation)
     band=max(spec.feather*.5,1/(min(fw,fh)*max(scale,.0001)),1e-6)
     out=cp.empty(source.shape,dtype=cp.float32)
     _mask_kernel()(((w*h+255)//256,),(256,),

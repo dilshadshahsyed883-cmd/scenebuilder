@@ -159,7 +159,7 @@ def _validated_timeline(document):
             if kind not in ("image","video"): raise ValueError(f"Unsupported Canvas viewport on clip {ident}")
             parse_viewport(clip["canvasViewportV1"])
         if clip.get("mask") is not None:
-            if kind not in ("image", "video", "text"): raise ValueError(f"Unsupported GPU mask on clip {ident}")
+            if kind not in ("image", "video", "text", "shape"): raise ValueError(f"Unsupported GPU mask on clip {ident}")
             parse_mask(clip["mask"])
         if kind == "shape": parse_shape(clip.get("shape"))
         elif clip.get("shape") is not None: raise ValueError(f"Unsupported shape on clip {ident}")
@@ -198,7 +198,7 @@ def _validated_timeline(document):
             prop = key.get("property") if isinstance(key, dict) else None
             if prop == "volume" and kind in ("audio", "video"):
                 continue
-            if isinstance(prop, str) and prop in MASK_KEYS and kind in ("image", "video", "text"):
+            if isinstance(prop, str) and prop in MASK_KEYS and kind in ("image", "video", "text", "shape"):
                 continue  # Validated as a native mask track below.
             if kind not in ("image", "video", "layer", "shape", "text") or not isinstance(prop, str) or prop not in KEYS:
                 raise ValueError(f"Unsupported GPU keyframe {prop} on clip {ident}")

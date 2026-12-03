@@ -365,7 +365,8 @@ impl ExportClip {
 pub struct ExportKey {
     /// "scale", "offsetX", "offsetY", "rotation", "opacity" or "volume",
     /// or one of the mask's numbers: "maskX", "maskY", "maskWidth",
-    /// "maskHeight", "maskRotation", "maskRoundness", "maskFeather".
+    /// "maskHeight", "maskRotation", "maskRoundness", "maskFeather",
+    /// "maskExpansion" or "maskOpacity".
     pub property: String,
     /// Where in the clip, `0..=1`.
     pub at: f64,

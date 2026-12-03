@@ -17,7 +17,7 @@ from pathlib import Path
 from .animations import apply_transform
 from .viewport import clip_viewport
 from .canvas import make_background
-from .canvas_shapes import render_shape, apply_mask
+from .canvas_shapes import render_shape, apply_mask, shape_mask_box
 from .particles import ParticleEffect, apply as apply_particles
 from .cuda_audio import mux_cuda_audio
 from .captions import CaptionRenderer
@@ -320,8 +320,12 @@ def picture(sources, clip, index, tail=False, *, force_opacity=False, placement_
     if clip.mask is not None:
         mask_index = index if placement_index is None else placement_index
         mask = clip.mask_at(mask_index)
-        dims = cropped_size(sources.dimensions(clip.path), getattr(clip, "crop", None))
-        pixels = apply_mask(pixels, mask, dims, transform.scale)
+        if clip.kind == "shape":
+            pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale,
+                                box_size=shape_mask_box(clip.shape, WIDTH, HEIGHT))
+        else:
+            dims = cropped_size(sources.dimensions(clip.path), getattr(clip, "crop", None))
+            pixels = apply_mask(pixels, mask, dims, transform.scale)
     # Native packages run on the fitted picture before placement. Preserve
     # the old post-placement order for clips with only legacy filters.
     native_chain = any(isinstance(settings, (NativeColorEffect, Adjust, ParticleEffect, MotionBlur, AnimationBlur)) for settings in clip.filters)
