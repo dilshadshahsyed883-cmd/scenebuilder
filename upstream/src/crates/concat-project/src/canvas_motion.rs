@@ -270,9 +270,24 @@ impl CanvasMotionPreset {
                     1=>Some(KeyEase::IN),
                     2=>Some(KeyEase::OUT),
                     3=>Some(KeyEase::IN_OUT),
+                    7=>Some(KeyEase(extra.bezier)),
                     _=>None,
                 };
-                if let Some(ease)=ease{return concat_core::animate::Ease::from(ease).apply(u);}
+                if let Some(ease)=ease{return concat_core::animate::Ease::from(ease).apply(u).clamp(0.0,1.0);}
+                if (4..=6).contains(&extra.easing){
+                    if u==0.0||u==1.0{return u;}
+                    // Sample bounded timing profiles into the existing native
+                    // keys, not a new renderer or interpolation format.
+                    let q=match extra.easing{
+                        4=>{let n=7.5625;let d=2.75;
+                            if u<1.0/d{n*u*u}else if u<2.0/d{let t=u-1.5/d;n*t*t+0.75}
+                            else if u<2.5/d{let t=u-2.25/d;n*t*t+0.9375}
+                            else{let t=u-2.625/d;n*t*t+0.984375}},
+                        5=>1.0-(1.0-u)*(-4.0*u).exp()*(std::f64::consts::TAU*2.5*u).cos(),
+                        _=>1.0-(1.0-u)*(-3.0*u).exp()*(std::f64::consts::TAU*1.5*u).cos(),
+                    };
+                    return q.clamp(0.0,1.0);
+                }
             }
             match controls.easing {
                 MotionEasing::Linear => u,
@@ -539,16 +554,21 @@ impl CanvasMotionPreset {
     }
 }
 /// Additional independent-motion controls; legacy Canvas recipes are unchanged.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default,deny_unknown_fields)]
 pub struct SmartMotionExtra {
     /// Relative peak tilt in degrees; returns to the authored rotation.
     pub rotation_degrees:f64,
-    /// 0 = existing easing; 1/2/3 = native cubic ease-in/out/in-out.
+    /// 0 = existing; 1–3 cubic; 4–6 bounce/elastic/spring; 7 custom cubic.
     pub easing:u8,
+    pub bezier:[f64;4],
+}
+impl Default for SmartMotionExtra{
+    fn default()->Self{Self{rotation_degrees:0.0,easing:0,bezier:[0.42,0.0,0.58,1.0]}}
 }
 impl SmartMotionExtra {
-    pub fn valid(self)->bool{self.rotation_degrees.is_finite()&&(-45.0..=45.0).contains(&self.rotation_degrees)&&self.easing<=3}
+    pub fn valid(self)->bool{self.rotation_degrees.is_finite()&&(-45.0..=45.0).contains(&self.rotation_degrees)&&self.easing<=7
+        && self.bezier.iter().all(|v|v.is_finite()&&(0.0..=1.0).contains(v))}
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MotionEasing {
@@ -706,7 +726,7 @@ mod tests {
         let mut clip=Clip::blank("smart","T1",ClipKind::Video,"video",0.0,4.0);
         clip.rotation=3.0;
         let keys=CanvasMotionPreset::TopLeft.smart_keys_with(&clip,1.0/30.0,CanvasMotionControls::smart_defaults(),
-            SmartMotionExtra{rotation_degrees:12.0,easing:3}).unwrap();
+            SmartMotionExtra{rotation_degrees:12.0,easing:3,..Default::default()}).unwrap();
         let tilt:Vec<_>=keys.iter().filter(|k|k.property==KeyProperty::Rotation).collect();
         assert_eq!(tilt.first().unwrap().value,3.0);
         assert_eq!(tilt.last().unwrap().value,3.0);
