@@ -10840,7 +10840,7 @@ impl Studio {
             let session=self.session.as_ref().ok_or("No project is open")?;
             let style=templates::styles::load(&self.host.dirs.config,name)?;
             let locked:Vec<String>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-            let plan=concat_project::project_style::plan(&style,session.project(),&locked)?;
+            let plan=concat_api::native_production::project_style_plan(&style,session.project(),&locked)?;
             Ok((session.project().clone(),std::path::PathBuf::from(session.path()),plan))
         })();
         let (project,project_dir,mut plan)=match prepared{Ok(v)=>v,Err(e)=>{self.notify(&e,true);return;}};
