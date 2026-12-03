@@ -10775,17 +10775,37 @@ impl Studio {
 
     pub(crate) fn apply_project_style(&mut self,name:&str) {
         self.flush_commit();
-        let result=(||->Result<String,String>{
+        let prepared=(||->Result<_,String>{
             if self.compound_edit_scope.is_some(){return Err("Exit compound editing before applying a project style".into());}
             let session=self.session.as_ref().ok_or("No project is open")?;
             let style=templates::styles::load(&self.host.dirs.config,name)?;
             let locked:Vec<String>=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
             let plan=concat_project::project_style::plan(&style,session.project(),&locked)?;
-            let message=format!("Applied style to {} targets; {} protected targets skipped",plan.targets,plan.skipped);
-            self.apply_result(Command::Batch{commands:plan.commands})?;
-            Ok(message)
+            Ok((session.project().clone(),std::path::PathBuf::from(session.path()),plan))
         })();
-        match result{Ok(message)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)}
+        let (project,project_dir,mut plan)=match prepared{Ok(v)=>v,Err(e)=>{self.notify(&e,true);return;}};
+        let revision=self.revision;
+        let timeline_id=self.timeline().id.clone();
+        let adaptive=plan.commands.iter().any(|c|matches!(c,Command::ApplyCanvasPreset{config,..} if config.background=="adaptive"));
+        if adaptive{
+            spawn_in_project(move ||{
+                templates::styles::resolve_adaptive(&project,&project_dir,None,&mut plan)?;
+                Ok::<_,String>(plan)
+            },move |studio,_,_,result|{
+                studio.flush_commit();
+                if studio.revision!=revision||studio.timeline().id!=timeline_id||studio.compound_edit_scope.is_some(){
+                    studio.notify("Project changed during style preparation; apply again.",true);return;
+                }
+                match result{Ok(plan)=>studio.commit_project_style(plan),Err(error)=>studio.notify(&error,true)}
+            });
+        }else{self.commit_project_style(plan);}
+    }
+
+    fn commit_project_style(&mut self,plan:concat_project::project_style::ApplyPlan){
+        let message=format!("Applied style to {} targets; {} protected targets skipped",plan.targets,plan.skipped);
+        match self.apply_result(Command::Batch{commands:plan.commands}){
+            Ok(_)=>self.notify(&message,false),Err(error)=>self.notify(&error,true)
+        }
     }
 
     pub fn save_template(&mut self) {
