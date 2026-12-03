@@ -149,6 +149,24 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
         if op.get("parentStyle").is_some()||op.get("compoundHierarchy").is_some(){return Err(invalid("Custom overlay hierarchy and appearance come from the saved preset"));}
         if let Some(style)=recipe.get("parentStyle"){resolved["parentStyle"]=style.clone();}
         if let Some(groups)=recipe.get("compoundHierarchy"){resolved["compoundHierarchy"]=groups.clone();}
+        let collapse=match op.get("asTemplate"){
+            None=>false,
+            Some(v)=>v.as_bool().ok_or_else(||invalid("asTemplate must be boolean"))?,
+        };
+        resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("asTemplate");
+        if collapse{
+            if layers.len()<2{return Err(invalid("A smart template requires at least two layers"));}
+            if resolved["background"].as_str().is_some_and(|v|v!="original"){return Err(invalid("Replace a template background through its existing layer parameter"));}
+            let indices=(0..layers.len()).collect::<Vec<_>>();
+            if let Some(groups)=resolved.get_mut("compoundHierarchy").and_then(Value::as_array_mut){
+                let root=groups.iter_mut().find(|g|g["layers"].as_array().is_some_and(|v|v.len()==layers.len())).ok_or_else(||invalid("Template hierarchy has no outer group"))?;
+                root["collapsed"]=json!(true);
+            }else{
+                let mut root=json!({"layers":indices,"collapsed":true});
+                if let Some(style)=resolved.as_object_mut().and_then(|o|o.remove("parentStyle")){root["style"]=style;}
+                resolved["compoundHierarchy"]=json!([root]);
+            }
+        }
         super::validate_overlay_operation(&resolved)?;
         Ok(resolved)
     }).collect()
