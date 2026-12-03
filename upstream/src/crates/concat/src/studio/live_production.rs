@@ -594,6 +594,16 @@ impl Studio {
             self.flush_commit();
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
+            if matches!(spec["mode"].as_str(),Some("style_update"|"style_rename"|"style_delete"|"style_favorite")){
+                if spec["confirm"]!=true{return Err(invalid("Confirm project style library change"));}
+                if self.compound_edit_scope.is_some(){return Err(refused("Exit compound editing before using project styles"));}
+                let mode=spec["mode"].as_str().expect("validated mode");
+                let id=spec["id"].as_str().ok_or_else(||invalid("Missing project style ID"))?;
+                let style=if mode=="style_update"{Some(concat_project::project_style::capture(self.project()).map_err(ApiError::failed)?)}else{None};
+                let mut report=concat_host::templates::styles::manage(&self.host.dirs.config,mode,id,spec["name"].as_str().unwrap_or(""),style,spec["favorite"].as_bool()).map_err(ApiError::failed)?;
+                report["revision"]=json!(concat_mcp::production::revision(&before));
+                return Ok(Reply::Document(report));
+            }
             if matches!(spec["mode"].as_str(),Some("style_save"|"style_apply")){
                 if spec["confirm"]!=true{return Err(invalid("Confirm project style action"));}
                 if self.compound_edit_scope.is_some(){return Err(refused("Exit compound editing before using project styles"));}
