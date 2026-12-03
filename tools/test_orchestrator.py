@@ -125,6 +125,25 @@ GATES += [
           "Regression tests - offline Cancel/Delete and live GPU progress"),
          (DESKTOP + "src/concat_gpu_client.ps1", DESKTOP + "tests/", "scenebuilder_gpu/", "cloud_render/")),
 ]
+# Additional source-only suites retain their exact existing execution definitions.
+# Use conservative invalidation until per-suite dependency scopes are audited.
+ADDITIONAL_SOURCE_SUITES = (
+    ("canvas_native", "concat-canvas-group03-check.yml", "native-engine",
+     ("Parse edited Rust files", "Check native Canvas and Basic/Physics project tests")),
+    ("caption_presets", "concat-caption-presets-source.yml", "caption-source-regressions",
+     ("Python source and nine-caption UI contracts", "Native caption schema, save/reopen, Undo/Redo and artifact tests", "Slint complete source tree syntax (no app build)", "Rust source parse only (no EXE)")),
+    ("gpu_captions", "concat-gpu-captions-source.yml", "captions-source-only",
+     ("Check source syntax", "Run mocked ASR, caption renderer and worker API tests (no Docker or GPU)")),
+    ("gpu_concurrency", "concat-gpu-concurrency-tests.yml", "concurrency",
+     ("Check Python syntax", "Run serial and parallel worker regressions")),
+    ("gpu_png", "concat-gpu-png-support-tests.yml", "png-zip-source-only",
+     ("Compile GPU worker source", "JPEG/PNG decode, alpha, actual ZIP and legacy retry", "Windows preflight to worker feature-validation parity")),
+    ("groq_editor", "concat-groq-editor-wiring.yml", "editor-wiring",
+     ("Parse edited Rust modules (no EXE or native typecheck)", "Slint UI source check only", "Existing caption UI contract")),
+)
+GATES.extend(gate(key, workflow, job, job, steps)
+             for key, workflow, job, steps in ADDITIONAL_SOURCE_SUITES)
+
 # Routing-only steps do not execute production checks. Execution inputs are
 # otherwise compared, including setup actions, pinned versions and job env.
 ROUTING = {"Classify exact PR diff (fail closed)", "Select source checks from changed paths",
@@ -295,7 +314,7 @@ def dispatch_plan(states):
     calls = []
     planned = [k for k in planned_steps if k in pending]
     if planned and not (running & set(planned_steps)):
-        calls.append((PLANNED, {"only_stages": ",".join(planned)}))
+        calls.append((PLANNED, {"orchestrate": "false", "only_stages": ",".join(planned)}))
     native = [k.removeprefix("native_") for k in ("native_compile", "native_mcp", "native_builder") if k in pending]
     if native and not any(k.startswith("native_") for k in running):
         calls.append((NATIVE, {"full_native_check": "true", "native_only": "true",
@@ -320,14 +339,19 @@ def dispatch_plan(states):
         selection = pending & {"home_linux", "home_windows"}
         mode = "linux" if selection == {"home_linux"} else "windows" if selection == {"home_windows"} else "all"
         calls.append(("concat-home-project-management-tests.yml", {"group": mode}))
+    for key, workflow, _, _ in ADDITIONAL_SOURCE_SUITES:
+        if key in pending:
+            calls.append((workflow, {}))
     return calls
 
 
 def self_test():
     assert dispatch_plan({g.key: "passed" for g in GATES}) == []
     assert dispatch_plan({"worker": "passed", "caption_ui": "pending",
-                          "home_ui": "passed"}) == [(PLANNED, {"only_stages": "caption_ui"})]
+                          "home_ui": "passed"}) == [(PLANNED, {"orchestrate": "false", "only_stages": "caption_ui"})]
     assert dispatch_plan({"worker": "running", "caption_ui": "pending"}) == []
+    assert dispatch_plan({"gpu_captions": "pending", "canvas_native": "passed"}) == [
+        ("concat-gpu-captions-source.yml", {})]
     assert dispatch_plan({"native_compile": "passed", "native_mcp": "pending"}) == [
         (NATIVE, {"full_native_check": "true", "native_only": "true", "native_stages": "mcp"})]
     assert dispatch_plan({"groq_transcript": "passed", "groq_mcp_syntax": "pending"}) == [

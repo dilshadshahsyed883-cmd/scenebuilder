@@ -1,12 +1,12 @@
-name: Concat planned features source tests
+name: SceneBuilder resumable test orchestrator
 run-name: ${{ inputs.orchestrate && 'SceneBuilder test orchestrator' || format('Concat planned source ({0})', inputs.only_stages || inputs.resume_from || 'full') }} @ ${{ github.ref_name }}
 on:
   workflow_dispatch:
     inputs:
       orchestrate:
-        description: 'Plan missing tests using successful stage history'
+        description: 'Plan missing tests using successful stage history (disable for direct stage selection)'
         type: boolean
-        default: false
+        default: true
       dispatch_pending:
         description: 'Orchestrator only: dispatch pending groups; otherwise preview'
         type: boolean
