@@ -2,6 +2,8 @@
   "video_effects": [
     "concat.exposure",
     "concat.contrast",
+    "concat.saturation",
+    "concat.adjust",
     "concat.particles-stars",
     "concat.particles-gold-sparkles",
     "concat.particles-embers",

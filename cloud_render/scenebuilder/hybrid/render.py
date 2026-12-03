@@ -24,9 +24,9 @@ from .captions import CaptionRenderer
 from .codec import Nvdec, Nvenc, nv12_from_rgba
 from .compositor import Layer, composite
 from .contract import FrameRate, cuda
-from .filters import FilterSettings, apply as filter_picture, apply_contrast, apply_exposure
+from .filters import FilterSettings, apply as filter_picture, apply_contrast, apply_exposure, apply_saturation
 from .adjust import Adjust, apply_adjust
-from .project import CONTRAST, EXPOSURE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, load_project
+from .project import CONTRAST, EXPOSURE, SATURATION, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, load_project
 from .motion_blur import apply_motion_blur, apply_animation_blur
 from .performance import StageProfiler
 from .transitions import render_transition
@@ -268,7 +268,8 @@ def fitted(pixels):
     return canvas
 
 
-NATIVE_COLOR_PASSES = {EXPOSURE: apply_exposure, CONTRAST: apply_contrast}
+NATIVE_COLOR_PASSES = {EXPOSURE: apply_exposure, CONTRAST: apply_contrast,
+                       SATURATION: apply_saturation}
 
 
 def apply_picture_filters(pixels, clip, index, *, placement_index=None, include_canvas_particles=False):

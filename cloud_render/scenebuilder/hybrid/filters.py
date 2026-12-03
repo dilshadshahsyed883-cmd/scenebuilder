@@ -340,3 +340,21 @@ def apply_contrast(pixels, amount: float):
     contrast(pixels[..., :3], *map(cp.float32, parameters), result[..., :3])
     result[..., 3] = pixels[..., 3]
     return result
+
+
+def apply_saturation(pixels, amount: float):
+    """Native display-space saturation; preserve alpha and out-of-gamut color."""
+    pixels = rgba(pixels)
+    if type(amount) not in (int, float) or not -100 <= amount <= 100:
+        raise ValueError("Saturation amount must be within -100 to +100")
+    if amount == 0:
+        return pixels
+    cp = cuda()
+    rgb = pixels[..., :3]
+    luma = (rgb[..., 0] * .2126 + rgb[..., 1] * .7152 + rgb[..., 2] * .0722)[..., None]
+    s = amount / 100
+    factor = 1 + 2 * s if s > 0 else (1 + s) ** 2
+    result = cp.empty_like(pixels)
+    result[..., :3] = cp.clip(luma + (rgb - luma) * factor, -_MAX_ENCODED, _MAX_ENCODED)
+    result[..., 3] = pixels[..., 3]
+    return result

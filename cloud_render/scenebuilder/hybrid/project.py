@@ -37,9 +37,11 @@ MASK_BOUNDS = {"maskX": (-2, 2), "maskY": (-2, 2), "maskWidth": (.01, 4),
 EASE = {"in": (.42, 0, 1, 1), "out": (0, 0, .58, 1), "inOut": (.42, 0, .58, 1)}
 EXPOSURE = "concat.exposure"
 CONTRAST = "concat.contrast"
+SATURATION = "concat.saturation"
 MOTION_BLUR = "concat.motion-blur"
 ANIMATION_BLUR = "concat.animation-motion-blur"
-NATIVE_COLOR_PARAMS = {EXPOSURE: ("stops", -4, 4), CONTRAST: ("amount", -100, 100)}
+NATIVE_COLOR_PARAMS = {EXPOSURE: ("stops", -4, 4), CONTRAST: ("amount", -100, 100),
+                       SATURATION: ("amount", -100, 100)}
 TRANSITIONS = {"cross-fade": ("dissolve", "left"), "fade-black": ("fade", "left"),
                "fade-white": ("native-fade-white", "left"),
                "push": ("slide", "left"), "zoom": ("zoom", "left"),
