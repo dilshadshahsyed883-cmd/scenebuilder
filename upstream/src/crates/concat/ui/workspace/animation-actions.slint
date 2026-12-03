@@ -26,22 +26,22 @@ export component AnimationApplyBar inherits VerticalLayout {
         if Keyframes.animation-selected >= 0: Button {
             label: "Apply IN + OUT";
             enabled: root.targets;
-            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-in-index, Keyframes.animation-in-seconds, Keyframes.animation-out-index, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, Keyframes.animation-scope == 1, false); }
+            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-in-index, Keyframes.animation-in-seconds, Keyframes.animation-out-index, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, Keyframes.animation-scope == 1, false, Keyframes.smart-motion-mode); }
         }
         if Keyframes.animation-selected >= 0: Button {
             label: "Apply & Play Combined";
             enabled: root.targets;
-            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-in-index, Keyframes.animation-in-seconds, Keyframes.animation-out-index, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, Keyframes.animation-scope == 1, true); }
+            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-in-index, Keyframes.animation-in-seconds, Keyframes.animation-out-index, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, Keyframes.animation-scope == 1, true, Keyframes.smart-motion-mode); }
         }
         if Keyframes.animation-selected == -1: Button {
             label: "Clear Selected Animation";
             enabled: root.targets;
-            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-phase == 1 ? -1 : -2, Keyframes.animation-in-seconds, Keyframes.animation-phase == 2 ? -1 : -2, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, true, false); }
+            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-phase == 1 ? -1 : -2, Keyframes.animation-in-seconds, Keyframes.animation-phase == 2 ? -1 : -2, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, true, false, Keyframes.smart-motion-mode); }
         }
         if Keyframes.animation-selected == -1: Button {
             label: "Clear All Eligible Animations";
             enabled: root.targets;
-            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-phase == 1 ? -1 : -2, Keyframes.animation-in-seconds, Keyframes.animation-phase == 2 ? -1 : -2, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, false, false); }
+            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-phase == 1 ? -1 : -2, Keyframes.animation-in-seconds, Keyframes.animation-phase == 2 ? -1 : -2, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, false, false, Keyframes.smart-motion-mode); }
         }
     }
     if Keyframes.animation-phase == 0: VerticalLayout {
