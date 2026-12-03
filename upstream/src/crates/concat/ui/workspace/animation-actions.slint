@@ -8,6 +8,8 @@ export component AnimationApplyBar inherits VerticalLayout {
         // Applying current values never saves them as defaults.
         if Keyframes.animation-selected == -1 {
             Keyframes.clear-generated-motion(Keyframes.animation-images,Keyframes.animation-videos,selected);
+        } else if Keyframes.smart-motion-mode && (Keyframes.animation-favourites-browser || (Keyframes.animation-selected >= 9 && Keyframes.animation-selected < 30) || Keyframes.animation-selected >= 45) {
+            Keyframes.apply-smart-motion(Keyframes.animation-selected >= 45 ? Keyframes.animation-selected - 24 : Keyframes.animation-selected - 9, Keyframes.animation-favourites-browser ? 4 : mode, Keyframes.animation-images, Keyframes.animation-videos, selected, Keyframes.canvas-motion, Keyframes.smart-motion-scales, Keyframes.favourite-pool);
         } else if Keyframes.animation-favourites-browser {
             Keyframes.apply-animation-favourites(Keyframes.favourite-pool,Keyframes.animation-images,Keyframes.animation-videos,selected);
         } else if (Keyframes.animation-selected < 9 || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 45)) {
@@ -45,7 +47,7 @@ export component AnimationApplyBar inherits VerticalLayout {
     if Keyframes.animation-phase == 0: VerticalLayout {
     spacing: 6px;
     if Keyframes.animation-favourites-browser && Keyframes.animation-selected >= 0: Text {
-        text: "Check favorite cards to choose the pool. Each target receives one chosen animation.";
+        text: Keyframes.smart-motion-mode ? "Smart Motion uses checked Canvas favorites only." : "Check favorite cards to choose the pool. Each target receives one chosen animation.";
         color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
     }
     Button { label: Keyframes.animation-selected == -1 ? "Clear Selected Animation" : "Apply Selected"; enabled: root.targets && (Keyframes.animation-selected == -1 || !Keyframes.animation-favourites-browser || Keyframes.has-favourite-pool); clicked => {root.apply(true,0);} }
@@ -55,7 +57,7 @@ export component AnimationApplyBar inherits VerticalLayout {
         enabled: root.targets; clicked => {root.apply(Keyframes.animation-scope == 1,2);}
     }
     if !Keyframes.animation-favourites-browser && Keyframes.animation-selected >= 0: Button {
-        label: (Keyframes.animation-selected < 9 || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 45)) ? "Favorite Basic / Physics Randomly" : "Favorite Canvas Motion Randomly";
+        label: (Keyframes.animation-selected < 9 || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 45)) ? "Favorite Basic / Physics Randomly" : (Keyframes.smart-motion-mode ? "Favorite Smart Motion Randomly" : "Favorite Canvas Motion Randomly");
         enabled: root.targets; clicked => {root.apply(Keyframes.animation-scope == 1,3);}
     }
     }
