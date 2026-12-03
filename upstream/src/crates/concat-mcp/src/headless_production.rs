@@ -98,7 +98,7 @@ impl State{
                     let command=concat_project::Command::ProtectTrackLocks{timeline_id:session.project().active().id.clone(),locked_tracks:locked,command:Box::new(concat_project::Command::Batch{commands:plan.commands})};
                     session.apply(command).map_err(ApiError::failed)?;
                     let after=serde_json::to_value(session.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-                    Ok(json!({"name":name,"targets":targets,"skipped":skipped,"saved":true,"revision":production::revision(&after),"projectChanged":before!=after}))
+                    Ok(json!({"name":name,"targets":targets,"skipped":skipped,"saved":true,"authoringSettings":plan.authoring,"authoringDraftsRestored":false,"revision":production::revision(&after),"projectChanged":before!=after}))
                 });
             }
             return production::smart_templates::edit(&config,&args);
