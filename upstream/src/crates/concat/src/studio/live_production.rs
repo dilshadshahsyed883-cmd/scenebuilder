@@ -321,6 +321,14 @@ impl Studio {
             },
             _ => return Err(invalid("Unknown preset family")),
         }
+        // Match Headless MCP: text-family favourites use the shared persisted
+        // favourite IDs, including custom caption presets. Read only.
+        if matches!(family, "caption" | "typography" | "font" | "text-position" | "text-motion" | "text-highlight" | "text-hierarchy" | "text-decoration" | "text-backdrop") {
+            for row in &mut entries {
+                let starred = row["id"].as_str().is_some_and(|id| self.prefs.favourites.iter().any(|saved| saved == id));
+                row["favorite"] = json!(starred);
+            }
+        }
         let mut page = catalogue_page(entries,args)?;
         page["gpuBulkFormatReady"] = json!(self.timeline().video == model::VideoSettings::default());
         page["note"] = json!("Native catalogue discovery only. Individual target eligibility and authored protections still apply. Parameter metadata does not imply MCP override support.");
