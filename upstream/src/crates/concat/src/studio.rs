@@ -4701,6 +4701,7 @@ impl Studio {
             self.apply(Command::Batch{commands});
             return;
         }
+        let regroup_ids:Vec<String>=if all && self.caption_preview.group_override.is_some(){ids.iter().filter(|id|self.clip(id).is_some_and(|c|c.extra.contains_key("gpuCaptionSource"))).cloned().collect()}else{Vec::new()};
         let mut commands = Vec::new();
         for id in ids {
             let Some(clip) = self.clip(&id) else { continue; };
@@ -4728,7 +4729,9 @@ impl Studio {
             }
         }
         if all {
-            commands.extend(concat_api::caption_presets::gpu_caption_configuration_with_range(self.project(),preset,&style,self.caption_group_range().or(Some((3,7)))));
+            let mut config=concat_api::caption_presets::gpu_caption_configuration_with_range(self.project(),preset,&style,self.caption_group_range().or(Some((3,7))));
+            concat_api::caption_presets::set_regroup_scope(&mut config,&regroup_ids);
+            commands.extend(config);
         }
         if commands.is_empty() { return; }
         if let Some((family, path)) = self.text_presets.iter()

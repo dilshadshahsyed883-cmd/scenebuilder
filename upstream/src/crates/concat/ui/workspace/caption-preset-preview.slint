@@ -73,10 +73,10 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
         }
         if !CaptionPresetPreview.custom-selected: VerticalLayout {
             spacing: 3px;
-            Text { text: "Words per Group (generation)"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+            Text { text: "Words per Group"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
             Param { label: "Min words"; value: CaptionPresetPreview.group-min; minimum: 1; maximum: CaptionPresetPreview.group-max; step: 1; default-value: 3; fmt: ParamFormat.plain; single-value: true; changed(v) => { CaptionPresetPreview.group-range("min", v); } }
             Param { label: "Max words"; value: CaptionPresetPreview.group-max; minimum: CaptionPresetPreview.group-min; maximum: 20; step: 1; default-value: 7; fmt: ParamFormat.plain; single-value: true; changed(v) => { CaptionPresetPreview.group-range("max", v); } }
-            Text { text: "Apply All saves grouping for the next caption generation. Short speech phrases may contain fewer words."; color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap; }
+            Text { text: "Apply All regroups eligible generated captions and saves the range for future generation. Short phrases may contain fewer words."; color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap; }
         }
         ColourField {
             label: "Text color";

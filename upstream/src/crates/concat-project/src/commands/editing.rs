@@ -104,6 +104,57 @@ fn links(project: &Project, tracks: &[String], from: f64) -> Result<(), CommandE
     Ok(())
 }
 
+// Repartition only explicitly scoped, uniform generated captions. Keep the lane,
+// visual properties and absolute speech clock; never ripple or silently move a cue.
+fn regroup_existing(project:&mut Project,mint:&mut IdMint,ids:&[String],min:usize,max:usize)->Result<(),CommandError>{
+    use crate::gpu_captions::{Artifact,ArtifactCue};
+    use crate::model::CaptionWord;
+    let selected:HashSet<&str>=ids.iter().map(String::as_str).collect();
+    if ids.len()>100_000||selected.len()!=ids.len(){return Err(refused("Invalid caption regroup scope"));}
+    let mut lanes=std::collections::BTreeMap::<(String,String),Vec<Arc<Clip>>>::new();
+    for id in ids {
+        let c=project.active().clips.iter().find(|c|&c.id==id).ok_or_else(||refused("Caption regroup target no longer exists"))?;
+        let source=c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str).ok_or_else(||refused("Regroup requires generated speech captions"))?;
+        if c.kind!=ClipKind::Text||!project.active().track(&c.track_id).is_some_and(|t|t.visible)||crate::drag_edit::group_of(c).is_some()||!c.keys.is_empty()||c.transition_in.is_some()||c.extra.keys().any(|k|k!="gpuCaptionSource"&&k!="captionWords"){
+            return Err(refused("Regroup requires visible, ungrouped captions without custom keys or linked metadata"));
+        }
+        lanes.entry((c.track_id.clone(),source.to_owned())).or_default().push(c.clone());
+    }
+    let mut replacement=Vec::<Arc<Clip>>::new();
+    for ((track,source),mut clips) in lanes {
+        clips.sort_by(|a,b|a.start.total_cmp(&b.start));
+        let normalize=|c:&Clip|->Clip{let mut c=c.clone();c.id.clear();c.name.clear();c.start=0.0;c.duration=1.0;c.extra.remove("captionWords");if let Some(s)=c.text.as_mut(){s.content.clear();s.karaoke_words.clear();s.karaoke_word=None;}c};
+        let template=normalize(&clips[0]);
+        let mut cues=Vec::new();
+        let mut prior=0u64;
+        for c in &clips {
+            if normalize(c)!=template {return Err(refused("Regroup requires one consistent caption look and placement per lane"));}
+            let style=c.text.as_ref().ok_or_else(||refused("Caption style missing"))?;
+            let mut style=style.clone();
+            if style.karaoke_words.is_empty(){style.karaoke_words=serde_json::from_value(c.extra.get("captionWords").cloned().unwrap_or_default()).map_err(|_|refused("Exact caption word timings missing"))?;}
+            style.validate_caption_words(c.duration).map_err(|e|refused(&e))?;
+            let start=(c.start*1000.0).round();let end=((c.start+c.duration)*1000.0).round();
+            if !start.is_finite()||!end.is_finite()||start<0.0||end>86_400_000.0||(start-c.start*1000.0).abs()>0.001||(start as u64)<prior {return Err(refused("Caption clock is not a non-overlapping millisecond timeline"));}
+            let start=start as u64;let end=end as u64;prior=end;
+            let words=style.karaoke_words.iter().map(|w|CaptionWord{text:w.text.clone(),start_ms:start+w.start_ms,end_ms:start+w.end_ms}).collect();
+            cues.push(ArtifactCue{start_ms:start,end_ms:end,text:style.content.clone(),words});
+        }
+        let mut artifact=Artifact{version:1,source_clip_id:source,timeline_start_ms:0,preset:"classic".into(),cues};
+        artifact.regroup(min,max).map_err(|e|refused(&e))?;
+        for (i,cue) in artifact.cues.into_iter().enumerate(){
+            let start=cue.start_ms as f64/1000.0;let duration=(cue.end_ms-cue.start_ms) as f64/1000.0;
+            if duration<MIN_CLIP_DURATION{return Err(refused("A regrouped phrase is shorter than the native minimum duration"));}
+            if project.active().clips.iter().any(|c|c.track_id==track&&!selected.contains(c.id.as_str())&&c.start<start+duration-1e-8&&c.end()>start+1e-8)||replacement.iter().any(|c|c.track_id==track&&c.start<start+duration-1e-8&&c.end()>start+1e-8){return Err(refused("Regrouped caption would overlap another timeline clip"));}
+            let mut clip=template.clone();clip.id=clips.get(i).map(|c|c.id.clone()).unwrap_or_else(||mint.next("c"));clip.name=cue.text.clone();clip.start=start;clip.duration=duration;
+            let style=clip.text.as_mut().ok_or_else(||refused("Caption style missing"))?;style.content=cue.text;style.karaoke_words=cue.words.into_iter().map(|mut w|{w.start_ms-=cue.start_ms;w.end_ms-=cue.start_ms;w}).collect();
+            style.validate_caption_words(duration).map_err(|e|refused(&e))?;
+            clip.extra.insert("captionWords".into(),serde_json::to_value(&style.karaoke_words).map_err(|e|refused(&e.to_string()))?);
+            replacement.push(Arc::new(clip));
+        }
+    }
+    let timeline=project.active_mut();timeline.clips.retain(|c|!selected.contains(c.id.as_str()));timeline.clips.extend(replacement);Ok(())
+}
+
 pub(super) fn apply(
     project: &mut Project,
     mint: &mut IdMint,
@@ -791,13 +842,15 @@ pub(super) fn apply(
             {
                 return Err(refused("Unsupported caption preset configuration"));
             }
-            crate::gpu_captions::group_range(obj.get("wordGroup")).map_err(|e|refused(&e))?;
-            let previous = staged
-                .extra
-                .insert("captionPreset".into(), settings.clone());
+            let range=crate::gpu_captions::group_range(obj.get("wordGroup")).map_err(|e|refused(&e))?;
+            let ids:Option<Vec<String>>=obj.get("regroupClipIds").map(|v|serde_json::from_value(v.clone())).transpose().map_err(|_|refused("Invalid caption regroup scope"))?;
+            let regrouped=ids.as_ref().is_some_and(|v|!v.is_empty());
+            if let Some(ids)=ids.filter(|v|!v.is_empty()) {let (min,max)=range.ok_or_else(||refused("Word range missing"))?;regroup_existing(&mut staged,mint,&ids,min,max)?;}
+            let mut saved=settings.clone();if let Some(fields)=saved.as_object_mut(){fields.remove("regroupClipIds");}
+            let previous = staged.extra.insert("captionPreset".into(), saved.clone());
             Outcome {
                 created_id: None,
-                applied: previous.as_ref() != Some(&settings),
+                applied: regrouped || previous.as_ref() != Some(&saved),
             }
         }
         Command::SetGpuCaptionRequest { request } => {

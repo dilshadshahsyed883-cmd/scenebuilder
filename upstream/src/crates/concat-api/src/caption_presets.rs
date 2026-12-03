@@ -247,8 +247,19 @@ pub fn builtin_caption_commands_with_options(project:&concat_project::model::Pro
             commands.push(Command::UpdateClip{clip_id:clip.id.clone(),patch:ClipPatch{text:Some(Some(next)),..Default::default()}});
         }
     }
-    commands.extend(gpu_caption_configuration_with_range(project,preset,&style,range));
+    let mut configuration=gpu_caption_configuration_with_range(project,preset,&style,range);
+    if options.get("wordGroup").is_some(){
+        let ids:Vec<_>=project.active().clips.iter().filter(|c|c.kind==ClipKind::Text&&editable.contains(c.track_id.as_str())&&c.extra.contains_key("gpuCaptionSource")&&!c.extra.contains_key("canvasOwner")).map(|c|c.id.clone()).collect();
+        set_regroup_scope(&mut configuration,&ids);
+    }
+    commands.extend(configuration);
     Ok(commands)
+}
+
+/// The scope is a transient native operation argument, not saved preset metadata.
+pub fn set_regroup_scope(commands:&mut [Command],ids:&[String]){
+    if ids.is_empty(){return;}
+    for command in commands{if let Command::SetCaptionPresetSettings{settings}=command{settings["regroupClipIds"]=serde_json::json!(ids);}}
 }
 
 const PREFIX:&str="custom-caption.";
