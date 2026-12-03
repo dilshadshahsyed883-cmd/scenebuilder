@@ -1592,6 +1592,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_library_apply_project_style(on_window!(|state, name: SharedString| {
         state.apply_project_style(name.as_str());
     }));
+    editor.on_library_manage_project_style(on_window!(|state, mode: SharedString, id: SharedString, name: SharedString| {
+        state.manage_project_style(mode.as_str(), id.as_str(), name.as_str());
+    }));
     // Nothing borrowed: the dialog is asked on a turn of its own, and the
     // files it answers with are imported there; see `host::after_dialog`.
     editor.on_library_import_lut(Studio::import_lut);
