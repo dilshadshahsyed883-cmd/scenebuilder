@@ -1811,8 +1811,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         keys.on_remember_animation(on_lanes!(|state,index:i32,strength:f32,duration:f32,speed:f32,intensity:f32,canvas:CanvasMotionData| {
             state.remember_animation_settings(index,strength,duration,speed,intensity,canvas);
         }));
-        keys.on_remember_smart_motion_scales(on_lanes!(|state,index:i32,start:f32,peak:f32,end:f32,rotation:f32,easing:i32| {
-            state.remember_smart_motion_scales(index,start,peak,end,rotation,easing);
+        keys.on_remember_smart_motion_scales(on_lanes!(|state,index:i32,data:crate::ui::SmartMotionScales| {
+            state.remember_smart_motion_scales(index,data);
         }));
         keys.on_reset_smart_motion_scales(on_lanes!(|state,index:i32| {
             state.reset_smart_motion_scales(index);
@@ -1838,7 +1838,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 let (end_x,end_y)=c.end_anchor.map_or((0.0,0.0),|v|(v[0],v[1]));
                 result=AnimationInspectorData {strength:settings.physics.strength as f32,duration:settings.physics.duration as f32,
                     speed:settings.physics.speed as f32,intensity:settings.physics.intensity as f32,
-                    smart_scales:crate::ui::SmartMotionScales{start:start as f32,peak:peak as f32,end:end as f32,rotation:extra.rotation_degrees as f32,easing:i32::from(extra.easing)},
+                    smart_scales:crate::ui::SmartMotionScales{start:start as f32,peak:peak as f32,end:end as f32,rotation:extra.rotation_degrees as f32,easing:i32::from(extra.easing),x1:extra.bezier[0] as f32,y1:extra.bezier[1] as f32,x2:extra.bezier[2] as f32,y2:extra.bezier[3] as f32},
                     canvas:CanvasMotionData {start_scale:c.start_scale as f32,
                         middle_scale:c.middle_scale as f32,peak_time:c.peak_time as f32,auto_fit:c.auto_fit,
                         end_scale:c.end_scale as f32,duration:c.duration_seconds as f32,
@@ -1856,8 +1856,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             result
         });
         keys.invoke_restore_current();
-        keys.on_apply_motion_pair(on_lanes!(|state, in_index:i32, in_seconds:f32, out_index:i32, out_seconds:f32, images:bool, videos:bool, selected_only:bool, play:bool| {
-            state.apply_motion_pair(in_index,in_seconds,out_index,out_seconds,images,videos,selected_only,play);
+        keys.on_apply_motion_pair(on_lanes!(|state, in_index:i32, in_seconds:f32, out_index:i32, out_seconds:f32, images:bool, videos:bool, selected_only:bool, play:bool, smart:bool| {
+            state.apply_motion_pair(in_index,in_seconds,out_index,out_seconds,images,videos,selected_only,play,smart);
         }));
         keys.on_clear_generated_motion(on_lanes!(|state,images:bool,videos:bool,selected_only:bool| {
             state.clear_generated_motion_bulk(images,videos,selected_only);
