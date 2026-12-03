@@ -930,8 +930,8 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "save":{"tool":"smart_template_library","mode":"style_save","name":"Editorial","confirm":true,"expectedRevision":"project_summary.revision"},
             "apply":{"tool":"smart_template_library","mode":"style_apply","name":"Editorial","confirm":true,"expectedRevision":"project_summary.revision"},
             "storage":"Settings-only; no source media, narration, text, clip IDs or source placement",
-            "supported":"Native compatible transform, text/caption appearance, effects, filters, particles, transitions, geometric masks, supported motion and non-adaptive Canvas layout settings",
-            "protected":"Locked tracks, manual motion, compound children, authored Canvas conflicts, adaptive Canvas and relational mattes are not silently overwritten",
+            "supported":"Native transform, text/caption appearance, effects, filters, particles, transitions, geometric masks and normalized mask keys, Smart Motion and IN/OUT, adaptive and ordinary Canvas, existing overlay layers and compound parent appearance",
+            "protected":"Locked tracks, existing manual motion, non-overlay compound children, authored Canvas conflicts and relational mattes are not silently overwritten",
             "verification":"Source contract; installed editor and deployed CUDA require separate verification"
         });
         out["compoundValidation"] = json!({"tool":"timeline_validate","valid":"compoundHierarchyValid","error":"compoundHierarchyError","note":"Structural hierarchy and active parent render-descriptor validation, not filesystem or visual verification."});
