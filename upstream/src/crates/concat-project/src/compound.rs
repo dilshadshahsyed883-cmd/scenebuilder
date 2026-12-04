@@ -556,9 +556,51 @@ impl CompoundNode{
     pub fn local_time(&self,absolute:f64)->f64{absolute-self.origin}
     pub fn absolute_time(&self,local:f64)->f64{self.origin+local}
 }
+/// Authored animation clock, independent of the visible composition window.
+/// The offset is measured from the visible window's start to animation zero.
+/// A negative offset represents a window trimmed into an existing animation.
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct CompoundAnimationClock{
+    pub offset:f64,
+    pub duration:f64,
+}
+impl CompoundAnimationClock{
+    pub fn validate(&self)->Result<(),CommandError>{
+        use crate::model::ranges::{MIN_CLIP_DURATION,MAX_TIME};
+        if !self.offset.is_finite()||self.offset.abs()>MAX_TIME
+            ||!self.duration.is_finite()||self.duration<MIN_CLIP_DURATION||self.duration>MAX_TIME{
+            return Err(refused("Invalid compound animation clock"));
+        }
+        Ok(())
+    }
+    pub fn progress_at(&self,visible_local:f64)->f64{
+        ((visible_local-self.offset)/self.duration).clamp(0.0,1.0)
+    }
+    /// Preserve authored time when the visible window changes its start.
+    pub fn rewindow(self,old_start:f64,new_start:f64)->Result<Self,CommandError>{
+        let next=Self{offset:self.offset+old_start-new_start,..self};
+        next.validate()?;
+        Ok(next)
+    }
+    /// Apply the same affine speed mapping as the parent composition.
+    pub fn retimed(self,factor:f64)->Result<Self,CommandError>{
+        if !factor.is_finite()||factor<=0.0{return Err(refused("Invalid compound animation speed"));}
+        let next=Self{offset:self.offset/factor,duration:self.duration/factor};
+        next.validate()?;
+        Ok(next)
+    }
+}
 impl CompoundRenderSpec{
+    /// Until independent clocks are persisted and consumed by both renderers,
+    /// the authored domain remains the full visible window.
+    pub fn animation_clock(&self)->CompoundAnimationClock{
+        CompoundAnimationClock{offset:0.0,duration:self.duration}
+    }
     /// Normalized local progress for the existing native keyframe evaluator.
-    pub fn progress_at(&self,absolute:f64)->f64{((absolute-self.origin)/self.duration).clamp(0.0,1.0)}
+    pub fn progress_at(&self,absolute:f64)->f64{
+        self.animation_clock().progress_at(absolute-self.origin)
+    }
 }
 /// Build render descriptors from the persisted, explicitly enabled parent
 /// styles and the canonical group hierarchy. Stale styles do not activate
@@ -1159,6 +1201,29 @@ mod singleton_tests {
         restore(&p,&mut staged,&scope,&[],false).unwrap();
         let node=nodes(staged.active()).unwrap().remove("g").unwrap();
         assert_eq!((node.origin,node.duration),(2.0,3.0));
+    }
+
+    #[test]
+    fn animation_clock_preserves_authored_progress_across_trim_and_extension() {
+        let clock=CompoundAnimationClock{offset:0.0,duration:8.0};
+        let trimmed=clock.rewindow(0.0,2.0).unwrap();
+        assert_eq!(trimmed.progress_at(0.0),0.25);
+        assert_eq!(trimmed.progress_at(2.0),0.5);
+        assert_eq!(trimmed.rewindow(2.0,0.0).unwrap(),clock);
+        let extended=clock.rewindow(2.0,0.0).unwrap();
+        assert_eq!(extended.progress_at(0.0),0.0);
+        assert_eq!(extended.progress_at(6.0),0.5);
+    }
+
+    #[test]
+    fn animation_clock_retime_preserves_phase_and_rejects_invalid_values() {
+        let clock=CompoundAnimationClock{offset:-2.0,duration:8.0};
+        let faster=clock.retimed(2.0).unwrap();
+        assert_eq!(faster.progress_at(1.0),clock.progress_at(2.0));
+        assert_eq!(faster.progress_at(100.0),1.0);
+        assert!(clock.retimed(0.0).is_err());
+        assert!(clock.retimed(f64::NAN).is_err());
+        assert!(clock.rewindow(0.0,f64::INFINITY).is_err());
     }
 
     #[test]
