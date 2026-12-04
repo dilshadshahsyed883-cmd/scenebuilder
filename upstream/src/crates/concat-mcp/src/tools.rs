@@ -866,11 +866,15 @@ impl Toolbox {
 
     /// Runs the tool `name`; `None` when there is no such tool.
     pub fn call(&self, name: &str, arguments: Value, context: Context<'_>) -> Option<Outcome> {
-        let (tool, _) = self.find(name)?;
+        let (tool, schema) = self.find(name)?;
         let arguments = match arguments {
             Value::Null => Value::Object(Map::new()),
             other => other,
         };
+        // Enforce the advertised contract before either backend dispatches.
+        if let Err(why) = crate::schema::check(schema, &arguments, schema, name) {
+            return Some(Outcome::error(&ApiError::invalid(why)));
+        }
         Some(match run(tool, arguments, context) {
             Ok(mut outcome) => {
                 if matches!(tool.action, Action::Version) {
