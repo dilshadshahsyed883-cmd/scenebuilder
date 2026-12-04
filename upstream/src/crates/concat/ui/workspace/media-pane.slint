@@ -1846,11 +1846,61 @@ component AnimationCard inherits Rectangle {
     }
 }
 
-// One responsive grid compacts both All and Favorites by active phase.
+// The None choice is a real card in the same grid, but never a favourite.
+component AnimationNoneCard inherits Rectangle {
+    in property <bool> current;
+    callback picked();
+
+    height: 104px;
+    border-radius: Theme.r-sm;
+    background: root.current ? Theme.field-active : Theme.field;
+    border-width: 1px;
+    border-color: root.current ? Theme.accent : Theme.line;
+
+    Rectangle {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 12px;
+        height: 52px;
+        border-radius: Theme.r-sm;
+        background: Theme.accent-soft;
+
+        Rectangle {
+            x: (parent.width - 30px) / 2;
+            y: 11px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            border-width: 2px;
+            border-color: Theme.accent;
+            background: Colors.transparent;
+
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                glyph: Glyph.close;
+                size: 14px;
+                tint: Theme.accent;
+            }
+        }
+    }
+
+    Button {
+        x: 6px;
+        y: 64px;
+        width: parent.width - 12px;
+        height: 32px;
+        label: "None / No Animation";
+        clicked => { root.picked(); }
+    }
+}
+
+// One responsive grid compacts All and Favorites by active phase and search.
 component AnimationFavoriteCards inherits Rectangle {
     in property <[AnimationCardData]> basic;
     in property <[AnimationCardData]> canvas;
     in property <bool> favorites-only: false;
+    in property <string> query: "";
     callback picked(index: int);
     callback starred(index: int);
 
@@ -1859,14 +1909,24 @@ component AnimationFavoriteCards inherits Rectangle {
     property <length> min-card: 140px;
     property <int> cols: Math.max(1, Math.floor((root.width + root.gap) / (root.min-card + root.gap)));
     property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
-    property <int> favorite-count: root.favourite-rank(root.basic.length + root.canvas.length);
 
+    pure function name-for(index: int) -> string {
+        return index < 9 ? root.basic[index].name
+            : index < 30 ? root.canvas[index - 9].name
+            : index < 45 ? root.basic[index - 21].name
+            : root.canvas[index - 24].name;
+    }
+    pure function matches(name: string) -> bool {
+        return root.query.is-empty
+            || name.to-lowercase().replace-all(root.query.to-lowercase(), "") != name.to-lowercase();
+    }
     pure function eligible(index: int) -> bool {
         return index >= 0 && index < 59
             && (Keyframes.animation-phase == 1 ? Keyframes.animation-in-compatible[index]
                 : Keyframes.animation-phase == 2 ? Keyframes.animation-out-compatible[index]
                 : Keyframes.animation-combo-compatible[index])
-            && (!root.favorites-only || Keyframes.physics-favourites[index]);
+            && (!root.favorites-only || Keyframes.physics-favourites[index])
+            && root.matches(root.name-for(index));
     }
     pure function count-eight(start: int, before: int) -> int {
         return (start + 0 < before && root.eligible(start + 0) ? 1 : 0)
@@ -1889,12 +1949,25 @@ component AnimationFavoriteCards inherits Rectangle {
             + root.count-eight(56, before);
     }
 
-    height: root.favorite-count > 0
-        ? Math.ceil(root.favorite-count / root.cols) * (root.card-h + root.gap) - root.gap
+    property <int> favorite-count: root.favourite-rank(root.basic.length + root.canvas.length);
+    property <bool> none-visible: !root.favorites-only && root.matches("None / No Animation");
+    out property <int> visible-count: root.favorite-count + (root.none-visible ? 1 : 0);
+
+    height: root.visible-count > 0
+        ? Math.ceil(root.visible-count / root.cols) * (root.card-h + root.gap) - root.gap
         : 0px;
 
+    if root.none-visible: AnimationNoneCard {
+        x: 0px;
+        y: 0px;
+        width: root.card-w;
+        height: root.card-h;
+        current: Keyframes.animation-selected == -1;
+        picked => { root.picked(-1); }
+    }
+
     for entry in root.basic: AnimationCard {
-        property <int> compact-index: root.favourite-rank(entry.index);
+        property <int> compact-index: root.favourite-rank(entry.index) + (root.none-visible ? 1 : 0);
         x: Math.mod(self.compact-index, root.cols) * (root.card-w + root.gap);
         y: Math.floor(self.compact-index / root.cols) * (root.card-h + root.gap);
         width: root.card-w;
@@ -1906,7 +1979,7 @@ component AnimationFavoriteCards inherits Rectangle {
         starred(id) => { root.starred(id); }
     }
     for entry in root.canvas: AnimationCard {
-        property <int> compact-index: root.favourite-rank(entry.index);
+        property <int> compact-index: root.favourite-rank(entry.index) + (root.none-visible ? 1 : 0);
         x: Math.mod(self.compact-index, root.cols) * (root.card-w + root.gap);
         y: Math.floor(self.compact-index / root.cols) * (root.card-h + root.gap);
         width: root.card-w;
@@ -2178,6 +2251,7 @@ export component MediaPane inherits Rectangle {
     property <int> text-category;
     property <bool> stickers-open: true;
     property <bool> transitions-open: true;
+    property <bool> animations-open: true;
     property <bool> effects-open: true;
     property <bool> adjustments-open: true;
     property <bool> templates-open: true;
@@ -2196,6 +2270,7 @@ export component MediaPane inherits Rectangle {
         Keyframes.inspect(index);
     }
     property <int> animation-filter: 0;
+    property <string> animation-query: "";
     changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 1; }
     property <[AnimationCardData]> animation-basic-cards: [
         {index: 0, name: "Spring Zoom", art: @image-url("../assets/animation-card-0.svg")},
@@ -2467,7 +2542,7 @@ export component MediaPane inherits Rectangle {
             // one carrying the longest labels — "Transitions", a category
             // name — so it was also the one most likely to be wrong for a
             // given page at a given window width.
-            if root.tab != 9 && root.tab != 10: HairlineSplitter {
+            if root.tab != 9: HairlineSplitter {
                 x: root.sidebar;
                 y: 0;
                 height: parent.height;
@@ -2728,6 +2803,25 @@ export component MediaPane inherits Rectangle {
                                 label: label;
                                 current: Library.view(3).favourites == (index == 1);
                                 clicked => { Library.favourites-changed(3, index == 1); }
+                            }
+                        }
+                    }
+
+                    if root.tab == 10: VerticalLayout {
+                        spacing: 1px;
+                        CategoryHeading {
+                            height: 26px;
+                            title: "Animations";
+                            open: root.animations-open;
+                            toggled => { root.animations-open = !root.animations-open; }
+                        }
+                        if root.animations-open: VerticalLayout {
+                            spacing: 1px;
+                            for label[index] in ["All", "Favorites"]: CategoryRow {
+                                height: 24px;
+                                label: label;
+                                current: root.animation-filter == index;
+                                clicked => { root.animation-filter = index; }
                             }
                         }
                     }
@@ -3330,14 +3424,12 @@ export component MediaPane inherits Rectangle {
 
                 }
 
-                // Dedicated Animations page. Inspector knobs are shared
-                // through Keyframes; no second motion format is introduced.
+                // Dedicated Animations browser. Its All/Favorites navigation
+                // mirrors Transitions; phase selection and preset behavior stay
+                // on the existing Keyframes engine.
                 if root.tab == 10 && GpuCompatibility.enabled: VerticalLayout {
-                    spacing: 8px;
-                VerticalLayout {
                     padding: 8px;
                     spacing: 8px;
-                    Text { text: "Animations"; color: Theme.fg; font-size: Theme.fs; }
                     SegmentedControl {
                         options: ["IN", "OUT", "Combo"];
                         current: Keyframes.animation-phase == 0 ? 2 : Keyframes.animation-phase - 1;
@@ -3348,23 +3440,30 @@ export component MediaPane inherits Rectangle {
                             if index == 1 { Keyframes.inspect(Keyframes.animation-out-index); }
                         }
                     }
-                    SegmentedControl {
-                        options: ["All", "Favorites"];
-                        current: root.animation-filter;
-                        changed(index) => { root.animation-filter = index; }
+                    SearchField {
+                        text: root.animation-query;
+                        placeholder: "Search animations...";
+                        edited(value) => { root.animation-query = value; }
                     }
-                    Button {
-                        label: Keyframes.animation-selected == -1 ? "✓ None / No Animation" : "None / No Animation";
-                        clicked => { root.pick-motion(-1); }
-                    }
-                    AnimationFavoriteCards {
+                    cards := AnimationFavoriteCards {
+                        horizontal-stretch: 1;
                         basic: root.animation-basic-cards;
                         canvas: root.animation-canvas-cards;
+                        query: root.animation-query;
                         favorites-only: root.animation-filter == 1;
                         picked(index) => { root.pick-motion(index); }
                         starred(index) => { Keyframes.toggle-physics-favourite(index); }
                     }
-                }
+                    if cards.visible-count == 0: Text {
+                        text: root.animation-query.is-empty
+                            ? (root.animation-filter == 1
+                                ? "No favorite animations are available for this phase."
+                                : "No animations are available for this phase.")
+                            : "No animations match your search.";
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
                 }
 
 
