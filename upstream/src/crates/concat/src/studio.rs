@@ -668,6 +668,7 @@ pub struct Models {
     pub catalogue_filters: Rc<VecModel<CatalogueEntryData>>,
     /// The looks made from tables, for the Adjustments page's LUTs shelf.
     pub catalogue_luts: Rc<VecModel<CatalogueEntryData>>,
+    pub catalogue_lut_favorites: Rc<VecModel<CatalogueEntryData>>,
     pub catalogue_audio: Rc<VecModel<CatalogueEntryData>>,
     pub catalogue_transitions: Rc<VecModel<CatalogueEntryData>>,
     pub effect_groups: Rc<VecModel<SharedString>>,
@@ -764,6 +765,7 @@ impl Models {
             catalogue_effects: Rc::new(VecModel::default()),
             catalogue_filters: Rc::new(VecModel::default()),
             catalogue_luts: Rc::new(VecModel::default()),
+            catalogue_lut_favorites: Rc::new(VecModel::default()),
             catalogue_audio: Rc::new(VecModel::default()),
             catalogue_transitions: Rc::new(VecModel::default()),
             effect_groups: Rc::new(VecModel::default()),
@@ -1266,9 +1268,7 @@ fn package_art(
         .clone()
 }
 
-/// A look made from a table - an imported `.cube`, or any package that
-/// carries a `[lut]` - which the Adjustments page's LUTs shelf lists and
-/// the Filters page does not.
+/// A native table-based look, excluded from the ordinary Filters shelf.
 fn is_lut(package: &concat_effects::catalogue::Package) -> bool {
     package.kind() == PackageKind::Filter && package.lut().is_some()
 }
@@ -13428,8 +13428,7 @@ impl Studio {
             );
             sync(&models.filter_groups, groups);
             sync(&models.catalogue_filters, entries);
-            // Every one of them, on every shelf: the user's own tables
-            // are one short list, browsed whole.
+            // The fixed built-in cinematic library, independent of other shelves.
             let every = LibraryView {
                 group: -1,
                 ..LibraryView::default()
@@ -13440,8 +13439,10 @@ impl Studio {
                 starred,
                 &self.look_art,
                 &self.card_paths,
-                |package| !cfg!(windows) && is_lut(package),
+                |package| concat_effects::cinematic_luts::contains(package.id()),
             );
+            let favorites = entries.iter().filter(|entry| entry.favourite).cloned().collect::<Vec<_>>();
+            sync(&models.catalogue_lut_favorites, favorites);
             sync(&models.catalogue_luts, entries);
             app.global::<Editor>().set_adjustment_art(
                 Catalogue::builtin()

@@ -82,6 +82,12 @@ impl ClipKind {
 /// every previous particle on this clip. Other effects retain their order.
 /// Same-ID updates preserve their parameter keys and collapse duplicates.
 pub fn upsert_effect(chain:&mut Vec<AppliedFilter>,mut entry:AppliedFilter) {
+    if entry.id.starts_with("concat.lut-") {
+        let first = chain.iter().position(|old| old.id.starts_with("concat.lut-"));
+        chain.retain(|old| !old.id.starts_with("concat.lut-"));
+        if let Some(index) = first { chain.insert(index, entry); } else { chain.push(entry); }
+        return;
+    }
     if entry.id.starts_with("concat.particles-") {
         // Only preserve keys from the same preset, never from a different one.
         if let Some(old)=chain.iter().find(|old|old.id==entry.id) {

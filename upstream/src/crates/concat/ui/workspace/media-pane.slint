@@ -1335,7 +1335,8 @@ export component ShelfGrid inherits Rectangle {
     /// is still being drawn, its glyph standing in.
     in property <bool> compact;
 
-    property <int> cols: Math.max(1,
+    in property <bool> two-columns: false;
+    property <int> cols: root.two-columns ? 2 : Math.max(1,
         Math.floor((root.width + root.gap) / (root.min-card + root.gap)));
     property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
     property <length> card-h: root.compact ? root.card-w / 2
@@ -2066,6 +2067,8 @@ export component MediaPane inherits Rectangle {
     callback add-adjustment(label: string);
     /// Built-in cinematic LUTs.
     in property <[CatalogueEntryData]> catalogue-luts;
+    in property <[CatalogueEntryData]> catalogue-lut-favorites;
+    property <bool> lut-favorites: false;
     /// The adjustment layer's card.
     in property <image> adjustment-art;
     /// Effects and Filters pages: read the user's effects folder again.
@@ -3419,19 +3422,35 @@ export component MediaPane inherits Rectangle {
                     }
                 }
 
-                // Built-in LUT library. User import has been removed.
+                // Built-in cinematic LUTs: browsing never edits the timeline.
                 if root.tab == 4 && !root.audio-shelf && root.effects-section == 2: VerticalLayout {
                     padding: 8px; spacing: 8px;
+                    SegmentedControl {
+                        options: ["All", "Favorites"];
+                        current: root.lut-favorites ? 1 : 0;
+                        changed(index) => { root.lut-favorites = index == 1; }
+                    }
+                    Button {
+                        label: "None / No LUT";
+                        clicked => {
+                            LibraryFocus.page = 5;
+                            LibraryFocus.selected-id = "__none_lut__";
+                            LibraryFocus.selected-name = "None / No LUT";
+                            LibraryFocus.selected-category = "";
+                            LibraryFocus.selected-description = "";
+                        }
+                    }
                     ShelfGrid {
-                        entries: root.catalogue-luts;
+                        entries: root.lut-favorites ? root.catalogue-lut-favorites : root.catalogue-luts;
                         page-kind: 5;
                         glyph: Glyph.sun;
+                        two-columns: root.lut-favorites;
                         inspect-only: true;
                         auditions: false;
                     }
-                    if root.catalogue-luts.length == 0: Empty {
-                        glyph: Glyph.sun;
-                        text: "No built-in LUTs available.";
+                    if root.lut-favorites && root.catalogue-lut-favorites.length == 0: Text {
+                        text: "No favorite LUTs yet.";
+                        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
                     }
                 }
 

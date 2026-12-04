@@ -245,6 +245,11 @@ export global Editor {
     /// a package written or dropped in while the app runs shows up without
     /// a restart, and one that will not load says why.
     callback library-reload-packages();
+    callback library-apply-cinematic-lut(id: string, mode: int, intensity: float, images: bool, videos: bool, selected-only: bool);
+    in-out property <bool> lut-images: true;
+    in-out property <bool> lut-videos: true;
+    in-out property <int> lut-scope: 0;
+    in-out property <float> lut-intensity: 75;
 
     // ── the inspector ──
     in-out property <SelectedClipData> selected-clip;
@@ -277,6 +282,7 @@ export global Editor {
     in-out property <[CatalogueEntryData]> catalogue-filters;
     /// Built-in table-based looks, shown under Effects.
     in-out property <[CatalogueEntryData]> catalogue-luts;
+    in-out property <[CatalogueEntryData]> catalogue-lut-favorites;
     /// The adjustment layer's card: the colour panel's package at work.
     in-out property <image> adjustment-art;
     in-out property <[CatalogueEntryData]> catalogue-audio;

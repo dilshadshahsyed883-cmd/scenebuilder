@@ -670,12 +670,12 @@ export component ConfigPane inherits Rectangle {
                             color: Theme.fg;
                             wrap: word-wrap;
                         }
-                        if LibraryFocus.selected-category != "": Text {
+                        if LibraryFocus.page != 5 && LibraryFocus.selected-category != "": Text {
                             text: LibraryFocus.selected-category;
                             font-size: Theme.fs-sm;
                             color: Theme.fg-muted;
                         }
-                        if LibraryFocus.selected-description != "": Text {
+                        if LibraryFocus.page != 5 && LibraryFocus.selected-description != "": Text {
                             text: LibraryFocus.selected-description;
                             font-size: Theme.fs-sm;
                             color: Theme.fg-muted;
@@ -835,16 +835,34 @@ export component ConfigPane inherits Rectangle {
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
                     }
-                    if (LibraryFocus.page == 4 || LibraryFocus.page == 5) && root.is-layer && root.has-selection: FilterPanel {
+                    if LibraryFocus.page == 4 && root.is-layer && root.has-selection: FilterPanel {
                         selected: root.selected;
                         set(field, value) => { root.clip-set(field, value); }
                         commit => { root.clip-commit(); }
                     }
-                    if (LibraryFocus.page == 4 || LibraryFocus.page == 5) && (!root.is-layer || !root.has-selection): Text {
-                        text: "Browse or audition a look on the left. Select an applied filter or adjustment layer on the timeline to edit supported controls; imported LUTs do not gain invented parameters.";
+                    if LibraryFocus.page == 4 && (!root.is-layer || !root.has-selection): Text {
+                        text: "Browse or audition a look on the left. Select an applied filter or adjustment layer on the timeline to edit supported controls; only supported controls are shown.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
+                    }
+                    if LibraryFocus.page == 5: VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            Text { text: "Bulk scope"; color: Theme.fg-muted; vertical-alignment: center; }
+                            Select {
+                                options: ["Whole timeline", "Selected media"];
+                                current: Editor.lut-scope;
+                                changed(index) => { Editor.lut-scope = index; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Check { checked: Editor.lut-images; toggled(on) => { Editor.lut-images = on; } }
+                            Text { text: "Images"; color: Theme.fg; vertical-alignment: center; }
+                            Check { checked: Editor.lut-videos; toggled(on) => { Editor.lut-videos = on; } }
+                            Text { text: "Video Clips"; color: Theme.fg; vertical-alignment: center; }
+                        }
                     }
                     if LibraryFocus.page == 6 && GpuCompatibility.enabled: CaptionPresetPreviewPanel {
                         inspector-only: true;
@@ -967,6 +985,36 @@ export component ConfigPane inherits Rectangle {
             }
             if LibraryFocus.page == 1 && LibraryFocus.selected-id != "" && LibraryFocus.selected-id != "__none_transition__": TransitionRandomActions {
                 preset-footer: true;
+            }
+            if LibraryFocus.page == 5: VerticalLayout {
+                padding: 8px; spacing: 6px; vertical-stretch: 0;
+                Rectangle { height: 1px; background: Theme.line; }
+                if LibraryFocus.selected-id != "__none_lut__": Param {
+                    label: "Intensity";
+                    value <=> Editor.lut-intensity;
+                    minimum: 0; maximum: 100; step: 1; default-value: 75;
+                    fmt: ParamFormat.percent;
+                }
+                if LibraryFocus.selected-id != "__none_lut__": Button {
+                    label: "Apply LUT"; primary: true;
+                    enabled: LibraryFocus.selected-id != "" && (Editor.lut-images || Editor.lut-videos);
+                    clicked => { Editor.library-apply-cinematic-lut(LibraryFocus.selected-id, 0, Editor.lut-intensity, Editor.lut-images, Editor.lut-videos, Editor.lut-scope == 1); }
+                }
+                if LibraryFocus.selected-id != "__none_lut__": Button {
+                    label: "Apply Randomly";
+                    enabled: Editor.catalogue-luts.length > 0 && (Editor.lut-images || Editor.lut-videos);
+                    clicked => { Editor.library-apply-cinematic-lut("", 1, Editor.lut-intensity, Editor.lut-images, Editor.lut-videos, Editor.lut-scope == 1); }
+                }
+                if LibraryFocus.selected-id != "__none_lut__": Button {
+                    label: "Apply Favorites Randomly";
+                    enabled: Editor.catalogue-lut-favorites.length > 0 && (Editor.lut-images || Editor.lut-videos);
+                    clicked => { Editor.library-apply-cinematic-lut("", 2, Editor.lut-intensity, Editor.lut-images, Editor.lut-videos, Editor.lut-scope == 1); }
+                }
+                if LibraryFocus.selected-id == "__none_lut__": Button {
+                    label: "Clear LUT"; primary: true;
+                    enabled: Editor.lut-images || Editor.lut-videos;
+                    clicked => { Editor.library-apply-cinematic-lut("", 3, Editor.lut-intensity, Editor.lut-images, Editor.lut-videos, Editor.lut-scope == 1); }
+                }
             }
             if LibraryFocus.page == 9: ParticleApplyBar { }
             if LibraryFocus.page >= 10 && LibraryFocus.page <= 13: MediaLayoutApplyBar { page: LibraryFocus.page - 10; }

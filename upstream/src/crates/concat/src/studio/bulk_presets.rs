@@ -374,6 +374,43 @@ fn effect_choices(
 }
 
 impl Studio {
+    /// All LUT application modes share one atomic native project edit.
+    pub fn apply_cinematic_lut(&mut self, id: &str, mode: i32, intensity: f64, images: bool, videos: bool, selected_only: bool) {
+        use concat_effects::cinematic_luts::{contains, IDS};
+        if !images && !videos { self.notify("Choose Images or Video Clips first.", true); return; }
+        if !intensity.is_finite() || !(0.0..=100.0).contains(&intensity) || !(0..=3).contains(&mode) {
+            self.notify("Invalid LUT settings.", true); return;
+        }
+        if mode == 0 && !contains(id) { self.notify("Choose a cinematic LUT first.", true); return; }
+        let pool: Vec<&str> = IDS.iter().copied().filter(|preset|
+            mode != 2 || self.prefs.favourites.iter().any(|saved| saved.as_str() == *preset)).collect();
+        if (mode == 1 || mode == 2) && pool.is_empty() { self.notify("No eligible favorite LUTs.", true); return; }
+        self.flush_commit();
+        let selected: HashSet<_> = self.selection.iter().cloned().collect();
+        if selected_only && selected.is_empty() { self.notify("Select timeline media first.", true); return; }
+        let timeline = self.timeline();
+        let tracks: HashSet<_> = timeline.tracks.iter().filter(|track| track.visible && !self.locked(&track.id)).map(|track| track.id.as_str()).collect();
+        let mut draw = fresh_draw();
+        let commands: Vec<_> = timeline.clips.iter().filter(|clip|
+            self.bulk_visible_child(clip) && chosen_media_type(clip, images, videos)
+                && tracks.contains(clip.track_id.as_str()) && (!selected_only || selected.contains(&clip.id))
+        ).filter_map(|clip| {
+            let mut chain = clip.video_effects.clone();
+            if mode == 3 { chain.retain(|entry| !contains(&entry.id)); }
+            else {
+                let chosen = if mode == 0 { id } else { pool[draw(pool.len())] };
+                let mut entry = AppliedFilter::new(chosen);
+                entry.params.insert("intensity".into(), intensity);
+                concat_project::model::upsert_effect(&mut chain, entry);
+            }
+            (chain != clip.video_effects).then(|| Command::UpdateClip {
+                clip_id: clip.id.clone(), patch: ClipPatch { video_effects: Some(chain), ..ClipPatch::default() }
+            })
+        }).collect();
+        if commands.is_empty() { self.notify("No eligible LUT changes.", false); return; }
+        self.apply(Command::Batch { commands });
+    }
+
     fn gpu_picture_media(&self) -> HashSet<&str> {
         self.project()
             .media
