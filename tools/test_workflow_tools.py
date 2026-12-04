@@ -1,0 +1,146 @@
+"""Regression tests for evidence reuse, stage isolation and zero-test rejection."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import yaml
+
+import test_orchestrator as planner
+from run_verified_tests import executed_tests
+from source_test_stages import CHECK_STEPS, STAGES, report, select
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_gpu_suite_test_edits_invalidate_old_pass(self):
+        for key in ("worker", "gpu_captions", "gpu_concurrency", "gpu_png",
+                    "caption_presets", "offline_zip", "gpu_windows"):
+            gate = next(g for g in planner.GATES if g.key == key)
+            with self.subTest(key=key):
+                self.assertTrue(planner.relevant(
+                    gate, "cloud_render/scenebuilder/tests/test_gpu_worker.py"))
+        project = next(g for g in planner.GATES if g.key == "project")
+        self.assertFalse(planner.relevant(
+            project, "cloud_render/scenebuilder/tests/test_gpu_worker.py"))
+
+    def test_guard_and_planner_edits_invalidate_all_gates(self):
+        for gate in planner.GATES:
+            for path in ("tools/run_verified_tests.py", "tools/test_orchestrator.py"):
+                self.assertTrue(planner.relevant(gate, path), (gate.key, path))
+
+    def test_history_and_jobs_paginate(self):
+        calls = []
+
+        def api(history, endpoint):
+            calls.append(endpoint)
+            page = int(parse_qs(urlsplit(endpoint).query)["page"][0])
+            if endpoint.startswith("actions/runs?"):
+                rows = [{"id": i, "event": "workflow_dispatch", "created_at": str(i)}
+                        for i in (range(100) if page == 1 else [100])]
+                return {"workflow_runs": rows}
+            return {"jobs": [{"id": i} for i in
+                             (range(100) if page == 1 else [100])]}
+
+        with patch.object(planner.History, "api", api):
+            history = planner.History("owner/repo", "main", "head", "")
+            self.assertEqual(len(history.runs), 101)
+            self.assertEqual(len(history.get_jobs({"id": 42})), 101)
+        self.assertTrue(any("page=2" in c for c in calls))
+
+    def test_matrix_stage_evidence_and_failed_stage_are_independent(self):
+        document = yaml.safe_load((ROOT / ".github/workflows" / planner.PLANNED).read_text())
+        stage = next(g for g in planner.GATES if g.key == "project")
+        run = {"id": 1, "path": planner.WORKFLOWS + planner.PLANNED,
+               "status": "completed", "head_sha": "head"}
+        history = object.__new__(planner.History)
+        history.head = "head"
+        history.runs = [run]
+        jobs = [
+            {"name": "source-tests (text)", "status": "completed", "steps": [],
+             "conclusion": "failure"},
+            {"name": "source-tests (project)", "status": "completed",
+             "steps": [{"name": stage.steps[0], "conclusion": "success"}]}]
+        with patch.object(history, "document", return_value=document), \
+             patch.object(history, "get_jobs", return_value=jobs), \
+             patch.object(history, "changes", return_value=[]):
+            self.assertEqual(history.decide(stage)[0], "passed")
+            jobs[1]["steps"][0]["conclusion"] = "skipped"
+            self.assertEqual(history.decide(stage)[0], "pending")
+
+
+class StageTests(unittest.TestCase):
+    def test_selection_preserves_resume_and_explicit_subset(self):
+        self.assertEqual(select("effects"), list(STAGES[3:]))
+        self.assertEqual(select("full", "worker, project,worker"), ["project", "worker"])
+        with self.assertRaises(ValueError):
+            select("full", "project,unknown")
+
+    def test_summary_does_not_certify_skipped_tests(self):
+        jobs = [{"name": "source-tests (project)", "conclusion": "success",
+                 "html_url": "https://example.test/job",
+                 "steps": [{"name": next(iter(CHECK_STEPS["project"])),
+                            "conclusion": "skipped"}]}]
+        summary = report(jobs, "abc123")
+        self.assertIn("skipped / unverified", summary)
+        self.assertIn("unverified (not selected)", summary)
+        self.assertIn("abc123", summary)
+        self.assertNotIn("| passed |", summary)
+
+    def test_workflow_isolates_stages_and_keeps_summary_after_failure(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows" / planner.PLANNED).read_text())
+        jobs = workflow["jobs"]
+        self.assertFalse(jobs["source-tests"]["strategy"]["fail-fast"])
+        self.assertEqual(jobs["source-tests"]["needs"], "stage-plan")
+        self.assertIn("always()", jobs["source-summary"]["if"])
+        commands = str(jobs["source-tests"]["steps"])
+        self.assertIn("Regenerate native worker fixtures", commands)
+        # Every gate still resolves to a real execution signature.
+        for gate in planner.GATES:
+            path = planner.PLANNED if gate.key in planner.MERGED_SUITES else gate.workflow
+            document = yaml.safe_load((ROOT / planner.WORKFLOWS / path).read_text())
+            self.assertIsNotNone(planner.signature(gate, document), gate.key)
+
+
+class GuardTests(unittest.TestCase):
+    def test_cargo_counts_only_active_tests(self):
+        self.assertEqual(executed_tests(
+            "test result: ok. 0 passed; 0 failed; 1 ignored; 200 filtered out;"), 0)
+        self.assertEqual(executed_tests(
+            "test result: ok. 3 passed; 0 failed; 0 ignored; 4 filtered out;"), 3)
+
+    def test_unittest_counts_and_all_skipped(self):
+        self.assertEqual(executed_tests("Ran 2 tests in 0.01s\n\nOK\n"), 2)
+        self.assertEqual(executed_tests("Ran 2 tests in 0.01s\n\nOK (skipped=2)\n"), 0)
+
+    def run_guard(self, *command):
+        return subprocess.run([sys.executable, str(ROOT / "tools/run_verified_tests.py"),
+                               "--", *command], capture_output=True, text=True)
+
+    def test_zero_test_discovery_fails_and_nonempty_discovery_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            command = (sys.executable, "-m", "unittest", "discover", "-s", directory)
+            self.assertNotEqual(self.run_guard(*command).returncode, 0)
+            Path(directory, "test_example.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n"
+                "    def test_example(self):\n        self.assertEqual(2 + 2, 4)\n")
+            result = self.run_guard(*command)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_underlying_failure_is_preserved(self):
+        result = self.run_guard(sys.executable, "-c", "raise SystemExit(7)")
+        self.assertEqual(result.returncode, 7)
+
+    def test_successful_zero_test_command_is_rejected(self):
+        result = self.run_guard(sys.executable, "-c",
+            "print('test result: ok. 0 passed; 0 failed; 0 ignored; 8 filtered out;')")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("without executing any active tests", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -46,10 +46,10 @@ jobs:
           toolchain: "1.93.0"
       - name: Actual desktop tunnel health module (loopback)
         working-directory: upstream/src
-        run: cargo test --locked -p concat-project --test tunnel_health
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --test tunnel_health
       - name: Canvas ownership, lock protection and undo
         working-directory: upstream/src
-        run: cargo test --locked -p concat-project --lib canvas_preset
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --lib canvas_preset
   mcp-schema-and-contracts:
     needs: scope
     if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.routing_only != 'true'
@@ -124,4 +124,4 @@ jobs:
         run: cargo check --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
       - name: MCP native operation and schema regression tests (library only)
         working-directory: upstream/src
-        run: cargo test --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc

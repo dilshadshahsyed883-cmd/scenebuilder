@@ -74,6 +74,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install PyYAML==6.0.2
+      - name: Verify workflow evidence and selection logic
+        run: python tools/run_verified_tests.py -- python -m unittest discover -s tools -p test_workflow_tools.py -v
       - name: Reuse valid passed checks and schedule only missing checks
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,6 +85,12 @@ jobs:
           args=()
           if [ "$DISPATCH_PENDING" = true ]; then args+=(--dispatch); fi
           python tools/test_orchestrator.py --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME" --head "$GITHUB_SHA" --exclude-run "$GITHUB_RUN_ID" "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: source-test-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source-test-plan.md
+          if-no-files-found: warn
   scope:
     if: inputs.suite == 'planned' && inputs.orchestrate != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04
@@ -102,9 +110,34 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 tools/select_mcp_checks.py
-  source-tests:
+  stage-plan:
     needs: scope
     if: needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      stages: ${{ steps.select.outputs.stages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Select independent source stages
+        id: select
+        env:
+          RESUME_FROM: ${{ inputs.resume_from || 'full' }}
+          ONLY_STAGES: ${{ inputs.only_stages || '' }}
+        run: python tools/source_test_stages.py
+  source-tests:
+    needs: stage-plan
+    name: source-tests (${{ matrix.stage }})
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        stage: ${{ fromJSON(needs.stage-plan.outputs.stages) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -116,6 +149,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Select source checks from changed paths
         id: scope
         env:
@@ -125,29 +161,17 @@ jobs:
       - name: Select explicit resume stage
         id: resume
         env:
-          RESUME_FROM: ${{ inputs.resume_from || 'full' }}
-          ONLY_STAGES: ${{ inputs.only_stages || '' }}
+          MATRIX_STAGE: ${{ matrix.stage }}
         run: |
           python3 - <<'PY'
           import os
-          stages = ["project","canvas","text","effects","builder","slint","syntax","worker","animation_ui","layout_ui","caption_ui","home_ui","builder_ui"]
-          requested = os.environ["RESUME_FROM"]
-          if requested != "full" and requested not in stages:
-              raise SystemExit(f"Unknown resume stage: {requested}")
-          start = 0 if requested == "full" else stages.index(requested)
-          explicit = os.environ["ONLY_STAGES"].strip()
-          selected = set(explicit.split(",")) if explicit else set(stages[start:])
-          if not selected or not selected <= set(stages):
-              raise SystemExit(f"Invalid explicit stage set: {explicit}")
+          from tools.source_test_stages import STAGES
+          selected = os.environ["MATRIX_STAGE"]
+          if selected not in STAGES:
+              raise SystemExit("Invalid matrix stage")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              for stage in stages:
-                  print(f"{stage}={str(stage in selected).lower()}", file=out)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              print("## Selected source stages: " + ", ".join(s for s in stages if s in selected), file=summary)
-              print(f"Commit: {os.environ['GITHUB_SHA']}", file=summary)
-              if selected != set(stages):
-                  print("Intentionally not rerun: " + ", ".join(s for s in stages if s not in selected), file=summary)
-                  print("Partial run: not evidence of a full regression pass on this commit.", file=summary)
+              for stage in STAGES:
+                  print(f"{stage}={str(stage == selected).lower()}", file=out)
           PY
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         if: steps.resume.outputs.project == 'true' || steps.resume.outputs.canvas == 'true' || steps.resume.outputs.text == 'true' || steps.resume.outputs.effects == 'true' || steps.resume.outputs.builder == 'true' || steps.resume.outputs.slint == 'true' || steps.resume.outputs.syntax == 'true' || steps.resume.outputs.worker == 'true'
@@ -161,39 +185,36 @@ jobs:
             upstream/src
             tools/cbuilder-source-check
             tools/slint-source-check
-          key: planned-source-v1
+          key: planned-source-v2-${{ matrix.stage }}
           cache-on-failure: true
       - name: Install FFmpeg for real-media ZIP and caption audio fixtures
         if: steps.scope.outputs.ui_only != 'true' && (steps.resume.outputs.project == 'true' || steps.resume.outputs.canvas == 'true' || steps.resume.outputs.text == 'true' || steps.resume.outputs.effects == 'true' || steps.resume.outputs.builder == 'true' || steps.resume.outputs.worker == 'true')
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg libvulkan1 mesa-vulkan-drivers
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - if: steps.scope.outputs.ui_only != 'true' && steps.resume.outputs.worker == 'true'
         run: python -m pip install -r cloud_render/scenebuilder/hybrid/requirements-captions.txt numpy==2.2.6
       - name: Rust project, compatibility and undo tests
         if: steps.resume.outputs.project == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
-        run: cargo test --locked -p concat-project --features schema --lib
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --features schema --lib
       - name: Fixed Canvas viewport native GPU/reference parity
         if: steps.resume.outputs.canvas == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
         env:
           CONCAT_REQUIRE_GPU: '1'
-        run: cargo test --locked -p concat-render --lib fixed_
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-render --lib fixed_
       - name: Native glyph rendering
         if: steps.resume.outputs.text == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
-        run: cargo test --locked -p concat-text --lib
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-text --lib
       - name: Complete effect catalogue fixtures
         if: steps.resume.outputs.effects == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
-        run: cargo test --locked -p concat-effects --lib --test creative_pack
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-effects --lib --test creative_pack
       - name: Real C Builder cached planner and document-writing tests (probe IO unavailable)
         if: steps.resume.outputs.builder == 'true' && steps.scope.outputs.ui_only != 'true'
-        run: cargo test --locked --manifest-path tools/cbuilder-source-check/Cargo.toml
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked --manifest-path tools/cbuilder-source-check/Cargo.toml
       - name: Compile complete Slint tree without linking the application
         if: steps.resume.outputs.slint == 'true'
         run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
@@ -210,11 +231,11 @@ jobs:
         run: |
           if [ "${{ steps.resume.outputs.project }}" != true ]; then
             for fixture in generated_canvas_documents_reopen_with_editable_layers content_keyframes_compose_inside_fixed_aperture_and_survive_reapply shaped_apertures_cover_original_and_match_cross_renderer_samples dense_generated_keys_survive_application_and_document_io write_native_caption_requests_for_worker_zip_integration; do
-              cargo test --locked --manifest-path upstream/src/Cargo.toml -p concat-project --features schema --lib "$fixture"
+              python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked --manifest-path upstream/src/Cargo.toml -p concat-project --features schema --lib "$fixture"
             done
           fi
           if [ "${{ steps.resume.outputs.builder }}" != true ]; then
-            cargo test --locked --manifest-path tools/cbuilder-source-check/Cargo.toml write_real_duration_edit_for_worker_zip_regression
+            python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked --manifest-path tools/cbuilder-source-check/Cargo.toml write_real_duration_edit_for_worker_zip_regression
           fi
       - name: Build shared animation generator for CUDA manifest parity
         if: steps.resume.outputs.worker == 'true' && steps.scope.outputs.ui_only != 'true'
@@ -226,7 +247,7 @@ jobs:
           CONCAT_MOTION_EXPAND: ${{ github.workspace }}/upstream/src/target/debug/concat-motion-expand
         run: |
           python -m compileall -q cloud_render/scenebuilder
-          python -m unittest discover -v -s cloud_render/scenebuilder/tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest discover -v -s cloud_render/scenebuilder/tests
       - name: animation UI contract
         if: steps.resume.outputs.animation_ui == 'true' && steps.scope.outputs.animation == 'true'
         run: python upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
@@ -242,6 +263,31 @@ jobs:
       - name: builder UI contract
         if: steps.resume.outputs.builder_ui == 'true' && steps.scope.outputs.builder == 'true'
         run: python upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
+
+  source-summary:
+    needs: [stage-plan, source-tests]
+    if: always() && inputs.suite == 'planned' && inputs.orchestrate != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Summarize actual stage results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/source_test_stages.py --report-run "$GITHUB_RUN_ID"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source-test-results.md
+          if-no-files-found: error
 
   native-engine:
     if: inputs.suite == 'canvas_native'
@@ -265,10 +311,10 @@ jobs:
       - name: Check native Canvas and Basic/Physics project tests
         working-directory: upstream/src
         run: |
-          cargo test --locked -p concat-project --lib canvas_motion
-          cargo test --locked -p concat-project --lib canvas_preset
-          cargo test --locked -p concat-project --lib motion_preset
-          cargo test --locked -p concat-project --lib animation_settings
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --lib canvas_motion
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --lib canvas_preset
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --lib motion_preset
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --lib animation_settings
 
   caption-source-regressions:
     if: inputs.suite == 'caption_presets'
@@ -291,12 +337,12 @@ jobs:
         run: |
           python -m compileall -q cloud_render/scenebuilder
           python upstream/src/crates/concat/tests/test_caption_preset_ui_71.py
-          python -m unittest -v cloud_render.scenebuilder.tests.test_caption_preset_2 cloud_render.scenebuilder.tests.test_project_bundle
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest -v cloud_render.scenebuilder.tests.test_caption_preset_2 cloud_render.scenebuilder.tests.test_project_bundle
       - name: Native caption schema, save/reopen, Undo/Redo and artifact tests
         working-directory: upstream/src
         run: |
-          cargo test --locked -p concat-project --features schema --lib caption_preset_settings_tests
-          cargo test --locked -p concat-project --features schema --lib gpu_captions
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --features schema --lib caption_preset_settings_tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --features schema --lib gpu_captions
       - name: Slint complete source tree syntax (no app build)
         run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
       - name: Rust source parse only (no EXE)
@@ -319,7 +365,7 @@ jobs:
       - name: Check source syntax
         run: python -m py_compile cloud_render/scenebuilder/gpu/caption_jobs.py cloud_render/scenebuilder/gpu/worker.py cloud_render/scenebuilder/tests/test_gpu_caption_jobs.py
       - name: Run mocked ASR, caption renderer and worker API tests (no Docker or GPU)
-        run: python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_caption_jobs cloud_render.scenebuilder.tests.test_gpu_worker
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_caption_jobs cloud_render.scenebuilder.tests.test_gpu_worker
 
   concurrency:
     if: inputs.suite == 'gpu_concurrency'
@@ -333,7 +379,7 @@ jobs:
       - name: Check Python syntax
         run: python -m py_compile cloud_render/scenebuilder/gpu/worker.py cloud_render/scenebuilder/tests/test_gpu_render_concurrency.py
       - name: Run serial and parallel worker regressions
-        run: python -m unittest cloud_render.scenebuilder.tests.test_gpu_render_concurrency cloud_render.scenebuilder.tests.test_gpu_worker -v
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_gpu_render_concurrency cloud_render.scenebuilder.tests.test_gpu_worker -v
 
   png-zip-source-only:
     if: inputs.suite == 'gpu_png'
@@ -354,9 +400,9 @@ jobs:
       - name: Compile GPU worker source
         run: python -m compileall -q cloud_render/scenebuilder
       - name: JPEG/PNG decode, alpha, actual ZIP and legacy retry
-        run: python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_png_support
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_png_support
       - name: Windows preflight to worker feature-validation parity
-        run: python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_compat_validation
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_compat_validation
 
   editor-wiring:
     if: inputs.suite == 'groq_editor'

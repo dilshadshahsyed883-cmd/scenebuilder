@@ -116,7 +116,7 @@ jobs:
         if: matrix.group == 'project'
         timeout-minutes: 95
         working-directory: upstream/src
-        run: cargo test --locked -p concat-project --target x86_64-pc-windows-msvc
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --target x86_64-pc-windows-msvc
       - name: Test live MCP opt-in and transport
         if: matrix.group == 'mcp'
         timeout-minutes: 95
@@ -128,7 +128,7 @@ jobs:
           CONCAT_GPU: software
         run: |
           $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
-          cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
           if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
       - name: Test ChatGPT tunnel configuration and loopback readiness
         if: matrix.group == 'tunnel'
@@ -140,21 +140,21 @@ jobs:
           CARGO_INCREMENTAL: '0'
         run: |
           $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc chatgpt_tunnel::
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc chatgpt_tunnel::
           if ($LASTEXITCODE -ne 0) { throw "ChatGPT tunnel tests failed" }
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc runtime_key_is_redacted_in_debug
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc runtime_key_is_redacted_in_debug
           if ($LASTEXITCODE -ne 0) { throw "Runtime key redaction test failed" }
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc live_access_tests::
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc live_access_tests::
           if ($LASTEXITCODE -ne 0) { throw "Live access permission tests failed" }
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::live_production::production_report_tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::live_production::production_report_tests
           if ($LASTEXITCODE -ne 0) { throw "Native production reporting tests failed" }
-          cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::particle_bulk::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc studio::particle_bulk::tests
           if ($LASTEXITCODE -ne 0) { throw "Native particle parity tests failed" }
       - name: Test Recent Projects rename, forget and manifest safety
         if: matrix.group == 'host'
         timeout-minutes: 95
         working-directory: upstream/src
-        run: cargo test --locked -p concat-host --target x86_64-pc-windows-msvc
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-host --target x86_64-pc-windows-msvc
 
   effect-catalogue-preflight:
     if: inputs.group == 'all' || inputs.group == 'effects'
@@ -176,8 +176,8 @@ jobs:
       - name: Validate every built-in manifest and compile full catalogue
         working-directory: upstream/src
         run: |
-          cargo test --locked -p concat-effects --lib every_built_in_manifest_validates_before_gui_startup
-          cargo test --locked -p concat-effects --lib every_built_in_package_loads_and_its_fixtures_pass
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-effects --lib every_built_in_manifest_validates_before_gui_startup
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-effects --lib every_built_in_package_loads_and_its_fixtures_pass
 
   gpu-contract-preflight:
     if: inputs.group == 'all' || inputs.group == 'gpu'

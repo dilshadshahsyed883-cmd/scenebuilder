@@ -168,22 +168,22 @@ jobs:
         if: steps.native.outputs.mcp == 'true'
         working-directory: upstream/src
         run: |
-          cargo test --locked -j 2 -p concat-project --lib transaction_tests
-          cargo test --locked -j 2 -p concat-mcp --lib
-          cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
-          cargo test --locked -j 2 -p concat --lib host::live_access_tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-project --lib transaction_tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --lib
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib host::live_access_tests
       - name: Run native C Builder mixed-media and bulk editor regression tests
         if: steps.native.outputs.builder == 'true'
         working-directory: upstream/src
         run: |
-          cargo test -p concat-project --lib --locked -j 2 keyword_budget_tests
-          cargo test -p concat-project --lib --locked -j 2 video_only_intro_exact_boundary_and_remaining_ratio
-          cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword
-          cargo test -p concat --lib --locked -j 2 c_builder::tests
-          cargo test -p concat --lib --locked -j 2 studio::bulk_presets::tests
-          cargo test -p concat --lib --locked -j 2 studio::backdrop::tests
-          cargo test -p concat --lib --locked -j 2 presets::tests
-          cargo test -p concat --lib --locked -j 2 studio::caption_preview::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 keyword_budget_tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 video_only_intro_exact_boundary_and_remaining_ratio
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::bulk_presets::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::backdrop::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 presets::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::caption_preview::tests
 
       - name: Existing native feature libraries and MCP process integration
         if: steps.native.outputs.features == 'true'
@@ -192,16 +192,16 @@ jobs:
           CONCAT_GPU: software
           CONCAT_REQUIRE_GPU: '1'
         run: |
-          cargo test --locked -j 2 -p concat-core -p concat-media -p concat-render --lib
-          cargo test --locked -j 2 -p concat-api --lib -- --skip live_
-          cargo test --locked -j 2 -p concat-mcp --test e2e
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-core -p concat-media -p concat-render --lib
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-api --lib -- --skip live_
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --test e2e
       - name: Existing editor feature and production regressions
         if: steps.native.outputs.gui == 'true'
         working-directory: upstream/src
         env:
           CONCAT_GPU: software
         run: |
-          cargo test --locked -j 2 -p concat --lib -- --skip c_builder::tests --skip studio::bulk_presets::tests --skip studio::backdrop::tests --skip presets::tests --skip studio::caption_preview::tests --skip chatgpt_tunnel:: --skip runtime_key_is_redacted_in_debug --skip studio::particle_bulk::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib -- --skip c_builder::tests --skip studio::bulk_presets::tests --skip studio::backdrop::tests --skip presets::tests --skip studio::caption_preview::tests --skip chatgpt_tunnel:: --skip runtime_key_is_redacted_in_debug --skip studio::particle_bulk::tests
 
   focused-cbuilder-source:
     needs: syntax-and-contract
@@ -220,6 +220,6 @@ jobs:
         with:
           key: "c-builder-issue-65-source"
       - name: C Builder cached planner, naming, used-media and linked slider tests
-        run: cargo test --locked -j 2 --manifest-path tools/cbuilder-source-check/Cargo.toml
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 --manifest-path tools/cbuilder-source-check/Cargo.toml
       - name: Compile Slint source and bindings (no desktop executable)
         run: cargo check --locked -j 2 --manifest-path tools/slint-source-check/Cargo.toml

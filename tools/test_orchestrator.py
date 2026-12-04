@@ -171,7 +171,10 @@ def git(*argv):
 
 
 def relevant(g, path):
-    if path.startswith(WORKFLOWS) or path == "tools/test_orchestrator.py" or path == "docs/test-orchestrator.md":
+    # Changes to the evidence reader or command guard invalidate all evidence.
+    if path in ("tools/test_orchestrator.py", "tools/run_verified_tests.py"):
+        return True
+    if path.startswith(WORKFLOWS) or path == "docs/test-orchestrator.md":
         return False  # actual workflow execution signature checked separately
     if path in UI_FILES:
         # Worker reads UI/source contracts but does not execute these standalone scripts.
@@ -179,7 +182,9 @@ def relevant(g, path):
     if path.startswith(("docs/", "upstream/docs/")) or path in ("README.md", "CONTRIBUTING.md"):
         return False
     if path.startswith("cloud_render/scenebuilder/tests/"):
-        return g.key == "worker" or g.key in ("offline_zip", "gpu_windows")
+        # Shared fixtures and test helpers can affect every GPU source suite.
+        return g.paths is None or g.key in (
+            "worker", "offline_zip", "gpu_windows", "groq_zip")
     if g.paths is None:
         return True
     if any(path.startswith(prefix) for prefix in g.paths):
@@ -231,8 +236,8 @@ class History:
     def __init__(self, repo, branch, head, exclude):
         self.repo, self.branch, self.head = repo, branch, head
         self.diffs, self.documents, self.jobs, self.logs = {}, {}, {}, {}
-        query = urlencode({"branch": branch, "per_page": 100})
-        self.runs = self.api("actions/runs?" + query)["workflow_runs"]
+        query = urlencode({"branch": branch})
+        self.runs = self.pages("actions/runs?" + query, "workflow_runs")
         self.runs = sorted((r for r in self.runs if str(r["id"]) != exclude
             and r["event"] == "workflow_dispatch"
             and not r.get("display_title", "").startswith("SceneBuilder test orchestrator")),
@@ -241,10 +246,22 @@ class History:
     def api(self, endpoint):
         return json.loads(capture("gh", "api", "repos/" + self.repo + "/" + endpoint))
 
+    def pages(self, endpoint, key):
+        rows = []
+        page = 1
+        while True:
+            separator = "&" if "?" in endpoint else "?"
+            batch = self.api(endpoint + separator + urlencode(
+                {"per_page": 100, "page": page}))[key]
+            rows.extend(batch)
+            if len(batch) < 100:
+                return rows
+            page += 1
+
     def get_jobs(self, run):
         if run["id"] not in self.jobs:
-            self.jobs[run["id"]] = self.api(
-                "actions/runs/" + str(run["id"]) + "/jobs?per_page=100")["jobs"]
+            self.jobs[run["id"]] = self.pages(
+                "actions/runs/" + str(run["id"]) + "/jobs", "jobs")
         return self.jobs[run["id"]]
 
     def changes(self, sha):
@@ -292,7 +309,9 @@ class History:
             else:
                 continue
             jobs = self.get_jobs(run)
-            matching = [j for j in jobs if j["name"] == g.job_name]
+            matching = [j for j in jobs if j["name"] == g.job_name or
+                        (g.workflow == PLANNED and g.job_id == "source-tests"
+                         and j["name"] == f"source-tests ({g.key})")]
             if not matching and run["status"] != "completed" and not jobs:
                 return "running", run, "queued workflow; do not duplicate"
             for job in matching:
@@ -410,10 +429,18 @@ def main():
     calls = dispatch_plan({key: value[0] for key, value in results.items()})
     lines = ["# SceneBuilder source test plan", "", "Commit: " + head, "",
              "| Gate | State | Evidence | Reason |", "|---|---|---|---|"]
+    counts = {}
     for key, (state, run, reason) in results.items():
+        display = state
+        if state == "passed" and run and run["head_sha"] != head:
+            display = "reused"
+        elif state == "pending":
+            display = "failed / incomplete" if run else "unverified"
+        counts[display] = counts.get(display, 0) + 1
         evidence = ("[" + str(run["id"]) + "](" + run["html_url"] + ") @" + run["head_sha"][:7]
                     if run else "-")
-        lines.append(f"| {key} | {state} | {evidence} | {reason.replace('|', '/')} |")
+        lines.append(f"| {key} | {display} | {evidence} | {reason.replace('|', '/')} |")
+    lines += ["", "Results: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))]
     lines += ["", "Passed means reusable source-test evidence, not a full release pass.",
               "Skipped hardware tests, EXE builds, GPU images and manual playback are outside this plan.",
               "", "## Pending dispatches"]
@@ -423,6 +450,7 @@ def main():
         lines.append("No independent pending groups to dispatch.")
     report = "\n".join(lines) + "\n"
     print(report)
+    Path("source-test-plan.md").write_text(report, encoding="utf-8")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             out.write(report)

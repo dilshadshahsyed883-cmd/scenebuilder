@@ -36,8 +36,8 @@ jobs:
       - name: HDR highlight preservation
         id: hdr
         working-directory: upstream/src
-        run: cargo test --locked -j 2 -p concat-render --lib gpu::tests::every_look_carries_a_highlight_past_white -- --exact --nocapture
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-render --lib gpu::tests::every_look_carries_a_highlight_past_white -- --exact --nocapture
       - name: Effect package probes
         if: ${{ !cancelled() && (steps.hdr.outcome == 'success' || steps.hdr.outcome == 'failure') }}
         working-directory: upstream/src
-        run: cargo test --locked -j 2 -p concat-render --lib gpu::tests::every_package_probe_holds -- --exact --nocapture
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-render --lib gpu::tests::every_package_probe_holds -- --exact --nocapture
