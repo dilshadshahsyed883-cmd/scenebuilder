@@ -356,7 +356,7 @@ class RenderWorker:
             if self._path(job).exists() or (self.inputs / job).exists():
                 raise WorkerError(409, "Job ID already exists")
             busy = sum(1 for path in self.state.glob("*.json")
-                       if self._read_state(path) in ("queued", "running", "delivering"))
+                       if self._read_state(path) in ("queued", "running", "delivering", "cancellation_requested"))
             if busy >= MAX_QUEUE:
                 raise WorkerError(429, "Worker queue is full")
             directory = self.inputs / job
@@ -431,22 +431,26 @@ class RenderWorker:
             return self.status(job)
 
     def retry(self, job, *, render=False):
-        item = self.status(job)
-        allowed = ("captions_ready",) if render else ("failed", "cancelled", "waiting_for_gpu")
-        if item["state"] not in allowed:
-            raise WorkerError(409, "Job is not ready for this operation")
-        if render:
-            path, document = read_document(self.inputs/job/"project")
-            request = resolve_request(document)
-            if request is None:
-                raise WorkerError(409, "Project has no active GPU caption generation request")
-            document["gpuCaptionRequest"] = {**request, "renderAfter": True}
-            atomic_json(path, document)
         with self.lock:
+            item = self.status(job)
+            allowed = ("captions_ready",) if render else ("failed", "cancelled", "waiting_for_gpu")
+            if item["state"] not in allowed:
+                raise WorkerError(409, "Job is not ready for this operation")
+            busy = sum(1 for path in self.state.glob("*.json")
+                       if self._read_state(path) in ("queued", "running", "delivering", "cancellation_requested"))
+            if busy >= MAX_QUEUE:
+                raise WorkerError(429, "Worker queue is full")
+            if render:
+                path, document = read_document(self.inputs/job/"project")
+                request = resolve_request(document)
+                if request is None:
+                    raise WorkerError(409, "Project has no active GPU caption generation request")
+                document["gpuCaptionRequest"] = {**request, "renderAfter": True}
+                atomic_json(path, document)
             self.cancellations[job] = threading.Event()
-        self._change(job, state="queued", error="")
-        self.pool.submit(self._process, job, render)
-        return self.status(job)
+            self._change(job, state="queued", error="")
+            self.pool.submit(self._process, job, render)
+            return self.status(job)
 
     def caption_artifact(self, job, extension):
         self.status(job)  # validates identity and existence
@@ -657,10 +661,15 @@ class RenderWorker:
             if queued_at is not None:
                 metrics["delivery_queue_seconds"] = round(max(0, started - queued_at), 3)
             self._change(job, state="delivered", **metrics)
-            output.unlink()
-            shutil.rmtree(self.inputs / job, ignore_errors=True)
         except Exception as exc:
             self._change(job, state="delivery_failed", error=str(exc)[:500])
+            return
+        # Cleanup failure cannot undo an already acknowledged delivery.
+        try:
+            output.unlink(missing_ok=True)
+        except OSError:
+            pass
+        shutil.rmtree(self.inputs / job, ignore_errors=True)
 
 
 class SaladDualStackHTTPServer(ThreadingHTTPServer):

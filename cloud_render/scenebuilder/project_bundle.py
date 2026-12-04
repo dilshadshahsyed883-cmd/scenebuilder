@@ -99,7 +99,7 @@ def pack(root: Path, destination: Path) -> dict:
         if not isinstance(entry, dict):
             raise TransferError("Invalid media record")
         raw = entry.get("path", "")
-        if not raw:
+        if raw is None or raw == "":
             continue  # Empty placeholders can be filled later.
         if not isinstance(raw, str):
             raise TransferError("Invalid media path")
@@ -122,8 +122,11 @@ def pack(root: Path, destination: Path) -> dict:
     control = {"version": 1, "project_file": manifest_name, "references": references,
                "render_contract": {"id": RENDER_CONTRACT_ID, "version": MASK_BUNDLE_CONTRACT_VERSION if requires_mask_renderer(project) else COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # Acquire exclusive ownership before the cleanup handler. If another
+    # writer already created the destination, never unlink its archive.
+    archive_file = destination.open("xb")
     try:
-        with zipfile.ZipFile(destination, "x", allowZip64=True) as bundle:
+        with archive_file, zipfile.ZipFile(archive_file, "w", allowZip64=True) as bundle:
             bundle.writestr("bundle.json", json.dumps(control, sort_keys=True))
             bundle.write(root / manifest_name, "project/" + manifest_name, compress_type=zipfile.ZIP_DEFLATED)
             for member, source, _, _ in seen.values():

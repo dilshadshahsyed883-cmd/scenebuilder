@@ -116,7 +116,7 @@ class ResumableUpload:
             if unfinished >= MAX_ACTIVE_UPLOADS:
                 raise UploadError(429, "Too many incomplete uploads")
             in_flight = sum(1 for path in self.worker.state.glob("*.json")
-                            if self.worker._read_state(path) in ("queued", "running", "delivering"))
+                            if self.worker._read_state(path) in ("queued", "running", "delivering", "cancellation_requested"))
             if in_flight >= MAX_JOBS:
                 raise UploadError(429, "Render queue is full")
             root.mkdir(mode=0o700)
@@ -178,6 +178,10 @@ class ResumableUpload:
                 raise UploadError(409, "Legacy native Vulkan upload retired; existing chunks preserved")
             if status["remaining"]:
                 raise UploadError(409, f"Missing {status['remaining']} ZIP chunks")
+            in_flight = sum(1 for path in self.worker.state.glob("*.json")
+                            if self.worker._read_state(path) in ("queued", "running", "delivering", "cancellation_requested"))
+            if in_flight >= MAX_JOBS:
+                raise UploadError(429, "Render queue is full")
             root = self._directory(job)
             directory = self.worker.inputs / job
             if directory.exists() or directory.is_symlink():
