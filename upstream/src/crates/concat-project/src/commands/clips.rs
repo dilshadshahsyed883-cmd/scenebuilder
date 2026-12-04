@@ -672,8 +672,23 @@ pub(super) fn apply_with_locks(
                     tail.extra.insert("canvasOwner".into(),serde_json::json!(owner));
                 }
             }
+            // Track generated companions before hierarchy remapping changes
+            // their snapshot. Preserve the distinction from manually edited layers.
+            let generated: HashSet<_>=timeline.clips.iter().filter(|c|
+                crate::canvas_preset::untouched_companion(c)).map(|c|c.id.clone()).collect();
+            for tail in timeline.clips_where(|c|tails.contains(&c.id)){
+                if let Some(source)=tail.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str)
+                    .and_then(|id|remap.get(id)).cloned(){
+                    tail.extra.insert("gpuCaptionSource".into(),serde_json::json!(source));
+                }
+            }
             if let Some(right)=crate::compound::finish_split(project.active(),timeline,&mut next,&roots,time)?{
                 created=Some(right);
+            }
+            for piece in timeline.clips_where(|c|generated.contains(&c.id)){
+                if !crate::canvas_preset::untouched_companion(piece){
+                    crate::canvas_preset::stamp_companion(piece);
+                }
             }
             super::audio::reconcile_ducking_split(project.active(),timeline,&remap,locked)?;
             let applied = created.is_some();

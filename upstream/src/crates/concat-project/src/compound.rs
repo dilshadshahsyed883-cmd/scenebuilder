@@ -731,7 +731,28 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
     let members:HashSet<_>=t.clips.iter().filter(|c|roots.iter().any(|id|contains(c,id))).map(|c|c.id.as_str()).collect();
     for c in &t.clips{
         if members.contains(c.id.as_str()){
-            if protected(c){return Err(refused("Split linked compound contents explicitly"));}
+            // The native split can remap aligned, complete dependency pairs.
+            // Nonaligned cues need a separate speech-aware partition operation.
+            for source in [c.detached_from.as_deref(),
+                c.extra.get("canvasOwner").and_then(serde_json::Value::as_str),
+                c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str)].into_iter().flatten(){
+                let parent=t.clip(source).filter(|p|members.contains(p.id.as_str()))
+                    .ok_or_else(||refused("Include the linked source before splitting the compound"))?;
+                if (parent.start-c.start).abs()>1e-6||(parent.duration-c.duration).abs()>1e-6{
+                    return Err(refused("Split nonaligned linked contents explicitly"));
+                }
+            }
+            for key in ["canvasOwner","gpuCaptionSource"]{
+                if c.extra.get(key).is_some_and(|v|!v.is_string()){
+                    return Err(refused("Invalid linked source identity"));
+                }
+            }
+            if let Some(saved)=c.extra.get("canvasOriginal"){
+                serde_json::from_value::<Clip>(saved.clone()).map_err(|_|refused("Invalid canvas restoration snapshot"))?;
+            }
+            if c.extra.contains_key("captionWords")&&c.text.as_ref().is_none_or(|s|s.karaoke_words.is_empty()){
+                return Err(refused("Caption metadata has no canonical word timings"));
+            }
              if !t.track(&c.track_id).is_some_and(|track|track.visible
                 &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
                 return Err(refused("Compound split contains a hidden or locked track"));
@@ -1499,6 +1520,21 @@ mod singleton_tests {
     fn scoped_move_requires_a_nonempty_selection() {
         let scope = Scope { members: HashSet::new(), suffix: vec![], collapsed: vec![], start: 0.0, end: 2.0 };
         assert!(!scoped_targets(&scope, &Command::MoveClips { moves: vec![] }));
+    }
+
+    #[test]
+    fn compound_split_admits_aligned_caption_source_and_rejects_partial_scope(){
+        let mut p=Project::new();
+        let mut source=Clip::blank("a","T1",ClipKind::Image,"source",0.0,4.0);
+        set_path(&mut source,vec!["g".into()],vec!["g".into()]);
+        let mut caption=Clip::blank("b","T2",ClipKind::Text,"caption",0.0,4.0);
+        set_path(&mut caption,vec!["g".into()],vec!["g".into()]);
+        caption.extra.insert("gpuCaptionSource".into(),serde_json::json!("a"));
+        p.active_mut().clips.extend([Arc::new(source),Arc::new(caption)]);
+        assert!(split_roots(p.active(),&["a".into(),"b".into()],2.0).is_ok());
+        assert!(split_roots(p.active(),&["a".into()],2.0).is_err());
+        p.active_mut().clip_mut("b").unwrap().duration=3.0;
+        assert!(split_roots(p.active(),&["a".into(),"b".into()],2.0).is_err());
     }
 
     #[test]
