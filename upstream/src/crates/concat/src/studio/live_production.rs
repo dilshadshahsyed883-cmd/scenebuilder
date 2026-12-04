@@ -266,14 +266,14 @@ impl Studio {
             "transition" | "effect" | "particle" => {
                 let transition = family=="transition";
                 let kind = if transition {PackageKind::Transition} else {PackageKind::Effect};
-                for package in Catalogue::builtin().of_kind(kind) {
+                for package in Catalogue::builtin().packages().filter(|p|p.kind()==kind || (family=="effect" && concat_effects::cinematic_luts::contains(p.id()))) {
                     let id = package.id();
                     let particle = super::particle_bulk::particle_preset_index(id).is_some();
                     if family=="particle" && !particle {continue;}
                     if family=="effect" && particle {continue;}
                     if !gpu_catalogue_has(if transition {"transitions"} else {"video_effects"},id) {continue;}
                     let random = !transition && !particle && super::bulk_presets::gpu_effect_preset(id).is_some();
-                    let explicit = transition || Studio::effect_package(id).is_some();
+                    let explicit = transition || Studio::effect_package(id).is_some() || concat_effects::cinematic_luts::contains(id);
                     let meta = &package.manifest.effect;
                     let mut entry = json!({"id":id,"name":&meta.name,"category":&meta.category,
                         "favorite":self.prefs.favourites.iter().any(|f| f==id),
@@ -285,6 +285,9 @@ impl Studio {
                         entry["parameters"] = json!(package.manifest.params.iter().map(|p|json!({"key":&p.key,"label":&p.label,
                             "min":p.min,"max":p.max,"default":p.default,"step":p.step,"unit":&p.unit,
                             "compound":p.kind.is_compound(),"scalarOverrideSupported":explicit && !p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity"),"values":&p.values})).collect::<Vec<_>>());
+                    }
+                    if settings && concat_effects::cinematic_luts::contains(id) {
+                        entry["parameters"]=json!([{"key":"intensity","label":"Intensity","min":0,"max":100,"default":75,"step":1,"unit":"%","compound":false,"scalarOverrideSupported":true,"values":[]}]);
                     }
                     entries.push(entry);
                 }

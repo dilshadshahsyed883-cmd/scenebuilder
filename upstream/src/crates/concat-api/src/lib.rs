@@ -1127,7 +1127,7 @@ fn catalogue(kind: Option<&str>) -> Result<Vec<PackageInfo>, ApiError> {
                 kind: format!("{:?}", meta.kind).to_ascii_lowercase(),
                 category: meta.category.clone(),
                 description: meta.description.clone(),
-                intensity: meta.intensity.clone(),
+                intensity: if concat_effects::cinematic_luts::contains(&meta.id) { Some("intensity".into()) } else { meta.intensity.clone() },
                 params: package
                     .manifest
                     .params
@@ -1145,6 +1145,11 @@ fn catalogue(kind: Option<&str>) -> Result<Vec<PackageInfo>, ApiError> {
                         values: param.values.clone(),
                         labels: param.labels.clone(),
                     })
+                    .chain(concat_effects::cinematic_luts::contains(&meta.id).then(|| ParamInfo {
+                        key: "intensity".into(), label: "Intensity".into(), kind: "float".into(),
+                        min: 0.0, max: 100.0, default: 75.0, step: 1.0, unit: "%".into(),
+                        animate: false, values: Vec::new(), labels: Vec::new(),
+                    }))
                     .collect(),
             }
         })

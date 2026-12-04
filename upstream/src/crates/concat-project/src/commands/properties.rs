@@ -36,6 +36,13 @@ pub(super) fn apply(
             let Some(clip) = timeline.clip_mut(&clip_id) else {
                 return Ok(Outcome::default());
             };
+            if patch.video_effects.as_ref().is_some_and(|effects| !crate::model::valid_cinematic_luts(effects)) {
+                return Err(CommandError::UnsafeEdit { reason: "Invalid cinematic LUT chain: only one known LUT, intensity 0–100, no keys".into() });
+            }
+            if patch.video_effects.as_ref().is_some_and(|effects| effects.iter().any(|e| e.id.starts_with("concat.lut-")))
+                && !matches!(clip.kind, ClipKind::Image | ClipKind::Video | ClipKind::Layer) {
+                return Err(CommandError::UnsafeEdit { reason: "Cinematic LUTs require picture media or a visual layer".into() });
+            }
             // Audio has no picture; adjustment layers currently apply stack-wide
             // treatments without a mask consumer. Reject rather than silently ignore.
             // A null mask remains valid for legacy cleanup.
@@ -352,6 +359,9 @@ pub(super) fn apply(
             };
             if !at.is_finite() || !value.is_finite() {
                 return Ok(Outcome::default());
+            }
+            if link.id.starts_with("concat.lut-") {
+                return Err(CommandError::UnsafeEdit { reason: "Cinematic LUT intensity is not keyframed".into() });
             }
             let before = link.keys.clone();
             link.set_key(&key, at, value, ease);

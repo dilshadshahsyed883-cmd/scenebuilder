@@ -479,6 +479,16 @@ pub fn transition_overrides(id: &str, settings: Option<&Value>, intensity: Optio
 }
 
 pub fn effect_overrides(id: &str, settings: Option<&Value>) -> Result<std::collections::BTreeMap<String,f64>, ApiError> {
+    if concat_effects::cinematic_luts::contains(id) && gpu_catalogue_has("video_effects", id) {
+        let intensity = match settings {
+            None => 75.0,
+            Some(value) => value.as_object().filter(|o| o.len()==1)
+                .and_then(|o| o.get("intensity")).and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
+                .ok_or_else(||invalid("Cinematic LUT accepts only intensity 0–100"))?,
+        };
+        return Ok(std::collections::BTreeMap::from([("intensity".into(), intensity)]));
+    }
     let package = concat_effects::Catalogue::builtin().get(id).filter(|p| p.id()==id && p.kind()==concat_effects::manifest::Kind::Effect && gpu_catalogue_has("video_effects",id))
         .ok_or_else(|| invalid("Unknown or unsupported GPU effect preset"))?;
     let mut overrides = std::collections::BTreeMap::new();
@@ -677,12 +687,16 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
         "transition"|"effect"|"particle"=>{
             let transition=family=="transition";
             let kind=if transition{concat_effects::manifest::Kind::Transition}else{concat_effects::manifest::Kind::Effect};
-            for p in concat_effects::Catalogue::builtin().of_kind(kind){
+            for p in concat_effects::Catalogue::builtin().packages().filter(|p|p.kind()==kind || (family=="effect" && concat_effects::cinematic_luts::contains(p.id()))){
                 let id=p.id();let particle=id.starts_with("concat.particles-");
                 if !gpu_catalogue_has(if transition{"transitions"}else{"video_effects"},id)||(family=="particle"&&!particle)||(family=="effect"&&particle){continue;}
                 let mut row=json!({"id":id,"name":p.manifest.effect.name,"tool":if transition{"bulk_transition"}else{"bulk_effects"},"mode":if particle{"particle"}else{"apply"}});
                 if transition { row["customSettingsSupported"]=json!(true); if !matches!(id,"concat.cross-dissolve"|"concat.blur-dissolve"){row["intensityRange"]=json!([0.0,1.0]);} }
                 if settings{row["parameters"]=json!(p.manifest.params.iter().filter(|param|id!="concat.animation-motion-blur"||param.key=="strength").map(|p|json!({"key":p.key,"min":p.min,"max":p.max,"default":p.default,"label":p.label,"values":p.values,"scalarOverrideSupported":!p.kind.is_compound() && p.kind!=ParamType::Color && (!transition || p.key!="intensity")})).collect::<Vec<_>>());}
+                if concat_effects::cinematic_luts::contains(id) {
+                    row["category"]=json!("Cinematic LUTs");
+                    if settings {row["parameters"]=json!([{"key":"intensity","label":"Intensity","min":0,"max":100,"default":75,"unit":"%","scalarOverrideSupported":true}]);}
+                }
                 rows.push(row);
             }
         },
@@ -2031,6 +2045,22 @@ pub trait NativeEditor {
                     pending.push(span);
                     previous=Some(id);
                     commands.push(Command::UpdateClip{clip_id:b.id.clone(),patch:ClipPatch{transition_in:Some(Some(model::Transition{id:id.into(),duration,intensity,params:params.clone()})),random_transition_signature:Some(None),..Default::default()}});
+                }
+            }
+            ("bulk_effects","apply"|"remove_preset") if op["presetId"].as_str().is_some_and(concat_effects::cinematic_luts::contains) => {
+                let preset = op["presetId"].as_str().expect("validated LUT");
+                let remove = mode == "remove_preset";
+                let overrides = if remove {
+                    if op.get("settings").is_some() {return Err(invalid("Remove LUT does not accept settings"));}
+                    Default::default()
+                } else { effect_overrides(preset, op.get("settings"))? };
+                let base = AppliedFilter::new(preset);
+                for id in &ids {
+                    let c = self.clip(id).ok_or_else(||refused("Missing picture target"))?;
+                    if !matches!(c.kind,ClipKind::Image|ClipKind::Video) || c.extra.contains_key("canvasOwner"){continue;}
+                    if let Some(effects)=effect_chain_edit(&c.video_effects,&base,&overrides,remove,0) {
+                        commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{video_effects:Some(effects),..Default::default()}});
+                    }
                 }
             }
             _=>return Err(refused("Unsupported native preset mode")),

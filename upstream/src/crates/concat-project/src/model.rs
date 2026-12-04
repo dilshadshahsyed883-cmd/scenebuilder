@@ -81,6 +81,32 @@ impl ClipKind {
 /// Particle presets form one exclusive family: applying any preset replaces
 /// every previous particle on this clip. Other effects retain their order.
 /// Same-ID updates preserve their parameter keys and collapse duplicates.
+pub const CINEMATIC_LUT_IDS: &[&str] = &[
+    "concat.lut-teal-orange",
+    "concat.lut-dark-cinema",
+    "concat.lut-black-gold",
+    "concat.lut-kodak-2383-style",
+    "concat.lut-arctic-blue",
+    "concat.lut-golden-hour",
+    "concat.lut-bleach-bypass",
+    "concat.lut-vintage-film",
+    "concat.lut-soft-cinema",
+    "concat.lut-cyberpunk",
+];
+
+/// Validate the exclusive, non-keyframed cinematic LUT family at native edits.
+pub fn valid_cinematic_luts(chain: &[AppliedFilter]) -> bool {
+    let mut count = 0;
+    for entry in chain.iter().filter(|e| e.id.starts_with("concat.lut-")) {
+        count += 1;
+        if count > 1 || !CINEMATIC_LUT_IDS.contains(&entry.id.as_str()) || !entry.keys.is_empty()
+            || entry.params.iter().any(|(k,v)| k != "intensity" || !v.is_finite() || !(0.0..=100.0).contains(v)) {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn upsert_effect(chain:&mut Vec<AppliedFilter>,mut entry:AppliedFilter) {
     if entry.id.starts_with("concat.lut-") {
         let first = chain.iter().position(|old| old.id.starts_with("concat.lut-"));

@@ -2,18 +2,7 @@
 //! Original display-referred cinematic tables, embedded rather than imported.
 use crate::{Error, Package};
 
-pub const IDS: &[&str] = &[
-    "concat.lut-teal-orange",
-    "concat.lut-dark-cinema",
-    "concat.lut-black-gold",
-    "concat.lut-kodak-2383-style",
-    "concat.lut-arctic-blue",
-    "concat.lut-golden-hour",
-    "concat.lut-bleach-bypass",
-    "concat.lut-vintage-film",
-    "concat.lut-soft-cinema",
-    "concat.lut-cyberpunk",
-];
+pub use concat_project::model::CINEMATIC_LUT_IDS as IDS;
 pub fn contains(id: &str) -> bool { IDS.contains(&id) }
 const SOURCES: &[(&str, &str, &str)] = &[
     ("concat.lut-teal-orange", "Teal & Orange", include_str!("../cinematic-luts/teal-orange.cube")),
