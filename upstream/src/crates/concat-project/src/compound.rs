@@ -112,6 +112,13 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
         return Err(refused("Compound contains a hidden or locked track"));
     }
     let mut geometries=parent_geometries(project.active())?;
+    let previous=geometries.get(id).copied().unwrap_or(CompoundGeometry{start:node.origin,duration:node.duration});
+    if geometry.is_some_and(|value|value!=previous)||geometry.is_none()&&geometries.contains_key(id){
+        if parent_styles(project.active())?.get(id).is_some_and(|style|
+            !style.keys.is_empty()||style.motion.is_some()||style.effects.iter().any(|effect|!effect.keys.is_empty())){
+            return Err(refused("Trim animated compound parents only after independent animation time mapping is available"));
+        }
+    }
     match geometry{
         Some(value)=>{
             value.validate()?;
@@ -373,6 +380,13 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             if !cut.duration.is_finite()||cut.duration<crate::model::ranges::MIN_TRANSITION{return Err(refused("Compound speed makes a transition too short"));}
             c.extra.remove("concatRandomTransition");
         }
+    }
+    if let Some(geometry)=parent_geometries(staged.active())?.get(id).copied(){
+        let mut geometries=parent_geometries(staged.active())?;
+        let updated=CompoundGeometry{start:geometry.start,duration:geometry.duration/factor};
+        updated.validate()?;
+        geometries.insert(id.to_owned(),updated);
+        write_parent_geometries(staged.active_mut(),&geometries)?;
     }
     // Validate actual lane geometry and native transition seams without
     // requiring rigid displacement (retiming intentionally changes spacing).
@@ -862,10 +876,12 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nest
     }
     for c in &mut after.active_mut().clips{
         if !scope.members.contains(&c.id)&&before.active().clip(&c.id).is_some(){continue;}
+        let unchanged=before.active().clip(&c.id).is_some_and(|old|old.as_ref()==c.as_ref());
+        let outside_parent_window=c.start<scope.start-1e-6||c.start+c.duration>scope.end+1e-6;
         if !c.start.is_finite()||!c.duration.is_finite()||c.duration<crate::model::ranges::MIN_CLIP_DURATION
             ||!(c.start+c.duration).is_finite()||c.start+c.duration>crate::model::ranges::MAX_TIME
-            ||c.start<scope.start-1e-6||c.start+c.duration>scope.end+1e-6||locked.contains(&c.track_id){
-            return Err(refused("Child edit exceeds the compound span or a locked lane"));
+            ||(outside_parent_window&&!unchanged)||locked.contains(&c.track_id){
+            return Err(refused("Changed child exceeds the compound window or a locked lane"));
         }
         let c=Arc::make_mut(c);
         let mut ids=path(c);let mut collapsed=drag_edit::collapsed_group_ids(c);

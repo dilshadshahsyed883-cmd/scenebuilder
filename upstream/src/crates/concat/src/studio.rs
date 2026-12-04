@@ -2886,9 +2886,11 @@ impl Studio {
     }
     /// Seconds the project runs to, for Fit and for the scroll floor.
     pub fn duration(&self) -> f32 {
-        self.timeline().clips.iter().fold(0.0_f64, |longest, clip| {
-            longest.max(clip.start + clip.duration)
-        }) as f32
+        let clips=self.timeline().clips.iter().fold(0.0_f64, |longest, clip|longest.max(clip.start+clip.duration));
+        let parents=concat_project::compound::nodes(self.timeline()).ok().into_iter()
+            .flat_map(|nodes|nodes.into_values().map(|node|node.origin+node.duration))
+            .fold(clips,f64::max);
+        parents as f32
     }
 
     /// Clip edges, the playhead and zero all pull, and the nearest inside
