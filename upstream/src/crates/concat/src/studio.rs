@@ -5255,6 +5255,8 @@ impl Studio {
             Ok(ops)=>ops,Err(e)=>{self.notify(&e.message,true);return;}
         };
         let Some(mut op)=resolved.pop()else{return;};
+        // Stage Typography asset imports inside the placement transaction.
+        if op["typographyInstance"]!=true{
         if let Some(layers)=op["layers"].as_array_mut(){
             for layer in layers{
                 if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
@@ -5264,6 +5266,7 @@ impl Studio {
                     }
                 }
             }
+        }
         }
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
         match self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
