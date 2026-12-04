@@ -15,7 +15,7 @@ defaults:
 permissions:
   contents: read
 concurrency:
-  group: concat-web-foundation-${{ github.ref }}
+  group: concat-web-foundation-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   verify:

@@ -117,6 +117,7 @@ class StageTests(unittest.TestCase):
         for path in ("concat-web-foundation-ci.yml", "concat-web-admin-security-ci.yml"):
             workflow = yaml.safe_load((ROOT / ".github/workflows" / path).read_text())
             groups.append(workflow["concurrency"]["group"])
+            self.assertIn("github.workflow", workflow["concurrency"]["group"])
             for job in workflow["jobs"].values():
                 self.assertTrue(any(s.get("id") == "dependencies" for s in job["steps"]))
                 for step in job["steps"]:

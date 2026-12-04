@@ -15,7 +15,7 @@ defaults:
 permissions:
   contents: read
 concurrency:
-  group: concat-web-security-${{ github.ref }}
+  group: concat-web-security-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   security:

@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
   actions: read
+# Reusable web suites isolate concurrency from their standalone push runs.
 jobs:
   source:
     permissions:
