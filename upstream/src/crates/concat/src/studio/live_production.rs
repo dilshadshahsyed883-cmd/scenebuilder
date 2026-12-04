@@ -573,7 +573,7 @@ impl Studio {
         let (reports,candidate_revision,_,gpu_receipt) = staged.expect("committed only on success");
         let view = self.session.as_ref().expect("live bulk retains the session").view();
         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision,"gpuVerified":false,"gpuPreflightRequired":require_gpu});
+        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"dryRun":false,"committed":true,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision,"gpuVerified":false,"gpuPreflightRequired":require_gpu});
         if let Some(receipt)=gpu_receipt {result["batchReport"]["gpuPreflight"]=receipt;}
         compact_reply(&result)
     }
