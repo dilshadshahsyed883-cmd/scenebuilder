@@ -23,6 +23,10 @@ on:
         description: 'Orchestrator only: dispatch pending groups; otherwise preview'
         type: boolean
         default: false
+      only_gates:
+        description: 'Orchestrator only: optional comma-separated gate keys to retry'
+        type: string
+        default: ''
       only_stages:
         description: 'Optional comma-separated exact planned stages (overrides resume_from)'
         type: string
@@ -74,6 +78,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DISPATCH_PENDING: ${{ inputs.dispatch_pending }}
+          TEST_GATES: ${{ inputs.only_gates }}
         run: |
           args=()
           if [ "$DISPATCH_PENDING" = true ]; then args+=(--dispatch); fi

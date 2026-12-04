@@ -74,6 +74,7 @@ for key, step in (
     ("native_compile", "Check Concat application/library + Slint bindings (no EXE artifact)"),
     ("native_mcp", "Run MCP production and transaction regressions (manual full native check)"),
     ("native_builder", "Run native C Builder mixed-media and bulk editor regression tests"),
+    ("native_features", "Existing native feature libraries and MCP process integration"),
 ):
     GATES.append(gate(key, NATIVE, "rust-and-slint-typecheck",
         "Concat Rust + Slint library typecheck (no EXE)", step))
@@ -329,7 +330,7 @@ def dispatch_plan(states):
     planned = [k for k in planned_steps if k in pending]
     if planned and not (running & set(planned_steps)):
         calls.append((PLANNED, {"orchestrate": "false", "only_stages": ",".join(planned)}))
-    native = [k.removeprefix("native_") for k in ("native_compile", "native_mcp", "native_builder") if k in pending]
+    native = [k.removeprefix("native_") for k in ("native_compile", "native_mcp", "native_builder", "native_features") if k in pending]
     if native and not any(k.startswith("native_") for k in running):
         calls.append((NATIVE, {"full_native_check": "true", "native_only": "true",
                               "native_stages": ",".join(native)}))
@@ -401,7 +402,10 @@ def main():
     if git("rev-parse", "HEAD").strip() != head:
         raise SystemExit("Checkout is not the requested commit")
     history = History(args.repo, args.branch, head, args.exclude_run)
-    results = {g.key: history.decide(g) for g in GATES}
+    selected = set(os.environ.get("TEST_GATES", "").split(",")) - {""}
+    if selected - {g.key for g in GATES}:
+        raise SystemExit("Unknown test gate selection")
+    results = {g.key: history.decide(g) for g in GATES if not selected or g.key in selected}
     calls = dispatch_plan({key: value[0] for key, value in results.items()})
     lines = ["# SceneBuilder source test plan", "", "Commit: " + head, "",
              "| Gate | State | Evidence | Reason |", "|---|---|---|---|"]

@@ -174,7 +174,7 @@ class SharedLayoutContractTests(unittest.TestCase):
         for excluded in ("Split Screen", "Picture-in-Picture",
                          "Three-Panel Story", "Collage Grid"):
             self.assertNotIn(excluded, self.canvas)
-        self.assertIn('["Transform", "Mirror / Flip", "Canvas", "Canvas Presets", "Content Zoom / Crop"]', self.media)
+        self.assertIn('["Transform", "Mirror / Flip", "Canvas", "Canvas Presets"]', self.media)
         self.assertIn('root.adjustment-page == 3: CanvasPresetLibrary', self.media)
         self.assertIn('if LibraryFocus.page == 8 && CanvasPresets.selected != 0: CanvasPresetApplyBar', self.inspector)
 
@@ -201,7 +201,7 @@ class SharedLayoutContractTests(unittest.TestCase):
     def test_content_crop_uses_transform_percentage_units_and_shared_values(self):
         layout = source(UI / "media-layout.slint")
         for transform, crop, shared in (
-            ("Scale", "Video Zoom", "scale"),
+            ("Scale", "Content Zoom", "scale"),
             ("Position X", "Content X", "position-x"),
             ("Position Y", "Content Y", "position-y"),
         ):
@@ -216,11 +216,13 @@ class SharedLayoutContractTests(unittest.TestCase):
         self.assertIn("property <float> scale: 1.2;", layout)
         self.assertIn("property <float> position-y: 0.09;", layout)
         self.assertIn("property <float> position-x: 0;", layout)
-        for label, default in (("Video Zoom", "1.2"), ("Content X", "0"), ("Content Y", "0.09")):
+        for label, default in (("Content Zoom", "1.2"), ("Content X", "0"), ("Content Y", "0.09")):
             row = next(line for line in layout.splitlines() if f'label:"{label}"' in line)
             self.assertIn(f"default-value:{default};", row)
         self.assertIn("scale = selected.scale; position-x = selected.offset-x; position-y = selected.offset-y;", layout)
         self.assertIn("Keyframes.animation-scope == 1,1,0,0,Adjustment.rotation", layout)
+        self.assertEqual(layout.count('root.page == 0 && Adjustment.canvas-content-only ? 3 : root.page'), 2)
+        self.assertIn('Keyframes.apply-adjustment(root.effective-page,', layout)
 
 
     def test_stable_canvas_and_particle_target_scopes(self):
