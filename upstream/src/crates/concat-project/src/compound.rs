@@ -233,6 +233,7 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
         // Reject an incompatible active render hierarchy before committing a parent edit.
         render_specs_with_styles(t,&styles)?;
     }else if styles.remove(id).is_none(){return Ok(Outcome::default());}
+    render_specs_with_styles(t,&styles)?;
     write_styles(project.active_mut(),&styles)?;
     Ok(Outcome{created_id:None,applied:true})
 }
@@ -245,6 +246,15 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
     let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
     if !(1..=512).contains(&node.member_ids.len()){return Err(refused("Compound requires 1–512 members"));}
     if factor==1.0{return Ok(Outcome::default());}
+    let styles=parent_styles(project.active())?;
+    let mut ancestor=node.parent_id.as_ref();
+    while let Some(parent)=ancestor {
+        if styles.get(parent).is_some_and(|style|!style.keys.is_empty()||style.motion.is_some()
+            ||style.effects.iter().any(|effect|!effect.keys.is_empty())){
+            return Err(refused("Retime the enclosing animated compound or edit its appearance first"));
+        }
+        ancestor=hierarchy.get(parent).and_then(|n|n.parent_id.as_ref());
+    }
     let members:HashSet<_>=node.member_ids.iter().map(String::as_str).collect();
     let mut staged=project.clone();
     let touched:HashSet<String>=project.active().clips.iter().filter(|c|members.contains(c.id.as_str())).map(|c|c.track_id.clone()).collect();
@@ -281,9 +291,12 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             }
         }
         c.fade_in/=factor;c.fade_out/=factor;
+        if !c.fade_in.is_finite()||!c.fade_out.is_finite()||c.fade_in<0.0||c.fade_out<0.0{
+            return Err(refused("Compound speed produces invalid audio fades"));
+        }
         if let Some(cut)=&mut c.transition_in{
             cut.duration/=factor;
-            if !cut.duration.is_finite()||cut.duration<MIN_CLIP_DURATION{return Err(refused("Compound speed makes a transition too short"));}
+            if !cut.duration.is_finite()||cut.duration<crate::model::ranges::MIN_TRANSITION{return Err(refused("Compound speed makes a transition too short"));}
             c.extra.remove("concatRandomTransition");
         }
     }
@@ -651,7 +664,7 @@ fn rejoin(before:&Project,after:&mut Project,scope:&Scope)->Result<(),CommandErr
     after.active_mut().clips=merged;
     Ok(())
 }
-fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Result<(),CommandError>{
+fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nested_split:bool)->Result<(),CommandError>{
     if !after.media.starts_with(&before.media)||before.fonts!=after.fonts||before.active_timeline_id!=after.active_timeline_id||before.extra!=after.extra
         ||before.timelines.len()!=after.timelines.len()||before.active().tracks!=after.active().tracks
         ||before.active().extra.iter().filter(|(k,_)|k.as_str()!=PARENT_STYLES_KEY).ne(after.active().extra.iter().filter(|(k,_)|k.as_str()!=PARENT_STYLES_KEY))
@@ -700,7 +713,10 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
     if old_styles.iter().any(|(id,style)| {
         let deleted_inside = !hierarchy.contains_key(id)
             && old_nodes.get(id).is_some_and(|node|node.member_ids.iter().all(|child|scope.members.contains(child)));
-        !deleted_inside && new_styles.get(id)!=Some(style)
+        let split_inside=nested_split && !scope.suffix.contains(id)
+            && old_nodes.get(id).is_some_and(|node|node.member_ids.iter().all(|child|scope.members.contains(child)))
+            && hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|child|touched.contains(child)));
+        !deleted_inside && !split_inside && new_styles.get(id)!=Some(style)
     }){
         return Err(refused("Scoped child edit changed an existing parent appearance"));
     }
@@ -709,7 +725,8 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
     // and ancestor appearance remain untouched.
     for (id,_) in new_styles.iter().filter(|(id,_)|!old_styles.contains_key(*id)){
         if old_nodes.contains_key(id)
-            ||!hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|child|touched.contains(child)&&before.active().clip(child).is_none())){
+            ||!hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|child|touched.contains(child)
+                &&(nested_split||before.active().clip(child).is_none()))){
             return Err(refused("Scoped edit created an invalid compound parent appearance"));
         }
     }
@@ -740,6 +757,7 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
     let isolated=requires_isolation(&command);
     if isolated{isolate(&mut staged,&scope);}
     let original_children=staged.clone();
+    let nested_split=matches!(&command,Command::SplitClips{..});
     let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
     if linked{validate_audio_links(staged.active(),None)?;}
     if isolated{
@@ -747,7 +765,7 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
         drag_edit::validate_exact_geometry(&original_children,&staged,&touched)?;
         rejoin(project,&mut staged,&scope)?;
     }
-    restore(project,&mut staged,&scope,locked)?;
+    restore(project,&mut staged,&scope,locked,nested_split)?;
     if outcome.applied{*project=staged;*mint=next;}
     Ok(outcome)
 }
@@ -764,7 +782,7 @@ pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragP
         drag_edit::validate_exact_geometry(&staged,&preview.project,&touched)?;
         rejoin(project,&mut preview.project,&scope)?;
     }
-    restore(project,&mut preview.project,&scope,&request.locked_tracks)?;
+    restore(project,&mut preview.project,&scope,&request.locked_tracks,false)?;
     Ok(preview)
 }
 
@@ -783,6 +801,24 @@ mod singleton_tests {
         let before = p.clone();
         assert!(set_parent_style(&mut p, "g1", Some(CompoundStyle::default()), &[]).is_err());
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn scoped_nested_split_preserves_outer_style() {
+        let mut p=Project::new();let mut mint=IdMint::default();
+        for (id,start) in [("a",0.0),("b",2.0)] {
+            let mut c=Clip::blank(id,"T1",ClipKind::Image,"still",start,2.0);
+            set_path(&mut c,vec!["inner".into(),"outer".into()],vec!["inner".into(),"outer".into()]);
+            p.active_mut().clips.push(Arc::new(c));
+        }
+        mint.adopt_project(&p);
+        let style=CompoundStyle{opacity:0.5,..Default::default()};
+        set_parent_style(&mut p,"inner",Some(style.clone()),&[]).unwrap();
+        set_parent_style(&mut p,"outer",Some(style.clone()),&[]).unwrap();
+        apply(&mut p,&mut mint,"outer",&[],Command::SplitClips{clip_ids:vec!["a".into(),"b".into()],time:2.0}).unwrap();
+        let styles=parent_styles(p.active()).unwrap();
+        assert_eq!(styles.len(),3);
+        assert_eq!(styles["outer"],style);
     }
 
     #[test]
