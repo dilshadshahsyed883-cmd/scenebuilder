@@ -1623,6 +1623,28 @@ mod bulk_property_reconciliation_tests {
     use super::*;
 
     #[test]
+    fn failed_structural_batch_restores_id_mint() {
+        let mut project = Project::new();
+        for (id, start) in [("c1", 0.0), ("c2", 2.0)] {
+            project.active_mut().clips.push(Arc::new(Clip::blank(
+                id, "T1", ClipKind::Image, "still", start, 2.0,
+            )));
+        }
+        let mut mint = IdMint::default();
+        mint.adopt_project(&project);
+        let before = project.clone();
+        let mut expected = mint.clone();
+        let ids = vec!["c1".to_owned(), "c2".to_owned()];
+        let command = Command::Batch { commands: vec![
+            Command::SetClipGroup { clip_ids: ids.clone(), locked_tracks: vec![], grouped: true },
+            Command::SetClipGroupCollapsed { clip_ids: ids, locked_tracks: vec!["T1".into()], collapsed: true },
+        ] };
+        assert!(apply(&mut project, &mut mint, command).is_err());
+        assert_eq!(project, before);
+        assert_eq!(mint.next("g"), expected.next("g"));
+    }
+
+    #[test]
     fn property_batch_matches_sequential_reconciliation_and_rejects_invalid_patch() {
         let mut before = Project::new();
         for i in 0..4 {
