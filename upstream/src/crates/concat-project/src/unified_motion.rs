@@ -57,6 +57,18 @@ impl Slots{
     pub fn get(&self,p:Phase)->Option<Slot>{match p{Phase::In=>self.entrance,Phase::Out=>self.out,Phase::Combo=>self.combo}}
     pub fn set(&mut self,p:Phase,v:Option<Slot>){match p{Phase::In=>self.entrance=v,Phase::Out=>self.out=v,Phase::Combo=>self.combo=v}}
     pub fn empty(&self)->bool{self.entrance.is_none()&&self.out.is_none()&&self.combo.is_none()}
+    pub fn patch(&mut self,value:&Value)->Result<(),String>{
+        let patch=value.as_object().filter(|m|!m.is_empty()).ok_or_else(||error("Supply an animation slot"))?;
+        for (name,raw) in patch{
+            let phase=Phase::parse(name).ok_or_else(||error("Unknown animation phase"))?;
+            let slot=if raw.is_null(){None}else{
+                let i=raw["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok()).filter(|i|compatible(*i,phase)).ok_or_else(||error("Incompatible animation preset"))?;
+                Some(Slot{preset_index:i})
+            };
+            self.set(phase,slot);
+        }
+        Ok(())
+    }
     pub fn valid(&self)->bool{[Phase::In,Phase::Out,Phase::Combo].into_iter().all(|p|self.get(p).is_none_or(|s|compatible(s.preset_index,p)))}
 }
 pub fn saved(clip:&Clip)->Option<Slots>{

@@ -861,23 +861,9 @@ pub fn project_style_plan(style:&concat_project::project_style::ProjectStyle,pro
     let mut plan=concat_project::project_style::plan(style,project,locked)?;
     let frame=1.0/project.active().video.rate().max(1.0);
     for slot in std::mem::take(&mut plan.slots){
-        if let Ok(slots)=serde_json::from_value::<concat_project::unified_motion::Slots>(slot.settings.clone()){
-            plan.commands.push(concat_project::unified_motion::command_for_slots(&slot.base,frame,&slots)?);
-            continue;
-        }
-        let pair:MotionPair=serde_json::from_value(slot.settings.clone()).map_err(|e|e.to_string())?;
-        let smart=pair.entrance.iter().chain(pair.exit.iter()).any(|s|s.smart);
-        let canvas=pair.entrance.iter().chain(pair.exit.iter()).any(|s|!s.smart&&canvas_preset_index(s.preset_index).is_some());
-        let owned=concat_project::motion_preset::generated_ownership(&slot.base);
-        if smart&&owned.as_ref().is_some_and(|o|o.style.is_some()){
-            return Err("Clear legacy styled motion explicitly before Smart slots".into());
-        }
-        let base=concat_project::motion_preset::preset_base(&slot.base,std::iter::empty())
-            .ok_or("Manual animation keys are protected")?;
-        let keys=motion_pair_keys(&base,&pair,frame).map_err(|e|e.message)?;
-        let preset=if canvas{"canvas-motion.in-out"}else if smart{"smart-motion.in-out"}else{"motion.in-out"};
-        plan.commands.push(Command::ApplyGeneratedMotion{clip_id:slot.base.id.clone(),expected_keys:slot.base.keys.clone(),
-            keys,preset:preset.into(),canvas_style:None,recipe:Some(json!({"version":1,"slotSettings":slot.settings}))});
+        let mut slots=concat_project::unified_motion::Slots::default();
+        slots.patch(&slot.settings)?;
+        if !slots.empty(){plan.commands.push(concat_project::unified_motion::command_for_slots(&slot.base,frame,&slots)?);}
     }
     Ok(plan)
 }
@@ -956,76 +942,32 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
         let phase=match index{8=>"in",41=>"out",_=>"combo"};
         return compound_motion_style(style,duration,frame,size,&json!({"mode":"unified","presetIndex":index,"settings":{"phase":phase}}));
     }
-    if mode=="unified"{
+    let command=if mode=="unified"{
         use concat_project::unified_motion::{self,Phase};
-        let phase=raw["settings"]["phase"].as_str().and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
+        let settings=raw["settings"].as_object().filter(|m|m.len()==1).ok_or_else(||invalid("Supply only the animation phase"))?;
+        let phase=settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
         let index=raw.get("presetIndex").map(|v|v.as_i64().and_then(|n|i32::try_from(n).ok()).ok_or_else(||invalid("Invalid animation index"))).transpose()?;
-        if let Some(command)=unified_motion::command(&target,frame,phase,index).map_err(|e|refused(&e))?{
-            match command{
-                Command::ApplyGeneratedMotion{expected_keys,keys,preset,canvas_style,recipe,..}=>{
-                    concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected_keys,keys,preset,canvas_style,recipe).map_err(|e|refused(&e.to_string()))?;
-                },
-                Command::ClearGeneratedMotion{expected_keys,..}=>{
-                    concat_project::motion_preset::clear_generated(&mut target,&expected_keys).map_err(|e|refused(&e.to_string()))?;
-                },
-                _=>return Err(refused("Unexpected native animation command")),
-            }
-        }
+        unified_motion::command(&target,frame,phase,index).map_err(|e|refused(&e))?
+    }else if mode=="slots"{
+        use concat_project::unified_motion;
+        let mut slots=unified_motion::saved(&target).unwrap_or_default();
+        let before=slots.clone();
+        slots.patch(&raw["settings"]).map_err(|e|refused(&e))?;
+        if slots==before{None}else{Some(unified_motion::command_for_slots(&target,frame,&slots).map_err(|e|refused(&e))?)}
     }else if mode=="clear"{
         if concat_project::motion_preset::generated_ownership(&target).is_none(){return Err(refused("No intact generated parent motion; authored keys are protected"));}
-        concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;
-    }else{
-        let base=concat_project::motion_preset::preset_base(&target,std::iter::empty()).ok_or_else(||refused("Authored parent keys are protected"))?.into_owned();
-        if mode=="slots"{
-            let previous=concat_project::motion_preset::generated_ownership(&target).and_then(|o|o.recipe).and_then(|r|r.get("slotSettings").cloned());
-            let merged=merged_motion_slots(previous.as_ref(),raw.get("settings").ok_or_else(||invalid("Supply IN/OUT settings"))?)?;
-            let pair:MotionPair=serde_json::from_value(merged.clone()).map_err(|e|invalid(&e.to_string()))?;
-            if pair.entrance.is_none()&&pair.exit.is_none(){
-                if previous.is_some(){concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;}
-                else{return Err(refused("No parent animation slots to clear"));}
-            }else{
-                let smart=pair.entrance.iter().chain(pair.exit.iter()).any(|s|s.smart);
-                if smart&&concat_project::motion_preset::generated_ownership(&target).is_some_and(|o|o.style.is_some()){return Err(refused("Clear legacy styled parent motion explicitly before Smart slots"));}
-                let keys=motion_pair_keys(&base,&pair,frame)?;
-                concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,if smart{"smart-motion.in-out".into()}else{"motion.in-out".into()},None,Some(json!({"version":1,"slotSettings":merged}))).map_err(|e|refused(&e.to_string()))?;
-            }
-        }else if mode=="smart_preset"{
-            use concat_project::canvas_motion::{CanvasMotionControls,CanvasMotionPreset};
-            let index=match (raw.get("presetId"),raw.get("presetIndex")){
-                (Some(id),None)=>(0..59).find(|i|canvas_preset_index(*i).is_some()&&animation_favourite_id(*i).is_some_and(|legacy|id.as_str()==Some(legacy)||id.as_str()==Some(legacy.replacen("canvas-motion.","smart-motion.",1).as_str()))).ok_or_else(||invalid("Unknown Smart Motion preset ID"))?,
-                (None,Some(index))=>index.as_i64().and_then(|i|i32::try_from(i).ok()).ok_or_else(||invalid("Invalid parent preset index"))?,
-                _=>return Err(invalid("Specify exactly one presetId or presetIndex")),
-            };
-            let preset=canvas_preset_index(index).and_then(CanvasMotionPreset::from_index).ok_or_else(||invalid("Unknown Smart Motion preset"))?;
-            let controls=smart_motion_override(CanvasMotionControls::smart_defaults(),raw.get("settings"))?;
-            let extra=smart_motion_extra_override(Default::default(),raw.get("settings"))?;
-            let command=preset.smart_command_with(&target,frame,controls,extra).map_err(|e|refused(&format!("Smart Motion parent: {e:?}")))?;
-            if let Command::ApplyGeneratedMotion{expected_keys,keys,preset,canvas_style,recipe,..}=command{
+        Some(Command::ClearGeneratedMotion{clip_id:target.id.clone(),expected_keys:expected})
+    }else{return Err(invalid("Unknown parent motion mode"));};
+    if let Some(command)=command{
+        match command{
+            Command::ApplyGeneratedMotion{expected_keys,keys,preset,canvas_style,recipe,..}=>{
                 concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected_keys,keys,preset,canvas_style,recipe).map_err(|e|refused(&e.to_string()))?;
-            }else{return Err(refused("Unexpected Smart Motion authoring command"));}
-        }else if mode=="preset"{
-            let index=match (raw.get("presetId"),raw.get("presetIndex")){
-                (Some(id),None)=>(0..59).find(|i|animation_favourite_id(*i)==id.as_str()).ok_or_else(||invalid("Unknown parent animation preset ID"))?,
-                (None,Some(index))=>index.as_i64().and_then(|i|i32::try_from(i).ok()).ok_or_else(||invalid("Invalid parent preset index"))?,
-                _=>return Err(invalid("Specify exactly one presetId or presetIndex")),
-            };
-            let preset=slot_preset(index).ok_or_else(||invalid("Unknown parent animation preset"))?;
-            let canvas=matches!(preset,MotionKind::Canvas(_));
-            let mut settings=concat_project::animation_settings::Settings::default();
-            // A parent is a transparent surface, not an independent canvas
-            // background. Do not manufacture opaque background fill.
-            settings.canvas.blur=0.0;
-            if let Some(value)=raw.get("settings"){settings=animation_override(settings,value,canvas)?;}
-            if canvas&&settings.canvas.blur!=0.0{return Err(refused("Canvas background blur is child-only; use a parent Gaussian Blur effect instead"));}
-            let keys=match preset{
-                MotionKind::Basic(p)=>{let mut c=settings.physics;if settings.canvas.auto_fit{c.duration=1.0;c.speed=1.0;}p.keys_with(&base,frame,c.strength,c.duration,c.speed).map(|r|r.0)},
-                MotionKind::Physics(p)=>{let mut c=settings.physics;if settings.canvas.auto_fit{c.duration=1.0;}p.keys_with(&base,frame,c).map(|r|r.0)},
-                MotionKind::Canvas(p)=>p.keys(&base,frame,settings.canvas),
-            }.map_err(|_|refused("Native preset cannot generate compound motion"))?;
-            let mask=if canvas&&settings.corners>0.0{concat_project::canvas_motion::rounded_mask(size.0,size.1,settings.corners)}else{None};
-            let canvas_style=canvas.then_some((0.0,mask));
-            concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected,keys,motion_id(preset).into(),canvas_style,Some(json!({"version":1,"presetIndex":index,"settings":settings}))).map_err(|e|refused(&e.to_string()))?;
-        }else{return Err(invalid("Unknown parent motion mode"));}
+            },
+            Command::ClearGeneratedMotion{expected_keys,..}=>{
+                concat_project::motion_preset::clear_generated(&mut target,&expected_keys).map_err(|e|refused(&e.to_string()))?;
+            },
+            _=>return Err(refused("Unexpected native animation command")),
+        }
     }
     let mut next=style.clone();next.update_from_target(target);
     next.validate().map_err(|e|refused(&e.to_string()))?;
@@ -1875,13 +1817,13 @@ pub trait NativeEditor {
         // Former authoring names are adapters into automatic motion.
         // Explicit controls are accepted for API compatibility, but the
         // new automatic timing and amplitude policy is authoritative.
-        if action=="bulk_animation"&&matches!(mode,"apply"|"random"|"favorites"|"remove"|"canvas_random"|"canvas_favorites"|"smart_apply"|"smart_random"|"smart_favorites"){
+        if action=="bulk_animation"&&matches!(mode,"apply"|"random"|"favorites"|"canvas_random"|"canvas_favorites"|"smart_apply"|"smart_random"|"smart_favorites"){
             let index=op["presetIndex"].as_i64();
             let fixed=matches!(mode,"apply"|"smart_apply");
             if fixed&&index.is_none(){return Err(invalid("Supply an animation preset index"));}
             if !fixed&&op.get("presetIndex").is_some(){return Err(invalid("Random/remove does not accept a fixed preset"));}
             let phase=match index{Some(8)=>"in",Some(41)=>"out",_=>"combo"};
-            let new_mode=match mode{"apply"|"smart_apply"=>"unified","remove"=>"unified_remove","favorites"|"canvas_favorites"|"smart_favorites"=>"unified_favorites",_=>"unified_random"};
+            let new_mode=match mode{"apply"|"smart_apply"=>"unified","favorites"|"canvas_favorites"|"smart_favorites"=>"unified_favorites",_=>"unified_random"};
             let mut normalized=op.clone();
             normalized["mode"]=json!(new_mode);
             normalized["settings"]=json!({"phase":phase});
@@ -1994,159 +1936,16 @@ pub trait NativeEditor {
                     if concat_project::motion_preset::generated_ownership(c).is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone()});}}
             }
             ("bulk_animation","in_out")=>{
-                use concat_project::unified_motion::{self,Phase,Slot};
+                use concat_project::unified_motion;
                 if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
                 if op.get("presetIndex").is_some(){return Err(invalid("IN/OUT uses independent slot preset indexes"));}
-                let patch=op["settings"].as_object().filter(|m|!m.is_empty()&&m.keys().all(|p|p=="in"||p=="out"||p=="combo")).ok_or_else(||invalid("Supply an animation slot"))?;
                 let frame=1.0/self.timeline().video.rate();
                 for id in &ids{
                     let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
                     let mut slots=unified_motion::saved(c).unwrap_or_default();
                     let before=slots.clone();
-                    for (phase,raw) in patch{
-                        let phase=Phase::parse(phase).ok_or_else(||invalid("Unknown animation phase"))?;
-                        let slot=if raw.is_null(){None}else{
-                            let i=raw["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok()).filter(|i|unified_motion::compatible(*i,phase)).ok_or_else(||invalid("Incompatible animation preset"))?;
-                            Some(Slot{preset_index:i})
-                        };
-                        slots.set(phase,slot);
-                    }
+                    slots.patch(&op["settings"]).map_err(|e|refused(&e))?;
                     if slots!=before{commands.push(unified_motion::command_for_slots(c,frame,&slots).map_err(|e|refused(&e))?);}
-                }
-            }
-            ("bulk_animation","smart_apply"|"smart_random"|"smart_favorites")=>{
-                use concat_project::canvas_motion::CanvasMotionPreset;
-                if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
-                if explicit_seconds.is_some() && op.get("settings").and_then(Value::as_object).is_some_and(|fields|fields.keys().any(|k|matches!(k.as_str(),"duration_seconds"|"auto_fit"))){
-                    return Err(invalid("durationSeconds replaces duration_seconds and auto_fit"));
-                }
-                let pool:Vec<i32>=if mode=="smart_apply"{
-                    vec![op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok())
-                        .filter(|i|canvas_preset_index(*i).is_some()).ok_or_else(||invalid("Smart Motion requires a Canvas motion catalogue index"))?]
-                }else{
-                    if op.get("presetIndex").is_some(){return Err(invalid("Random Smart Motion does not take a fixed preset index"));}
-                    (0..=58).filter(|i|canvas_preset_index(*i).is_some())
-                        .filter(|i|mode!="smart_favorites"||animation_favourite_id(*i).is_some_and(|id|starred(prefs,"physicsMotionFavourites",id))).collect()
-                };
-                if pool.is_empty(){return Err(refused("Star a Canvas Motion preset first"));}
-                let mut configured=std::collections::BTreeMap::new();
-                for index in &pool{
-                    let defaults=smart_motion_saved_controls(prefs,*index);
-                    let mut controls=smart_motion_override(defaults,op.get("settings"))?;
-                    if let Some(seconds)=explicit_seconds{controls.auto_fit=false;controls.duration_seconds=seconds;}
-                    let extra=smart_motion_extra_override(smart_motion_saved_extra(prefs,*index),op.get("settings"))?;
-                    configured.insert(*index,(controls,extra));
-                }
-                let frame=1.0/self.timeline().video.rate();
-                let salt=format!("{mode}:{}",stable_project_seed(&before)?);
-                let mut previous=None;
-                for id in &ids{
-                    let clip=self.clip(id).ok_or_else(||refused("Missing clip"))?;
-                    let Some(index)=deterministic_pick(&pool,&salt,id,previous) else{continue;};
-                    let preset=canvas_preset_index(index).and_then(CanvasMotionPreset::from_index)
-                        .ok_or_else(||invalid("Unknown Smart Motion preset"))?;
-                    let (mut per_clip,extra)=*configured.get(&index).ok_or_else(||invalid("Missing Smart Motion configuration"))?;
-                    per_clip.seed=clip.id.bytes().fold(per_clip.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
-                    // Never silently remove a legacy motion-owned background or
-                    // manually authored animation. Abort the entire explicit batch.
-                    let command=preset.smart_command_with(clip,frame,per_clip,extra).map_err(|e|refused(&format!("Smart Motion target {id}: {e:?}")))?;
-                    commands.push(command);
-                    previous=Some(index);
-                }
-            }
-            ("bulk_animation","apply"|"random"|"favorites"|"canvas_random"|"canvas_favorites")=>{
-                if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
-                let is_canvas=matches!(mode,"canvas_random"|"canvas_favorites");
-                let favorite=matches!(mode,"favorites"|"canvas_favorites");
-                let pool:Vec<_>=if mode=="apply"{
-                    vec![op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok()).filter(|i|animation_favourite_id(*i).is_some()).ok_or_else(||invalid("Unknown animation index"))?]
-                }else{
-                    if op.get("presetIndex").is_some(){return Err(invalid("Random animation does not take a preset index"));}
-                    (0..=58).filter(|i|canvas_preset_index(*i).is_some()==is_canvas)
-                        .filter(|i|!favorite||animation_favourite_id(*i).is_some_and(|id|starred(prefs,"physicsMotionFavourites",id))).collect()
-                };
-                if pool.is_empty(){return Err(refused("No compatible animation presets; star native presets in Concat first"));}
-                let canvas_family=canvas_preset_index(pool[0]).is_some();
-                let mut settings=concat_project::animation_settings::Settings::default();
-                if let Some(v)=op.get("settings"){
-                    if explicit_seconds.is_some() && ["duration","duration_seconds","auto_fit"].iter().any(|key|v.get(*key).is_some()){
-                        return Err(invalid("durationSeconds replaces duration, duration_seconds and auto_fit"));
-                    }
-                    settings=animation_override(settings,v,canvas_family)?;
-                }
-                let frame=1.0/self.timeline().video.rate();
-                let mut previous=None;
-                let salt=format!("{mode}:{}",stable_project_seed(&before)?);
-                for id in &ids{
-                    let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
-                    let eligible:Vec<_>=pool.iter().copied().filter(|i|{
-                        let p=if let Some(n)=canvas_preset_index(*i){CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)}else{animation_from_index(*i)};
-                        p.is_some_and(|p|animation_allowed(c,p))
-                    }).collect();
-                    let Some(index)=deterministic_pick(&eligible,&salt,id,previous) else{continue;};
-                    let preset=if let Some(n)=canvas_preset_index(index){CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)}else{animation_from_index(index)}.ok_or_else(||invalid("Unknown animation"))?;
-                    let Some(base)=concat_project::motion_preset::preset_base(c,std::iter::empty()) else{continue;};
-                    if let Some(seconds)=explicit_seconds{
-                        let mut configured=settings.clone();
-                        let style=if matches!(preset,MotionKind::Canvas(_)){
-                            configured.canvas.seed=c.id.bytes().fold(configured.canvas.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
-                            let mask=if configured.corners>0.0{self.project().media_by_id(&c.media_id).and_then(|m|Some((m.width?,m.height?))).and_then(|(w,h)|concat_project::canvas_motion::rounded_mask(w,h,configured.corners))}else{None};
-                            Some((configured.canvas.blur,mask))
-                        }else{None};
-                        let keys=timed_animation_keys(&base,preset,frame,seconds,configured)?;
-                        commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:motion_id(preset).into(),canvas_style:style,recipe:Some(json!({"version":1,"durationSeconds":seconds,"settings":op["settings"],"frame":frame}))});
-                        previous=Some(index);
-                        continue;
-                    }
-                    let generated=match preset{
-                        MotionKind::Basic(p)=>{let mut a=settings.physics;if settings.canvas.auto_fit{a.duration=1.0;a.speed=1.0;}
-                            p.keys_with(&base,frame,a.strength,a.duration,a.speed).ok().map(|v|(v.0,recipe(frame,a),None))},
-                        MotionKind::Physics(p)=>{let mut a=settings.physics;if settings.canvas.auto_fit{a.duration=1.0;}
-                            p.keys_with(&base,frame,a).ok().map(|v|(v.0,recipe(frame,a),None))},
-                        MotionKind::Canvas(p)=>{let mut a=settings.canvas;a.seed=c.id.bytes().fold(a.seed.wrapping_add(0xcbf29ce484222325),|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
-                            let mask=if settings.corners>0.0{self.project().media_by_id(&c.media_id).and_then(|m|Some((m.width?,m.height?))).and_then(|(w,h)|concat_project::canvas_motion::rounded_mask(w,h,settings.corners))}else{None};
-                            p.keys(&base,frame,a).ok().map(|keys|(keys,recipe(frame,a),Some((a.blur,mask))))},
-                    };
-                    if let Some((keys,wire,style))=generated{
-                        commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:motion_id(preset).into(),canvas_style:style,recipe:Some(wire)});
-                        previous=Some(index);
-                    }
-                }
-            }
-            ("bulk_effects","random")=>{
-                if op.get("presetId").is_some()||op.get("settings").is_some(){return Err(invalid("Random effects do not accept a fixed preset or settings"));}
-                let pool:Vec<_>=["concat.exposure","concat.contrast"].into_iter().filter(|id|gpu_catalogue_has("video_effects",id)).collect();
-                let mut previous=None;
-                for id in &ids{
-                    let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
-                    // Do not overwrite an existing authored effect.
-                    let eligible:Vec<_>=pool.iter().copied().filter(|p|!c.video_effects.iter().any(|e|e.id==*p)).collect();
-                    let Some(preset)=deterministic_pick(&eligible,"effect",id,previous) else{continue;};
-                    let base=gpu_effect_preset(preset).ok_or_else(||invalid("Missing native effect"))?;
-                    if let Some(effects)=effect_chain_edit(&c.video_effects,&base,&Default::default(),false,0){
-                        commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{video_effects:Some(effects),..Default::default()}});
-                        previous=Some(preset);
-                    }
-                }
-            }
-            ("bulk_effects","apply"|"particle"|"remove_preset")=>{
-                let id=op["presetId"].as_str().ok_or_else(||invalid("Missing effect ID"))?;
-                let remove=mode=="remove_preset";
-                let overrides=if remove{Default::default()}else{effect_overrides(id,op.get("settings"))?};
-                let base=gpu_effect_preset(id).unwrap_or_else(||AppliedFilter::new(id));
-                for target in &ids{
-                    let c=self.clip(target).ok_or_else(||refused("Missing clip"))?;
-                    let seed=c.id.bytes().fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
-                    if let Some(effects)=effect_chain_edit(&c.video_effects,&base,&overrides,remove,seed){
-                        commands.push(Command::UpdateClip{clip_id:target.clone(),patch:ClipPatch{video_effects:Some(effects),..Default::default()}});
-                    }
-                }
-            }
-            ("bulk_effects","remove"|"remove_particles")=>{
-                for id in &ids{let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
-                    let mut chain=c.video_effects.clone();
-                    chain.retain(|e|mode=="remove_particles"&&!e.id.starts_with("concat.particles-"));
-                    if chain!=c.video_effects{commands.push(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{video_effects:Some(chain),..Default::default()}});}
                 }
             }
             ("bulk_transition","remove")=>{

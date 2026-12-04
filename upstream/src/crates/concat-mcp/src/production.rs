@@ -218,7 +218,7 @@ fn animation_settings_schema()->Value {
     let slot=json!({"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
         "required":["presetIndex","durationSeconds"],"properties":{"presetIndex":{"type":"integer","minimum":0,"maximum":58},
         "durationSeconds":n(0.1,3600.0),"smart":{"type":"boolean"},"settings":phase_controls}}]});
-    json!({"description":"Automatic unified authoring: supply phase in/out/combo. Former modes accept their settings as adapters; timing and amplitude are determined by the native engine. Omit a slot to retain it; null removes it.",
+    json!({"description":"Automatic unified authoring: supply phase in/out/combo. Former modes accept their settings as adapters; timing and amplitude are determined by the native engine. Omit a slot to retain it; null removes it. Explicit legacy remove clears all generated motion; unified_remove clears only the requested phase.",
         "anyOf":[controls,{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"in":slot.clone(),"out":slot.clone(),"combo":slot}},{"type":"object","required":["phase"],"additionalProperties":false,"properties":{"phase":{"enum":["in","out","combo"]}}}]})
 }
 
