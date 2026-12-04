@@ -5060,15 +5060,71 @@ impl Studio {
         });
         members
     }
+    // Match layer roles without relying on the current timeline track order.
+    // Persisted links win; for independent compositions accept only a unique
+    // role match, rather than silently assigning style to ambiguous layers.
+    fn typography_layer_slots(members:&[&Clip],layers:&[serde_json::Value],master:Option<&str>)->Option<Vec<usize>>{
+        if members.len()!=layers.len(){return None;}
+        let mut candidates=Vec::with_capacity(members.len());
+        for c in members{
+            let mut slots=layers.iter().enumerate().filter(|(_,layer)|match c.kind{
+                model::ClipKind::Text=>layer["kind"]=="text"&&Self::typography_title(c),
+                model::ClipKind::Shape=>layer["kind"]=="shape"&&c.shape.as_ref().is_some_and(|v|layer["shape"].as_str()==Some(v.kind.id())),
+                model::ClipKind::Image=>layer["kind"]=="image",
+                model::ClipKind::Video=>layer["kind"]=="video",
+                model::ClipKind::Layer=>layer["kind"]=="blur",
+                _=>false,
+            }).map(|(i,_)|i).collect::<Vec<_>>();
+            if let Some(link)=c.extra.get("concatTypographyLink").filter(|v|master.is_some()&&v["id"].as_str()==master){
+                let slot=usize::try_from(link["slot"].as_u64()?).ok()?;
+                slots.retain(|i|*i==slot);
+            }else if slots.len()>1{
+                let spatial=slots.iter().copied().filter(|i|{
+                    let l=&layers[*i];
+                    [("offsetX",c.offset_x as f64,0.0),("offsetY",c.offset_y as f64,0.0),
+                     ("scale",c.scale as f64,1.0),("rotation",c.rotation as f64,0.0)].into_iter()
+                        .all(|(key,value,default)|(l[key].as_f64().unwrap_or(default)-value).abs()<1e-5)
+                }).collect::<Vec<_>>();
+                if !spatial.is_empty(){slots=spatial;}
+                if slots.len()>1{
+                    let named=slots.iter().copied().filter(|i|match c.kind{
+                        model::ClipKind::Text=>c.text.as_ref().is_some_and(|v|layers[*i]["content"].as_str()==Some(v.content.as_str())),
+                        model::ClipKind::Shape=>layers[*i]["name"].as_str()==Some(c.name.as_str()),
+                        _=>false,
+                    }).collect::<Vec<_>>();
+                    if !named.is_empty(){slots=named;}
+                }
+            }
+            candidates.push(slots);
+        }
+        let mut assigned=vec![None;members.len()];
+        let mut used=std::collections::BTreeSet::new();
+        loop{
+            let mut progress=false;
+            for (i,slots) in candidates.iter_mut().enumerate(){
+                if assigned[i].is_some(){continue;}
+                slots.retain(|slot|!used.contains(slot));
+                match slots.as_slice(){
+                    []=>return None,
+                    [slot]=>{assigned[i]=Some(*slot);used.insert(*slot);progress=true;},
+                    _=>{}
+                }
+            }
+            if !progress{break;}
+        }
+        assigned.into_iter().collect()
+    }
     // Reuse the native compound parameter transaction; never copy text or media
-    // into an existing scene. Match the complete ordered layer signature.
+    // into an existing scene.
     pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32,motion_mode:i32){
         self.flush_commit();
         let plan=(||->Result<Vec<serde_json::Value>,String>{
             if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2)||!matches!(style_mode,0|1|2)||!matches!(motion_mode,0|1|2){return Err("Choose a typography scope and style on the main timeline".into());}
             let name=id.strip_prefix("custom:").ok_or("Choose a saved typography template")?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
-            let layers=lib.templates.get(name).and_then(|v|v["layers"].as_array()).ok_or("Saved template has no layers")?;
+            let recipe=lib.templates.get(name).ok_or("Saved template missing")?;
+            let layers=recipe["layers"].as_array().ok_or("Saved template has no layers")?;
+            let master=recipe["templateLinkId"].as_str();
             if !layers.iter().any(|v|v["kind"]=="text"){return Err("Template has no typography layer".into());}
             let groups=if scope==1{vec![self.typography_save_target().ok_or("Select editable typography")?.0]}else{
                 self.timeline().clips.iter().filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned).or_else(||Self::typography_title(c).then(||c.id.clone()))).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
@@ -5077,16 +5133,13 @@ impl Studio {
             for group in groups{
                 let members=self.typography_members(&group);
                 if members.len()!=layers.len()||members.iter().any(|c|(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){continue;}
-                if members.iter().zip(layers).any(|(c,layer)|match c.kind{
-                    model::ClipKind::Text=>layer["kind"]!="text"||c.text.as_ref().is_none_or(|t|t.karaoke||!t.karaoke_words.is_empty()),
-                    model::ClipKind::Shape=>layer["kind"]!="shape"||layer["name"].as_str().is_some_and(|n|n!=c.name.as_str())||c.shape.as_ref().is_none_or(|v|layer["shape"].as_str()!=Some(v.kind.id())),
-                    model::ClipKind::Image=>layer["kind"]!="image",
-                    model::ClipKind::Video=>layer["kind"]!="video",
-                    model::ClipKind::Layer=>layer["kind"]!="blur",
-                    _=>true,
-                }){continue;}
+                let Some(slots)=Self::typography_layer_slots(&members,layers,master)else{
+                    if scope==1{return Err("Selected composition has incompatible or ambiguous layer roles".into());}
+                    continue;
+                };
                 let mut params=Vec::new();
-                for (c,layer) in members.iter().zip(layers){
+                for (c,slot) in members.iter().zip(&slots){
+                    let layer=&layers[*slot];
                     if c.kind==model::ClipKind::Text{
                         let mut patch=serde_json::Map::new();
                         if style_mode!=1{
@@ -5122,7 +5175,8 @@ impl Studio {
                     }
                 }
                 if motion_mode!=0{
-                    for (c,layer) in members.iter().zip(layers){
+                    for (c,slot) in members.iter().zip(&slots){
+                        let layer=&layers[*slot];
                         if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
                         let mut motion=serde_json::Map::new();
                         for key in ["scale","offsetX","offsetY","rotation","opacity"]{
@@ -5167,13 +5221,13 @@ impl Studio {
             for group in groups{
                 let members=self.typography_members(&group);
                 if members.is_empty()||members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)||(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))){return Err("Linked target contains protected layers".into());}
-                if let Some(layers)=layers{
-                    if members.len()!=layers.len()||mode!=1&&members.iter().zip(layers).any(|(c,v)|match c.kind{
-                        model::ClipKind::Text=>v["kind"]!="text",
-                        model::ClipKind::Shape=>v["kind"]!="shape"||c.shape.as_ref().is_none_or(|s|v["shape"].as_str()!=Some(s.kind.id())),
-                        model::ClipKind::Image=>v["kind"]!="image",model::ClipKind::Video=>v["kind"]!="video",model::ClipKind::Layer=>v["kind"]!="blur",_=>true
-                    }){return Err("Master layout changed; relink a compatible composition".into());}
-                }
+                let slots=if mode==0{
+                    Some(Self::typography_layer_slots(&members,layers.ok_or("Master layers missing")?,master)
+                        .ok_or("Master layout is incompatible or has ambiguous layer roles")?)
+                }else{
+                    if mode==1&&layers.is_some_and(|ls|ls.len()!=members.len()){return Err("Master layout changed; relink a compatible composition".into());}
+                    None
+                };
                 let mut params=Vec::new();
                 let mut used_slots=std::collections::BTreeSet::new();
                 for (position,c) in members.iter().enumerate(){
@@ -5184,7 +5238,7 @@ impl Studio {
                         let layer=layers.and_then(|ls|ls.get(slot)).ok_or("Master layer missing")?;
                         if !used_slots.insert(slot)||match c.kind{model::ClipKind::Text=>layer["kind"]!="text",model::ClipKind::Shape=>layer["kind"]!="shape"||c.shape.as_ref().is_none_or(|shape|layer["shape"].as_str()!=Some(shape.kind.id())),_=>true}{return Err("Master layer identity changed".into());}
                         slot
-                    }else{position};
+                    }else{slots.as_ref().map_or(position,|slots|slots[position])};
                     let (field,value)=match mode{
                         0=>{if link.is_some_and(|v|v["id"].as_str()==master&&v["slot"].as_u64()==Some(index as u64)){continue;}("typographyLink",serde_json::json!({"id":master,"slot":index}))},
                         2=>{if link.is_none(){continue;}("typographyLink",serde_json::Value::Null)},
