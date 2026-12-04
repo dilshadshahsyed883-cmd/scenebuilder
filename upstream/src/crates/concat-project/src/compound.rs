@@ -42,12 +42,13 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
         let ids=path(c);let mut seen=HashSet::new();
         if !ids.is_empty() && (!c.start.is_finite() || !c.duration.is_finite() || c.start<0.0 || c.duration<=0.0 || !(c.start+c.duration).is_finite()){return Err(refused("Invalid compound member timing"));}
         for (i,id) in ids.iter().enumerate(){
-            if ids.len()>17||id.len()>128||!seen.insert(id){return Err(refused("Invalid or cyclic compound hierarchy"));}
+            if ids.len()>17||id.is_empty()||id.len()>128||!seen.insert(id){return Err(refused("Invalid or cyclic compound hierarchy"));}
             let parent=ids.get(i+1).cloned();
             let node=nodes.entry(id.clone()).or_insert_with(||CompoundNode{id:id.clone(),parent_id:parent.clone(),child_groups:vec![],direct_clip_ids:vec![],member_ids:vec![],origin:c.start,duration:c.duration});
             if node.parent_id!=parent{return Err(refused("Compound node has multiple parents"));}
             let end=(node.origin+node.duration).max(c.start+c.duration);
             node.origin=node.origin.min(c.start);node.duration=end-node.origin;
+            if node.member_ids.contains(&c.id){return Err(refused("Duplicate compound member identity"));}
             node.member_ids.push(c.id.clone());
             if i==0{node.direct_clip_ids.push(c.id.clone());}else if !node.child_groups.contains(&ids[i-1]){node.child_groups.push(ids[i-1].clone());}
         }
@@ -430,10 +431,7 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
     for c in &t.clips{
         if members.contains(c.id.as_str()){
             if protected(c){return Err(refused("Split linked compound contents explicitly"));}
-            if c.speed_curve.is_some() && time>c.start && time<c.start+c.duration {
-                return Err(refused("Compound split cannot yet preserve a crossing child speed curve; split or adjust the child explicitly"));
-            }
-            if !t.track(&c.track_id).is_some_and(|track|track.visible
+             if !t.track(&c.track_id).is_some_and(|track|track.visible
                 &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
                 return Err(refused("Compound split contains a hidden or locked track"));
             }
@@ -533,7 +531,8 @@ fn detach(project:&mut Project,group:&str,locked:&[String],linked_insert:bool)->
     Ok(scope)
 }
 fn drag_in_scope(scope:&Scope,request:&DragRequest)->bool{
-    !request.moves.is_empty()&&request.moves.iter().all(|m|scope.members.contains(&m.clip_id))
+    let mut seen=HashSet::new();
+    !request.moves.is_empty()&&request.moves.iter().all(|m|scope.members.contains(&m.clip_id)&&seen.insert(&m.clip_id))
 }
 fn scoped_targets(scope:&Scope,command:&Command)->bool{
     match command{
@@ -793,13 +792,13 @@ mod singleton_tests {
     }
 
     #[test]
-    fn compound_split_does_not_discard_crossing_speed_curve() {
+    fn compound_split_accepts_crossing_speed_curve() {
         let mut p=Project::new();
         let mut clip=Clip::blank("a","T1",ClipKind::Video,"video",0.0,4.0);
         clip.speed_curve=Some(vec![crate::model::SpeedPoint{at:0.0,speed:0.5},crate::model::SpeedPoint{at:1.0,speed:1.5}]);
         set_path(&mut clip,vec!["g1".into()],vec!["g1".into()]);
         p.active_mut().clips.push(Arc::new(clip));
-        assert!(split_roots(p.active(),&["a".into()],2.0).is_err());
+        assert!(split_roots(p.active(),&["a".into()],2.0).is_ok());
     }
 
     #[test]

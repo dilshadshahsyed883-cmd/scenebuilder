@@ -46,7 +46,9 @@ pub(super) fn apply_with_locks(
                 if !source.start.is_finite() || !source.duration.is_finite() || !source.speed.is_finite()
                     || !source.source_start.is_finite() || source.source_start < 0.0
                     || source.duration < MIN_CLIP_DURATION || source.speed <= 0.0
-                    || !(source.start+source.duration).is_finite() {
+                    || !(source.start+source.duration).is_finite()
+                    || source.start < 0.0 || source.start+source.duration>MAX_TIME
+                    || source.source_start>MAX_TIME || !(MIN_SPEED..=MAX_SPEED).contains(&source.speed) {
                     return Err(CommandError::UnsafeEdit { reason: "Invalid copied clip timing".into() });
                 }
                 ids.insert(source.id.clone(), next.next("c"));
@@ -513,27 +515,21 @@ pub(super) fn apply_with_locks(
                 let Some(index) = timeline.clips.iter().position(|clip| clip.id == clip_id) else {
                     continue;
                 };
-                {
-                    // A curve does not survive a cut in halves: the map from
-                    // here to the source is not affine, so both halves go to
-                    // the constant mean, which is what they averaged.
-                    let clip = timeline.clip_at_mut(index);
-                    let offset = time - clip.start;
-                    if offset > MIN_CLIP_DURATION
-                        && offset < clip.duration - MIN_CLIP_DURATION
-                        && clip.speed_curve.is_some()
-                    {
-                        clip.speed_curve = None;
-                    }
-                }
                 let clip: &Clip = &timeline.clips[index];
                 let offset = time - clip.start;
                 if offset <= MIN_CLIP_DURATION || offset >= clip.duration - MIN_CLIP_DURATION {
                     continue;
                 }
-                let (head_source, tail_source) =
-                    split_source(clip.source_start, clip.speed, offset);
                 let whole = clip.duration;
+                let windows=match &clip.speed_curve {
+                    Some(points)=>Some(crate::speed::split_curve(points,offset/whole)
+                        .ok_or_else(||CommandError::UnsafeEdit{reason:"Invalid speed curve at split".into()})?),
+                    None=>None,
+                };
+                let (head_source, tail_source) = match &windows {
+                    Some((_,_,consumed))=>(clip.source_start,clip.source_start+whole*consumed),
+                    None=>split_source(clip.source_start,clip.speed,offset),
+                };
                 let untouched = crate::canvas_preset::untouched_companion(clip)
                     && clip.extra.get("canvasOwner").and_then(serde_json::Value::as_str).is_some_and(|owner|requested.contains(owner));
                 let mut tail = clip.clone();
@@ -541,11 +537,16 @@ pub(super) fn apply_with_locks(
                 tail.start = clip.start + offset;
                 tail.duration = clip.duration - offset;
                 tail.source_start = tail_source;
+                if let Some((_,right,_))=&windows {
+                    tail.speed=crate::speed::mean_of(right);
+                    tail.speed_curve=Some(right.clone());
+                }
                 // The transition belongs to the cut at the original clip's
                 // start, which the head keeps; the way in belongs to the
                 // head and the way out to the tail, so neither piece plays
                 // an entrance or an exit the whole did not have at the cut.
                 tail.transition_in = None;
+                tail.extra.remove("concatRandomTransition");
                 tail.fade_in = 0.0;
                 tail.rewindow_keys(whole, offset, whole);
                 tail.rewindow_caption(offset,whole);
@@ -557,6 +558,10 @@ pub(super) fn apply_with_locks(
                 let head = timeline.clip_at_mut(index);
                 head.duration = offset;
                 head.source_start = head_source;
+                if let Some((left,_,_))=windows {
+                    head.speed=crate::speed::mean_of(&left);
+                    head.speed_curve=Some(left);
+                }
                 head.fade_out = 0.0;
                 head.rewindow_keys(whole, 0.0, offset);
                 head.rewindow_caption(0.0,offset);

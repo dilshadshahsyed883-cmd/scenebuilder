@@ -84,12 +84,13 @@ impl SpeedCurve {
         let mut area = 0.0;
         for pair in self.points.windows(2) {
             let (x0, v0) = pair[0];
-            let x1 = pair[1].0;
+            let (x1, v1) = pair[1];
             if x <= x0 {
                 break;
             }
+            if x1 <= x0 { continue; }
             let end = x.min(x1);
-            let v_end = self.speed_at(end);
+            let v_end = v0 + (v1-v0)*(end-x0)/(x1-x0);
             area += (end - x0) * (v0 + v_end) / 2.0;
             if x <= x1 {
                 break;
@@ -143,6 +144,13 @@ mod tests {
         // 0..0.25 at 1, 0.25..0.75 averaging 2, 0.75..1 at 3.
         assert!((curve.mean() - (0.25 + 1.0 + 0.75)).abs() < 1e-12);
         assert!((curve.consumed(0.5) - (0.25 + 0.25 * 1.5)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn discontinuous_curve_integrates_each_side_of_a_jump() {
+        let curve=SpeedCurve::new(&[(0.0,1.0),(0.5,1.0),(0.5,3.0),(1.0,3.0)]).unwrap();
+        assert!((curve.consumed(0.75)-1.25).abs()<1e-12);
+        assert!((curve.mean()-2.0).abs()<1e-12);
     }
 
     #[test]
