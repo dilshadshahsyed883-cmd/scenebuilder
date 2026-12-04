@@ -152,15 +152,37 @@ fn read(
 ) {
     let mut input = input;
     loop {
-        let mut line = String::new();
-        match std::io::Read::take(&mut input, MAX_LINE).read_line(&mut line) {
+        let mut line = Vec::new();
+        match std::io::Read::take(&mut input, MAX_LINE + 1).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
-        if line.trim().is_empty() {
+        if line.len() as u64 > MAX_LINE {
+            // A bounded read may stop in the middle of a JSON-RPC line.
+            // Discard its remainder without allocating another large buffer;
+            // never interpret a suffix of an oversized request as a new call.
+            if line.last() != Some(&b'\n') {
+                loop {
+                    let (count, ended) = match input.fill_buf() {
+                        Ok([]) => break,
+                        Ok(bytes) => match bytes.iter().position(|byte| *byte == b'\n') {
+                            Some(index) => (index + 1, true),
+                            None => (bytes.len(), false),
+                        },
+                        Err(_) => return,
+                    };
+                    input.consume(count);
+                    if ended { break; }
+                }
+            }
+            output.send(&failure(Value::Null, code::INVALID_REQUEST,
+                "JSON-RPC message exceeds the 64 MiB limit", None));
             continue;
         }
-        let message = match serde_json::from_str::<Value>(&line) {
+        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+            continue;
+        }
+        let message = match serde_json::from_slice::<Value>(&line) {
             Ok(message) => message,
             Err(error) => {
                 output.send(&failure(
