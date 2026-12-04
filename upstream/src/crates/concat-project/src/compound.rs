@@ -218,7 +218,11 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
     if project.timelines.iter().any(|other|other.id!=t.id&&other.clips.iter().any(|c|contains(c,id)||c.id==id)){
         return Err(refused("Compound parent ID is already used in another timeline"));
     }
-    if t.clips.iter().any(|c|contains(c,id)&&locked.contains(&c.track_id)){return Err(refused("Compound contains a locked track"));}
+    if t.clips.iter().any(|c|contains(c,id)&&(locked.contains(&c.track_id)
+        ||!t.track(&c.track_id).is_some_and(|track|track.visible
+            &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)))){
+        return Err(refused("Compound contains a hidden or locked track"));
+    }
     let mut styles=parent_styles(t)?;
     if let Some(style)=style{
         style.validate()?;
@@ -593,14 +597,14 @@ fn validate_insert(project:&Project,scope:&Scope,locked:&[String],command:&Comma
         Command::ReplaceMediaInSlot{clip_id,tracks,..}|Command::ReplaceMediaFromFile{clip_id,tracks,..}=>{
             let clip=project.active().clip(clip_id).ok_or(CommandError::MediaGone)?;
             for id in tracks.iter().chain(std::iter::once(&clip.track_id)){
-                if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible){return Err(refused("Replacement lane is hidden or locked"));}
+                if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){return Err(refused("Replacement lane is hidden or locked"));}
             }
         },
         Command::InsertMedia{media_id,track_id,tracks,time,linked_audio,overwrite,..}=>{
             let media=project.media_by_id(media_id).ok_or(CommandError::MediaGone)?;
             if !time.is_finite()||*time<scope.start-1e-6||*time>=scope.end{return Err(refused("Insert position is outside the compound span"));}
             for id in tracks.iter().chain(std::iter::once(track_id)){
-                if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible){return Err(refused("Insert lane is hidden or locked"));}
+                if locked.contains(id)||!project.active().track(id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){return Err(refused("Insert lane is hidden or locked"));}
             }
             if media.kind!=crate::model::MediaKind::Audio&&project.active().clips.iter().any(|c|c.track_id==*track_id&&c.kind==crate::model::ClipKind::Audio){return Err(refused("Cannot insert visual media onto a narration lane"));}
             if *linked_audio{
@@ -669,7 +673,10 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
     // Geometry is checked by the native edit; enforce no new collisions with
     // external clips even when a legacy operation would silently overlap.
     for c in after.active().clips.iter().filter(|c|touched.contains(&c.id)){
-        if !after.active().track(&c.track_id).is_some_and(|t|t.visible){return Err(refused("Child moved to a hidden lane"));}
+        if !after.active().track(&c.track_id).is_some_and(|t|t.visible
+            &&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
+            return Err(refused("Child moved to a hidden or locked lane"));
+        }
         if after.active().clips.iter().any(|o|!touched.contains(&o.id)&&o.track_id==c.track_id&&o.start<c.start+c.duration-1e-6&&o.start+o.duration>c.start+1e-6){
             let old=before.active().clip(&c.id);
             if !old.is_some_and(|old|old.start==c.start&&old.duration==c.duration&&old.track_id==c.track_id){return Err(refused("Child edit overlaps a clip outside the compound"));}
@@ -748,6 +755,18 @@ pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragP
 mod singleton_tests {
     use super::*;
     use crate::model::ClipKind;
+
+    #[test]
+    fn parent_style_rejects_hidden_track_even_without_caller_lock_list() {
+        let mut p = Project::new();
+        let mut clip = Clip::blank("a", "T1", ClipKind::Image, "still", 0.0, 2.0);
+        set_path(&mut clip, vec!["g1".into()], vec!["g1".into()]);
+        p.active_mut().clips.push(Arc::new(clip));
+        p.active_mut().tracks.iter_mut().find(|t| t.id == "T1").unwrap().visible = false;
+        let before = p.clone();
+        assert!(set_parent_style(&mut p, "g1", Some(CompoundStyle::default()), &[]).is_err());
+        assert_eq!(p, before);
+    }
 
     #[test]
     fn split_retains_single_member_parents_and_appearance() {
