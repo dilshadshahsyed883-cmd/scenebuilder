@@ -1148,6 +1148,40 @@ fn build_stream(
     }
 }
 
+// Same audible gain envelope as the regular playback mix. Keep the
+// lookahead on the timeline clock rather than delaying the output stream.
+fn mix_at(clips: &[ActiveClip], position: f64) -> (f32, f32) {
+    let (mut left, mut right) = (0.0_f32, 0.0_f32);
+    for clip in clips {
+        let local = position - clip.start;
+        if local < 0.0 || local >= clip.duration { continue; }
+        let gain = gain_at(clip, local);
+        if gain <= 0.0 { continue; }
+        let read = local * f64::from(PCM_RATE);
+        let index = read.floor() as u64;
+        let fraction = (read - read.floor()) as f32;
+        let pcm = &clip.pcm;
+        left += gain * (pcm.sample(index, 0) * (1.0 - fraction)
+                         + pcm.sample(index + 1, 0) * fraction);
+        right += gain * (pcm.sample(index, 1) * (1.0 - fraction)
+                          + pcm.sample(index + 1, 1) * fraction);
+    }
+    (if left.is_finite() { left } else { 0.0 },
+     if right.is_finite() { right } else { 0.0 })
+}
+
+// Preview uses a stereo-linked 5 ms predictive envelope and 50 ms
+// release, matching the export limiter's timing and unity ceiling.
+// This is a bounded, zero-output-delay monitor implementation, not a
+// bit-identical reimplementation of FFmpeg's offline alimiter.
+fn push_peak(queue: &mut VecDeque<(usize, f32)>, index: usize, sample: (f32, f32)) {
+    let peak = sample.0.abs().max(sample.1.abs());
+    while queue.back().is_some_and(|(_, value)| *value <= peak) {
+        queue.pop_back();
+    }
+    queue.push_back((index, peak));
+}
+
 fn stream_for<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -1163,6 +1197,14 @@ where
 
     let channels = config.channels as usize;
     let step = 1.0 / f64::from(config.sample_rate.0);
+    let ahead = (0.005 / step).ceil().max(1.0) as usize;
+    let release = (1.0 - (-step / 0.050).exp()) as f32;
+    // Allocate outside the realtime callback. The queue holds at most one
+    // entry per ring sample and is rebuilt from current clip data each
+    // callback, so a live edit never leaves stale predicted audio.
+    let mut ring = vec![(0.0_f32, 0.0_f32); ahead + 1];
+    let mut peaks = VecDeque::with_capacity(ahead + 1);
+    let mut limiter_gain = 1.0_f32;
 
     // Seed from the world as it is, not from zero: a stream rebuilt mid-
     // playback resumes the same clips at the shared clock's position.
@@ -1188,10 +1230,12 @@ where
                             Msg::Play(at) => {
                                 position = at;
                                 playing = true;
+                                limiter_gain = 1.0;
                             }
-                            Msg::Pause => playing = false,
+                            Msg::Pause => { playing = false; limiter_gain = 1.0; }
                             Msg::Seek(at) => {
                                 position = at;
+                                limiter_gain = 1.0;
                                 sought = true;
                             }
                         }
@@ -1216,50 +1260,44 @@ where
                 let clips = clips.as_deref().map(Vec::as_slice).unwrap_or(&[]);
                 let silent = shared.muted.load(Ordering::Relaxed);
                 let (mut loudest_left, mut loudest_right) = (0.0f32, 0.0f32);
-                for frame in data.chunks_mut(channels) {
-                    let mut left = 0.0f32;
-                    let mut right = 0.0f32;
-
-                    for clip in clips {
-                        let local = position - clip.start;
-                        if local < 0.0 || local >= clip.duration {
-                            continue;
-                        }
-                        let gain = gain_at(clip, local);
-                        if gain <= 0.0 {
-                            continue;
-                        }
-
-                        // Linear interpolation across the 48k source grid -
-                        // exact when the device runs at 48k, inaudibly close
-                        // when it does not.
-                        let read = local * f64::from(PCM_RATE);
-                        let index = read.floor() as u64;
-                        let fraction = (read - read.floor()) as f32;
-                        let pcm = &clip.pcm;
-                        left += gain
-                            * (pcm.sample(index, 0) * (1.0 - fraction)
-                                + pcm.sample(index + 1, 0) * fraction);
-                        right += gain
-                            * (pcm.sample(index, 1) * (1.0 - fraction)
-                                + pcm.sample(index + 1, 1) * fraction);
-                    }
-
-                    if silent {
-                        left = 0.0;
-                        right = 0.0;
-                    }
+                peaks.clear();
+                if silent || clips.is_empty() { limiter_gain = 1.0; }
+                let callback_start = position;
+                for (i, sample) in ring.iter_mut().enumerate() {
+                    *sample = if silent { (0.0, 0.0) } else { mix_at(clips, callback_start + i as f64 * step) };
+                    push_peak(&mut peaks, i, *sample);
+                }
+                let ring_len = ring.len();
+                for (i, frame) in data.chunks_mut(channels).enumerate() {
+                    let slot = i % ring_len;
+                    let (left, right) = ring[slot];
                     loudest_left = loudest_left.max(left.abs());
                     loudest_right = loudest_right.max(right.abs());
-                    // Real-time, zero-lookahead stereo peak protection.
-                    // Scale both channels by the same amount rather than
-                    // clipping each independently. Leave in-range samples
-                    // unchanged and never modify authored clip gain.
-                    let peak = left.abs().max(right.abs()).max(1.0);
-                    frame[0] = T::from_sample((left / peak).clamp(-1.0, 1.0));
-                    if channels > 1 {
-                        frame[1] = T::from_sample((right / peak).clamp(-1.0, 1.0));
+                    let (peak_at, peak) = peaks.front().copied().unwrap_or((i, 0.0));
+                    let target = 1.0 / peak.max(1.0);
+                    if target < limiter_gain {
+                        // Reach the necessary attenuation by the predicted
+                        // peak, rather than stepping down five ms early.
+                        let distance = peak_at.saturating_sub(i) + 1;
+                        limiter_gain += (target - limiter_gain) / distance as f32;
+                    } else {
+                        limiter_gain = (limiter_gain + (1.0 - limiter_gain) * release).min(target);
                     }
+                    // The instantaneous ceiling is always enforced, even
+                    // after a seek, an edit, or an unexpected transient.
+                    limiter_gain = limiter_gain.min(1.0 / left.abs().max(right.abs()).max(1.0));
+                    frame[0] = T::from_sample((left * limiter_gain).clamp(-1.0, 1.0));
+                    if channels > 1 {
+                        frame[1] = T::from_sample((right * limiter_gain).clamp(-1.0, 1.0));
+                    }
+                    if peaks.front().is_some_and(|(index, _)| *index == i) {
+                        peaks.pop_front();
+                    }
+                    let next = i + ring_len;
+                    ring[slot] = if silent { (0.0, 0.0) } else {
+                        mix_at(clips, callback_start + next as f64 * step)
+                    };
+                    push_peak(&mut peaks, next, ring[slot]);
                     for extra in frame.iter_mut().skip(2) {
                         *extra = T::from_sample(0.0);
                     }
