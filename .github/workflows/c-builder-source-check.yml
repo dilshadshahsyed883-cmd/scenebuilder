@@ -190,6 +190,7 @@ jobs:
         working-directory: upstream/src
         env:
           CONCAT_GPU: software
+          CONCAT_REQUIRE_GPU: '1'
         run: |
           cargo test --locked -j 2 -p concat-core -p concat-media -p concat-render --lib
           cargo test --locked -j 2 -p concat-api --lib -- --skip live_
