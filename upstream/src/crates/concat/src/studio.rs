@@ -2923,6 +2923,9 @@ impl Studio {
     /// A collapsed parent contributes only its outer span, never hidden child cuts.
     fn visible_snap_edges(&self, selected: &HashSet<&str>, moving: bool) -> Vec<f64> {
         let compounds = self.collapsed_compounds();
+        let selected_groups: HashSet<&str> = self.timeline().clips.iter()
+            .filter(|c| selected.contains(c.id.as_str()))
+            .filter_map(|c| self.scoped_collapsed(c)).collect();
         let mut seen = HashSet::new();
         let mut edges = Vec::new();
         for clip in &self.timeline().clips {
@@ -2930,8 +2933,7 @@ impl Studio {
             if let Some(group) = self.scoped_collapsed(clip) {
                 if let Some((_, start, duration, _)) = compounds.get(group) {
                     if !seen.insert(group) { continue; }
-                    let selected_parent = self.timeline().clips.iter().any(|c|
-                        selected.contains(c.id.as_str()) && concat_project::compound::contains(c, group));
+                    let selected_parent = selected_groups.contains(group);
                     if selected_parent == moving { edges.extend([*start, *start + *duration]); }
                     continue;
                 }
