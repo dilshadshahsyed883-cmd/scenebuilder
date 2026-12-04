@@ -137,8 +137,13 @@ pub(super) fn apply_with_locks(
             let duration = clip_length(&media);
             let timeline = project.active_mut();
             let track_id = timeline.tracks.iter()
-                .find(|track| !locked.contains(&track.id) && (media.kind == MediaKind::Audio
-                    || !super::editing::audio_lane(timeline, &track.id))
+                .find(|track| !locked.contains(&track.id)
+                    && (if media.kind == MediaKind::Audio {
+                        // Automatic sound placement must not select a silent lane.
+                        track.visible && !track.muted
+                    } else {
+                        !super::editing::audio_lane(timeline, &track.id)
+                    })
                     && timeline.is_free(&track.id, start, duration, &[]))
                 .map(|track| track.id.clone())
                 .unwrap_or_else(|| fresh_track(timeline, mint));
