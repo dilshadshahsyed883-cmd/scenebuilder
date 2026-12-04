@@ -13910,9 +13910,15 @@ impl Studio {
             ),
         ];
         if self.compound_edit_scope.is_some(){rows.insert(0,action("exit-compound","Return to Parent Timeline".into(),Glyph::Fold,"",true));}
-        else if concat_project::drag_edit::group_of(clip).is_some() {
-            rows.insert(0,action("enter-compound","Edit Compound Contents".into(),Glyph::Fold,"",!locked));
-            rows.insert(0,action("collapse-group","Create Compound Clip".into(),Glyph::Fold,"",!locked));
+        else {
+            let ids = self.scoped_group_selection(&self.selection);
+            let eligible = (2..=512).contains(&ids.len()) && ids.iter().all(|id|
+                self.clip(id).is_some_and(|c| !self.locked(&c.track_id)
+                    && self.timeline().track(&c.track_id).is_some_and(|t| t.visible)
+                    && ["canvasOwner", "gpuCaptionSource", "captionWords"].iter().all(|k| !c.extra.contains_key(*k))));
+            if eligible {
+                rows.insert(0,action("create-compound","Create Compound Clip".into(),Glyph::Fold,"",true));
+            }
         }
         if !cfg!(windows) {
             // The row opens the clip's local Enhance model in the inspector.
@@ -14900,6 +14906,18 @@ impl Studio {
             self.notify("Open the compound clip before editing its contents",true);return;
         }
         match action {
+            "create-compound" => {
+                self.clip_cancelled();
+                let ids = self.scoped_group_selection(&self.selection);
+                let locked_tracks = self.timeline().tracks.iter()
+                    .filter(|t| !t.visible || self.locked(&t.id)).map(|t| t.id.clone()).collect();
+                match self.apply_result(Command::SetClipGroupCollapsed {
+                    clip_ids: ids.clone(), locked_tracks, collapsed: true,
+                }) {
+                    Ok(_) => self.selection = ids,
+                    Err(error) => self.notify(&error, true),
+                }
+            }
             "collapse-group"|"expand-group"|"collapse-parent-group"=>{
                 self.selection=vec![id.to_owned()];self.set_compound_collapsed(action!="expand-group");
             }
