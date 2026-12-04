@@ -5063,6 +5063,7 @@ impl Studio {
     // Reuse the native compound parameter transaction; never copy text or media
     // into an existing scene. Match the complete ordered layer signature.
     pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32,motion_mode:i32){
+        self.flush_commit();
         let plan=(||->Result<Vec<serde_json::Value>,String>{
             if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2)||!matches!(style_mode,0|1|2)||!matches!(motion_mode,0|1|2){return Err("Choose a typography scope and style on the main timeline".into());}
             let name=id.strip_prefix("custom:").ok_or("Choose a saved typography template")?;
@@ -5099,7 +5100,7 @@ impl Studio {
                             }
                         }
                         if style_mode==2{
-                            for key in ["align","strokeWidth","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop"]{
+                            for key in ["align","strokeWidth","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop"]{
                                 if let Some(value)=layer.get(key){patch.insert(key.to_owned(),value.clone());}
                                 else if matches!(key,"decoration"|"backdrop"){patch.insert(key.to_owned(),serde_json::Value::Null);}
                             }
@@ -5149,6 +5150,7 @@ impl Studio {
     /// Explicit persistent links. Synchronization uses the native three-way
     /// style merge, not an inferred name match or a destructive replacement.
     pub(crate) fn typography_link_action(&mut self,id:&str,mode:i32){
+        self.flush_commit();
         let result=(||->Result<Vec<serde_json::Value>,String>{
             if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(mode,0|1|2){return Err("Choose a link action on the main timeline".into());}
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
@@ -5190,7 +5192,7 @@ impl Studio {
                             if link.is_none_or(|v|v["id"].as_str()!=master||v["slot"].as_u64()!=Some(index as u64)){return Err("Linked layer identity changed; relink the composition".into());}
                             let layer=&layers.expect("master layers")[index];
                             let mut style=serde_json::Map::new();
-                            let keys:&[&str]=if c.kind==model::ClipKind::Text{&["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop"]}else{&["fill","stroke"]};
+                            let keys:&[&str]=if c.kind==model::ClipKind::Text{&["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop"]}else{&["fill","stroke"]};
                             for key in keys{if let Some(v)=layer.get(*key){style.insert((*key).into(),v.clone());}else if matches!(*key,"decoration"|"backdrop"){style.insert((*key).into(),serde_json::Value::Null);}}
                             if let Some(v)=layer.get("textOpacity"){style.insert("opacity".into(),v.clone());}
                             let current=if c.kind==model::ClipKind::Text{serde_json::to_value(c.text.as_ref().ok_or("Missing title style")?).map_err(|e|e.to_string())?}else{let shape=c.shape.as_ref().ok_or("Missing shape style")?;serde_json::json!({"fill":shape.fill,"stroke":shape.stroke})};
@@ -5221,11 +5223,27 @@ impl Studio {
             matches!(m.kind,model::MediaKind::Image|model::MediaKind::Video)).map(|m|m.id.clone())
     }
 
+    pub(crate) fn selected_typography_replacement(&self,id:&str,index:i32)->Result<String,String>{
+        let media_id=self.selected_smart_template_media().ok_or("Select one imported PNG or video in Media")?;
+        let name=id.strip_prefix("custom:").ok_or("Choose a saved template")?;
+        let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
+        let layer=lib.templates.get(name).and_then(|v|v["layers"].as_array()).and_then(|layers|usize::try_from(index).ok().and_then(|i|layers.get(i))).ok_or("Template layer no longer exists")?;
+        let media=self.project().media_by_id(&media_id).ok_or("Selected media no longer exists")?;
+        let matches=match layer["kind"].as_str(){
+            Some("image")=>media.kind==model::MediaKind::Image&&std::path::Path::new(&media.path).extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("png")),
+            Some("video")=>media.kind==model::MediaKind::Video,
+            _=>false,
+        };
+        if !matches{return Err("Replacement must be a PNG or video of the original layer kind".into());}
+        Ok(media_id)
+    }
+
     pub(crate) fn apply_editable_scene_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData],linked:bool){
         if self.session.is_none(){return;}
+        self.flush_commit();
         if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting templates",true);return;}
         let start=f64::from(self.playhead.max(0.0));
-        if fields.iter().any(|row|row.category.as_str()=="content"&&row.description.is_empty()){
+        if fields.iter().any(|row|row.category.as_str()=="content"&&row.description.as_str().trim().is_empty()){
             self.notify("Template text cannot be empty. Enter text before applying.",true);return;
         }
         let overrides=fields.iter().filter(|row|!row.description.is_empty()).map(|row|serde_json::json!({
@@ -5524,7 +5542,7 @@ impl Studio {
         let group=concat_project::drag_edit::group_of(first);
         let members=if let Some(group)=group{
             if self.selection.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=Some(group)){return None;}
-            self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>()
+            self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).map(|c|c.as_ref()).collect::<Vec<_>>()
         }else{
             if self.selection.len()!=1{return None;}
             vec![first]
@@ -5532,6 +5550,8 @@ impl Studio {
         let title=Self::typography_title;
         if !(1..=24).contains(&members.len())||!members.iter().any(|c|title(c))||members.iter().any(|c|
             self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
+            ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")
+            ||(c.kind==model::ClipKind::Text&&!title(c))
             ||(!title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))
         ){return None;}
         Some((group.unwrap_or(first.id.as_str()).to_owned(),group.is_some()))

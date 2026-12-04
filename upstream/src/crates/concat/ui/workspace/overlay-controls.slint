@@ -315,7 +315,7 @@ export component SmartTemplateInstanceInspector inherits VerticalLayout {
             }
             if parameter.category == "content": VerticalLayout {
                 field := TypographyTextField { text: parameter.description; placeholder: "Text"; multiline: true; }
-                Button { label: "Update Text"; enabled: field.text != ""; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,field.text); } }
+                Button { label: "Update Text"; enabled: field.text != "" && field.text != parameter.description; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,field.text); } }
             }
             if parameter.category == "color" || parameter.category == "background" || parameter.category == "strokeColor" || parameter.category == "fill" || parameter.category == "stroke": ColourField {
                 label: parameter.category == "color" ? "Text color" : parameter.category == "background" ? "Background" : parameter.category == "strokeColor" || parameter.category == "stroke" ? "Stroke" : "Fill";

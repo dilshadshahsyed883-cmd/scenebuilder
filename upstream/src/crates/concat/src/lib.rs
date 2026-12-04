@@ -946,11 +946,19 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let weak=app.as_weak();
         app.global::<OverlayControls>().on_template_use_media(move |index:i32|{
             if let (Some(app),Ok(i))=(weak.upgrade(),usize::try_from(index)){
-                let mut media=None;
-                Shell::with(|shell,_|{media=shell.studio.borrow().selected_smart_template_media();});
-                let model=app.global::<OverlayControls>().get_template_fields();
-                if let (Some(id),Some(mut row))=(media,model.row_data(i)){
-                    if row.category.as_str()=="mediaId"{row.description=id.into();model.set_row_data(i,row);}
+                let controls=app.global::<OverlayControls>();
+                let model=controls.get_template_fields();
+                if let Some(mut row)=model.row_data(i){
+                    if row.category.as_str()!="mediaId"{return;}
+                    let mut media=None;
+                    Shell::with(|shell,_|{
+                        let mut studio=shell.studio.borrow_mut();
+                        match studio.selected_typography_replacement(controls.get_preset().as_str(),row.group){
+                            Ok(id)=>media=Some(id),
+                            Err(error)=>studio.notify(&error,true),
+                        }
+                    });
+                    if let Some(id)=media{row.description=id.into();model.set_row_data(i,row);}
                 }
             }
         });

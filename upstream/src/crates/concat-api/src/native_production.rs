@@ -1123,6 +1123,7 @@ pub fn overlay_operation_schema()->Value{
     title["shadow"]=json!({"type":"boolean"});title["backgroundFit"]=json!({"type":"boolean"});
     title["backgroundRadius"]=num(0.0,1.0);title["backgroundPaddingX"]=num(0.0,1.0);title["backgroundPaddingY"]=num(0.0,1.0);
     title["lineHeight"]=num(0.5,10.0);title["tracking"]=num(-1.0,1.0);
+    title["wordSpacing"]=num(0.0,0.1);title["maxLines"]=json!({"type":"integer","minimum":0,"maximum":3});
     let accent=json!({"type":"object","properties":{"kind":{"type":"integer","minimum":0,"maximum":3},"color":color.clone(),
         "width":num(0.01,1.0),"height":num(0.002,1.0),"spacing":num(0.0,0.2),"offsetX":num(-0.5,0.5),
         "offsetY":num(-0.5,0.5),"opacity":num(0.0,1.0),"feather":num(0.0,1.0)},"additionalProperties":false});
@@ -1213,7 +1214,7 @@ fn snapshot_composition(project:&Project,target:&str,grouped:bool,typography:boo
                 let style=serde_json::to_value(c.text.as_ref().expect("title")).map_err(|e|ApiError::failed(e.to_string()))?;
                 let mut out=json!({"kind":"text"});
                 for key in ["content","fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow",
-                    "background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking",
+                    "background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines",
                     "maxWidth","maxHeight","decoration","backdrop"]{
                     if let Some(v)=style.get(key){if !v.is_null(){out[key]=v.clone();}}
                 }
@@ -2639,7 +2640,7 @@ pub trait NativeEditor {
                     let mut patch=json!({"fontSize":style.font_size,"content":content,"shadow":false});
                     for key in ["fontFamily","fontWeight","color","background","maxWidth","maxHeight","italic","align","strokeWidth",
                         "strokeColor","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY",
-                        "lineHeight","tracking","decoration","backdrop"] {
+                        "lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop"] {
                         if let Some(value)=layer.get(key){patch[key]=value.clone();}
                     }
                     if let Some(value)=layer.get("textOpacity"){patch["opacity"]=value.clone();}
@@ -2731,7 +2732,7 @@ pub trait NativeEditor {
                 let baseline=if is_title(c){
                     let raw=serde_json::to_value(c.text.as_ref().expect("title")).map_err(|e|ApiError::failed(e.to_string()))?;
                     let mut map=serde_json::Map::new();
-                    for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop","opacity"]{
+                    for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop","opacity"]{
                         map.insert(key.into(),raw.get(key).cloned().unwrap_or(Value::Null));
                     }
                     Some(Value::Object(map))
@@ -2847,7 +2848,7 @@ pub trait NativeEditor {
                     let current=if is_title(c){
                         let raw=serde_json::to_value(c.text.as_ref().ok_or_else(||invalid("Missing title style"))?).map_err(|e|ApiError::failed(e.to_string()))?;
                         let mut style=serde_json::Map::new();
-                        for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","decoration","backdrop","opacity"]{
+                        for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop","opacity"]{
                             style.insert(key.into(),raw.get(key).cloned().unwrap_or(Value::Null));
                         }
                         style
@@ -2930,7 +2931,7 @@ pub trait NativeEditor {
                         if fields.len()!=1{return Err(invalid("Use a separate textStyle parameter"));} 
                         let value:Value=serde_json::from_str(raw.as_str().ok_or_else(||invalid("Expected textStyle JSON"))?).map_err(|_|invalid("Invalid textStyle JSON"))?;
                         let map=value.as_object().filter(|m|!m.is_empty()).ok_or_else(||invalid("Expected non-empty style object"))?;
-                        if map.keys().any(|k|!matches!(k.as_str(),"fontFamily"|"fontSize"|"fontWeight"|"italic"|"color"|"align"|"strokeWidth"|"strokeColor"|"shadow"|"background"|"backgroundFit"|"backgroundRadius"|"backgroundPaddingX"|"backgroundPaddingY"|"lineHeight"|"tracking"|"decoration"|"backdrop"|"opacity")){
+                        if map.keys().any(|k|!matches!(k.as_str(),"fontFamily"|"fontSize"|"fontWeight"|"italic"|"color"|"align"|"strokeWidth"|"strokeColor"|"shadow"|"background"|"backgroundFit"|"backgroundRadius"|"backgroundPaddingX"|"backgroundPaddingY"|"lineHeight"|"tracking"|"wordSpacing"|"maxLines"|"decoration"|"backdrop"|"opacity")){
                             return Err(invalid("Style-only edits cannot replace content or timing"));
                         }
                         value
