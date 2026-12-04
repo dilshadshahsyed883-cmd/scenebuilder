@@ -312,6 +312,9 @@ impl Editor {
             return Ok(outcome);
         }
         self.tidy_touched(&before);
+        if let Err(error)=crate::unified_motion::refresh_project(&before,&mut self.project){
+            self.project=before;self.mint=before_mint;return Err(error);
+        }
         if let Err(error) = crate::commands::audio::refresh_music_ducking(&before, &mut self.project, &cleanup_locks) {
             self.project = before;
             self.mint = before_mint;

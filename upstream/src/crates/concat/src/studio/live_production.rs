@@ -748,7 +748,7 @@ impl Studio {
         // Both explicit seconds and independent IN/OUT use the same native
         // composer as saved sessions. A direct Live call needs a compact
         // project response, whereas a transaction needs only its report.
-        if action=="bulk_animation" && (matches!(spec["mode"].as_str(),Some("in_out"|"smart_apply"|"smart_random"|"smart_favorites"|"unified"|"unified_random"|"unified_favorites"|"unified_remove")) || spec.get("durationSeconds").is_some()){
+        if action=="bulk_animation"{
             let mode=spec["mode"].as_str().ok_or_else(||invalid("Missing animation mode"))?;
             validate_mode_fields(action,mode,&spec)?;
             let prefs=serde_json::json!({"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"animationPresetSettings":&self.prefs.animation_preset_settings,"animationPresetDefaults":&self.prefs.animation_preset_defaults});

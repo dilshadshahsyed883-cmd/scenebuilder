@@ -369,7 +369,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         let a=&pool[*index%pool.len()];*index+=1;
         // Existing authored Canvas layouts may only be changed by the
         // existing Canvas command. Never copy their generated companion IDs.
-        if crate::motion_preset::has_canvas_preset(c)&&a.canvas.is_none(){skipped+=1;continue;}
+        if crate::motion_preset::has_canvas_preset(c)&&a.canvas.is_none()&&!a.motion.as_ref().is_some_and(|m|m.preset==crate::unified_motion::ID){skipped+=1;continue;}
         let canvas=if let Some(config)=&a.canvas{
             if !c.kind.is_visual() {skipped+=1;continue;}
             let mut config=config.clone();
@@ -431,7 +431,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
             commands.push(Command::UpdateClip{clip_id:c.id.clone(),patch:ClipPatch{
                 name:Some(c.name.clone()),..Default::default()}});
         }
-        if canvas.is_none(){commands.push(Command::SetClipTransform {clip_id:c.id.clone(),scale:Some(a.scale),
+        if canvas.is_none()||a.motion.as_ref().is_some_and(|m|m.preset==crate::unified_motion::ID){commands.push(Command::SetClipTransform {clip_id:c.id.clone(),scale:Some(a.scale),
             offset_x:Some(a.x),offset_y:Some(a.y),rotation:Some(a.rotation),
             stretch_x:Some(a.stretch_x),stretch_y:Some(a.stretch_y)});}
         if let Some(m)=a.motion.as_ref().filter(|m|canvas.is_none()||m.preset==crate::unified_motion::ID) {

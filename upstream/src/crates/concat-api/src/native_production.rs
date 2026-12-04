@@ -947,6 +947,15 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
     let mode=raw["mode"].as_str().ok_or_else(||invalid("Missing parent motion mode"))?;
     if !frame.is_finite()||frame<=0.0{return Err(invalid("Invalid parent frame interval"));}
     if !matches!(mode,"preset"|"smart_preset"|"unified")&&(raw.get("presetId").is_some()||raw.get("presetIndex").is_some())||mode=="clear"&&raw.get("settings").is_some(){return Err(invalid("Unexpected settings for parent motion mode"));}
+    if matches!(mode,"preset"|"smart_preset"){
+        let index=match (raw.get("presetId"),raw.get("presetIndex")){
+            (Some(id),None)=>(0..59).find(|i|animation_favourite_id(*i).is_some_and(|legacy|id.as_str()==Some(legacy)||id.as_str()==Some(legacy.replacen("canvas-motion.","smart-motion.",1).as_str()))).ok_or_else(||invalid("Unknown parent animation preset ID"))?,
+            (None,Some(index))=>index.as_i64().and_then(|i|i32::try_from(i).ok()).ok_or_else(||invalid("Invalid parent animation index"))?,
+            _=>return Err(invalid("Specify exactly one presetId or presetIndex")),
+        };
+        let phase=match index{8=>"in",41=>"out",_=>"combo"};
+        return compound_motion_style(style,duration,frame,size,&json!({"mode":"unified","presetIndex":index,"settings":{"phase":phase}}));
+    }
     if mode=="unified"{
         use concat_project::unified_motion::{self,Phase};
         let phase=raw["settings"]["phase"].as_str().and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
@@ -1863,6 +1872,22 @@ pub trait NativeEditor {
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
         let action=op["action"].as_str().ok_or_else(||invalid("Missing action"))?;
         let mode=op["mode"].as_str().ok_or_else(||invalid("Missing mode"))?;
+        // Former authoring names are adapters into automatic motion.
+        // Explicit controls are accepted for API compatibility, but the
+        // new automatic timing and amplitude policy is authoritative.
+        if action=="bulk_animation"&&matches!(mode,"apply"|"random"|"favorites"|"remove"|"canvas_random"|"canvas_favorites"|"smart_apply"|"smart_random"|"smart_favorites"){
+            let index=op["presetIndex"].as_i64();
+            let fixed=matches!(mode,"apply"|"smart_apply");
+            if fixed&&index.is_none(){return Err(invalid("Supply an animation preset index"));}
+            if !fixed&&op.get("presetIndex").is_some(){return Err(invalid("Random/remove does not accept a fixed preset"));}
+            let phase=match index{Some(8)=>"in",Some(41)=>"out",_=>"combo"};
+            let new_mode=match mode{"apply"|"smart_apply"=>"unified","remove"=>"unified_remove","favorites"|"canvas_favorites"|"smart_favorites"=>"unified_favorites",_=>"unified_random"};
+            let mut normalized=op.clone();
+            normalized["mode"]=json!(new_mode);
+            normalized["settings"]=json!({"phase":phase});
+            normalized.as_object_mut().expect("operation object").remove("durationSeconds");
+            return self.saved_preset_operation(&normalized,prefs,project_dir,roots);
+        }
         let compound=op["compoundGroupId"].as_str();
         if compound.is_some() && (action=="bulk_canvas" || (action=="bulk_adjustment" && mode=="canvas")) {
             return Err(refused("Canvas layout requires ungrouped media"));
@@ -1953,7 +1978,8 @@ pub trait NativeEditor {
                         if let Some(command)=unified_motion::command(clip,frame,phase,Some(index)).map_err(|e|refused(&e))?{commands.push(command);}
                         continue;
                     }
-                    let mut candidates=pool.clone();
+                    let mut candidates:Vec<_>=pool.iter().copied().filter(|i|unified_motion::preferred(*i,phase,clip.duration)).collect();
+                    if candidates.is_empty(){candidates=pool.clone();}
                     while let Some(index)=deterministic_pick(&candidates,&salt,id,previous){
                         if let Ok(Some(command))=unified_motion::command(clip,frame,phase,Some(index)){
                             commands.push(command);previous=Some(index);break;
@@ -1968,30 +1994,24 @@ pub trait NativeEditor {
                     if concat_project::motion_preset::generated_ownership(c).is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone()});}}
             }
             ("bulk_animation","in_out")=>{
+                use concat_project::unified_motion::{self,Phase,Slot};
                 if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
                 if op.get("presetIndex").is_some(){return Err(invalid("IN/OUT uses independent slot preset indexes"));}
-                let patch=op.get("settings").ok_or_else(||invalid("Supply IN/OUT settings"))?;
+                let patch=op["settings"].as_object().filter(|m|!m.is_empty()&&m.keys().all(|p|p=="in"||p=="out"||p=="combo")).ok_or_else(||invalid("Supply an animation slot"))?;
                 let frame=1.0/self.timeline().video.rate();
                 for id in &ids{
                     let c=self.clip(id).ok_or_else(||refused("Missing clip"))?;
-                    let base=concat_project::motion_preset::preset_base(c,std::iter::empty())
-                        .ok_or_else(||refused("Manual animation keys are protected"))?;
-                    let owned=concat_project::motion_preset::generated_ownership(c);
-                    let previous=owned.as_ref().and_then(|o|o.recipe.as_ref()).and_then(|r|r.get("slotSettings"));
-                    let merged=merged_motion_slots(previous,patch)?;
-                    let pair:MotionPair=serde_json::from_value(merged.clone()).map_err(|e|invalid(&e.to_string()))?;
-                    if pair.entrance.is_none()&&pair.exit.is_none(){
-                        if previous.is_some(){commands.push(Command::ClearGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone()});}
-                        continue;
+                    let mut slots=unified_motion::saved(c).unwrap_or_default();
+                    let before=slots.clone();
+                    for (phase,raw) in patch{
+                        let phase=Phase::parse(phase).ok_or_else(||invalid("Unknown animation phase"))?;
+                        let slot=if raw.is_null(){None}else{
+                            let i=raw["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok()).filter(|i|unified_motion::compatible(*i,phase)).ok_or_else(||invalid("Incompatible animation preset"))?;
+                            Some(Slot{preset_index:i})
+                        };
+                        slots.set(phase,slot);
                     }
-                    let keys=motion_pair_keys(&base,&pair,frame)?;
-                    let smart=pair.entrance.iter().chain(pair.exit.iter()).any(|s|s.smart);
-                    if smart&&owned.as_ref().is_some_and(|o|o.style.is_some()){return Err(refused("Clear legacy styled motion explicitly before Smart slots"));}
-                    let canvas=pair.entrance.iter().chain(pair.exit.iter()).any(|s|!s.smart&&canvas_preset_index(s.preset_index).is_some());
-                    // Canvas slots reuse the native motion keys, but never
-                    // introduce a new style engine or overwrite authored mask/background.
-                    let preset=if canvas{"canvas-motion.in-out"}else if smart{"smart-motion.in-out"}else{"motion.in-out"};
-                    commands.push(Command::ApplyGeneratedMotion{clip_id:id.clone(),expected_keys:c.keys.clone(),keys,preset:preset.into(),canvas_style:None,recipe:Some(json!({"version":1,"slotSettings":merged}))});
+                    if slots!=before{commands.push(unified_motion::command_for_slots(c,frame,&slots).map_err(|e|refused(&e))?);}
                 }
             }
             ("bulk_animation","smart_apply"|"smart_random"|"smart_favorites")=>{

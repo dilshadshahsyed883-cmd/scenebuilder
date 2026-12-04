@@ -892,7 +892,12 @@ impl Studio {
         if mode=="unified"{op["presetIndex"]=serde_json::json!(index);}
         let prefs=serde_json::json!({"physicsMotionFavourites":&self.prefs.physics_motion_favourites});
         match concat_api::native_production::NativeEditor::saved_preset_operation(self,&op,&prefs,Path::new(""),&[]){
-            Ok(_)=>self.notify("Animation action completed for eligible media.",false),
+            Ok(concat_api::Reply::Document(report))=>{
+                let changed=report["productionReport"]["changed"].as_u64().unwrap_or(0);
+                if changed==0{self.notify("No eligible animation change in this scope.",false);}
+                else{self.notify(&format!("Animation updated on {changed} clip(s)."),false);}
+            },
+            Ok(_)=>self.notify("Animation action completed.",false),
             Err(e)=>self.notify(&e.message,true),
         }
     }
@@ -1190,48 +1195,7 @@ impl Studio {
 
     pub(super) fn publish_animation_timing(&self,app:&crate::ui::App) {
         use slint::ComponentHandle;
-        let ui=app.global::<crate::ui::Keyframes>();
-        let index=ui.get_animation_selected();
-        if index < 0 {
-            ui.set_animation_timing("No Animation selected. Apply Selected or Apply All clears only owned generated motion.".into());
-            return;
-        }
-        let physics=PhysicsControls {strength:f64::from(ui.get_physics_strength()),duration:f64::from(ui.get_physics_duration()),speed:f64::from(ui.get_physics_speed()),intensity:f64::from(ui.get_physics_intensity())};
-        let mut canvas=canvas_controls(&ui.get_canvas_motion());
-        let smart=ui.get_smart_motion_mode() && canvas_preset_index(index).is_some();
-        if smart{let scales=ui.get_smart_motion_scales();canvas.start_scale=f64::from(scales.start);canvas.middle_scale=f64::from(scales.peak);canvas.end_scale=f64::from(scales.end);}
-        let scales=ui.get_smart_motion_scales();
-        let extra=concat_project::canvas_motion::SmartMotionExtra{rotation_degrees:f64::from(scales.rotation),easing:u8::try_from(scales.easing).unwrap_or(255),bezier:[scales.x1,scales.y1,scales.x2,scales.y2].map(f64::from)};
-        let auto_fit=canvas.auto_fit;
-        let mut seconds=Vec::new();
-        for clip in &self.timeline().clips {
-            if !self.bulk_visible_child(clip) || !chosen_media_type(clip,ui.get_animation_images(),ui.get_animation_videos())
-                || (ui.get_animation_scope()==1 && !self.selection.contains(&clip.id)) || self.locked(&clip.track_id)
-                || self.timeline().track(&clip.track_id).is_none_or(|t|!t.visible) {continue;}
-            if !smart && ((9..30).contains(&index) || (45..59).contains(&index))
-                && concat_project::motion_preset::has_canvas_preset(clip) {continue;}
-            if smart && concat_project::motion_preset::generated_ownership(clip).is_some_and(|owned|owned.style.is_some()){continue;}
-            let Some(base)=concat_project::motion_preset::preset_base(clip,std::iter::empty()) else {continue;};
-            let keys=if (9..30).contains(&index) || (45..59).contains(&index) {
-                CanvasMotionPreset::from_index(if index>=45 {index-24}else{index-9})
-                    .and_then(|p|if smart{p.smart_keys_with(&base,self.frame_seconds(),canvas,extra).ok()}else{p.keys(&base,self.frame_seconds(),canvas).ok()})
-            }
-                else {animation_from_index(index).and_then(|p|match p {
-                    MotionKind::Basic(p)=>p.keys_with(&base,self.frame_seconds(),physics.strength,if auto_fit {1.0}else{physics.duration},if auto_fit {1.0}else{physics.speed}).ok().map(|k|k.0.to_vec()),
-                    MotionKind::Physics(p)=>p.keys_with(&base,self.frame_seconds(),PhysicsControls {duration:if auto_fit {1.0}else{physics.duration},..physics}).ok().map(|k|k.0),_=>None})};
-            if let Some(mut keys)=keys {
-                keys.sort_by(|a,b|(a.property as u8).cmp(&(b.property as u8)).then_with(||a.at.total_cmp(&b.at)));
-                let end=keys.windows(2).filter(|pair|pair[0].property==pair[1].property && (pair[0].value-pair[1].value).abs()>1e-10)
-                    .map(|pair|pair[1].at*clip.duration).fold(0.0,f64::max);
-                seconds.push(end);
-            }
-        }
-        let min=seconds.iter().copied().fold(f64::INFINITY,f64::min);
-        let max=seconds.iter().copied().fold(0.0,f64::max);
-        let label=if seconds.is_empty() {"Effective timing: no eligible media in this scope.".into()}
-            else if max-min>0.005 {format!("Effective motion ends at {min:.2}–{max:.2} s across {} eligible clips (visible-frame timing).",seconds.len())}
-            else {format!("Effective motion ends at {max:.2} s (visible-frame timing, including delay/hold where applicable).")};
-        ui.set_animation_timing(label.into());
+        app.global::<crate::ui::Keyframes>().set_animation_timing("Automatic clip-relative timing".into());
     }
 
     pub fn apply_physics_bulk(

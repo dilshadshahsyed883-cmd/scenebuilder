@@ -2714,8 +2714,10 @@ impl Clip {
             link.sort_keys();
         }
         self.sort_keys();
-        if let Some(saved) = owned_motion {
-            let _ = crate::unified_motion::rebake(self, &saved);
+        if let Some(mut saved) = owned_motion {
+            if let Some(frame)=saved.recipe.as_ref().and_then(|r|r["frameSeconds"].as_f64()){
+                let _ = crate::unified_motion::rebake(self, &mut saved, to-from, frame);
+            }
             crate::motion_preset::refresh_ownership(self, saved);
         }
     }

@@ -11516,6 +11516,11 @@ impl Studio {
             .map(|preset| self.prefs.physics_motion_favourites.iter().any(|id| id == preset))
             .collect();
         keys.set_physics_favourites(slint::ModelRc::new(VecModel::from(physics_stars)));
+        use concat_project::unified_motion::{self,Phase};
+        let compatible=|phase|slint::ModelRc::new(VecModel::from((0..59).map(|i|unified_motion::compatible(i,phase)).collect::<Vec<bool>>()));
+        keys.set_animation_in_compatible(compatible(Phase::In));
+        keys.set_animation_out_compatible(compatible(Phase::Out));
+        keys.set_animation_combo_compatible(compatible(Phase::Combo));
         // These stable particle package IDs use the same preference store as
         // effect-library stars, so Favorites browsing uses the same list.
         let particle_stars = [

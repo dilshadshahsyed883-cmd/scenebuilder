@@ -64,7 +64,20 @@ pub fn saved(clip:&Clip)->Option<Slots>{
     if owner.preset!=ID{return None;}
     serde_json::from_value(owner.recipe?.get("slotSettings")?.clone()).ok()
 }
-pub fn recipe(frame:f64,slots:&Slots)->Value{json!({"version":1,"frameSeconds":frame,"slotSettings":slots})}
+fn recipe(frame:f64,slots:&Slots,base:&Clip)->Value{
+    json!({"version":1,"frameSeconds":frame,"slotSettings":slots,"bakedDuration":base.duration,"baseTransform":CHANNELS.map(|p|base.constant(p))})
+}
+pub fn preferred(index:i32,phase:Phase,seconds:f64)->bool{
+    compatible(index,phase)&&(seconds>=3.0||matches!(index,6..=16|18..=21|24|27|37..=44))
+}
+pub(crate) fn validated_recipe(clip:&Clip,generated:&[ClipKey],raw:Option<&Value>)->bool{
+    let Some(raw)=raw else{return false;};
+    let Some(frame)=raw["frameSeconds"].as_f64()else{return false;};
+    let Ok(slots)=serde_json::from_value::<Slots>(raw["slotSettings"].clone())else{return false;};
+    if slots.empty()||raw!=&recipe(frame,&slots,clip)||clip.extra.contains_key("canvasOwner")||clip.extra.contains_key("concatOverlayMember"){return false;}
+    let mut base=clip.clone();base.keys.clear();
+    keys(&base,frame,&slots).is_ok_and(|expected|expected.as_slice()==generated)
+}
 fn smooth(t:f64)->f64{t*t*(3.0-2.0*t)}
 fn error(s:&str)->String{s.to_owned()}
 
@@ -74,7 +87,7 @@ fn template(base:&Clip,index:i32,seconds:f64,frame:f64)->Result<Clip,String>{
     let mut local=base.clone();
     local.keys.clear();
     local.duration=seconds.max(3.0*frame);
-    let strength=(base.duration/5.0).clamp(0.25,1.0);
+    let strength=(base.duration.min(seconds*2.0)/5.0).clamp(0.20,1.0);
     let result=match curve(index).ok_or_else(||error("Unknown animation preset"))?{
         Curve::Basic(p)=>{
             let a=if matches!(p,MotionPreset::FadeIn|MotionPreset::FadeOut){1.0}else{strength};
@@ -102,14 +115,19 @@ fn channel(clip:&Clip,p:KeyProperty,t:f64)->f64{
 }
 fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64)->[f64;5]{
     let mut result=[0.0;5];
+    // Keep all axes on the same direction of the original path.
+    let distance=|t:f64|CHANNELS.into_iter().map(|p|{
+        let d=channel(local,p,t)-base.constant(p);
+        let d=match p{KeyProperty::Rotation=>d/90.0,KeyProperty::Scale=>d/base.scale.max(ranges::MIN_SCALE),_=>d};
+        d*d
+    }).sum::<f64>();
+    let reverse=match phase{Phase::In=>distance(0.0)<distance(1.0),Phase::Out=>distance(0.0)>distance(1.0),Phase::Combo=>false};
     for (n,p) in CHANNELS.into_iter().enumerate(){
         let neutral=base.constant(p);
         let start=channel(local,p,0.0);
         let end=channel(local,p,1.0);
         let value=match phase{
             Phase::In|Phase::Out=>{
-                let reverse=if phase==Phase::In{(start-neutral).abs()<(end-neutral).abs()}
-                    else{(start-neutral).abs()>(end-neutral).abs()};
                 let u=if reverse{1.0-t}else{t};
                 let v=channel(local,p,u);
                 let terminal=if phase==Phase::In{if reverse{start}else{end}}else if reverse{end}else{start};
@@ -144,7 +162,8 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64)->[f64;5]{
 }
 pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
     if !matches!(base.kind,ClipKind::Image|ClipKind::Video)||!slots.valid()||!frame.is_finite()||frame<=0.0
-        ||!base.duration.is_finite()||base.duration<=0.0{return Err(error("Invalid animation target or timing"));}
+        ||!base.duration.is_finite()||base.duration<=0.0||!(ranges::MIN_SCALE..=ranges::MAX_SCALE).contains(&base.scale)
+        {return Err(error("Invalid animation target, transform or timing"));}
     let count=(base.duration/frame-1e-9).ceil();
     if count<2.0||slots.empty(){return Ok(Vec::new());}
     if count>u32::MAX as f64{return Err(error("Animation frame budget exceeded"));}
@@ -156,9 +175,10 @@ pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
     let mut segments:Vec<(Phase,Slot,usize,usize)>=Vec::new();
     if let Some(s)=slots.entrance.filter(|_|a>0){segments.push((Phase::In,s,0,a));}
     if let Some(s)=slots.combo.filter(|_|middle>1){
-        let max_cycle=(7.0/frame).floor() as usize;
+        let max_cycle=(7.0/frame+1e-9).floor() as usize;
         if max_cycle<2{return Err(error("Frame interval too large for a Combo cycle"));}
-        let cycles=middle.div_ceil(max_cycle);
+        let available=(base.duration-(a+b) as f64*frame).max(0.0);
+        let cycles=((available/7.0-1e-9).ceil() as usize).max(middle.div_ceil(max_cycle)).max(1);
         if cycles.saturating_mul(2)>MAX_INTERVALS{return Err(error("Clip exceeds native seamless-cycle keyframe budget"));}
         for c in 0..cycles{
             let first=a+middle*c/cycles;
@@ -211,7 +231,7 @@ pub fn command_for_slots(clip:&Clip,frame:f64,slots:&Slots)->Result<Command,Stri
     if slots.empty(){return Ok(Command::ClearGeneratedMotion{clip_id:clip.id.clone(),expected_keys:clip.keys.clone()});}
     let mut base=clip.clone();base.keys.clear();
     Ok(Command::ApplyGeneratedMotion{clip_id:clip.id.clone(),expected_keys:clip.keys.clone(),
-        keys:keys(&base,frame,slots)?,preset:ID.into(),canvas_style:None,recipe:Some(recipe(frame,slots))})
+        keys:keys(&base,frame,slots)?,preset:ID.into(),canvas_style:None,recipe:Some(recipe(frame,slots,clip))})
 }
 pub fn command(clip:&Clip,frame:f64,phase:Phase,index:Option<i32>)->Result<Option<Command>,String>{
     let mut slots=saved(clip).unwrap_or_default();
@@ -219,15 +239,58 @@ pub fn command(clip:&Clip,frame:f64,phase:Phase,index:Option<i32>)->Result<Optio
     slots.set(phase,index.map(|preset_index|Slot{preset_index}));
     Ok(Some(command_for_slots(clip,frame,&slots)?))
 }
-/// Recompute all active phase timings on trim/split. Ownership is checked
-/// before the caller rewindows anything; manual keys never enter this path.
-pub(crate) fn rebake(clip:&mut Clip,owned:&motion_preset::GeneratedOwnership)->Option<()>{
+/// Recompute all active phase timings on trim/split without touching manual keys.
+pub(crate) fn rebake(clip:&mut Clip,owned:&mut motion_preset::GeneratedOwnership,duration:f64,frame:f64)->Option<()>{
     if owned.preset!=ID{return None;}
-    let recipe=owned.recipe.as_ref()?;
-    let frame=recipe["frameSeconds"].as_f64()?;
-    let slots:Slots=serde_json::from_value(recipe["slotSettings"].clone()).ok()?;
-    let mut base=clip.clone();base.keys.clear();
+    let raw=owned.recipe.as_ref()?;
+    let slots:Slots=serde_json::from_value(raw["slotSettings"].clone()).ok()?;
+    let mut base=clip.clone();base.keys.clear();base.duration=duration;
     clip.keys=keys(&base,frame,&slots).ok()?;
     clip.sort_keys();
+    owned.recipe=Some(recipe(frame,&slots,&base));
     Some(())
+}
+
+/// Refresh intact generated motion within the existing undoable native edit.
+pub(crate) fn refresh_clip(clip:&mut Clip,frame:f64)->Result<bool,crate::CommandError>{
+    let Some(mut owned)=motion_preset::generated_ownership(clip).filter(|o|o.preset==ID)else{return Ok(false);};
+    let slots:Slots=serde_json::from_value(owned.recipe.as_ref().ok_or_else(||crate::CommandError::UnsafeEdit{reason:error("Missing animation recipe")})?["slotSettings"].clone())
+        .map_err(|e|crate::CommandError::UnsafeEdit{reason:e.to_string()})?;
+    let expected=recipe(frame,&slots,clip);
+    if owned.recipe.as_ref()==Some(&expected){return Ok(false);}
+    let mut base=clip.clone();base.keys.clear();
+    clip.keys=keys(&base,frame,&slots).map_err(|reason|crate::CommandError::UnsafeEdit{reason})?;
+    clip.sort_keys();
+    owned.recipe=Some(expected);
+    motion_preset::refresh_ownership(clip,owned);
+    Ok(true)
+}
+pub(crate) fn refresh_project(before:&crate::Project,after:&mut crate::Project)->Result<(),crate::CommandError>{
+    use std::sync::Arc;
+    for timeline in &mut after.timelines{
+        if before.timelines.iter().find(|t|t.id==timeline.id).is_some_and(|old|Arc::ptr_eq(old,timeline)){continue;}
+        let frame=1.0/timeline.video.rate();
+        let timeline=Arc::make_mut(timeline);
+        for clip in &mut timeline.clips{
+            if motion_preset::generated_ownership(clip).is_some_and(|o|o.preset==ID){
+                let _=refresh_clip(Arc::make_mut(clip),frame)?;
+            }
+        }
+        if timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY){
+            let nodes=crate::compound::nodes(timeline)?;
+            let mut styles=crate::compound::parent_styles(timeline)?;
+            let mut changed=false;
+            for (id,style) in &mut styles{
+                if style.motion.as_ref().and_then(|m|m["preset"].as_str())!=Some(ID){continue;}
+                if let Some(node)=nodes.get(id){
+                    let mut target=style.motion_target(node.duration)?;
+                    if refresh_clip(&mut target,frame)?{
+                        style.update_from_target(target);style.validate()?;changed=true;
+                    }
+                }
+            }
+            if changed{crate::compound::write_styles(timeline,&styles)?;}
+        }
+    }
+    Ok(())
 }

@@ -199,7 +199,7 @@ pub fn parent_styles(t:&Timeline)->Result<BTreeMap<String,CompoundStyle>,Command
     }
     Ok(styles)
 }
-fn write_styles(t:&mut Timeline,styles:&BTreeMap<String,CompoundStyle>)->Result<(),CommandError>{
+pub(crate) fn write_styles(t:&mut Timeline,styles:&BTreeMap<String,CompoundStyle>)->Result<(),CommandError>{
     if styles.is_empty(){t.extra.remove(PARENT_STYLES_KEY);}
     else{let value=serde_json::to_value(styles).map_err(|_|refused("Cannot serialize compound parent styles"))?;
         t.extra.insert(PARENT_STYLES_KEY.into(),value);}

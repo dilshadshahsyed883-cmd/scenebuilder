@@ -378,6 +378,9 @@ export global Keyframes {
     // Parameter edits remain draft until Save Default is clicked.
     // Physics presets resolve into ordinary GPU-compatible transform keyframes.
     in property <[bool]> physics-favourites;
+    in property <[bool]> animation-in-compatible;
+    in property <[bool]> animation-out-compatible;
+    in property <[bool]> animation-combo-compatible;
     in-out property <CanvasMotionData> canvas-motion: {
         start-scale:0.9,middle-scale:1,end-scale:0.9,peak-time:0.5,auto-fit:true,duration:3,delay:0,
         entry-seconds:0.5,hold-seconds:0,exit-seconds:0.5,

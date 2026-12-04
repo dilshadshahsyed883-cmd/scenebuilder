@@ -22,7 +22,6 @@ import { Sounds, SoundList, VoiceList } from "audio-page.slint";
 import { CaptionPresetPreview, CaptionPresetPreviewPanel } from "caption-preset-preview.slint";
 import { CanvasPresetLibrary } from "canvas-presets.slint";
 import { MediaLayoutPanel } from "media-layout.slint";
-import { CanvasMotionPanel } from "canvas-motion.slint";
 import { ParticleBulk } from "particle-effects.slint";
 import { OverlayControls } from "overlay-controls.slint";
 
@@ -1890,8 +1889,9 @@ component AnimationFavoriteCards inherits Rectangle {
 
     pure function eligible(index: int) -> bool {
         return index >= 0 && index < 59
-            && (index != 8 || Keyframes.animation-phase == 1)
-            && (index != 41 || Keyframes.animation-phase == 2)
+            && (Keyframes.animation-phase == 1 ? Keyframes.animation-in-compatible[index]
+                : Keyframes.animation-phase == 2 ? Keyframes.animation-out-compatible[index]
+                : Keyframes.animation-combo-compatible[index])
             && (!root.favorites-only || Keyframes.physics-favourites[index]);
     }
     pure function count-eight(start: int, before: int) -> int {

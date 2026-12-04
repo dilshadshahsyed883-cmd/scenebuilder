@@ -143,6 +143,11 @@ pub fn replace_generated_with_recipe(
     recipe: Option<serde_json::Value>,
 ) -> Result<bool, crate::CommandError> {
     use crate::model::Background;
+    if preset==crate::unified_motion::ID && (canvas_style.is_some()
+        ||saved_ownership(clip).is_some_and(|o|o.style.is_some())
+        ||!crate::unified_motion::validated_recipe(clip,&keys,recipe.as_ref())){
+        return Err(crate::CommandError::UnsafeEdit{reason:"Invalid independent animation recipe or key signature".into()});
+    }
     if (is_canvas_animation(&preset) || canvas_style.is_some())
         && (has_canvas_preset(clip) || clip.extra.contains_key("canvasOwner"))
     {
