@@ -395,13 +395,27 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             c.extra.remove("concatRandomTransition");
         }
     }
-    if let Some(geometry)=parent_geometries(staged.active())?.get(id).copied(){
-        let mut geometries=parent_geometries(staged.active())?;
-        let updated=CompoundGeometry{start:geometry.start,duration:geometry.duration/factor};
-        updated.validate()?;
-        geometries.insert(id.to_owned(),updated);
-        write_parent_geometries(staged.active_mut(),&geometries)?;
+    // Explicit descendant windows must follow the same affine mapping as
+    // their contents. Leaving them at their old absolute positions changes
+    // the nested composition and its normalized animation time domain.
+    let mut geometries=parent_geometries(staged.active())?;
+    for (group,geometry) in &mut geometries {
+        let mut current=Some(group.as_str());
+        let mut inside=false;
+        while let Some(candidate)=current {
+            if candidate==id {inside=true;break;}
+            current=hierarchy.get(candidate).and_then(|n|n.parent_id.as_deref());
+        }
+        if inside {
+            let updated=CompoundGeometry{
+                start:node.origin+(geometry.start-node.origin)/factor,
+                duration:geometry.duration/factor,
+            };
+            updated.validate()?;
+            *geometry=updated;
+        }
     }
+    write_parent_geometries(staged.active_mut(),&geometries)?;
     // Validate actual lane geometry and native transition seams without
     // requiring rigid displacement (retiming intentionally changes spacing).
     drag_edit::collisions(&staged,Some(&touched))?;
@@ -1170,6 +1184,24 @@ mod singleton_tests {
         retime_parent(&mut p,"g",2.0,&[]).unwrap();
         let node=nodes(p.active()).unwrap().remove("g").unwrap();
         assert_eq!((node.origin,node.duration),(2.0,2.0));
+    }
+
+    #[test]
+    fn retiming_outer_parent_maps_nested_windows_and_preserves_animation_keys() {
+        let mut p=Project::new();
+        let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
+        set_path(&mut clip,vec!["inner".into(),"outer".into()],vec!["inner".into(),"outer".into()]);
+        p.active_mut().clips.push(Arc::new(clip));
+        set_parent_geometry(&mut p,"inner",Some(CompoundGeometry{start:2.0,duration:4.0}),&[]).unwrap();
+        let style=CompoundStyle{keys:vec![crate::model::ClipKey{
+            property:crate::model::KeyProperty::Opacity,at:0.5,value:0.5,ease:Default::default()
+        }],..Default::default()};
+        set_parent_style(&mut p,"inner",Some(style.clone()),&[]).unwrap();
+        retime_parent(&mut p,"outer",2.0,&[]).unwrap();
+        let hierarchy=nodes(p.active()).unwrap();
+        assert_eq!((hierarchy["inner"].origin,hierarchy["inner"].duration),(1.0,2.0));
+        assert_eq!((hierarchy["outer"].origin,hierarchy["outer"].duration),(0.0,4.0));
+        assert_eq!(parent_styles(p.active()).unwrap()["inner"],style);
     }
 
     #[test]
