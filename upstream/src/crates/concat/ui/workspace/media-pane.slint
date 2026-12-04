@@ -3355,6 +3355,7 @@ export component MediaPane inherits Rectangle {
                                 OverlayControls.preset = id;
                                 OverlayControls.preset-label = name;
                                 if kind == 2 { OverlayControls.choose-custom(id); }
+                                else { OverlayControls.selected-custom = ""; }
                                 LibraryFocus.page = 14;
                                 LibraryFocus.selected-name = name;
                                 LibraryFocus.selected-id = id;
@@ -3370,7 +3371,7 @@ export component MediaPane inherits Rectangle {
                             Text { text: "Selected: " + OverlayControls.selected-custom; color: Theme.fg-muted; wrap: word-wrap; }
                             SearchField { text <=> OverlayControls.custom-name; placeholder: "New name"; edited(value) => { OverlayControls.custom-name = value; } }
                             Button { label: "Rename"; clicked => { OverlayControls.library-edit("rename","custom:" + OverlayControls.selected-custom,OverlayControls.custom-name); } }
-                            Button { label: "Delete Custom Preset"; clicked => { OverlayControls.library-edit("delete","custom:" + OverlayControls.selected-custom,""); OverlayControls.selected-custom = ""; OverlayControls.preset = "newspaper"; OverlayControls.preset-label = "Newspaper"; } }
+                            Button { label: "Delete Custom Preset"; clicked => { OverlayControls.library-edit("delete","custom:" + OverlayControls.selected-custom,""); } }
                         }
                         if !root.typography-shelf: Text { text: "Import your own transparent PNG into Media for use as an editable overlay layer."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                         if !root.typography-shelf: Button { label: "Import Media"; clicked => { root.import-media(); } }
