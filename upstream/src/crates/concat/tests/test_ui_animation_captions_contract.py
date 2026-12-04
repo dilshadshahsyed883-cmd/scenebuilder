@@ -64,7 +64,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("keys.on_apply_unified_motion(", LIB)
         self.assertIn("NativeEditor::saved_preset_operation", BULK)
         self.assertIn("keys.on_apply_unified_motion(", LIB)
-        self.assertIn("requested_picture(clip, images, videos)", BULK)
+        self.assertIn("requested_picture(c,images,videos)", BULK)
         self.assertIn("if selected_only && selected.is_empty()", BULK)
 
     def test_left_layout_subtabs_and_consolidated_motion_presets(self):

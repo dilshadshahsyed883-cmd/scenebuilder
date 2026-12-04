@@ -78,32 +78,6 @@ component MenuLabel inherits Rectangle {
     }
 }
 
-component HeaderIconButton inherits Rectangle {
-    in property <Glyph> glyph;
-
-    callback clicked();
-
-    width: 24px;
-    height: 24px;
-    border-radius: Theme.r-sm;
-    background: touch.has-hover ? Theme.field : Colors.transparent;
-
-    animate background { duration: 100ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
-
-    Icon {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        glyph: root.glyph;
-        size: 14px;
-        tint: touch.has-hover ? Theme.fg : Theme.fg-muted;
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 export component TitleBar inherits Rectangle {
     in property <string> project-name: I18n.t("common.untitledProject");
     /// "saved", "saving…" — the little truth beside the name. Empty hides it.

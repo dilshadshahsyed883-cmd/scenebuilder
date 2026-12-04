@@ -1303,8 +1303,7 @@ export component PhoneEditor inherits Rectangle {
         }
 
         // ── adjustments: a layer that grades everything beneath it, and
-        // the user's LUTs - imported from the phone's files, put down as
-        // a layer at the playhead ──
+        // the built-in cinematic LUT catalogue ──
         if root.sheet == "adjustments": VerticalLayout {
             padding: 12px;
             spacing: 12px;
@@ -1320,11 +1319,6 @@ export component PhoneEditor inherits Rectangle {
             }
             SheetNote { text: I18n.t("mediaPane.adjustmentLayerHint"); }
             SheetNote { text: I18n.t("mediaPane.luts"); }
-            SheetButton {
-                glyph: Glyph.import;
-                label: I18n.t("mediaPane.importALut");
-                clicked => { Editor.library-import-lut(); }
-            }
             if Editor.catalogue-luts.length == 0: SheetNote {
                 text: I18n.t("mediaPane.noLutsYet");
             }
@@ -1333,7 +1327,7 @@ export component PhoneEditor inherits Rectangle {
                 glyph: Glyph.sun;
                 auditions: false;
                 applied(id, label) => {
-                    Editor.library-apply-lut(id, label);
+                    Editor.library-apply-cinematic-lut(id, 0, Editor.lut-intensity, true, true, true);
                     root.hide();
                 }
             }

@@ -408,3 +408,86 @@ pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) 
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ProjectDir(PathBuf);
+    impl ProjectDir {
+        fn new() -> Self {
+            let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+            let path = std::env::temp_dir().join(format!("concat-sfx-{}-{unique}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for ProjectDir {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn mappings_use_real_sounds_and_leave_gentle_or_unknown_cuts_silent() {
+        for id in ["zoom", "push", "wipe-left", "wipe-right", "concat.smooth-zoom",
+                   "concat.shake-flash", "concat.matrix-scan", "concat.torn-paper",
+                   "concat.page-curl", "concat.fade-black", "concat.clock-wipe"] {
+            for duration in [0.1, 0.3, 0.8, 1.2] {
+                let (sound, _) = choice(id, duration).expect("mapped transition");
+                let bytes = wave(sound);
+                assert_eq!(&bytes[..4], b"RIFF");
+                assert!(bytes.len() > 44);
+            }
+        }
+        for id in ["cross-fade", "concat.cross-dissolve", "concat.image-blend",
+                   "concat.ink-drying", "concat.liquid-melt", "custom.unknown"] {
+            assert!(choice(id, 0.5).is_none());
+        }
+        assert_ne!(choice("zoom", 0.3).unwrap().0.id, choice("zoom", 1.2).unwrap().0.id);
+    }
+
+    #[test]
+    fn immutable_sound_cache_refuses_corruption_without_overwriting_it() {
+        let project = ProjectDir::new();
+        let sound = choice("zoom", 0.4).unwrap().0;
+        let path = materialize(&project.0, sound).unwrap();
+        assert_eq!(materialize(&project.0, sound), Some(path.clone()));
+        fs::write(&path, b"authored replacement").unwrap();
+        assert!(materialize(&project.0, sound).is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"authored replacement");
+    }
+
+    #[test]
+    fn derived_cues_follow_cut_timing_mute_clear_and_authored_audio_occupancy() {
+        let project = ProjectDir::new();
+        let outgoing = ExportClip::blank(ClipKind::Image, 0.0, 2.0, 0);
+        let mut incoming = ExportClip::blank(ClipKind::Image, 2.0, 2.0, 0);
+        incoming.transition = Some(crate::TransitionSpec {
+            kind: "zoom".into(), duration: 0.4, params: BTreeMap::new(),
+        });
+        let originals = [outgoing, incoming];
+        let first = cues(&originals, 30, 1, &project.0);
+        assert_eq!(first.len(), 1);
+        let cue = &first[0];
+        assert!(cue.start >= 0.0 && cue.start + cue.duration <= 4.0);
+        assert!(cue.duration > 0.0 && cue.duration <= 0.4);
+        assert!(cue.volume.is_finite() && cue.volume > 0.0 && cue.volume <= 1.0);
+        assert!(cue.preserve_pitch && cue.fade_in > 0.0 && cue.fade_out > 0.0);
+        let repeat = cues(&originals, 30, 1, &project.0);
+        assert_eq!((cue.start, cue.duration, cue.volume),
+                   (repeat[0].start, repeat[0].duration, repeat[0].volume));
+        assert_eq!(originals[1].start, 2.0);
+        let mut with_audio = originals.to_vec();
+        let mut music = ExportClip::blank(ClipKind::Audio, 0.0, 4.0, 1);
+        music.path = cue.path.clone(); music.has_audio = Some(true); music.volume = 1.0;
+        with_audio.push(music);
+        let ducked = cues(&with_audio, 30, 1, &project.0);
+        assert_eq!(ducked.len(), 1);
+        assert!(ducked[0].volume < cue.volume);
+        assert_eq!(with_audio[2].volume, 1.0);
+        let mut muted = originals.to_vec(); muted[1].muted = true;
+        assert!(cues(&muted, 30, 1, &project.0).is_empty());
+        let mut cleared = originals.to_vec(); cleared[1].transition = None;
+        assert!(cues(&cleared, 30, 1, &project.0).is_empty());
+        assert!(cues(&originals, 0, 0, &project.0).is_empty());
+    }
+}

@@ -29,7 +29,8 @@ class PhysicsControlContractTests(unittest.TestCase):
         self.assertIn("Keyframes.animation-scope == 1", actions)
         native = (ROOT / "upstream/src/crates/concat-api/src/native_production.rs").read_text()
         self.assertIn('"unified_remove"', native)
-        self.assertIn('"slotSettings"', native)
+        unified = (ROOT / "upstream/src/crates/concat-project/src/unified_motion.rs").read_text()
+        self.assertIn('"slotSettings"', unified)
 
     def test_saved_inspector_fields_do_not_read_a_moved_local(self):
         model = (ROOT / "upstream/src/crates/concat/ui/timeline/model.slint").read_text()

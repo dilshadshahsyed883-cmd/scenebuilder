@@ -142,6 +142,13 @@ class SharedLayoutContractTests(unittest.TestCase):
         self.assertIn("No starred caption presets", self.caption)
         self.assertNotIn('label: I18n.t("mediaPane.templates");', self.media)
 
+    def test_phone_lut_shelf_uses_the_shared_builtin_operation(self):
+        phone = source(ROOT / "ui/phone/editor.slint")
+        self.assertNotIn("library-import-lut", phone)
+        self.assertNotIn("library-apply-lut(", phone)
+        self.assertIn("entries: Editor.catalogue-luts;", phone)
+        self.assertIn("Editor.library-apply-cinematic-lut(id, 0, Editor.lut-intensity, true, true, true);", phone)
+
     def test_canvas_presets_retain_legacy_ids_and_distinct_single_media_families(self):
         library = self.canvas.split("export component CanvasPresetLibrary", 1)[1]
         names = library.split("property <[string]> names: [", 1)[1].split("];", 1)[0]

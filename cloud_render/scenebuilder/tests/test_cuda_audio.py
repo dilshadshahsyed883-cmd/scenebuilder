@@ -156,5 +156,65 @@ class CudaAudioContractTests(unittest.TestCase):
         self.assertLess(abs(float(audio["duration"])-1), 1/30)
 
 
+
+
+class TransitionSfxProjectionTests(unittest.TestCase):
+    def fixture(self):
+        from cloud_render.scenebuilder.hybrid.transition_sfx import TRACK, MEDIA_PREFIX, CUE_PREFIX
+        return {"activeTimelineId": "active", "media": [{"id": "music", "kind": "audio"}],
+                "timelines": [{"id": "other", "tracks": [], "clips": []},
+                              {"id": "active", "tracks": [{"id": "music"}],
+                               "clips": [{"id": "authored", "trackId": "music", "volume": .7}]}],
+                "transitionSfxRender": {"track": {"id": TRACK, "visible": True, "muted": False},
+                    "media": [{"id": MEDIA_PREFIX + "1", "kind": "audio",
+                               "path": ".transition-sfx-v1/sfx.whoosh.wav"}],
+                    "clips": [{"id": CUE_PREFIX + "1", "kind": "audio", "trackId": TRACK,
+                               "mediaId": MEDIA_PREFIX + "1", "start": .8, "duration": .2, "volume": .3}]}}
+
+    def test_projection_preserves_authored_state_and_only_changes_active_render_copy(self):
+        import copy
+        from cloud_render.scenebuilder.hybrid.transition_sfx import project_transition_audio
+        document = self.fixture()
+        before = copy.deepcopy(document)
+        projected = project_transition_audio(document)
+        self.assertEqual(document, before)
+        self.assertNotIn("transitionSfxRender", projected)
+        self.assertEqual(projected["timelines"][0], before["timelines"][0])
+        self.assertEqual(projected["timelines"][1]["clips"][0], before["timelines"][1]["clips"][0])
+        self.assertEqual(len(projected["timelines"][1]["clips"]), 2)
+        self.assertEqual(len(projected["media"]), 2)
+        self.assertEqual(project_transition_audio(projected), projected)
+
+    def test_disabled_missing_cache_duplicate_and_collision_paths(self):
+        from cloud_render.scenebuilder.hybrid.transition_sfx import project_transition_audio, TRACK
+        document = self.fixture()
+        document["transitionSfxEnabled"] = False
+        self.assertEqual(len(project_transition_audio(document)["media"]), 1)
+        document["transitionSfxEnabled"] = True
+        self.assertEqual(len(project_transition_audio(document, lambda _: False)["media"]), 1)
+        document["transitionSfxRender"]["media"] *= 2
+        with self.assertRaisesRegex(ValueError, "media"):
+            project_transition_audio(document)
+        document = self.fixture()
+        document["timelines"][1]["tracks"].append({"id": TRACK})
+        with self.assertRaisesRegex(ValueError, "collides"):
+            project_transition_audio(document)
+
+    def test_cache_references_stay_in_project_private_sound_folder(self):
+        import tempfile
+        from pathlib import Path
+        from cloud_render.scenebuilder.hybrid.transition_sfx import local_sfx_available
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            cache = root / ".transition-sfx-v1"
+            cache.mkdir()
+            (cache / "sound.wav").write_bytes(b"fixture")
+            (root / "outside.wav").write_bytes(b"authored")
+            self.assertTrue(local_sfx_available(root, {"path": ".transition-sfx-v1/sound.wav"}))
+            for path in ("outside.wav", ".transition-sfx-v1/../outside.wav", "missing.wav"):
+                with self.subTest(path=path):
+                    self.assertFalse(local_sfx_available(root, {"path": path}))
+
+
 if __name__ == "__main__":
     unittest.main()
