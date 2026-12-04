@@ -963,8 +963,13 @@ pub(super) fn apply(
                 applied: true,
             }
         }
-        Command::SetCaptionPresetSettings { settings } if settings.get("captionVisibility").is_some() => {
-            let hidden = match settings.get("captionVisibility").and_then(serde_json::Value::as_str) {
+        Command::SetCaptionPresetSettings { settings }
+            if settings.get("captionVisibility").is_some() =>
+        {
+            let hidden = match settings
+                .get("captionVisibility")
+                .and_then(serde_json::Value::as_str)
+            {
                 Some("hide") => true,
                 Some("show") => false,
                 _ => return Err(refused("Invalid caption visibility")),
@@ -972,20 +977,31 @@ pub(super) fn apply(
             if settings.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
                 return Err(refused("Invalid caption visibility version"));
             }
-            let all = settings.get("all").and_then(serde_json::Value::as_bool)
+            let all = settings
+                .get("all")
+                .and_then(serde_json::Value::as_bool)
                 .ok_or_else(|| refused("Caption visibility scope missing"))?;
-            let ids: Vec<String> = serde_json::from_value(settings.get("clipIds").cloned().unwrap_or_default())
-                .map_err(|_| refused("Invalid caption visibility scope"))?;
+            let ids: Vec<String> =
+                serde_json::from_value(settings.get("clipIds").cloned().unwrap_or_default())
+                    .map_err(|_| refused("Invalid caption visibility scope"))?;
             let mut changed = false;
             for id in ids {
-                let index = staged.active().clips.iter().position(|c| c.id == id)
+                let index = staged
+                    .active()
+                    .clips
+                    .iter()
+                    .position(|c| c.id == id)
                     .ok_or_else(|| refused("Caption no longer exists"))?;
                 let clip = staged.active_mut().clip_at_mut(index);
                 if !crate::caption_preview::caption_target(clip) {
-                    return Err(refused("Caption visibility cannot edit an overlay or non-text clip"));
+                    return Err(refused(
+                        "Caption visibility cannot edit an overlay or non-text clip",
+                    ));
                 }
                 if hidden {
-                    changed |= clip.extra.insert("captionPresetHidden".into(), serde_json::Value::Bool(true))
+                    changed |= clip
+                        .extra
+                        .insert("captionPresetHidden".into(), serde_json::Value::Bool(true))
                         != Some(serde_json::Value::Bool(true));
                 } else {
                     changed |= clip.extra.remove("captionPresetHidden").is_some();
@@ -995,13 +1011,18 @@ pub(super) fn apply(
                 if hidden {
                     changed |= staged.extra.remove("captionPreset").is_some();
                     changed |= staged.extra.remove("gpuCaptionRequest").is_some();
-                    changed |= staged.extra.insert("captionPresetDisabled".into(), serde_json::Value::Bool(true))
-                        != Some(serde_json::Value::Bool(true));
+                    changed |= staged.extra.insert(
+                        "captionPresetDisabled".into(),
+                        serde_json::Value::Bool(true),
+                    ) != Some(serde_json::Value::Bool(true));
                 } else {
                     changed |= staged.extra.remove("captionPresetDisabled").is_some();
                 }
             }
-            Outcome { created_id: None, applied: changed }
+            Outcome {
+                created_id: None,
+                applied: changed,
+            }
         }
         Command::SetCaptionPresetSettings { settings } => {
             let obj = settings

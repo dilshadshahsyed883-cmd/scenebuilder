@@ -3297,7 +3297,7 @@ export component MediaPane inherits Rectangle {
                     SearchField { text <=> OverlayControls.query; placeholder: root.typography-shelf ? "Search typography" : "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
                     OverlayCardGrid {
                         entries: OverlayControls.entries;
-                        favourites-only: root.overlay-section == 3 || root.typography-shelf && root.overlay-section == 5;
+                        favourites-only: root.overlay-section == 3 || (root.typography-shelf && root.overlay-section == 5);
                         picked(id,name,kind) => {
                             if kind == 1 {
                                 root.add-shape("overlay-favorite-" + id,name);

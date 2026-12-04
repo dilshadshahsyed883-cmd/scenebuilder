@@ -1,5 +1,10 @@
 name: Concat Home project management tests (source only)
 on:
+  workflow_call:
+    inputs:
+      group:
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       group:
@@ -50,14 +55,13 @@ jobs:
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio.rs > /dev/null
       - name: Execute production Rust filesystem unit tests without FFmpeg or EXE
         if: steps.scope.outputs.ui_only != 'true'
-        run: cargo test --manifest-path tools/home-project-source-check/Cargo.toml --lib
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --manifest-path tools/home-project-source-check/Cargo.toml --lib
       - name: Compile Slint UI source tree (no EXE)
         if: steps.scope.outputs.ui_only != 'true'
         run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
 
   windows-recycle-bin:
-    needs: rust-filesystem-and-ui
-    if: always() && inputs.group != 'linux' && ((needs.rust-filesystem-and-ui.result == 'success' && needs.rust-filesystem-and-ui.outputs.ui_only != 'true') || (inputs.group == 'windows' && needs.rust-filesystem-and-ui.result == 'skipped'))
+    if: inputs.group != 'linux'
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
@@ -69,4 +73,4 @@ jobs:
           toolchain: '1.93.0'
       - name: Windows filesystem protections and actual Recycle Bin test
         shell: pwsh
-        run: cargo test --manifest-path tools/home-project-source-check/Cargo.toml --lib -- --nocapture
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --manifest-path tools/home-project-source-check/Cargo.toml --lib -- --nocapture

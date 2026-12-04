@@ -59,8 +59,10 @@ class DesktopUiContractTests(unittest.TestCase):
         for typ in ("images", "videos"):
             self.assertIn("checked: Keyframes.animation-" + typ + ";", layout)
             self.assertNotIn("checked: Keyframes.animation-" + typ + ";", MEDIA)
-        for knob in ("strength", "duration", "speed", "intensity"):
-            self.assertIn("value <=> Keyframes.physics-" + knob + ";", config)
+        # Automatic motion retains one shared target selector and native operation.
+        self.assertIn("AnimationApplyBar { }", config)
+        self.assertIn("keys.on_apply_unified_motion(", LIB)
+        self.assertIn("NativeEditor::saved_preset_operation", BULK)
         self.assertIn("keys.on_apply_physics_bulk(", LIB)
         self.assertIn("requested_picture(clip, images, videos)", BULK)
         self.assertIn("if selected_only && selected.is_empty()", BULK)
@@ -92,7 +94,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("CanvasPresetLibrary {", pages)
         self.assertNotIn("MediaLayoutPanel {", pages)
         self.assertIn("MediaLayoutPanel {", config)
-        self.assertIn("CanvasMotionPanel", config)
+        self.assertIn("ANIMATION SETTINGS", config)
         self.assertIn("CanvasPresetPanel {", config)
         self.assertIn("AnimationApplyBar { }", config)
         self.assertIn("library-only: true;", pages)
@@ -104,8 +106,8 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("root.apply(true);", layout)
         self.assertIn("root.apply(false);", layout)
         self.assertIn('options: ["Framing…", "Fit", "Fill"];', layout)
-        self.assertIn('root.apply(true,0)', actions)
-        self.assertIn('root.apply(false,0)', actions)
+        self.assertIn('Keyframes.apply-unified-motion(', actions)
+        self.assertIn('Keyframes.animation-images,Keyframes.animation-videos,Keyframes.animation-scope == 1', actions)
         self.assertIn('Keyframes.animation-scope == 1', actions)
         self.assertIn('Select eligible timeline media first.', BULK)
 
@@ -114,7 +116,7 @@ class DesktopUiContractTests(unittest.TestCase):
         for item in ("CaptionPresetPreview.cards.length == 0", "min-card: 144px",
                      "CaptionPresetPreview.stage(card.id);",
                      "CaptionPresetPreview.apply(false);", "CaptionPresetPreview.apply(true);",
-                     "CaptionPresetPreview.cancel();", "CaptionPresetPreview.demo-toggle();"):
+                     "Select the previewed card again or leave the shelf to dismiss its preview."):
             self.assertIn(item, gallery)
         preview = (ROOT / "ui/workspace/preview-pane.slint").read_text(encoding="utf-8")
         self.assertIn("CaptionPreviewBadge", preview)
@@ -122,18 +124,14 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_canvas_preset_all_actions_are_not_selection_limited(self):
         actions = (ROOT / "ui/workspace/animation-actions.slint").read_text()
         presets = (ROOT / "ui/workspace/canvas-presets.slint").read_text()
-        # Animation None exposes explicit clear wording while normal presets
-        # retain the original Apply Selected / Apply All actions.
-        for label in (
-            'label: Keyframes.animation-selected == -1 ? "Clear Selected Animation" : "Apply Selected"',
-            'label: Keyframes.animation-selected == -1 ? "Clear All Eligible Animations" : "Apply All"',
-        ):
-            self.assertIn(label, actions)
-        for label in ('label: "Apply Selected"', 'label: "Apply All"'):
-            self.assertIn(label, presets)
-        self.assertIn("Keyframes.clear-generated-motion(", actions)
-        self.assertIn("Keyframes.animation-videos,selected,Keyframes.canvas-motion", actions)
-        self.assertIn("CanvasPresets.apply(CanvasPresets.profile, true", presets)
+        self.assertIn('label: Keyframes.animation-selected == -1 ? "Remove Animation" : "Apply Animation"', actions)
+        self.assertIn('root.apply(0);', actions)
+        self.assertIn('root.apply(2);', actions)
+        self.assertIn('root.apply(3);', actions)
+        self.assertIn('Keyframes.apply-unified-motion(Keyframes.animation-phase,Keyframes.animation-selected,mode,', actions)
+        self.assertIn('Keyframes.animation-scope == 1', actions)
+        self.assertIn('Keyframes.animation-scope == 1 ? "Apply Selected" : "Apply All"', presets)
+        self.assertIn('CanvasPresets.apply(CanvasPresets.profile, Keyframes.animation-scope != 1, root.images, root.videos);', presets)
         self.assertIn('label: "Apply Favorites Randomly"', presets)
 
     def test_none_clear_selection_never_implicitly_edits_other_media(self):
@@ -151,7 +149,9 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertNotIn("Keyframes.clear-generated-motion(", pick)
         self.assertNotIn("Keyframes.apply", pick)
         self.assertIn('Keyframes.animation-selected == -1', actions)
-        self.assertIn('Keyframes.clear-generated-motion(', actions)
+        self.assertIn('Keyframes.apply-unified-motion(', actions)
+        self.assertIn('0 if index<0=>"unified_remove"', BULK)
+        self.assertIn('(!selected_only||self.selection.contains(&c.id))', BULK)
         self.assertIn('callback clear-generated-motion(', model)
         self.assertIn('keys.on_clear_generated_motion(', LIB)
         self.assertIn('clear_generated_motion_bulk(', BULK)
@@ -191,19 +191,20 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertNotIn('root.apply-effect("__none_effect__")', MEDIA)
 
     def test_animation_favorites_use_responsive_grid_columns(self):
-        normal = MEDIA.split("component AnimationCardGrid inherits Rectangle {", 1)[1].split("component AnimationFavoriteCards inherits Rectangle {", 1)[0]
         favorites = MEDIA.split("component AnimationFavoriteCards inherits Rectangle {", 1)[1].split("export component MediaPane", 1)[0]
         for line in (
             "property <length> min-card: 140px;",
             "property <int> cols: Math.max(1, Math.floor((root.width + root.gap) / (root.min-card + root.gap)));",
             "property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;",
         ):
-            self.assertIn(line, normal)
             self.assertIn(line, favorites)
         self.assertIn("Math.ceil(root.favorite-count / root.cols)", favorites)
         self.assertEqual(favorites.count("Math.mod(self.compact-index, root.cols)"), 2)
         self.assertEqual(favorites.count("Math.floor(self.compact-index / root.cols)"), 2)
-        self.assertEqual(favorites.count("pool-selectable: true;"), 2)
+        self.assertEqual(favorites.count("visible: root.eligible(entry.index);"), 2)
+        self.assertIn("!root.favorites-only || Keyframes.physics-favourites[index]", favorites)
+        for phase in ("in", "out", "combo"):
+            self.assertIn("Keyframes.animation-" + phase + "-compatible[index]", favorites)
 
     def test_transition_apply_footer_is_compact_and_non_growing(self):
         config = (ROOT / "ui/workspace/config-pane.slint").read_text()

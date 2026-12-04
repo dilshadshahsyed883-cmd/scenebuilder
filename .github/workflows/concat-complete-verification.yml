@@ -1,0 +1,89 @@
+name: SceneBuilder complete verification (no packaging)
+run-name: Complete verification @ ${{ github.sha }}
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/concat-complete-verification.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    uses: ./.github/workflows/concat-planned-source.yml
+    with:
+      orchestrate: false
+      resume_from: full
+  windows:
+    uses: ./.github/workflows/concat-windows-regression.yml
+    with:
+      group: all
+  home:
+    uses: ./.github/workflows/concat-home-project-management-tests.yml
+    with:
+      group: all
+  engine:
+    name: Engine (${{ matrix.crate }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [concat-core, concat-render]
+    env:
+      CONCAT_GPU: software
+      CONCAT_REQUIRE_GPU: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: '1.93.0'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: upstream/src
+          cache-on-failure: true
+      - name: Install software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+      - name: Execute complete engine library tests
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p ${{ matrix.crate }} --lib
+  workflow-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML==6.0.2
+      - run: python tools/run_verified_tests.py -- python -m unittest discover -s tools -p test_workflow_tools.py -v
+  result:
+    needs: [source, windows, home, engine, workflow-tools]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all applicable verification groups
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PYCODE'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              out.write('# Complete verification\n\nCommit: ' + os.environ['GITHUB_SHA'] + '\n\n')
+              out.write('| Group | Result |\n|---|---|\n')
+              for name, group in results.items():
+                  out.write(f"| {name} | {group['result']} |\n")
+              out.write('\nCUDA hardware pixels, interactive desktop playback and packaged EXE handshake are UNVERIFIED by this workflow. Software Vulkan and CPU worker checks are reported separately.\n')
+          if any(group['result'] != 'success' for group in results.values()):
+              raise SystemExit('One or more verification groups failed or did not execute')
+          PYCODE

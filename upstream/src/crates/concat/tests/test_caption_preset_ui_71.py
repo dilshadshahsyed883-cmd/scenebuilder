@@ -119,11 +119,16 @@ class CaptionPresetRegression(unittest.TestCase):
         self.assertIn("clip.offset_y = y;", EDITING)
 
     def test_imported_srt_lane_is_eligible_only_when_explicitly_selected(self):
-        body = STUDIO.split("pub fn apply_caption_preset", 1)[1].split("fn add_title", 1)[0]
-        self.assertIn("selected_caption_lane", body)
-        self.assertIn("selected_caption_lane.as_deref() == Some(clip.track_id.as_str())", body)
-        self.assertIn('!clip.extra.contains_key("canvasOwner")', body)
-        self.assertIn('clip.extra.contains_key("gpuCaptionSource")', body)
+        body = STUDIO.split("pub(crate) fn caption_visibility_ids", 1)[1].split("pub fn apply_caption_preset", 1)[0]
+        self.assertIn("selected_lane.as_deref() == Some(c.track_id.as_str())", body)
+        self.assertIn("identified_caption(c)", body)
+        self.assertIn("caption_target(c)", body)
+        self.assertIn("!self.locked(&c.track_id)", body)
+        target = (PROJECT / "caption_preview.rs").read_text(encoding="utf-8")
+        self.assertIn('!clip.extra.contains_key("canvasOwner")', target)
+        self.assertIn('clip.extra.contains_key("gpuCaptionSource")', target)
+        apply = STUDIO.split("pub fn apply_caption_preset", 1)[1].split("fn add_title", 1)[0]
+        self.assertGreaterEqual(apply.count("self.caption_visibility_ids(all)"), 2)
 
     def test_stage_and_applied_state_are_separate(self):
         for token in ("on_style_font", "on_style_color", "applied_caption_id",

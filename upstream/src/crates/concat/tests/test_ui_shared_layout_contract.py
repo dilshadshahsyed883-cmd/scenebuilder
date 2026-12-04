@@ -58,8 +58,7 @@ class SharedLayoutContractTests(unittest.TestCase):
         self.assertIn("if LibraryFocus.page == 8 && CanvasPresets.selected != 0: CanvasPresetApplyBar", self.inspector)
         self.assertIn("if LibraryFocus.page == 9: ParticleApplyBar", self.inspector)
         self.assertIn("if LibraryFocus.page == 6 && GpuCompatibility.enabled && CaptionPresetPreview.chosen != \"\": CaptionPresetApplyBar", self.inspector)
-        self.assertIn('label: "Apply Selected"', self.canvas)
-        self.assertIn('label: "Apply All"', self.canvas)
+        self.assertIn('Keyframes.animation-scope == 1 ? "Apply Selected" : "Apply All"', self.canvas)
         for label in ("Apply Selected", "Apply All"):
             self.assertIn('label: "' + label + '"', self.particle)
         for label in ("Random All", "Random Selected", "Favorites Randomly"):
@@ -136,7 +135,7 @@ class SharedLayoutContractTests(unittest.TestCase):
     def test_favourites_and_no_results_for_all_real_catalogues(self):
         for key in ("No starred transitions", "No starred video effects",
                     "No starred audio effects", "No starred filters",
-                    "No starred LUTs"):
+                    "No favorite LUTs yet."):
             self.assertIn(key, self.media)
         self.assertIn("No starred Canvas presets", self.canvas)
         self.assertIn("No starred particle presets", self.particle)
@@ -146,21 +145,22 @@ class SharedLayoutContractTests(unittest.TestCase):
     def test_canvas_presets_retain_legacy_ids_and_distinct_single_media_families(self):
         library = self.canvas.split("export component CanvasPresetLibrary", 1)[1]
         names = library.split("property <[string]> names: [", 1)[1].split("];", 1)[0]
-        self.assertEqual(names, '"Sports Frame", "Adaptive Blur (Blurred Fill)", "Gallery Mat", "Floating Card", "Photo Print", "Diagonal Cut", "Browser Window", "Taped Memory", "Broken Grid", "Arch Window", "Orbital Frame"')
+        self.assertEqual(names, '"Sports Frame", "Adaptive Blur (Blurred Fill)", "Gallery Mat", "Floating Card", "Photo Print", "Diagonal Cut", "Browser Window", "Taped Memory"')
         for retired in ("Cinema Frame", "Editorial Panel", "Orange Frame",
                         "Broadcast Edge", "Focus Island", "Projector Slide",
                         "Mirror Stage", "Image Echo", "Edge Bleed"):
             self.assertNotIn(retired, names)
         model = source(ROOT.parent / "concat-project/src/canvas_preset.rs")
-        self.assertIn("pub const ACTIVE_PRESETS: [u32; 11] = [1, 3, 4, 5, 6, 13, 15, 16, 18, 10, 17];", model)
+        self.assertIn("pub const ACTIVE_PRESETS: [u32; 8] = [1, 3, 4, 5, 6, 13, 15, 16];", model)
         self.assertIn("const DECODABLE_PRESETS: [u32; 20] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18, 11, 19, 20, 10, 17];", model)
         self.assertIn("7 => { // Cinema Frame", model)
         self.assertIn("8 => { // Editorial Panel", model)
-        self.assertIn('property <[int]> ids: [1, 3, 4, 5, 6, 13, 15, 16, 18, 10, 17];', library)
+        self.assertIn('property <[int]> ids: [1, 3, 4, 5, 6, 13, 15, 16];', library)
         self.assertIn('CanvasPresets.toggle-favourite(root.ids[index]);', library)
         self.assertIn('root.ids[index] == 13 ? "Angled graphic edges"', library)
         self.assertIn('root.ids[index] == 15 ? "Digital window frame"', library)
-        self.assertIn('root.ids[index] == 10 ? "Rounded-top arch opening"', library)
+        for retired in ("Broken Grid", "Arch Window", "Orbital Frame"):
+            self.assertNotIn(retired, names)
         studio = source(SRC / "studio.rs")
         self.assertIn("ACTIVE_PRESETS.into_iter().filter(|preset|self.prefs.canvas_preset_favourites", studio)
         self.assertIn("ACTIVE_PRESETS.contains(&config.preset)", studio)
@@ -185,8 +185,7 @@ class SharedLayoutContractTests(unittest.TestCase):
         self.assertNotIn('CanvasPresets.apply(', none)
         self.assertIn('if LibraryFocus.page == 8 && CanvasPresets.selected == 0: CanvasPresetClearBar', self.inspector)
         self.assertIn('if LibraryFocus.page == 8 && CanvasPresets.selected != 0: CanvasPresetApplyBar', self.inspector)
-        self.assertIn('CanvasPresets.clear(true, root.images, root.videos);', self.canvas)
-        self.assertIn('CanvasPresets.clear(false, root.images, root.videos);', self.canvas)
+        self.assertIn('CanvasPresets.clear(Keyframes.animation-scope == 1, root.images, root.videos);', self.canvas)
 
     def test_particle_apply_paths_share_exclusive_family_rule(self):
         model = source(ROOT.parent / "concat-project/src/model.rs")
@@ -226,8 +225,8 @@ class SharedLayoutContractTests(unittest.TestCase):
 
 
     def test_stable_canvas_and_particle_target_scopes(self):
-        self.assertIn("CanvasPresets.apply(CanvasPresets.profile, false, root.images, root.videos);", self.canvas)
-        self.assertIn("CanvasPresets.apply(CanvasPresets.profile, true, root.images, root.videos);", self.canvas)
+        self.assertIn("CanvasPresets.apply(CanvasPresets.profile, Keyframes.animation-scope != 1, root.images, root.videos);", self.canvas)
+        self.assertIn("CanvasPresets.random-favourites(root.images,root.videos,Keyframes.animation-scope == 1);", self.canvas)
         for selected in ("true", "false"):
             call = "ParticleBulk.apply(root.preset, {}, root.images, root.videos);".format(selected)
             self.assertIn(call, self.particle)

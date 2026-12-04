@@ -1,6 +1,11 @@
 name: Windows detailed regressions (manual)
 
 on:
+  workflow_call:
+    inputs:
+      group:
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       group:
@@ -128,7 +133,7 @@ jobs:
           CONCAT_GPU: software
         run: |
           $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-api -p concat-mcp --target x86_64-pc-windows-msvc live_
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-api -p concat-mcp --lib --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
       - name: Test ChatGPT tunnel configuration and loopback readiness
         if: matrix.group == 'tunnel'
@@ -140,7 +145,7 @@ jobs:
           CARGO_INCREMENTAL: '0'
         run: |
           $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc chatgpt_tunnel::
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "ChatGPT tunnel tests failed" }
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat --lib --target x86_64-pc-windows-msvc runtime_key_is_redacted_in_debug
           if ($LASTEXITCODE -ne 0) { throw "Runtime key redaction test failed" }
