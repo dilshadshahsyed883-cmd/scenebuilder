@@ -6887,14 +6887,11 @@ impl Studio {
     }
     fn set_compound_collapsed(&mut self,collapsed:bool){
         self.clip_cancelled();
-        let group=self.selection.first().and_then(|id|self.clip(id)).and_then(|c|{
-            if !collapsed { self.scoped_collapsed(c) }
-            else if let Some(scope)=&self.compound_edit_scope { concat_project::compound::child_group(c,scope) }
-            else { concat_project::drag_edit::group_of(c) }
-        }).map(str::to_owned);
-        let Some(group_id)=group else{self.notify("Select a compound clip",true);return;};
+        self.expand_timeline_groups();
+        let ids=self.selection.clone();
+        if ids.is_empty(){self.notify("Select timeline clips first",true);return;}
         let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        self.apply(Command::SetNestedClipGroupCollapsed{group_id,locked_tracks,collapsed});
+        self.apply(Command::SetClipGroupCollapsed{clip_ids:ids,locked_tracks,collapsed});
     }
     fn close_all_track_gaps(&mut self,include_start:bool){
         self.clip_cancelled();

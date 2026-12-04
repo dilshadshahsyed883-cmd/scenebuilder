@@ -570,16 +570,25 @@ fn scoped_targets(scope:&Scope,command:&Command)->bool{
         Command::UpdateClip{clip_id,..}|Command::SetClipTransform{clip_id,..}|Command::SetClipKey{clip_id,..}|Command::ClearClipKey{clip_id,..}|
         Command::ClearClipKeys{clip_id,..}|Command::SetEffectKey{clip_id,..}|Command::ClearEffectKey{clip_id,..}|Command::ClearEffectKeys{clip_id,..}|
         Command::ApplyGeneratedMotion{clip_id,..}|Command::ClearGeneratedMotion{clip_id,..}|Command::SetClipSpeed{clip_id,..}|Command::SetClipSpeedCurve{clip_id,..}|Command::FrameClip{clip_id,..}=>scope.members.contains(clip_id),
-        Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}=>{
+        Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}|Command::SetClipGroup{clip_ids,..}|Command::SetClipGroupCollapsed{clip_ids,..}=>{
             let mut seen=HashSet::new();
             !clip_ids.is_empty()&&clip_ids.iter().all(|id|scope.members.contains(id)&&seen.insert(id))
         },
         _=>true,
     }
 }
+fn structural_group_edit(command:&Command)->bool{
+    match command{
+        Command::SetClipGroup{..}|Command::SetClipGroupCollapsed{..}=>true,
+        Command::Batch{commands}=>commands.iter().any(structural_group_edit),
+        _=>false,
+    }
+}
 fn allowed(command:&Command)->bool{
     match command{
-        Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed),
+        Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed)
+            && !commands.iter().any(structural_group_edit),
+        Command::SetClipGroup{..}|Command::SetClipGroupCollapsed{..}=>true,
         Command::DragClips{request}=>!request.magnetic,
         Command::InsertMedia{..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::ReplaceMediaFromFile{linked_audio:false,..}|Command::ReplaceClipMedia{..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
         Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
@@ -757,7 +766,11 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nest
     // Only newly minted all-new child groups may extend the table; outside
     // and ancestor appearance remain untouched.
     for (id,_) in new_styles.iter().filter(|(id,_)|!old_styles.contains_key(*id)){
-        if old_nodes.contains_key(id)
+        let existing_child=old_nodes.get(id).is_some_and(|node|nested_split
+            && !scope.suffix.contains(id)
+            && node.member_ids.iter().all(|child|scope.members.contains(child))
+            && new_styles.get(id)==Some(&CompoundStyle::default()));
+        if (old_nodes.contains_key(id)&&!existing_child)
             ||!hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|child|touched.contains(child)
                 &&(nested_split||before.active().clip(child).is_none()))){
             return Err(refused("Scoped edit created an invalid compound parent appearance"));
@@ -798,14 +811,25 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
         }
     }
     let nested_split=can_partition(&command);
+    let grouping=structural_group_edit(&command);
     let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
+    if grouping {
+        // Native ungroup prunes orphan styles. The detached ancestor IDs are
+        // temporarily absent, not deleted; restore only their original records.
+        let old=parent_styles(project.active())?;
+        let mut current=parent_styles(staged.active())?;
+        for id in &scope.suffix {
+            if let Some(style)=old.get(id){current.insert(id.clone(),style.clone());}
+        }
+        write_styles(staged.active_mut(),&current)?;
+    }
     if linked{validate_audio_links(staged.active(),None)?;}
     if isolated{
         let touched:HashSet<String>=original_children.active().clips.iter().chain(staged.active().clips.iter()).map(|c|c.track_id.clone()).collect();
         drag_edit::validate_exact_geometry(&original_children,&staged,&touched)?;
         rejoin(project,&mut staged,&scope)?;
     }
-    restore(project,&mut staged,&scope,locked,nested_split)?;
+    restore(project,&mut staged,&scope,locked,nested_split||grouping)?;
     if outcome.applied{*project=staged;*mint=next;}
     Ok(outcome)
 }
@@ -891,6 +915,25 @@ mod singleton_tests {
             assert!(!scoped_targets(&scope,&Command::SplitClips{clip_ids:ids,time:1.0}));
         }
         assert!(scoped_targets(&scope,&Command::SplitClips{clip_ids:vec!["a".into()],time:1.0}));
+    }
+
+    #[test]
+    fn scoped_group_and_ungroup_preserve_outer_appearance() {
+        let mut p=Project::new();let mut mint=IdMint::default();
+        for (id,start) in [("a",0.0),("b",2.0)] {
+            let mut c=Clip::blank(id,"T1",ClipKind::Image,"still",start,2.0);
+            set_path(&mut c,vec!["outer".into()],vec!["outer".into()]);
+            p.active_mut().clips.push(Arc::new(c));
+        }
+        mint.adopt_project(&p);
+        let style=CompoundStyle{opacity:0.5,..Default::default()};
+        set_parent_style(&mut p,"outer",Some(style.clone()),&[]).unwrap();
+        let ids=vec!["a".into(),"b".into()];
+        apply(&mut p,&mut mint,"outer",&[],Command::SetClipGroup{clip_ids:ids.clone(),locked_tracks:vec![],grouped:true}).unwrap();
+        assert_eq!(nodes(p.active()).unwrap().len(),2);
+        apply(&mut p,&mut mint,"outer",&[],Command::SetClipGroup{clip_ids:ids,locked_tracks:vec![],grouped:false}).unwrap();
+        assert_eq!(nodes(p.active()).unwrap().len(),1);
+        assert_eq!(parent_styles(p.active()).unwrap()["outer"],style);
     }
 
     #[test]

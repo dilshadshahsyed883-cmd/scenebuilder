@@ -50,11 +50,9 @@ fn scope(project: &Project, tracks: &[String], locked: &[String]) -> Result<(), 
         return Err(refused("Select at least one track"));
     }
     for id in tracks {
-        if project.active().track(id).is_none() {
-            return Err(CommandError::TrackGone);
-        }
-        if locked.contains(id) {
-            return Err(refused("Selected scope contains a locked track"));
+        let track=project.active().track(id).ok_or(CommandError::TrackGone)?;
+        if locked.contains(id)||!track.visible||track.extra.get("locked").and_then(serde_json::Value::as_bool)==Some(true) {
+            return Err(refused("Selected scope contains a hidden or locked track"));
         }
     }
     Ok(())
