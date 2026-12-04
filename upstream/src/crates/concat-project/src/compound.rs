@@ -536,7 +536,7 @@ fn scoped_targets(scope:&Scope,command:&Command)->bool{
     match command{
         Command::Batch{commands}=>commands.iter().all(|c|scoped_targets(scope,c)),
         Command::DragClips{request}=>drag_in_scope(scope,request),
-        Command::MoveClips{moves}=>moves.iter().all(|m|scope.members.contains(&m.clip_id)),
+        Command::MoveClips{moves}=>!moves.is_empty()&&moves.iter().all(|m|scope.members.contains(&m.clip_id)),
         Command::TrimClip{clip_id,..}|Command::ReplaceMediaInSlot{clip_id,..}|Command::ReplaceMediaFromFile{clip_id,..}|Command::ReplaceClipMedia{clip_id,..}|
         Command::UpdateClip{clip_id,..}|Command::SetClipTransform{clip_id,..}|Command::SetClipKey{clip_id,..}|Command::ClearClipKey{clip_id,..}|
         Command::ClearClipKeys{clip_id,..}|Command::SetEffectKey{clip_id,..}|Command::ClearEffectKey{clip_id,..}|Command::ClearEffectKeys{clip_id,..}|
@@ -667,7 +667,9 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
     let mut touched=HashSet::new();let mut remaining=0;
     for c in &mut after.active_mut().clips{
         if !scope.members.contains(&c.id)&&before.active().clip(&c.id).is_some(){continue;}
-        if c.start<scope.start-1e-6||c.start+c.duration>scope.end+1e-6||locked.contains(&c.track_id){
+        if !c.start.is_finite()||!c.duration.is_finite()||c.duration<=0.0
+            ||!(c.start+c.duration).is_finite()
+            ||c.start<scope.start-1e-6||c.start+c.duration>scope.end+1e-6||locked.contains(&c.track_id){
             return Err(refused("Child edit exceeds the compound span or a locked lane"));
         }
         let c=Arc::make_mut(c);
@@ -692,19 +694,25 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
     let hierarchy=nodes(after.active())?;
     let old_styles=parent_styles(before.active())?;
     let new_styles=parent_styles(after.active())?;
-    if old_styles.iter().any(|(id,style)|new_styles.get(id)!=Some(style)){
+    let old_nodes=nodes(before.active())?;
+    if old_styles.iter().any(|(id,style)| {
+        let deleted_inside = !hierarchy.contains_key(id)
+            && old_nodes.get(id).is_some_and(|node|node.member_ids.iter().all(|child|scope.members.contains(child)));
+        !deleted_inside && new_styles.get(id)!=Some(style)
+    }){
         return Err(refused("Scoped child edit changed an existing parent appearance"));
     }
     // A complete duplicate or clipboard paste may mint a fresh parent style.
     // Only newly minted all-new child groups may extend the table; outside
     // and ancestor appearance remain untouched.
-    let old_nodes=nodes(before.active())?;
     for (id,_) in new_styles.iter().filter(|(id,_)|!old_styles.contains_key(*id)){
         if old_nodes.contains_key(id)
             ||!hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|child|touched.contains(child)&&before.active().clip(child).is_none())){
             return Err(refused("Scoped edit created an invalid compound parent appearance"));
         }
     }
+    // Only prune after restoring the outer hierarchy, never while detached.
+    prune_orphan_styles(after.active_mut());
     // A drag preview and a committed scoped edit must agree after the
     // detached ancestors are restored, including active render depth.
     render_specs(after.active())?;
@@ -773,6 +781,12 @@ mod singleton_tests {
         let before = p.clone();
         assert!(set_parent_style(&mut p, "g1", Some(CompoundStyle::default()), &[]).is_err());
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn scoped_move_requires_a_nonempty_selection() {
+        let scope = Scope { members: HashSet::new(), suffix: vec![], collapsed: vec![], start: 0.0, end: 2.0 };
+        assert!(!scoped_targets(&scope, &Command::MoveClips { moves: vec![] }));
     }
 
     #[test]
