@@ -370,9 +370,24 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             if locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
                 return Err(refused("Compound contains hidden or locked tracks"));
             }
-            if ["canvasOwner","canvasOriginal"].iter().any(|k|c.extra.contains_key(*k))||
-                c.detached_from.as_ref().is_some_and(|source|!members.contains(source.as_str())){
-                return Err(refused("Compound retiming requires complete media and audio links; canvas restoration is not yet supported"));
+            if c.detached_from.as_ref().is_some_and(|source|!members.contains(source.as_str())){
+                return Err(refused("Compound retiming requires complete media and audio links"));
+            }
+            if let Some(saved)=c.extra.get("canvasOriginal"){
+                serde_json::from_value::<Clip>(saved.clone()).map_err(|_|refused("Invalid canvas restoration snapshot"))?;
+            }
+            if let Some(owner)=c.extra.get("canvasOwner"){
+                let owner=owner.as_str().filter(|id|members.contains(*id))
+                    .and_then(|id|project.active().clip(id))
+                    .ok_or_else(||refused("Include the canvas owner before retiming"))?;
+                if owner.id==c.id||owner.extra.contains_key("canvasOwner")||
+                    (owner.start-c.start).abs()>1e-6||(owner.duration-c.duration).abs()>1e-6{
+                    return Err(refused("Canvas companion must be aligned with its owner before retiming"));
+                }
+                if matches!(c.kind,ClipKind::Video|ClipKind::Image)&&
+                    ((owner.source_start-c.source_start).abs()>1e-6||(owner.speed-c.speed).abs()>1e-6||owner.speed_curve!=c.speed_curve){
+                    return Err(refused("Canvas source companion must match its owner before retiming"));
+                }
             }
             if let Some(source)=c.extra.get("gpuCaptionSource"){
                 if !source.as_str().is_some_and(|id|members.contains(id)&&project.active().clip(id).is_some()){
@@ -397,6 +412,7 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
     }
     for c in &mut staged.active_mut().clips{
         if !members.contains(c.id.as_str()){continue;}
+        let untouched=crate::canvas_preset::untouched_companion(c);
         let c=Arc::make_mut(c);
         c.start=node.origin+(c.start-node.origin)/factor;
         c.duration/=factor;
@@ -433,6 +449,7 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             if !cut.duration.is_finite()||cut.duration<crate::model::ranges::MIN_TRANSITION{return Err(refused("Compound speed makes a transition too short"));}
             c.extra.remove("concatRandomTransition");
         }
+        if untouched{crate::canvas_preset::stamp_companion(c);}
     }
     // Explicit descendant windows must follow the same affine mapping as
     // their contents. Leaving them at their old absolute positions changes
@@ -1345,6 +1362,27 @@ mod singleton_tests {
         retime_parent(&mut p,"g",2.0,&[]).unwrap();
         let node=nodes(p.active()).unwrap().remove("g").unwrap();
         assert_eq!((node.origin,node.duration),(2.0,2.0));
+    }
+
+    #[test]
+    fn retime_aligned_canvas_companion_preserves_generated_identity(){
+        let mut p=Project::new();
+        let mut owner=Clip::blank("owner","T1",ClipKind::Image,"source",0.0,4.0);
+        let saved=serde_json::to_value(&owner).unwrap();
+        owner.extra.insert("canvasOriginal".into(),saved.clone());
+        set_path(&mut owner,vec!["g".into()],vec!["g".into()]);
+        let mut companion=Clip::blank("piece","T2",ClipKind::Image,"source",0.0,4.0);
+        companion.extra.insert("canvasOwner".into(),serde_json::json!("owner"));
+        set_path(&mut companion,vec!["g".into()],vec!["g".into()]);
+        crate::canvas_preset::stamp_companion(&mut companion);
+        p.active_mut().clips.extend([Arc::new(owner),Arc::new(companion)]);
+        retime_parent(&mut p,"g",2.0,&[]).unwrap();
+        let owner=p.active().clip("owner").unwrap();
+        let companion=p.active().clip("piece").unwrap();
+        assert_eq!((owner.duration,companion.duration),(2.0,2.0));
+        assert_eq!(owner.extra["canvasOriginal"],saved);
+        assert_eq!(companion.extra["canvasOwner"],"owner");
+        assert!(crate::canvas_preset::untouched_companion(companion));
     }
 
     #[test]
