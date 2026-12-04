@@ -1810,6 +1810,7 @@ export struct AnimationCardData {
 
 component AnimationCard inherits Rectangle {
     in property <AnimationCardData> item;
+    in property <string> display-name: root.item.name;
     in property <bool> current;
     callback picked(index: int);
     callback starred(index: int);
@@ -1834,7 +1835,7 @@ component AnimationCard inherits Rectangle {
         x: 6px; y: 64px;
         width: parent.width - 44px;
         height: 32px;
-        label: root.item.name;
+        label: root.display-name;
         clicked => { root.picked(root.item.index); }
     }
     Button {
@@ -1911,6 +1912,14 @@ component AnimationFavoriteCards inherits Rectangle {
     property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
 
     pure function name-for(index: int) -> string {
+        // The same directional path can serve an exit, but its user-facing
+        // label must describe where the clip leaves the frame.
+        if Keyframes.animation-phase == 2 {
+            if index == 18 { return "Slide Out Right"; }
+            if index == 19 { return "Slide Out Left"; }
+            if index == 20 { return "Slide Out Down"; }
+            if index == 21 { return "Slide Out Up"; }
+        }
         return index < 9 ? root.basic[index].name
             : index < 30 ? root.canvas[index - 9].name
             : index < 45 ? root.basic[index - 21].name
@@ -1974,6 +1983,7 @@ component AnimationFavoriteCards inherits Rectangle {
         height: root.card-h;
         visible: root.eligible(entry.index);
         item: entry;
+        display-name: root.name-for(entry.index);
         current: Keyframes.animation-selected == entry.index;
         picked(id) => { root.picked(id); }
         starred(id) => { root.starred(id); }
@@ -1986,6 +1996,7 @@ component AnimationFavoriteCards inherits Rectangle {
         height: root.card-h;
         visible: root.eligible(entry.index);
         item: entry;
+        display-name: root.name-for(entry.index);
         current: Keyframes.animation-selected == entry.index;
         picked(id) => { root.picked(id); }
         starred(id) => { root.starred(id); }
