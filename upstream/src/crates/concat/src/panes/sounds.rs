@@ -62,7 +62,7 @@ pub enum Then {
     /// Play it.
     Preview,
     /// Lay it on this lane, or the first with room, at this moment.
-    Place(Option<String>, f64),
+    Place(Option<String>, f64, u64, String),
 }
 
 /// Everything that can happen to the Audio page.
@@ -217,8 +217,14 @@ impl SoundsPane {
                 match result {
                     Ok(path) => match then {
                         Then::Preview => studio.preview_file(&card, &name, &path),
-                        Then::Place(track_id, start) => {
-                            studio.place_sound(&name, &path, track_id, start);
+                        Then::Place(track_id, start, epoch, timeline_id) => {
+                            // The library download is global, but the pending edit is not.
+                            if studio.session.is_some()
+                                && crate::host::project_epoch() == epoch
+                                && studio.project().active_timeline_id == timeline_id
+                            {
+                                studio.place_sound(&name, &path, track_id, start);
+                            }
                         }
                     },
                     Err(error) if error == "cancelled" => {}
@@ -282,7 +288,7 @@ impl SoundsPane {
                 if let Some((name, path)) = self.file_of(&card) {
                     studio.place_sound_with_gain(&name, &path, None, start, self.card_gain(&card));
                 } else {
-                    self.fetch(&card, Then::Place(None, start));
+                    self.fetch(&card, Then::Place(None, start, crate::host::project_epoch(), studio.project().active_timeline_id.clone()));
                 }
             }
             SoundsMsg::Remove(card) => {
@@ -603,7 +609,8 @@ impl Studio {
         } else {
             // One of Concat's not downloaded yet: it lands where it was
             // dropped once it is in.
-            self.sounds.fetch(card, Then::Place(track_id, start));
+            let timeline_id = self.project().active_timeline_id.clone();
+            self.sounds.fetch(card, Then::Place(track_id, start, crate::host::project_epoch(), timeline_id));
         }
     }
 
