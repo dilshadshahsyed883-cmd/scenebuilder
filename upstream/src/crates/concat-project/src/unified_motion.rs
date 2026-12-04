@@ -303,6 +303,55 @@ fn tangent(samples:&[Sample],i:usize,n:usize)->f64{
     let w0=2.0*h1+h0;let w1=h1+2.0*h0;
     (w0+w1)/(w0/before+w1/after)
 }
+// Solve the cubic-spline derivative equations on monotonic runs, with
+// extrema and explicit rest tangents pinned. Accept a run only if every
+// cubic's control values stay between its sampled endpoints. Otherwise
+// retain the shape-preserving Hermite tangents, not spline overshoot.
+fn smooth_tangents(samples:&[Sample],n:usize)->Vec<f64>{
+    let mut slopes:Vec<f64>=(0..samples.len()).map(|i|tangent(samples,i,n)).collect();
+    let mut first=0;
+    for end in 1..samples.len(){
+        if end+1<samples.len()&&slopes[end]!=0.0{continue;}
+        let count=end-first-1;
+        if count>0{
+            let mut upper=vec![0.0;count];
+            let mut solution=vec![0.0;count];
+            for k in 0..count{
+                let i=first+k+1;
+                let h0=samples[i].0-samples[i-1].0;
+                let h1=samples[i+1].0-samples[i].0;
+                let left=h1/(h0+h1);
+                let right=h0/(h0+h1);
+                let d0=(samples[i].1[n]-samples[i-1].1[n])/h0;
+                let d1=(samples[i+1].1[n]-samples[i].1[n])/h1;
+                let mut rhs=3.0*(left*d0+right*d1);
+                if k==0{rhs-=left*slopes[first];}
+                if k+1==count{rhs-=right*slopes[end];}
+                let diag=if k==0{2.0}else{
+                    rhs-=left*solution[k-1];
+                    2.0-left*upper[k-1]
+                };
+                upper[k]=right/diag;
+                solution[k]=rhs/diag;
+            }
+            for k in (0..count-1).rev(){
+                solution[k]-=upper[k]*solution[k+1];
+            }
+            let candidate=|i:usize|if i==first||i==end{slopes[i]}else{solution[i-first-1]};
+            let safe=(first..end).all(|i|{
+                let d=(samples[i+1].1[n]-samples[i].1[n])/(samples[i+1].0-samples[i].0);
+                let a=candidate(i);
+                let b=candidate(i+1);
+                if d==0.0{a==0.0&&b==0.0}else{
+                    (0.0..=3.0).contains(&(a/d))&&(0.0..=3.0).contains(&(b/d))
+                }
+            });
+            if safe{slopes[first+1..end].copy_from_slice(&solution);}
+        }
+        first=end;
+    }
+    slopes
+}
 fn push_sample(samples:&mut Vec<Sample>,at:f64,value:[f64;5],rest:bool){
     if let Some(last)=samples.last_mut().filter(|last|last.0==at){
         last.1=value;
@@ -383,7 +432,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     for (n,property) in CHANNELS.into_iter().enumerate(){
         // Omit untouched channels rather than claiming unrelated transform keys.
         if samples.iter().all(|(_,v,_)|(v[n]-neutral[n]).abs()<1e-10){continue;}
-        let slopes:Vec<_>=(0..samples.len()).map(|i|tangent(&samples,i,n)).collect();
+        let slopes=smooth_tangents(&samples,n);
         for (i,&(at,value,_)) in samples.iter().enumerate(){
             let ease=if i==0{KeyEase::LINEAR}else{
                 let (previous,from,_)=samples[i-1];
