@@ -2404,7 +2404,7 @@ pub trait NativeEditor {
                 ||matches!(mode,"group"|"ungroup")&&c.extra.contains_key("concatOverlayMember"){
                 return Err(refused("Group contains protected or noneditable clips"));
             }
-            if !grouped&&concat_project::drag_edit::group_of(c).is_none(){return Err(refused("Select grouped clips to ungroup"));}
+            if matches!(mode,"ungroup"|"expand")&&concat_project::drag_edit::group_of(c).is_none(){return Err(refused("Select grouped clips"));}
         }
         let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
