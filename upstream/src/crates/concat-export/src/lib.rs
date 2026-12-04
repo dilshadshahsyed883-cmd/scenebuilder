@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use concat_core::SpeedCurve;
-use concat_core::animate::{Animation, Ease as AnimEase, Key as AnimKey, Track as AnimTrack};
+use concat_core::animate::{Animation, Track as AnimTrack};
 use concat_core::frame::{Frame, Signal};
 use concat_core::shader::{RevealMap, ShaderPass};
 use concat_core::time::{FrameRate, Rational};
@@ -1361,56 +1361,6 @@ fn volume_track(clip: &ExportClip) -> AnimTrack {
         .unwrap_or_default()
 }
 
-/// A gain track re-expressed against a piece covering `[x0, x1]` of the clip.
-///
-/// A piece has its own clock starting at zero, so a key three-quarters of
-/// the way through the clip is nowhere near three-quarters of the way
-/// through the piece that holds it. The ends are pinned to what the whole
-/// track is worth there, which is what carries a ramp that started in an
-/// earlier piece into this one.
-fn track_slice(track: &AnimTrack, x0: f64, x1: f64) -> AnimTrack {
-    if track.is_empty() {
-        return AnimTrack::default();
-    }
-    let span = x1 - x0;
-    if span <= 0.0 {
-        return AnimTrack::new(vec![AnimKey {
-            at: 0.0,
-            value: track.value_at(x0, 1.0),
-            ease: AnimEase::LINEAR,
-        }]);
-    }
-    let mut keys = vec![AnimKey {
-        at: 0.0,
-        value: track.value_at(x0, 1.0),
-        ease: AnimEase::LINEAR,
-    }];
-    keys.extend(
-        track
-            .keys()
-            .iter()
-            .filter(|key| key.at > x0 && key.at < x1)
-            .map(|key| AnimKey {
-                at: (key.at - x0) / span,
-                value: key.value,
-                ease: key.ease,
-            }),
-    );
-    // The ease of whichever segment this end falls inside, so a ramp that
-    // crosses the boundary keeps its shape rather than going linear at it.
-    let closing = track
-        .keys()
-        .iter()
-        .find(|key| key.at >= x1)
-        .map_or(AnimEase::LINEAR, |key| key.ease);
-    keys.push(AnimKey {
-        at: 1.0,
-        value: track.value_at(x1, 1.0),
-        ease: closing,
-    });
-    AnimTrack::new(keys)
-}
-
 /// The engine's view of one audible clip - or several, when its speed
 /// changes over it. Sound can only change tempo in steps, so a curve is cut
 /// into pieces of constant rate, each at the mean of its stretch of the
@@ -1445,11 +1395,8 @@ pub fn audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
             let forward = consumed * clip.duration;
             let source_start = clip.source_start + forward;
             let piece_start = clip.start + x0 * clip.duration;
-            let piece_end = piece_start + piece_duration;
-            // The clip's fades, as they fall on this piece.
-            let fade_in = (clip.fade_in - x0 * clip.duration).clamp(0.0, piece_duration);
-            let fade_out_from = clip.start + clip.duration - clip.fade_out;
-            let fade_out = (piece_end - fade_out_from.max(piece_start)).clamp(0.0, piece_duration);
+            // Each tempo piece must continue the original envelope, not
+            // restart a fade or re-ease a fractional gain segment.
             AudioClip {
                 path: PathBuf::from(&clip.path),
                 stream: clip.audio_stream.map(|index| index as usize),
@@ -1459,10 +1406,11 @@ pub fn audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
                 speed: audio::clamp_speed(mean),
                 preserve_pitch: clip.preserve_pitch,
                 volume: clip.volume,
-                volume_curve: track_slice(&track, x0, x1),
-                fade_in: if clip.fade_in > 0.0 { fade_in } else { 0.0 },
-                fade_out: if clip.fade_out > 0.0 { fade_out } else { 0.0 },
-                filter_chain: chain.clone(),
+                volume_curve: audio::slice_volume_curve(&track, x0, x1),
+                fade_in: 0.0,
+                fade_out: 0.0,
+                filter_chain: audio::piece_fade_chain(&chain, x0 * clip.duration,
+                    clip.duration, clip.fade_in, clip.fade_out),
             }
         })
         .collect()
