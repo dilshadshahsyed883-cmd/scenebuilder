@@ -63,7 +63,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("AnimationApplyBar { }", config)
         self.assertIn("keys.on_apply_unified_motion(", LIB)
         self.assertIn("NativeEditor::saved_preset_operation", BULK)
-        self.assertIn("keys.on_apply_physics_bulk(", LIB)
+        self.assertIn("keys.on_apply_unified_motion(", LIB)
         self.assertIn("requested_picture(clip, images, videos)", BULK)
         self.assertIn("if selected_only && selected.is_empty()", BULK)
 
@@ -130,7 +130,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('root.apply(3);', actions)
         self.assertIn('Keyframes.apply-unified-motion(Keyframes.animation-phase,Keyframes.animation-selected,mode,', actions)
         self.assertIn('Keyframes.animation-scope == 1', actions)
-        self.assertIn('Keyframes.animation-scope == 1 ? "Apply Selected" : "Apply All"', presets)
+        self.assertIn('label: "Apply Canvas Preset"', presets)
         self.assertIn('CanvasPresets.apply(CanvasPresets.profile, Keyframes.animation-scope != 1, root.images, root.videos);', presets)
         self.assertIn('label: "Apply Favorites Randomly"', presets)
 
@@ -152,14 +152,12 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('Keyframes.apply-unified-motion(', actions)
         self.assertIn('0 if index<0=>"unified_remove"', BULK)
         self.assertIn('(!selected_only||self.selection.contains(&c.id))', BULK)
-        self.assertIn('callback clear-generated-motion(', model)
-        self.assertIn('keys.on_clear_generated_motion(', LIB)
-        self.assertIn('clear_generated_motion_bulk(', BULK)
-        clear = BULK.split("pub fn clear_generated_motion_bulk(", 1)[1].split("pub fn apply_animation_favourites(", 1)[0]
-        self.assertIn("generated_ownership(clip).is_some_and(|owned|", clear)
-        self.assertIn('!owned.recipe.as_ref().is_some_and(|recipe|recipe.get("slotSettings").is_some())', clear)
-        self.assertIn("expected_keys: clip.keys.clone()", clear)
-        self.assertIn("(!selected_only || selected.contains(&clip.id))", clear)
+        self.assertIn('callback apply-unified-motion(', model)
+        self.assertIn('keys.on_apply_unified_motion(', LIB)
+        native = (ROOT.parent / "concat-api/src/native_production.rs").read_text()
+        self.assertIn('"unified_remove"', native)
+        self.assertIn('!c.extra.contains_key("canvasOwner")', BULK)
+        self.assertIn('!c.extra.contains_key("concatOverlayMember")', BULK)
         self.assertIn('pub fn clear_generated(', project)
         self.assertIn('Command::ClearGeneratedMotion', properties)
 

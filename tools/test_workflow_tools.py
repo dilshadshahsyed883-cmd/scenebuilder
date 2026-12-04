@@ -91,6 +91,27 @@ class StageTests(unittest.TestCase):
         self.assertIn("abc123", summary)
         self.assertNotIn("| passed |", summary)
 
+    def test_reusable_workflow_summary_recognizes_nested_job_names(self):
+        jobs = [{"name": "source / source-tests (project)", "conclusion": "success",
+                 "html_url": "https://example.test/job",
+                 "steps": [{"name": name, "conclusion": "success"}
+                           for name in CHECK_STEPS["project"]]}]
+        self.assertIn("| project | runtime tests | passed |", report(jobs, "current"))
+        jobs[0]["steps"][0]["conclusion"] = "skipped"
+        self.assertIn("skipped / unverified", report(jobs, "current"))
+
+    def test_complete_verification_preserves_independent_required_groups(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/concat-complete-verification.yml").read_text())
+        jobs = workflow["jobs"]
+        for name in ("source", "windows", "home", "engine", "workflow-tools"):
+            self.assertNotIn("needs", jobs[name])
+        self.assertEqual(jobs["source"]["with"], {"orchestrate": False, "resume_from": "full"})
+        self.assertFalse(jobs["engine"]["strategy"]["fail-fast"])
+        self.assertIn("always()", jobs["result"]["if"])
+        self.assertIn("group['result'] != 'success'", str(jobs["result"]["steps"]))
+        home = yaml.safe_load((ROOT / ".github/workflows/concat-home-project-management-tests.yml").read_text())
+        self.assertNotIn("needs", home["jobs"]["windows-recycle-bin"])
+
     def test_workflow_isolates_stages_and_keeps_summary_after_failure(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows" / planner.PLANNED).read_text())
         jobs = workflow["jobs"]

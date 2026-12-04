@@ -28,7 +28,7 @@ def report(jobs, sha):
              "| Stage | Verification | Result | Evidence |",
              "|---|---|---|---|"]
     for stage in STAGES:
-        matching = [j for j in jobs if j["name"] == f"source-tests ({stage})"]
+        matching = [j for j in jobs if j["name"].split(" / ")[-1] == f"source-tests ({stage})"]
         result, evidence = "unverified (not selected)", "-"
         if matching:
             job = matching[-1]

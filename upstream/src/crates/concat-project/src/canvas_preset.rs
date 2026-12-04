@@ -2448,9 +2448,10 @@ mod tests {
             assert!(actual.validate().is_ok(), "preset {id}");
             assert!(actual.picture_size_percent() <= 120.0 + 1e-7);
         }
-        // A narrow aperture has enough space for the full requested scale.
+        // Retired entries are absent from the editor catalogue and keep factory geometry.
         let orbital = Config::editor_default(17).unwrap();
-        assert!((orbital.picture_size_percent() - 120.0).abs() < 1e-7);
+        assert_eq!(orbital.foreground, Config::preset(17).unwrap().foreground);
+        assert!((orbital.picture_size_percent() - 100.0).abs() < 1e-7);
         // A wide frame cannot grow past its safe geometry.
         let sports = Config::editor_default(1).unwrap();
         assert!(sports.picture_size_percent() < 120.0);

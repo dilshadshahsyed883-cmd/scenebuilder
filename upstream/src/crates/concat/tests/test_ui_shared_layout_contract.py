@@ -58,7 +58,7 @@ class SharedLayoutContractTests(unittest.TestCase):
         self.assertIn("if LibraryFocus.page == 8 && CanvasPresets.selected != 0: CanvasPresetApplyBar", self.inspector)
         self.assertIn("if LibraryFocus.page == 9: ParticleApplyBar", self.inspector)
         self.assertIn("if LibraryFocus.page == 6 && GpuCompatibility.enabled && CaptionPresetPreview.chosen != \"\": CaptionPresetApplyBar", self.inspector)
-        self.assertIn('Keyframes.animation-scope == 1 ? "Apply Selected" : "Apply All"', self.canvas)
+        self.assertIn('label: "Apply Canvas Preset"', self.canvas)
         for label in ("Apply Selected", "Apply All"):
             self.assertIn('label: "' + label + '"', self.particle)
         for label in ("Random All", "Random Selected", "Favorites Randomly"):
@@ -170,7 +170,7 @@ class SharedLayoutContractTests(unittest.TestCase):
         self.assertIn('minimum: 0; maximum: 0.1;', self.canvas)
         self.assertIn('CanvasPresets.save-default(CanvasPresets.profile);', self.canvas)
         self.assertIn('CanvasPresets.reset-default();', self.canvas)
-        self.assertIn('if root.advanced-open: Rectangle', self.canvas)
+        self.assertIn('if root.advanced-open: VerticalLayout', self.canvas)
         for excluded in ("Split Screen", "Picture-in-Picture",
                          "Three-Panel Story", "Collage Grid"):
             self.assertNotIn(excluded, self.canvas)

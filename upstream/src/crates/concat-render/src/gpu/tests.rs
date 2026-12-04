@@ -1794,7 +1794,7 @@ fn a_table_is_read_in_its_space_and_carried_past_its_ends() {
              [wgsl]\nentry = \"effect.wgsl\"\nspace = \"{space}\"\n"
         ))
         .expect("a manifest");
-        concat_effects::Shader::compile(&manifest, concat_effects::looks::SHADER)
+        concat_effects::Shader::compile(&manifest, "fn effect(uv: vec2<f32>) -> vec4<f32> { let c = sample(uv); return vec4<f32>(look(c.rgb), c.a); }")
             .expect("compiles")
             .pass(&BTreeMap::new(), &[], 1.0, Some(Arc::new(lut)), None)
     };
