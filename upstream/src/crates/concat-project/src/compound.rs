@@ -473,7 +473,7 @@ pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),Comm
 pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
     let (snapshot,geometry_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,ClipboardGeometry>)=
         if raw.get("styles").is_some()||raw.get("geometry").is_some(){
-            (serde_json::from_value(raw.get("styles").cloned().unwrap_or_default()).map_err(|_|refused("Invalid compound clipboard styles"))?,
+            (serde_json::from_value(raw.get("styles").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard styles"))?,
              serde_json::from_value(raw.get("geometry").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard geometry"))?)
         }else{
             (serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?,BTreeMap::new())
@@ -876,7 +876,13 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nest
     }
     for c in &mut after.active_mut().clips{
         if !scope.members.contains(&c.id)&&before.active().clip(&c.id).is_some(){continue;}
-        let unchanged=before.active().clip(&c.id).is_some_and(|old|old.as_ref()==c.as_ref());
+        let unchanged=before.active().clip(&c.id).is_some_and(|old|{
+            let mut restored=c.as_ref().clone();
+            let mut ids=path(&restored);ids.extend(scope.suffix.iter().cloned());
+            let mut collapsed=drag_edit::collapsed_group_ids(&restored);collapsed.extend(scope.collapsed.iter().cloned());
+            set_path(&mut restored,ids,collapsed);
+            old.as_ref()==&restored
+        });
         let outside_parent_window=c.start<scope.start-1e-6||c.start+c.duration>scope.end+1e-6;
         if !c.start.is_finite()||!c.duration.is_finite()||c.duration<crate::model::ranges::MIN_CLIP_DURATION
             ||!(c.start+c.duration).is_finite()||c.start+c.duration>crate::model::ranges::MAX_TIME
@@ -1108,6 +1114,45 @@ mod singleton_tests {
         set_parent_geometry(&mut p,"g",None,&[]).unwrap();
         let node=nodes(p.active()).unwrap().remove("g").unwrap();
         assert_eq!((node.origin,node.duration),(0.0,8.0));
+    }
+
+    #[test]
+    fn unchanged_children_outside_trimmed_parent_remain_valid_in_scope() {
+        let mut p=Project::new();
+        let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
+        set_path(&mut clip,vec!["g".into()],vec!["g".into()]);
+        p.active_mut().clips.push(Arc::new(clip));
+        set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:2.0,duration:3.0}),&[]).unwrap();
+        let mut staged=p.clone();
+        let scope=detach(&mut staged,"g",&[],false).unwrap();
+        restore(&p,&mut staged,&scope,&[],false).unwrap();
+        let node=nodes(staged.active()).unwrap().remove("g").unwrap();
+        assert_eq!((node.origin,node.duration),(2.0,3.0));
+    }
+
+    #[test]
+    fn animated_parent_window_changes_are_refused_without_time_mapping() {
+        let mut p=Project::new();
+        let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
+        set_path(&mut clip,vec!["g".into()],vec!["g".into()]);
+        p.active_mut().clips.push(Arc::new(clip));
+        let style=CompoundStyle{keys:vec![crate::model::ClipKey{
+            property:crate::model::KeyProperty::Opacity,at:0.0,value:0.5,ease:Default::default()
+        }],..Default::default()};
+        set_parent_style(&mut p,"g",Some(style),&[]).unwrap();
+        assert!(set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:1.0,duration:4.0}),&[]).is_err());
+    }
+
+    #[test]
+    fn retiming_scales_an_explicit_parent_window_without_moving_its_origin() {
+        let mut p=Project::new();
+        let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
+        set_path(&mut clip,vec!["g".into()],vec!["g".into()]);
+        p.active_mut().clips.push(Arc::new(clip));
+        set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:2.0,duration:4.0}),&[]).unwrap();
+        retime_parent(&mut p,"g",2.0,&[]).unwrap();
+        let node=nodes(p.active()).unwrap().remove("g").unwrap();
+        assert_eq!((node.origin,node.duration),(2.0,2.0));
     }
 
     #[test]
