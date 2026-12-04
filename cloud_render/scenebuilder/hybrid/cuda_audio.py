@@ -44,8 +44,11 @@ def decoder_command(sound):
     stream = "0:a:0" if sound.stream is None else f"0:{int(sound.stream)}"
     # atempo has a minimum analysis window; bypass unity speed to preserve
     # even very short unretimed transients.
-    retime = "" if sound.speed == 1.0 else tempo(sound.speed) + ","
-    filt = (f"atrim=duration={sound.seconds * sound.speed:.9f},"
+    # Native audio clamps playback speed independently of picture speed.
+    # Apply the same bound to both the trim and tempo filters.
+    speed = min(16.0, max(0.0625, sound.speed))
+    retime = "" if speed == 1.0 else tempo(speed) + ","
+    filt = (f"atrim=duration={sound.seconds * speed:.9f},"
             f"asetpts=PTS-STARTPTS,{retime}"
             "aresample=48000,aformat=channel_layouts=stereo")
     chain = getattr(sound, "filter_chain", "")
@@ -72,7 +75,7 @@ def speed_pieces(sound):
         consumed = speed_consumed(points, x0)
         mean = (speed_consumed(points, x1)-consumed)/(x1-x0)
         yield replace(sound, source_start=sound.source_start + consumed*sound.seconds,
-                      seconds=(right-left)/SAMPLE_RATE, speed=max(.0625, mean),
+                      seconds=(right-left)/SAMPLE_RATE, speed=min(16.0, max(.0625, mean)),
                       speed_curve=())
 
 
@@ -210,7 +213,9 @@ def add_audio_cuda(target, samples, relative_start, sound, xp):
     """GPU gain envelope and additive float32 mixing (xp is NumPy in CPU-only tests)."""
     if not samples.size:
         return
-    clock = xp.float64 if getattr(sound, "volume_keys", ()) else xp.float32
+    # Float32 sample indices lose individual samples after about six
+    # minutes; fades, like keyed volume, need an exact local sample clock.
+    clock = xp.float64 if (sound.fade_in or sound.fade_out or getattr(sound, "volume_keys", ())) else xp.float32
     indices = (xp.arange(samples.shape[0], dtype=clock) + relative_start) / SAMPLE_RATE
     gain = volume_envelope(indices, sound, xp)
     if sound.fade_in:
