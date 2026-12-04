@@ -2811,7 +2811,7 @@ pub trait NativeEditor {
                 let baseline=if is_title(c){
                     let raw=serde_json::to_value(c.text.as_ref().expect("title")).map_err(|e|ApiError::failed(e.to_string()))?;
                     let mut map=serde_json::Map::new();
-                    for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop","opacity"]{
+                    for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop","opacity"]{
                         map.insert(key.into(),raw.get(key).cloned().unwrap_or(Value::Null));
                     }
                     Some(Value::Object(map))
@@ -2927,7 +2927,7 @@ pub trait NativeEditor {
                     let current=if is_title(c){
                         let raw=serde_json::to_value(c.text.as_ref().ok_or_else(||invalid("Missing title style"))?).map_err(|e|ApiError::failed(e.to_string()))?;
                         let mut style=serde_json::Map::new();
-                        for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop","opacity"]{
+                        for key in ["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop","opacity"]{
                             style.insert(key.into(),raw.get(key).cloned().unwrap_or(Value::Null));
                         }
                         style

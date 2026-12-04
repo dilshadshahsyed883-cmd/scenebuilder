@@ -166,8 +166,8 @@ class CaptionStyle:
     backdrop: CaptionAccent | None = None
     mask: object | None = None
     mask_motion: tuple | None = None
-    # Hashable normalized style for authored text requiring native tracking.
-    # Ordinary SRT, karaoke and zero-tracking titles retain the existing path.
+    # Hashable normalized style for shared native glyph layout.
+    # Ordinary SRT and timed karaoke retain their existing renderer.
     native_title: str | None = None
 
     def __post_init__(self):
@@ -327,7 +327,7 @@ def _native_title_texture(cue, active, style, frame_width, frame_height):
     from PIL import Image
 
     if active is not None or cue.words:
-        raise ValueError("Native tracked title does not support timed karaoke")
+        raise ValueError("Native authored title does not support timed karaoke")
     authored=json.loads(style.native_title)
     authored["content"]=cue.text
     request=json.dumps({"width":frame_width,"height":frame_height,"style":authored},

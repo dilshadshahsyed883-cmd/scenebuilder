@@ -5130,7 +5130,7 @@ impl Studio {
                             }
                         }
                         if style_mode==2{
-                            for key in ["align","strokeWidth","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop"]{
+                            for key in ["align","strokeWidth","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop"]{
                                 if let Some(value)=layer.get(key){patch.insert(key.to_owned(),value.clone());}
                                 else if matches!(key,"decoration"|"backdrop"){patch.insert(key.to_owned(),serde_json::Value::Null);}
                             }
@@ -5223,7 +5223,7 @@ impl Studio {
                             if link.is_none_or(|v|v["id"].as_str()!=master||v["slot"].as_u64()!=Some(index as u64)){return Err("Linked layer identity changed; relink the composition".into());}
                             let layer=&layers.expect("master layers")[index];
                             let mut style=serde_json::Map::new();
-                            let keys:&[&str]=if c.kind==model::ClipKind::Text{&["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","decoration","backdrop"]}else{&["fill","stroke"]};
+                            let keys:&[&str]=if c.kind==model::ClipKind::Text{&["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop"]}else{&["fill","stroke"]};
                             for key in keys{if let Some(v)=layer.get(*key){style.insert((*key).into(),v.clone());}else if matches!(*key,"decoration"|"backdrop"){style.insert((*key).into(),serde_json::Value::Null);}}
                             if let Some(v)=layer.get("textOpacity"){style.insert("opacity".into(),v.clone());}
                             let current=if c.kind==model::ClipKind::Text{serde_json::to_value(c.text.as_ref().ok_or("Missing title style")?).map_err(|e|e.to_string())?}else{let shape=c.shape.as_ref().ok_or("Missing shape style")?;serde_json::json!({"fill":shape.fill,"stroke":shape.stroke})};
