@@ -4375,12 +4375,12 @@ impl Studio {
             }
             // A title: the preset's id rides where a file's media id would,
             // "default" for the plain one.
-            "text" if !cfg!(windows) || id == "default" => Some(DropPlan {
+            "text" if !cfg!(windows) || matches!(id,"default"|"custom-text") => Some(DropPlan {
                 kind: ClipKind::Text,
                 label: label.to_owned(),
                 media: id.to_owned(),
                 start: 0.0,
-                duration: LAYER_DURATION,
+                duration: if id=="custom-text"{3.0}else{LAYER_DURATION},
                 row: 0,
             }),
             // A figure from the Stickers page: the shape's name rides
@@ -4861,7 +4861,7 @@ impl Studio {
         duration: f64,
         preset: &str,
     ) -> Option<String> {
-        let (style, offset_y, font) = match self.text_presets.iter().find(|held| held.id == preset)
+        let (mut style, offset_y, font) = match self.text_presets.iter().find(|held| held.id == preset)
         {
             Some(found) => (
                 found.style.clone(),
@@ -4870,6 +4870,7 @@ impl Studio {
             ),
             None => (new_title_style(&self.prefs), None, None),
         };
+        if preset=="custom-text"{style.content="Default text".to_owned();}
         // Over the picture, not under it: the first free lane above every
         // occupied one, minted at the top when there is none. A drop onto a
         // lane names its track and is placed there regardless.

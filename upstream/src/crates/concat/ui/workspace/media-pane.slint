@@ -1137,6 +1137,7 @@ component CatalogueCard inherits Rectangle {
 // title at the playhead. Sized like one grid cell so the card matches its
 // neighbours on the other pages.
 component TextPage inherits Rectangle {
+    in property <bool> custom-text: false;
     callback add-text();
 
     opacity: drag.dragging ? 0.45 : 1.0;
@@ -1158,8 +1159,8 @@ component TextPage inherits Rectangle {
         height: root.height;
         // The one title style there is, so the payload names no preset — only
         // what the drop should build, and what to call it.
-        data: Payload.of("text:default:Title");
-        drag-image: Payload.preview("text:default:Title");
+        data: Payload.of(root.custom-text ? "text:custom-text:Default text" : "text:default:Title");
+        drag-image: Payload.preview(root.custom-text ? "text:custom-text:Default text" : "text:default:Title");
         drag-image-offset-x: -8;
         drag-image-offset-y: -4;
         allow-copy: true;
@@ -1171,7 +1172,7 @@ component TextPage inherits Rectangle {
             height: root.height;
             mouse-cursor: pointer;
             clicked => { root.add-text(); }
-            double-clicked => { root.add-text(); }
+            double-clicked => { if !root.custom-text { root.add-text(); } }
 
             tile := Rectangle {
                 y: 0;
@@ -1200,7 +1201,7 @@ component TextPage inherits Rectangle {
                 y: tile.height + 4px;
                 width: root.card-w;
                 height: 14px;
-                text: I18n.t(GpuCompatibility.enabled ? "captions.newCaption" : "mediaPane.defaultTitle");
+                text: root.custom-text ? "Default text" : I18n.t(GpuCompatibility.enabled ? "captions.newCaption" : "mediaPane.defaultTitle");
                 color: Theme.fg-muted;
                 font-size: Theme.fs-sm;
                 vertical-alignment: center;
@@ -2174,7 +2175,7 @@ export component MediaPane inherits Rectangle {
             : root.tab == 8 && root.template-category != 1 ? 7
             : root.tab == 7 && root.adjustments-category == 1 ? 5
             : root.typography-shelf ? 14
-            : root.tab == 1 && root.text-category >= 1 ? 6
+            : root.tab == 1 && (root.text-category == 1 || root.text-category == 2) ? 6
             : root.tab == 6 ? (root.adjustment-page == 3 ? 8 : root.adjustment-page == 1 ? 11 : root.adjustment-page == 2 ? 12 : 10)
             : -1;
         LibraryFocus.selected-id = "";
@@ -2699,6 +2700,12 @@ export component MediaPane inherits Rectangle {
                         }
                         if root.text-open: CategoryRow {
                             height: 24px;
+                            label: "Add Text";
+                            current: root.text-category == 4;
+                            clicked => { root.text-category = 4; }
+                        }
+                        if root.text-open: CategoryRow {
+                            height: 24px;
                             label: I18n.t(GpuCompatibility.enabled ? "captions.captions" : "mediaPane.titles");
                             current: root.text-category == 0;
                             clicked => { root.text-category = 0; }
@@ -3162,6 +3169,15 @@ export component MediaPane inherits Rectangle {
                     TextPage {
                         horizontal-stretch: 1;
                         add-text => { root.add-text("default"); }
+                    }
+                }
+
+                if root.tab == 1 && root.text-category == 4: HorizontalLayout {
+                    padding: 8px;
+                    TextPage {
+                        horizontal-stretch: 1;
+                        custom-text: true;
+                        add-text => { LibraryFocus.page = -1; root.add-text("custom-text"); }
                     }
                 }
 

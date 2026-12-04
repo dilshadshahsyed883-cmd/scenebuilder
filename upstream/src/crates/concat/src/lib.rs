@@ -1530,7 +1530,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         state.place_at_playhead(&format!("media:{id}"));
     }));
     editor.on_library_add_text(on_window!(|state, preset: SharedString| {
-        state.place_at_playhead(&format!("text:{preset}:Title"));
+        state.place_at_playhead(&format!("text:{preset}:{}",if preset.as_str()=="custom-text"{"Default text"}else{"Title"}));
     }));
     editor.on_library_apply_caption_preset(on_window!(
         |state, preset: SharedString, all: bool| {
