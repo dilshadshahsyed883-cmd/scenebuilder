@@ -132,6 +132,9 @@ pub struct Clip {
     /// Keys over the clip's placement and opacity, when it has any. See
     /// [`Animation`].
     pub animation: Option<Animation>,
+    /// Authored start and duration in seconds, on the planner's local clock.
+    /// Media scheduling may round to frames; transform evaluation must not.
+    pub animation_timing: Option<(f64, f64)>,
     /// How the clip's colour meets what is beneath it.
     pub blend: Blend,
     /// One frame, held: every instant of the clip maps to `source_start`,
@@ -265,6 +268,7 @@ impl Clip {
             transform: Transform::IDENTITY,
             retime: None,
             animation: None,
+            animation_timing: None,
             blend: Blend::Normal,
             hold: false,
             mask: None,
@@ -282,10 +286,20 @@ impl Clip {
             .clamp(0.0, 1.0)
     }
 
+    /// The keyframe clock is independent of frame-quantized media placement.
+    pub fn animation_fraction_at(&self, time: Rational) -> f64 {
+        if let Some((start, duration)) = self.animation_timing {
+            if start.is_finite() && duration.is_finite() && duration > 0.0 {
+                return ((time.as_f64() - start) / duration).clamp(0.0, 1.0);
+            }
+        }
+        self.fraction_at(time)
+    }
+
     /// The placement at `time`: the clip's own, moved by its animation.
     pub fn transform_at(&self, time: Rational) -> Transform {
         let content=match &self.animation {
-            Some(animation) => animation.transform_at(self.transform, self.fraction_at(time)),
+            Some(animation) => animation.transform_at(self.transform, self.animation_fraction_at(time)),
             None => self.transform,
         };
         self.canvas_frame.map_or(content,|frame|frame.compose(content))
@@ -296,7 +310,7 @@ impl Clip {
     pub fn mask_at(&self, time: Rational) -> Option<ShapeMask> {
         let mask = self.mask?;
         Some(match &self.animation {
-            Some(animation) => animation.mask.mask_at(mask, self.fraction_at(time)),
+            Some(animation) => animation.mask.mask_at(mask, self.animation_fraction_at(time)),
             None => mask,
         })
     }
@@ -305,7 +319,7 @@ impl Clip {
     /// by its animation.
     pub fn opacity_at(&self, time: Rational) -> f32 {
         match &self.animation {
-            Some(animation) => animation.opacity_at(self.opacity, self.fraction_at(time)),
+            Some(animation) => animation.opacity_at(self.opacity, self.animation_fraction_at(time)),
             None => self.opacity,
         }
     }

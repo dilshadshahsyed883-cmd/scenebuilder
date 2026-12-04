@@ -329,6 +329,14 @@ pub(crate) fn build_timeline(
             engine_clip.retime = SpeedCurve::new(&clip.speed_curve);
         }
         engine_clip.animation = animation_of(&clip.animation);
+        if engine_clip.animation.is_some() {
+            // The local frame clock is rebased by the rounded selection
+            // origin. Keep the authored keyframe origin and length, as the
+            // GPU worker does, rather than stretching to rounded bounds.
+            let origin = request.effect_time_offset;
+            let local_start = clip.start + origin - quantise(origin, rate).as_f64();
+            engine_clip.animation_timing = Some((local_start, clip.duration));
+        }
         engine_clip.blend = concat_core::timeline::Blend::parse(&clip.blend);
         engine_clip.mask = clip.mask.map(|mask| mask.engine());
         engine_clip.canvas_frame=clip.canvas_frame.map(|frame|frame.engine(f64::from(request.width)/f64::from(request.height)));
