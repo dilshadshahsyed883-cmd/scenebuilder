@@ -2800,13 +2800,9 @@ impl Studio {
             if !self.scoped_clip(clip){continue;}
             let Some(group)=self.scoped_collapsed(clip) else {continue;};
             if compounds.contains_key(group){continue;}
-            if let Some((anchor,_,_,rank))=concat_project::drag_edit::compound_anchor(timeline,group){
+            if let Some((anchor,start,duration,rank))=concat_project::drag_edit::compound_anchor(timeline,group){
                 if timeline.clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,group))
                     .all(|c|self.scoped_collapsed(c)==Some(group)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
-                    let (start,duration)=concat_project::compound::nodes(timeline).ok()
-                        .and_then(|mut nodes|nodes.remove(group))
-                        .map(|node|(node.origin,node.duration))
-                        .unwrap_or_else(||(anchor.start,anchor.duration));
                     compounds.insert(group,(anchor,start,duration,rank));
                 }
             }
