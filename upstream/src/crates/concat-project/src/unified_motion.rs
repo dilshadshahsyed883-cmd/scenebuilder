@@ -76,8 +76,37 @@ pub fn saved(clip:&Clip)->Option<Slots>{
     if owner.preset!=ID{return None;}
     serde_json::from_value(owner.recipe?.get("slotSettings")?.clone()).ok()
 }
-fn recipe(frame:f64,slots:&Slots,base:&Clip)->Value{
-    json!({"version":1,"frameSeconds":frame,"slotSettings":slots,"bakedDuration":base.duration,"baseTransform":CHANNELS.map(|p|base.constant(p))})
+/// Fitted source and aperture geometry, in output width/height units.
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Geometry{aspect:f64,source_width:f64,source_height:f64,aperture_width:f64,aperture_height:f64}
+impl Geometry{
+    pub fn for_size(clip:&Clip,source:(u32,u32),output:(u32,u32))->Option<Self>{
+        if source.0==0||source.1==0||output.0==0||output.1==0{return None;}
+        let crop=clip.crop.unwrap_or_default().tidy();
+        let w=f64::from(source.0)*(1.0-crop.left-crop.right);
+        let h=f64::from(source.1)*(1.0-crop.top-crop.bottom);
+        if w<=0.0||h<=0.0{return None;}
+        let ow=f64::from(output.0);let oh=f64::from(output.1);
+        let fit=(ow/w).min(oh/h);
+        let (aw,ah)=crate::canvas_viewport::Viewport::of(clip).map_or((1.0,1.0),|v|(v.width/v.scale,v.height/v.scale));
+        let geometry=Self{aspect:ow/oh,source_width:w*fit/ow*clip.stretch_x,source_height:h*fit/oh*clip.stretch_y,aperture_width:aw,aperture_height:ah};
+        geometry.valid().then_some(geometry)
+    }
+    pub fn for_clip(project:&crate::Project,clip:&Clip)->Option<Self>{
+        let media=project.media_by_id(&clip.media_id)?;
+        let video=project.active().video;
+        Self::for_size(clip,(media.width?,media.height?),(video.width,video.height))
+    }
+    fn valid(self)->bool{
+        [self.aspect,self.source_width,self.source_height,self.aperture_width,self.aperture_height].into_iter().all(|v|v.is_finite()&&v>0.0&&v<=10000.0)
+    }
+}
+fn recipe(frame:f64,slots:&Slots,base:&Clip,geometry:Option<Geometry>)->Value{
+    json!({"version":1,"frameSeconds":frame,"slotSettings":slots,"bakedDuration":base.duration,"baseTransform":CHANNELS.map(|p|base.constant(p)),"geometry":geometry})
+}
+fn recipe_geometry(raw:&Value)->Option<Geometry>{
+    serde_json::from_value::<Geometry>(raw["geometry"].clone()).ok().filter(|g|g.valid())
 }
 pub fn preferred(index:i32,phase:Phase,seconds:f64)->bool{
     compatible(index,phase)&&(seconds>=3.0||matches!(index,6..=16|18..=21|24|27|37..=44))
@@ -86,9 +115,10 @@ pub(crate) fn validated_recipe(clip:&Clip,generated:&[ClipKey],raw:Option<&Value
     let Some(raw)=raw else{return false;};
     let Some(frame)=raw["frameSeconds"].as_f64()else{return false;};
     let Ok(slots)=serde_json::from_value::<Slots>(raw["slotSettings"].clone())else{return false;};
-    if slots.empty()||raw!=&recipe(frame,&slots,clip)||clip.extra.contains_key("canvasOwner")||clip.extra.contains_key("concatOverlayMember"){return false;}
+    let geometry=recipe_geometry(raw);
+    if slots.empty()||raw!=&recipe(frame,&slots,clip,geometry)||clip.extra.contains_key("canvasOwner")||clip.extra.contains_key("concatOverlayMember"){return false;}
     let mut base=clip.clone();base.keys.clear();
-    keys(&base,frame,&slots).is_ok_and(|expected|expected.as_slice()==generated)
+    keys_with_geometry(&base,frame,&slots,geometry).is_ok_and(|expected|expected.as_slice()==generated)
 }
 fn smooth(t:f64)->f64{t*t*(3.0-2.0*t)}
 fn error(s:&str)->String{s.to_owned()}
@@ -125,7 +155,7 @@ fn channel(clip:&Clip,p:KeyProperty,t:f64)->f64{
     let end=clip.keys_on(p).last().map_or(0.0,|k|k.at);
     clip.value_at(p,t*end)
 }
-fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64)->[f64;5]{
+fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>)->[f64;5]{
     let mut result=[0.0;5];
     // Keep all axes on the same direction of the original path.
     let distance=|t:f64|CHANNELS.into_iter().map(|p|{
@@ -157,14 +187,46 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64)->[f64;5]{
         result[n]=value;
     }
     result[0]=result[0].max(base.scale).min(ranges::MAX_SCALE);
-    // Reserve crop room for continuous position changes without changing
-    // the authored center or the independent Canvas aperture.
-    if phase==Phase::Combo{
+    // Preserve the visible baseline region, not necessarily the full output:
+    // contain-fitted portrait/landscape media can already have intentional bars.
+    // Work in physical output units, including the authored rotation and crop.
+    if let Some(g)=geometry{
+        let bw=g.source_width*g.aspect*base.scale*0.5;
+        let bh=g.source_height*base.scale*0.5;
+        let (bs,bc)=base.rotation.to_radians().sin_cos();
+        let (rs,rc)=result[3].to_radians().sin_cos();
+        let ax=g.aperture_width*g.aspect*0.5;
+        let ay=g.aperture_height*0.5;
+        // The aperture rectangle and original picture both bound the region
+        // to protect. Project both onto the animated picture's own axes.
+        let dx=(result[1]-base.offset_x)*g.aspect;
+        let dy=result[2]-base.offset_y;
+        let relative_cos=(bc*rc+bs*rs).abs();
+        let relative_sin=(bs*rc-bc*rs).abs();
+        let bound_x=(bw*relative_cos+bh*relative_sin).min(ax*rc.abs()+ay*rs.abs()+(base.offset_x*g.aspect*rc+base.offset_y*rs).abs());
+        let bound_y=(bw*relative_sin+bh*relative_cos).min(ax*rs.abs()+ay*rc.abs()+(-base.offset_x*g.aspect*rs+base.offset_y*rc).abs());
+        let tx=dx*rc+dy*rs;let ty=-dx*rs+dy*rc;
+        let half_x=g.source_width*g.aspect*0.5;let half_y=g.source_height*0.5;
+        let needed=((bound_x+tx.abs())/half_x).max((bound_y+ty.abs())/half_y);
+        result[0]=result[0].max(needed).min(ranges::MAX_SCALE);
+        // If the scale ceiling cannot cover a requested turn, reduce the
+        // turn rather than expose new corners. Existing baseline is retained.
+        if half_x*result[0]+1e-9<bound_x||half_y*result[0]+1e-9<bound_y{
+            result[3]=base.rotation;result[1]=base.offset_x;result[2]=base.offset_y;
+        }else{
+            let tx=tx.clamp(-(half_x*result[0]-bound_x).max(0.0),(half_x*result[0]-bound_x).max(0.0));
+            let ty=ty.clamp(-(half_y*result[0]-bound_y).max(0.0),(half_y*result[0]-bound_y).max(0.0));
+            result[1]=base.offset_x+(tx*rc-ty*rs)/g.aspect;
+            result[2]=base.offset_y+tx*rs+ty*rc;
+        }
+    }else{
+        // Unknown media geometry: conservative relative transform bounds.
         let travel=(result[1]-base.offset_x).abs().max((result[2]-base.offset_y).abs());
         result[0]=result[0].max(base.scale*(1.0+2.0*travel)).min(ranges::MAX_SCALE);
-        let room=((result[0]/base.scale.max(ranges::MIN_SCALE)-1.0)/2.0).max(0.0);
+        let room=((result[0]/base.scale-1.0)/2.0).max(0.0);
         result[1]=base.offset_x+(result[1]-base.offset_x).clamp(-room,room);
         result[2]=base.offset_y+(result[2]-base.offset_y).clamp(-room,room);
+        result[3]=base.rotation;
     }
     result[1]=result[1].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
     result[2]=result[2].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
@@ -173,6 +235,9 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64)->[f64;5]{
     result
 }
 pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
+    keys_with_geometry(base,frame,slots,None)
+}
+fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry>)->Result<Vec<ClipKey>,String>{
     if !matches!(base.kind,ClipKind::Image|ClipKind::Video)||!slots.valid()||!frame.is_finite()||frame<=0.0
         ||!base.duration.is_finite()||base.duration<=0.0||!(ranges::MIN_SCALE..=ranges::MAX_SCALE).contains(&base.scale)
         {return Err(error("Invalid animation target, transform or timing"));}
@@ -215,7 +280,7 @@ pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
             let at=first+(span*i+steps/2)/steps;
             let t=(at-first) as f64/span as f64;
             let value=if (phase!=Phase::Out&&i==steps)||(phase!=Phase::In&&i==0){neutral}
-                else{pose(base,&local,phase,t)};
+                else{pose(base,&local,phase,t,geometry)};
             samples.insert(at,value);
         }
     }
@@ -232,9 +297,14 @@ pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
         }
     }
     if keys.len()>2048{return Err(error("Native animation key budget exceeded"));}
+    keys.sort_by(|a,b|(a.property as u8).cmp(&(b.property as u8)).then_with(||a.at.total_cmp(&b.at)));
     Ok(keys)
 }
 pub fn command_for_slots(clip:&Clip,frame:f64,slots:&Slots)->Result<Command,String>{
+    let geometry=motion_preset::generated_ownership(clip).and_then(|o|o.recipe).as_ref().and_then(recipe_geometry);
+    command_for_slots_with_geometry(clip,frame,slots,geometry)
+}
+pub fn command_for_slots_with_geometry(clip:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry>)->Result<Command,String>{
     if clip.extra.contains_key("canvasOwner")||clip.extra.contains_key("concatOverlayMember"){return Err(error("Generated companion and overlay layers are protected"));}
     if !slots.valid(){return Err(error("Preset is incompatible with the selected phase"));}
     let owner=motion_preset::generated_ownership(clip);
@@ -243,13 +313,17 @@ pub fn command_for_slots(clip:&Clip,frame:f64,slots:&Slots)->Result<Command,Stri
     if slots.empty(){return Ok(Command::ClearGeneratedMotion{clip_id:clip.id.clone(),expected_keys:clip.keys.clone()});}
     let mut base=clip.clone();base.keys.clear();
     Ok(Command::ApplyGeneratedMotion{clip_id:clip.id.clone(),expected_keys:clip.keys.clone(),
-        keys:keys(&base,frame,slots)?,preset:ID.into(),canvas_style:None,recipe:Some(recipe(frame,slots,clip))})
+        keys:keys_with_geometry(&base,frame,slots,geometry)?,preset:ID.into(),canvas_style:None,recipe:Some(recipe(frame,slots,clip,geometry))})
 }
 pub fn command(clip:&Clip,frame:f64,phase:Phase,index:Option<i32>)->Result<Option<Command>,String>{
+    let geometry=motion_preset::generated_ownership(clip).and_then(|o|o.recipe).as_ref().and_then(recipe_geometry);
+    command_with_geometry(clip,frame,phase,index,geometry)
+}
+pub fn command_with_geometry(clip:&Clip,frame:f64,phase:Phase,index:Option<i32>,geometry:Option<Geometry>)->Result<Option<Command>,String>{
     let mut slots=saved(clip).unwrap_or_default();
     if index.is_none()&&slots.get(phase).is_none(){return Ok(None);}
     slots.set(phase,index.map(|preset_index|Slot{preset_index}));
-    Ok(Some(command_for_slots(clip,frame,&slots)?))
+    Ok(Some(command_for_slots_with_geometry(clip,frame,&slots,geometry)?))
 }
 /// Recompute all active phase timings on trim/split without touching manual keys.
 pub(crate) fn rebake(clip:&mut Clip,owned:&mut motion_preset::GeneratedOwnership,duration:f64,frame:f64)->Option<()>{
@@ -257,21 +331,22 @@ pub(crate) fn rebake(clip:&mut Clip,owned:&mut motion_preset::GeneratedOwnership
     let raw=owned.recipe.as_ref()?;
     let slots:Slots=serde_json::from_value(raw["slotSettings"].clone()).ok()?;
     let mut base=clip.clone();base.keys.clear();base.duration=duration;
-    clip.keys=keys(&base,frame,&slots).ok()?;
+    let geometry=recipe_geometry(raw);
+    clip.keys=keys_with_geometry(&base,frame,&slots,geometry).ok()?;
     clip.sort_keys();
-    owned.recipe=Some(recipe(frame,&slots,&base));
+    owned.recipe=Some(recipe(frame,&slots,&base,geometry));
     Some(())
 }
 
 /// Refresh intact generated motion within the existing undoable native edit.
-pub(crate) fn refresh_clip(clip:&mut Clip,frame:f64)->Result<bool,crate::CommandError>{
+pub(crate) fn refresh_clip(clip:&mut Clip,frame:f64,geometry:Option<Geometry>)->Result<bool,crate::CommandError>{
     let Some(mut owned)=motion_preset::generated_ownership(clip).filter(|o|o.preset==ID)else{return Ok(false);};
     let slots:Slots=serde_json::from_value(owned.recipe.as_ref().ok_or_else(||crate::CommandError::UnsafeEdit{reason:error("Missing animation recipe")})?["slotSettings"].clone())
         .map_err(|e|crate::CommandError::UnsafeEdit{reason:e.to_string()})?;
-    let expected=recipe(frame,&slots,clip);
+    let expected=recipe(frame,&slots,clip,geometry);
     if owned.recipe.as_ref()==Some(&expected){return Ok(false);}
     let mut base=clip.clone();base.keys.clear();
-    clip.keys=keys(&base,frame,&slots).map_err(|reason|crate::CommandError::UnsafeEdit{reason})?;
+    clip.keys=keys_with_geometry(&base,frame,&slots,geometry).map_err(|reason|crate::CommandError::UnsafeEdit{reason})?;
     clip.sort_keys();
     owned.recipe=Some(expected);
     motion_preset::refresh_ownership(clip,owned);
@@ -279,13 +354,16 @@ pub(crate) fn refresh_clip(clip:&mut Clip,frame:f64)->Result<bool,crate::Command
 }
 pub(crate) fn refresh_project(before:&crate::Project,after:&mut crate::Project)->Result<(),crate::CommandError>{
     use std::sync::Arc;
+    let media_sizes:std::collections::HashMap<_,_>=after.media.iter().filter_map(|m|Some((m.id.clone(),(m.width?,m.height?)))).collect();
     for timeline in &mut after.timelines{
         if before.timelines.iter().find(|t|t.id==timeline.id).is_some_and(|old|Arc::ptr_eq(old,timeline)){continue;}
         let frame=1.0/timeline.video.rate();
+        let size=(timeline.video.width,timeline.video.height);
         let timeline=Arc::make_mut(timeline);
         for clip in &mut timeline.clips{
             if motion_preset::generated_ownership(clip).is_some_and(|o|o.preset==ID){
-                let _=refresh_clip(Arc::make_mut(clip),frame)?;
+                let geometry=media_sizes.get(&clip.media_id).and_then(|source|Geometry::for_size(clip,*source,size));
+                let _=refresh_clip(Arc::make_mut(clip),frame,geometry)?;
             }
         }
         if timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY){
@@ -296,7 +374,8 @@ pub(crate) fn refresh_project(before:&crate::Project,after:&mut crate::Project)-
                 if style.motion.as_ref().and_then(|m|m["preset"].as_str())!=Some(ID){continue;}
                 if let Some(node)=nodes.get(id){
                     let mut target=style.motion_target(node.duration)?;
-                    if refresh_clip(&mut target,frame)?{
+                    let geometry=Geometry::for_size(&target,size,size);
+                    if refresh_clip(&mut target,frame,geometry)?{
                         style.update_from_target(target);style.validate()?;changed=true;
                     }
                 }

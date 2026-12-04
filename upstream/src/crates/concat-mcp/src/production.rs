@@ -216,7 +216,7 @@ fn animation_settings_schema()->Value {
     let mut phase_controls=controls.clone();
     if let Some(p)=phase_controls["properties"].as_object_mut(){for key in ["duration","duration_seconds","auto_fit","blur","corners"]{p.remove(key);}}
     let slot=json!({"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
-        "required":["presetIndex","durationSeconds"],"properties":{"presetIndex":{"type":"integer","minimum":0,"maximum":58},
+        "required":["presetIndex"],"properties":{"presetIndex":{"type":"integer","minimum":0,"maximum":58},
         "durationSeconds":n(0.1,3600.0),"smart":{"type":"boolean"},"settings":phase_controls}}]});
     json!({"description":"Automatic unified authoring: supply phase in/out/combo. Former modes accept their settings as adapters; timing and amplitude are determined by the native engine. Omit a slot to retain it; null removes it. Explicit legacy remove clears all generated motion; unified_remove clears only the requested phase.",
         "anyOf":[controls,{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"in":slot.clone(),"out":slot.clone(),"combo":slot}},{"type":"object","required":["phase"],"additionalProperties":false,"properties":{"phase":{"enum":["in","out","combo"]}}}]})
@@ -1268,7 +1268,7 @@ mod tests{
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"apply","presetIndex":9,"settings":{"auto_fit":false,"duration_seconds":3.0}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"in_out","settings":{"in":{"presetIndex":3,"durationSeconds":0.6,"settings":{"strength":1.4,"speed":1.2,"intensity":1.3}},"out":{"presetIndex":43,"durationSeconds":0.4}}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"apply","presetIndex":6,"durationSeconds":1.2,"settings":{"speed":1.4,"strength":1.2}}]})).is_ok());
-        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"in_out","settings":{"in":{"presetIndex":3}}}]})).is_err());
+        assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"in_out","settings":{"in":{"presetIndex":3}}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","clipIds":["a"],"mode":"in_out","settings":{"out":null}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_animation","target":{"kind":"image"},"mode":"random"},{"action":"bulk_transition","clipIds":["a"],"mode":"remove"}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_transition","clipIds":["a"],"mode":"apply","presetId":"concat.diagonal-wipe","intensity":0.6,"settings":{"direction":2,"speed":1.2,"softness":1.5}}]})).is_ok());

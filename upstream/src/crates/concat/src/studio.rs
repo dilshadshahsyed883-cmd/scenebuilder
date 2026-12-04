@@ -12700,103 +12700,35 @@ impl Studio {
     }
 
     /// Adds a preset as ordinary clip keys and shows a frame in its range.
-    pub fn apply_motion_preset(&mut self, field: ClipField) {
-        let preset = match field {
-            ClipField::Scale => MotionPreset::PushIn,
-            ClipField::OffsetX => MotionPreset::PanRight,
-            ClipField::Opacity => MotionPreset::FadeIn,
-            _ => return,
+    pub fn apply_motion_preset(&mut self,field:ClipField){
+        use concat_project::unified_motion::Phase;
+        let (index,phase)=match field{
+            ClipField::Scale=>(6,Phase::Combo),ClipField::OffsetX=>(7,Phase::Combo),ClipField::Opacity=>(8,Phase::In),_=>return,
         };
+        self.apply_quick_unified(index,phase);
+    }
+    fn apply_quick_unified(&mut self,index:i32,phase:concat_project::unified_motion::Phase){
         self.flush_commit();
         if self.selected_parent_id().is_some(){
-            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetId":preset.id()}));
-            return;
+            self.apply_parent_motion(&serde_json::json!({"mode":"unified","presetIndex":index,"settings":{"phase":phase.name()}}));return;
         }
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
-            self.notify(&t("studio.selectVideoImageClip"), true);
-            return;
-        };
-        if self.locked(&clip.track_id) {
-            self.notify(&t("studio.motionPresetLocked"), true);
-            return;
+        let Some(clip)=self.sole_selection().and_then(|id|self.clip(&id))else{self.notify(&t("studio.selectVideoImageClip"),true);return;};
+        if self.locked(&clip.track_id)||!self.timeline().track(&clip.track_id).is_some_and(|track|track.visible){
+            self.notify(&t("studio.motionPresetLocked"),true);return;
         }
-        let Some(base) = concat_project::motion_preset::preset_base(clip, std::iter::empty()) else {
-            self.notify(&t("studio.motionPresetAlreadyKeyed"), true);
-            return;
-        };
-        match preset.keys(&base, self.frame_seconds()) {
-            Ok((keys, preview)) => {
-                let preset_id = preset.id();
-                let command = Command::ApplyGeneratedMotion {
-                    clip_id: clip.id.clone(), expected_keys: clip.keys.clone(), keys: keys.to_vec(),
-                    preset: preset_id.into(), canvas_style: None,
-                    recipe: Some(concat_project::motion_wire::recipe(self.frame_seconds(), PhysicsControls::default())),
-                };
-                self.apply(command);
-                self.seek(preview as f32);
-            }
-            Err(error) => {
-                let message = match error {
-                    PresetError::NeedsPicture => "studio.selectVideoImageClip",
-                    PresetError::TooShort => "studio.motionPresetTooShort",
-                    PresetError::AlreadyKeyed => "studio.motionPresetAlreadyKeyed",
-                    PresetError::NoChange => "studio.motionPresetNoChange",
-                };
-                self.notify(&t(message), true);
-            }
+        let geometry=concat_project::unified_motion::Geometry::for_clip(self.project(),clip);
+        let preview=clip.start+(clip.duration*0.15).min(1.2)*0.5;
+        match concat_project::unified_motion::command_with_geometry(clip,self.frame_seconds(),phase,Some(index),geometry){
+            Ok(Some(command))=>{self.apply(command);self.seek(preview as f32);},
+            Ok(None)=>{},
+            Err(message)=>self.notify(&message,true),
         }
     }
-
-    /// Adds a simulated physics preset using normal native project keys.
-    /// Manual keyframes are protected by the shared preset validation.
-    pub fn apply_physics_motion(&mut self, index: i32, strength: f32, duration: f32, speed: f32, intensity: f32, auto_fit: bool) {
-        let Some(preset) = PhysicsPreset::from_index(index) else { return };
-        self.flush_commit();
-        if self.selected_parent_id().is_some(){
-            self.apply_parent_motion(&serde_json::json!({"mode":"preset","presetId":preset.id(),"settings":{"strength":strength,"duration":duration,"speed":speed,"intensity":intensity,"auto_fit":auto_fit}}));
-            return;
-        }
-        let Some(clip) = self.sole_selection().and_then(|id| self.clip(&id)) else {
-            self.notify(&t("studio.selectVideoImageClip"), true);
-            return;
-        };
-        if self.locked(&clip.track_id) {
-            self.notify(&t("studio.motionPresetLocked"), true);
-            return;
-        }
-        let Some(base) = concat_project::motion_preset::preset_base(clip, std::iter::empty()) else {
-            self.notify(&t("studio.motionPresetAlreadyKeyed"), true);
-            return;
-        };
-        let controls = PhysicsControls {
-            strength: strength as f64,
-            duration: if auto_fit {1.0}else{duration as f64},
-            speed: speed as f64,
-            intensity: intensity as f64,
-        };
-        match preset.keys_with(&base, self.frame_seconds(), controls) {
-            Ok((keys, preview)) => {
-                let command = Command::ApplyGeneratedMotion {
-                    clip_id: clip.id.clone(), expected_keys: clip.keys.clone(), keys,
-                    preset: preset.id().into(), canvas_style: None,
-                    recipe: Some(concat_project::motion_wire::recipe(self.frame_seconds(), controls)),
-                };
-                self.apply(command);
-                self.seek(preview as f32);
-            }
-            Err(error) => {
-                let message = match error {
-                    PresetError::NeedsPicture => "studio.selectVideoImageClip",
-                    PresetError::TooShort => "studio.motionPresetTooShort",
-                    PresetError::AlreadyKeyed => "studio.motionPresetAlreadyKeyed",
-                    PresetError::NoChange => "studio.motionPresetNoChange",
-                };
-                self.notify(&t(message), true);
-            }
-        }
+    pub fn apply_physics_motion(&mut self,index:i32,_strength:f32,_duration:f32,_speed:f32,_intensity:f32,_auto_fit:bool){
+        let index=match index{0..=5=>index,6..=12=>index+24,_=>return};
+        self.apply_quick_unified(index,concat_project::unified_motion::Phase::Combo);
     }
 
-    /// Stars are user settings, not project data, and survive app restarts.
     pub fn toggle_physics_favourite(&mut self, index: i32) {
         let Some(id) = bulk_presets::animation_favourite_id(index) else { return };
         if self.prefs.physics_motion_favourites.iter().any(|entry| entry == id) {

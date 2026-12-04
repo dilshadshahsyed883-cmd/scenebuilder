@@ -863,7 +863,10 @@ pub fn project_style_plan(style:&concat_project::project_style::ProjectStyle,pro
     for slot in std::mem::take(&mut plan.slots){
         let mut slots=concat_project::unified_motion::Slots::default();
         slots.patch(&slot.settings)?;
-        if !slots.empty(){plan.commands.push(concat_project::unified_motion::command_for_slots(&slot.base,frame,&slots)?);}
+        if !slots.empty(){
+            let geometry=concat_project::unified_motion::Geometry::for_clip(project,&slot.base);
+            plan.commands.push(concat_project::unified_motion::command_for_slots_with_geometry(&slot.base,frame,&slots,geometry)?);
+        }
     }
     Ok(plan)
 }
@@ -947,13 +950,14 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
         let settings=raw["settings"].as_object().filter(|m|m.len()==1).ok_or_else(||invalid("Supply only the animation phase"))?;
         let phase=settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
         let index=raw.get("presetIndex").map(|v|v.as_i64().and_then(|n|i32::try_from(n).ok()).ok_or_else(||invalid("Invalid animation index"))).transpose()?;
-        unified_motion::command(&target,frame,phase,index).map_err(|e|refused(&e))?
+        let geometry=unified_motion::Geometry::for_size(&target,size,size);
+        unified_motion::command_with_geometry(&target,frame,phase,index,geometry).map_err(|e|refused(&e))?
     }else if mode=="slots"{
         use concat_project::unified_motion;
         let mut slots=unified_motion::saved(&target).unwrap_or_default();
         let before=slots.clone();
         slots.patch(&raw["settings"]).map_err(|e|refused(&e))?;
-        if slots==before{None}else{Some(unified_motion::command_for_slots(&target,frame,&slots).map_err(|e|refused(&e))?)}
+        if slots==before{None}else{Some(unified_motion::command_for_slots_with_geometry(&target,frame,&slots,unified_motion::Geometry::for_size(&target,size,size)).map_err(|e|refused(&e))?)}
     }else if mode=="clear"{
         if concat_project::motion_preset::generated_ownership(&target).is_none(){return Err(refused("No intact generated parent motion; authored keys are protected"));}
         Some(Command::ClearGeneratedMotion{clip_id:target.id.clone(),expected_keys:expected})
@@ -1911,19 +1915,19 @@ pub trait NativeEditor {
                 for id in &ordered{
                     let clip=self.clip(id).ok_or_else(||refused("Missing clip"))?;
                     if mode=="unified_remove"{
-                        if let Some(command)=unified_motion::command(clip,frame,phase,None).map_err(|e|refused(&e))?{commands.push(command);}
+                        if let Some(command)=unified_motion::command_with_geometry(clip,frame,phase,None,unified_motion::Geometry::for_clip(self.project(),clip)).map_err(|e|refused(&e))?{commands.push(command);}
                         continue;
                     }
                     // Choose only native-generatable candidates, avoiding
                     // neighboring repeats where another candidate works.
                     if let Some(index)=fixed{
-                        if let Some(command)=unified_motion::command(clip,frame,phase,Some(index)).map_err(|e|refused(&e))?{commands.push(command);}
+                        if let Some(command)=unified_motion::command_with_geometry(clip,frame,phase,Some(index),unified_motion::Geometry::for_clip(self.project(),clip)).map_err(|e|refused(&e))?{commands.push(command);}
                         continue;
                     }
                     let mut candidates:Vec<_>=pool.iter().copied().filter(|i|unified_motion::preferred(*i,phase,clip.duration)).collect();
                     if candidates.is_empty(){candidates=pool.clone();}
                     while let Some(index)=deterministic_pick(&candidates,&salt,id,previous){
-                        if let Ok(Some(command))=unified_motion::command(clip,frame,phase,Some(index)){
+                        if let Ok(Some(command))=unified_motion::command_with_geometry(clip,frame,phase,Some(index),unified_motion::Geometry::for_clip(self.project(),clip)){
                             commands.push(command);previous=Some(index);break;
                         }
                         candidates.retain(|i|*i!=index);
@@ -1945,7 +1949,7 @@ pub trait NativeEditor {
                     let mut slots=unified_motion::saved(c).unwrap_or_default();
                     let before=slots.clone();
                     slots.patch(&op["settings"]).map_err(|e|refused(&e))?;
-                    if slots!=before{commands.push(unified_motion::command_for_slots(c,frame,&slots).map_err(|e|refused(&e))?);}
+                    if slots!=before{commands.push(unified_motion::command_for_slots_with_geometry(c,frame,&slots,unified_motion::Geometry::for_clip(self.project(),c)).map_err(|e|refused(&e))?);}
                 }
             }
             ("bulk_transition","remove")=>{
