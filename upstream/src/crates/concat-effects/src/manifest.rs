@@ -24,7 +24,7 @@ use crate::Error;
 /// picture - and a package that draws the picture runs on the GPU alone,
 /// with no `[ffmpeg]` chain. A picture package must be format 2; format 1
 /// is left to sound packages, which are FFmpeg chains, and still parses so
-/// the looks an earlier build imported can be rewritten (`crate::looks`).
+/// LUT tables are reserved for the built-in catalogue.
 pub const FORMAT: u32 = 2;
 
 /// The first format whose shaders sample the working space as it is.

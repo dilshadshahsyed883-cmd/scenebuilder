@@ -28,7 +28,6 @@ pub mod catalogue;
 pub mod cube;
 pub mod expr;
 pub mod filters;
-pub mod looks;
 pub mod manifest;
 pub mod shader;
 pub mod template;
@@ -84,7 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_package_with_a_table_loads_and_carries_it() {
+    fn a_user_folder_package_with_a_table_is_rejected() {
         let dir = std::env::temp_dir().join(format!("concat-lut-{}", std::process::id()));
         let folder = dir.join("test.table");
         std::fs::create_dir_all(&folder).expect("temp dir");
@@ -110,16 +109,8 @@ mod tests {
 
         let mut catalogue = Catalogue::new();
         let errors = catalogue.load_dir(&dir);
-        assert!(errors.is_empty(), "{errors:?}");
-        let package = catalogue.get("test.table").expect("loaded");
-        assert_eq!(package.lut().map(|lut| lut.size), Some(2));
-        assert_eq!(
-            catalogue.shader_passes(&[AppliedFilter::new("test.table")], None)[0]
-                .lut
-                .as_ref()
-                .map(|l| l.size),
-            Some(2)
-        );
+        assert!(!errors.is_empty(), "user LUT must be rejected");
+        assert!(catalogue.get("test.table").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

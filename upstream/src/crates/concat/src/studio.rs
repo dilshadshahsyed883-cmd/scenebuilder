@@ -5976,18 +5976,6 @@ impl Studio {
         self.inspector_jump = (self.inspector_jump.0 + 1, "Layer", "Adjust");
     }
 
-    /// A LUT from the Adjustments page: onto the selected clip's chain -
-    /// a picture, a title, a shape or a layer - the way an effect goes on;
-    /// with nothing selected, laid at the playhead as a layer of its own.
-    pub fn apply_lut(&mut self, id: &str, label: &str) {
-        if self.selected_parent_id().is_some()||self.sole_selection().is_some() {
-            self.apply_catalogue(id, true);
-        } else {
-            self.place_filter_layer(id, label);
-        }
-    }
-
-
     /// Drafts are browser state, never clip edits. Parameter names and bounds
     /// come directly from the package that the renderer also consumes.
     fn effect_package(id: &str) -> Option<&'static concat_effects::catalogue::Package> {
@@ -10927,10 +10915,6 @@ impl Studio {
         /// How long that trial may take before the package is refused.
         const TRIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
         let dir = Self::looks_dir(&self.host.dirs);
-        // Looks an earlier build imported, onto the format 2 look first.
-        for id in concat_effects::looks::upgrade(&dir) {
-            log::info!("{id}: the imported look now reads its table in light");
-        }
         // The trials run on a compositor of their own on the window's
         // device, never the monitor's: one that times out is dead from
         // then on, and a refused package must not take the preview with
@@ -11022,53 +11006,6 @@ impl Studio {
         }
         self.reload_packages(true);
         true
-    }
-
-    /// Asks for `.cube` files to import as looks. The dialog is asked with
-    /// the studio unborrowed - on a phone it is the system's picker, which
-    /// answers later - and the files come back to [`import_luts`]; see
-    /// `host::pick_files_then`.
-    ///
-    /// [`import_luts`]: Studio::import_luts
-    pub fn import_lut() {
-        crate::host::pick_files_then(
-            t("studio.importLut"),
-            Some((t("studio.lut"), &["cube"])),
-            |studio, _, _, paths| studio.import_luts(paths),
-        );
-    }
-
-    /// Imports one or more `.cube` tables as looks: each becomes a package
-    /// folder under `looks_dir` - a manifest that names the table, a shader
-    /// that reads it, the table (see `concat_effects::looks`) - and the
-    /// catalogue is rebuilt so the Adjustments page's LUTs shelf shows
-    /// them, their cards drawn by their own shaders. Says how many arrived.
-    pub fn import_luts(&mut self, paths: Vec<std::path::PathBuf>) {
-        let dir = Self::looks_dir(&self.host.dirs);
-        let mut imported = 0;
-        for path in paths {
-            match concat_effects::looks::import(&dir, &path) {
-                Ok(id) => {
-                    self.look_art.borrow_mut().remove(&id);
-                    imported += 1;
-                }
-                Err(error) => {
-                    self.notify(
-                        &tf("studio.couldNotImport", &[&path.display(), &error]),
-                        true,
-                    );
-                }
-            }
-        }
-        if imported == 0 {
-            return;
-        }
-        // A look that will not load has its reason on screen; the count of
-        // the rest would only cover it.
-        if self.reload_packages(false) > 0 {
-            return;
-        }
-        self.notify(&tf("studio.importedLutsFindThem", &[&imported]), false);
     }
 
     /// The Templates shelf saves appearance settings, never the project content.

@@ -2061,15 +2061,10 @@ export component MediaPane inherits Rectangle {
         LibraryFocus.selected-description = "";
         root.select-smart-template(name);
     }
-    /// Adjustments page: bring in `.cube` tables as looks of the user's own.
-    callback import-lut();
     /// Adjustments page: lay an adjustment layer at the playhead, called
     /// `label`.
     callback add-adjustment(label: string);
-    /// Adjustments page: a LUT onto the selected clip, or with nothing
-    /// selected, laid as a layer at the playhead.
-    callback apply-lut(lut-id: string, label: string);
-    /// The user's imported LUTs, on the Effects LUT shelf.
+    /// Built-in cinematic LUTs.
     in property <[CatalogueEntryData]> catalogue-luts;
     /// The adjustment layer's card.
     in property <image> adjustment-art;
@@ -3424,41 +3419,20 @@ export component MediaPane inherits Rectangle {
                     }
                 }
 
-                // The user's LUTs. A table from any grading tool comes in
-                // here; a click puts it on the selected clip, as an effect
-                // goes on, and a drag lays it on the lanes as a layer -
-                // the payload says so.
+                // Built-in LUT library. User import has been removed.
                 if root.tab == 4 && !root.audio-shelf && root.effects-section == 2: VerticalLayout {
-                    padding: 8px;
-                    spacing: 8px;
-
-                    ImportButton {
-                        label: I18n.t("mediaPane.importALut");
-                        glyph: Glyph.import;
-                        clicked => { root.import-lut(); }
-                    }
-                    if root.catalogue-luts.length > 0: Text {
-                        text: I18n.t("mediaPane.lutsHint");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        wrap: word-wrap;
-                    }
+                    padding: 8px; spacing: 8px;
                     ShelfGrid {
                         entries: root.catalogue-luts;
                         page-kind: 5;
                         glyph: Glyph.sun;
-                        payload-kind: "filter";
+                        inspect-only: true;
                         auditions: false;
-                        applied(id, label) => { root.apply-lut(id, label); }
                     }
-                }
-
-                if root.tab == 4 && !root.audio-shelf && root.effects-section == 2
-                    && root.catalogue-luts.length == 0: Empty {
-                    glyph: Glyph.sun;
-                    text: Library.view(4).favourites
-                        ? "No starred LUTs in this view. Turn off Favorites or import a LUT."
-                        : I18n.t("mediaPane.noLutsYet");
+                    if root.catalogue-luts.length == 0: Empty {
+                        glyph: Glyph.sun;
+                        text: "No built-in LUTs available.";
+                    }
                 }
 
                 if root.tab == 8 && root.template-category != 1: VerticalLayout {

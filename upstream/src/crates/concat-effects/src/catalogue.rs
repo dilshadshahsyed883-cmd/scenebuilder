@@ -194,7 +194,7 @@ impl Package {
         manifest: Manifest,
         fixtures: Option<&str>,
         shader: Option<&str>,
-        table: Option<(std::path::PathBuf, Arc<Lut>)>,
+        table: Option<Arc<Lut>>,
     ) -> Result<Package, Error> {
         let invalid = |message: String| Error::Invalid {
             id: manifest.effect.id.clone(),
@@ -375,17 +375,9 @@ impl Package {
             }
         }
 
-        if manifest.lut.is_some() && table.is_none() {
-            // The table is a file beside the manifest, and only a folder
-            // has one; see `from_folder`.
-            return Err(invalid(
-                "a package with a [lut] must be loaded from its folder".to_owned(),
-            ));
+        if manifest.lut.is_some() != table.is_some() {
+            return Err(invalid("A LUT package must carry its embedded table".to_owned()));
         }
-        let (folder, lut) = match table {
-            Some((folder, lut)) => (Some(folder), Some(lut)),
-            None => (None, None),
-        };
         let package = Package {
             manifest,
             chain,
@@ -393,8 +385,8 @@ impl Package {
             transition,
             fixtures,
             probes,
-            folder,
-            lut,
+            folder: None,
+            lut: table,
         };
         // Render at every bound now, so a type error in an expression is a
         // load failure and never a silent gap in an export.
@@ -742,23 +734,13 @@ impl Package {
                 ),
             });
         }
-        let table = match &manifest.lut {
-            Some(table) => {
-                let text = read(&table.file)?;
-                let lut = crate::cube::parse(&text).map_err(|message| Error::Invalid {
-                    id: manifest.effect.id.clone(),
-                    message: format!("{}: {message}", table.file),
-                })?;
-                Some(Arc::new(lut))
-            }
-            None => None,
-        };
-        let mut package = Package::from_manifest(
-            manifest,
-            fixtures.as_deref(),
-            shader.as_deref(),
-            table.map(|lut| (folder.to_path_buf(), lut)),
-        )?;
+        if manifest.lut.is_some() {
+            return Err(Error::Invalid {
+                id: manifest.effect.id.clone(),
+                message: "User-imported LUT packages are no longer supported".to_owned(),
+            });
+        }
+        let mut package = Package::from_manifest(manifest, fixtures.as_deref(), shader.as_deref(), None)?;
         if package.folder.is_none() {
             package.folder = Some(folder.to_path_buf());
         }

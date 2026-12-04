@@ -1573,11 +1573,6 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_library_add_adjustment(on_window!(|state, label: SharedString| {
         state.place_adjustment_layer(label.as_str());
     }));
-    editor.on_library_apply_lut(on_window!(
-        |state, id: SharedString, label: SharedString| {
-            state.apply_lut(id.as_str(), label.as_str());
-        }
-    ));
     editor.on_library_audition_filter(on_window!(|state, id: SharedString| {
         state.audition_catalogue(id.as_str());
     }));
@@ -1632,7 +1627,6 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     // Nothing borrowed: the dialog is asked on a turn of its own, and the
     // files it answers with are imported there; see `host::after_dialog`.
-    editor.on_library_import_lut(Studio::import_lut);
     editor.on_library_reload_packages(on_window!(|state| {
         state.reload_packages(true);
     }));
