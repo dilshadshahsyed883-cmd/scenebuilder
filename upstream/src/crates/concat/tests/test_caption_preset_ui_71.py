@@ -23,7 +23,7 @@ class CaptionPresetRegression(unittest.TestCase):
     def test_all_can_apply_with_zero_caption_segments(self):
         self.assertIn("ui.set_can_apply_all(!concat_api::caption_presets::is_custom(chosen)", PREVIEW)
         body = STUDIO.split("pub fn apply_caption_preset", 1)[1].split("fn add_title", 1)[0]
-        self.assertRegex(body, r'if all\s*\{\s*let mut config=concat_api::caption_presets::gpu_caption_configuration_with_range\(self.project\(\),preset,&style,self.caption_group_range\(\).or\(Some\(\(3,7\)\)\)\)\);')
+        self.assertRegex(body, r'if all\s*\{\s*' + re.escape('let mut config=concat_api::caption_presets::gpu_caption_configuration_with_range(self.project(),preset,&style,self.caption_group_range().or(Some((3,7))));'))
         self.assertIn('commands.extend(config);', body)
         self.assertIn("Command::SetCaptionPresetSettings", CONFIGURATION)
         self.assertIn('settings: serde_json::json!({', CONFIGURATION)
