@@ -74,11 +74,9 @@ fn gap_link_parents(clip: &Clip) -> impl Iterator<Item = &str> {
 fn links(project: &Project, tracks: &[String], from: f64) -> Result<(), CommandError> {
     let timeline = project.active();
     for clip in &timeline.clips {
-        if clip.end() <= from {
-            continue;
-        }
         if let Some(parent) = clip.detached_from.as_ref().and_then(|id| timeline.clip(id)) {
-            if tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id) {
+            if (clip.end() > from || parent.end() > from)
+                && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id) {
                 return Err(refused(
                     "Include both linked audio and video tracks to preserve sync",
                 ));
@@ -91,7 +89,8 @@ fn links(project: &Project, tracks: &[String], from: f64) -> Result<(), CommandE
                 .and_then(serde_json::Value::as_str)
                 .and_then(|id| timeline.clip(id))
             {
-                if tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id) {
+                if (clip.end() > from || parent.end() > from)
+                    && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id) {
                     return Err(refused(
                         "Include source and linked caption/canvas tracks in the ripple scope",
                     ));
@@ -327,7 +326,6 @@ pub(super) fn apply(
             if !tracks.contains(&track_id) {
                 return Err(refused("Destination must be in the selected scope"));
             }
-            links(&staged, &tracks, time)?;
             let duration = super::clips::clip_length(&media);
             if !duration.is_finite() || duration < MIN_CLIP_DURATION {
                 return Err(refused("Invalid source duration"));
@@ -335,6 +333,7 @@ pub(super) fn apply(
             let rate = staged.active().video;
             let fps = rate.rate();
             let time = (time.max(0.0) * fps).round() / fps;
+            links(&staged, &tracks, time)?;
             let cut_ids: Vec<_> = staged
                 .active()
                 .clips
@@ -354,10 +353,9 @@ pub(super) fn apply(
                     ));
                 }
             }
-            let originals: Vec<_> = cut_ids
-                .iter()
-                .filter_map(|id| staged.active().clip(id).cloned())
-                .collect();
+            // SplitClips already remaps actual newly minted tail identities.
+            // Never infer a tail from a lane/time match: an existing clip at
+            // the same seam may own a different audio relationship.
             super::apply(
                 &mut staged,
                 mint,
@@ -366,24 +364,6 @@ pub(super) fn apply(
                     time,
                 },
             )?;
-            let mut tails = std::collections::HashMap::new();
-            for original in &originals {
-                if let Some(tail) = staged.active().clips.iter().find(|c| {
-                    c.id != original.id
-                        && c.track_id == original.track_id
-                        && (c.start - time).abs() < 1e-8
-                }) {
-                    tails.insert(original.id.clone(), tail.id.clone());
-                }
-            }
-            for tail in staged
-                .active_mut()
-                .clips_where(|c| (c.start - time).abs() < 1e-8)
-            {
-                if let Some(parent) = tail.detached_from.as_ref().and_then(|id| tails.get(id)) {
-                    tail.detached_from = Some(parent.clone());
-                }
-            }
             if overwrite {
                 let end = time + duration;
                 let end_ids: Vec<_> = staged
@@ -2149,6 +2129,19 @@ mod safety_tests {
         }).unwrap();
         assert!(crate::compound::parent_styles(p.active()).unwrap().is_empty());
         assert!(p.active().clips.iter().all(|c| crate::drag_edit::group_of(c).is_none()));
+    }
+
+    #[test]
+    fn ripple_scope_checks_links_when_only_source_crosses_boundary() {
+        let mut p=Project::new();
+        let source=Clip::blank("source","T1",ClipKind::Video,"source",0.0,8.0);
+        let mut caption=Clip::blank("caption","T2",ClipKind::Image,"caption",0.0,2.0);
+        caption.extra.insert("gpuCaptionSource".into(),serde_json::json!("source"));
+        p.active_mut().clips.push(Arc::new(source));
+        p.active_mut().clips.push(Arc::new(caption));
+        assert!(links(&p,&["T1".into()],4.0).is_err());
+        assert!(links(&p,&["T1".into(),"T2".into()],4.0).is_ok());
+        assert!(links(&p,&["T1".into()],9.0).is_ok());
     }
 
     #[test]
