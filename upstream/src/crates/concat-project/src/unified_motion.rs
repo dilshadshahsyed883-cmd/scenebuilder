@@ -319,6 +319,74 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>,index
 // 2/3. Shared tangents remove linear-segment velocity breaks without adding
 // overshoot beyond the intentionally sampled extrema.
 type Sample=(f64,[f64;5],bool);
+// A convex sufficient condition for preserving the intersection of the
+// original picture and aperture. Bound that intersection in the original
+// picture axes, then use |sin(turn)| <= |turn| and |cos(turn)| <= 1.
+// The fixed travel bound covers every control point in the sample hull.
+struct Coverage {
+    neutral:[f64;5],
+    aspect:f64,
+    sin:f64,
+    cos:f64,
+    half:[f64;2],
+    bounds:[f64;2],
+    travel:f64,
+}
+impl Coverage {
+    fn new(base:&Clip,g:Geometry,samples:&[Sample])->Self{
+        let neutral=CHANNELS.map(|p|base.constant(p));
+        let (sin,cos)=base.rotation.to_radians().sin_cos();
+        let half=[g.source_width*g.aspect*0.5,g.source_height*0.5];
+        let ax=g.aperture_width*g.aspect*0.5;
+        let ay=g.aperture_height*0.5;
+        let bx=base.offset_x*g.aspect;
+        let by=base.offset_y;
+        let bounds=[
+            (half[0]*base.scale).min(ax*cos.abs()+ay*sin.abs()+(bx*cos+by*sin).abs()),
+            (half[1]*base.scale).min(ax*sin.abs()+ay*cos.abs()+(-bx*sin+by*cos).abs()),
+        ];
+        let dx=samples.iter().map(|(_,v,_)|((v[1]-neutral[1])*g.aspect).abs()).fold(0.0_f64,f64::max);
+        let dy=samples.iter().map(|(_,v,_)|(v[2]-neutral[2]).abs()).fold(0.0_f64,f64::max);
+        Self{neutral,aspect:g.aspect,sin,cos,half,bounds,travel:dx.hypot(dy)}
+    }
+    fn required(&self,v:[f64;5])->[f64;2]{
+        let dx=(v[1]-self.neutral[1])*self.aspect;
+        let dy=v[2]-self.neutral[2];
+        let tx=(dx*self.cos+dy*self.sin).abs();
+        let ty=(-dx*self.sin+dy*self.cos).abs();
+        let turn=(v[3]-self.neutral[3]).to_radians().abs();
+        [
+            (self.bounds[0]+tx+(self.bounds[1]+self.travel)*turn)/self.half[0],
+            (self.bounds[1]+ty+(self.bounds[0]+self.travel)*turn)/self.half[1],
+        ]
+    }
+    fn fit(&self,v:&mut [f64;5]){
+        let origin=self.required(self.neutral);
+        let needed=self.required(*v);
+        let mut fraction=1.0_f64;
+        for i in 0..2{
+            if needed[i]>ranges::MAX_SCALE{
+                fraction=fraction.min(((ranges::MAX_SCALE-origin[i])/(needed[i]-origin[i])).clamp(0.0,1.0));
+            }
+        }
+        for n in 1..4{v[n]=self.neutral[n]+(v[n]-self.neutral[n])*fraction;}
+        let needed=self.required(*v);
+        v[0]=v[0].max(needed[0]).max(needed[1]).min(ranges::MAX_SCALE);
+    }
+    fn contains(&self,v:[f64;5])->bool{
+        let needed=self.required(v);
+        needed.into_iter().all(|need|need<=v[0]+1e-12)
+    }
+}
+// The native x controls are 1/3 and 2/3, so all channels share a
+// parameter. Their vector-valued cubic lies in the convex hull of its
+// four control poses. Use the exact same controls for proof and encoding.
+fn control_value(from:f64,to:f64,slope:f64,h:f64,at_end:bool)->f64{
+    let delta=to-from;
+    if delta==0.0{return from;}
+    let fraction=(slope*h/delta/3.0).clamp(0.0,1.0);
+    from+delta*if at_end{1.0-fraction}else{fraction}
+}
 fn tangent(samples:&[Sample],i:usize,n:usize)->f64{
     if samples[i].2{return 0.0;}
     let secant=|a:usize,b:usize|(samples[b].1[n]-samples[a].1[n])/(samples[b].0-samples[a].0);
@@ -505,11 +573,45 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         }
     }
     if samples.last().is_some_and(|last|last.0<duration){push_sample(&mut samples,duration,neutral,true);}
+    let coverage=geometry.map(|g|Coverage::new(base,g,&samples));
+    if let Some(coverage)=&coverage{
+        for (_,value,_) in &mut samples{coverage.fit(value);}
+    }
+    let mut tangents:[Vec<f64>;5]=std::array::from_fn(|n|smooth_tangents(&samples,n));
+    if let Some(coverage)=&coverage{
+        // If an independently eased handle would leave the convex safe
+        // region, shorten the shared spatial tangent on that knot until
+        // both of its adjacent handles are safe. Zero is always feasible.
+        // Both sides use the same multiplier, preserving C1 continuity.
+        for i in 0..samples.len(){
+            let safe=|factor:f64|{
+                let current=samples[i].1;
+                let control=|other:usize,at_end:bool|{
+                    let h=(samples[other].0-samples[i].0).abs();
+                    std::array::from_fn(|n|{
+                        let slope=tangents[n][i]*factor;
+                        if at_end{control_value(samples[other].1[n],current[n],slope,h,true)}
+                        else{control_value(current[n],samples[other].1[n],slope,h,false)}
+                    })
+                };
+                (i==0||coverage.contains(control(i-1,true)))
+                    && (i+1==samples.len()||coverage.contains(control(i+1,false)))
+            };
+            if !safe(1.0){
+                let (mut lo,mut hi)=(0.0,1.0);
+                for _ in 0..24{
+                    let mid=(lo+hi)*0.5;
+                    if safe(mid){lo=mid;}else{hi=mid;}
+                }
+                for slopes in tangents.iter_mut().take(4){slopes[i]*=lo;}
+            }
+        }
+    }
     let mut keys=Vec::new();
     for (n,property) in CHANNELS.into_iter().enumerate(){
         // Omit untouched channels rather than claiming unrelated transform keys.
         if samples.iter().all(|(_,v,_)|(v[n]-neutral[n]).abs()<1e-10){continue;}
-        let slopes=smooth_tangents(&samples,n);
+        let slopes=&tangents[n];
         for (i,&(at,value,_)) in samples.iter().enumerate(){
             let ease=if i==0{KeyEase::LINEAR}else{
                 let (previous,from,_)=samples[i-1];
