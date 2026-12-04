@@ -202,8 +202,12 @@ export component SoundRow inherits Rectangle {
                         overflow: elide;
                     }
                     Text {
-                        text: root.item.detail == "" ? Fmt.short-duration(root.item.duration)
-                            : "\{Fmt.short-duration(root.item.duration)} · \{root.item.detail}";
+                        text: (root.item.builtin
+                            ? (root.item.duration < 1
+                                ? "\{Math.round(root.item.duration * 1000)} ms"
+                                : "\{Math.round(root.item.duration * 100) / 100} s")
+                            : Fmt.short-duration(root.item.duration))
+                            + (root.item.detail == "" ? "" : " · " + root.item.detail);
                         color: Theme.fg-dim;
                         font-family: Theme.font-technical;
                         font-size: Theme.fs-xs;

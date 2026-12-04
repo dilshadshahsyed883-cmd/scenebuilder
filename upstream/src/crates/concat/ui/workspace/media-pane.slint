@@ -3015,7 +3015,7 @@ export component MediaPane inherits Rectangle {
                 if root.tab == 0 && root.media-audio-view && root.audio-category == 2: VerticalLayout {
                     padding: 8px; spacing: 8px;
                     Text { text: "Built-in Sound Effects"; color: Theme.fg; font-size: Theme.fs; }
-                    Text { text: "Original CC0 sounds · offline · click to preview or add at playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+                    Text { text: "CC0 sounds · offline · click to preview or add at playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
                     SearchField {
                         text <=> root.sfx-query; placeholder: "Search SFX";
                         edited(query) => { Sounds.builtin-filter(query,root.sfx-category); }
@@ -3026,7 +3026,7 @@ export component MediaPane inherits Rectangle {
                         changed(index) => { root.sfx-category = index; Sounds.builtin-filter(root.sfx-query,root.sfx-category); }
                     }
                     SegmentedControl {
-                        options: ["UI", "Accent", "Favorites"];
+                        options: ["UI", "Accent", "Favorites", "Typography"];
                         current: root.sfx-category >= 3 ? root.sfx-category - 3 : -1;
                         changed(index) => { root.sfx-category = index + 3; Sounds.builtin-filter(root.sfx-query,root.sfx-category); }
                     }

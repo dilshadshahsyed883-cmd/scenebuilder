@@ -186,7 +186,7 @@ impl SoundsPane {
             },
             SoundsMsg::BuiltinFilter(query, category) => {
                 self.builtin_query=query;
-                self.builtin_category=category.clamp(0,5);
+                self.builtin_category=category.clamp(0,6);
             }
             SoundsMsg::BuiltinGain(gain) => {if gain.is_finite(){self.builtin_gain=Some(f64::from(gain.clamp(0.0,2.0)));}}
             SoundsMsg::BuiltinFavorite(card) => {
@@ -433,7 +433,7 @@ impl SoundsPane {
         let Ok(rows)=concat_api::sfx::catalogue(&dirs.config) else{return Vec::new();};
         rows.into_iter().filter(|r|{
             let category=r["category"].as_str().unwrap_or("");
-            let selected=match self.builtin_category{1=>category=="Transitions",2=>category=="Impact",3=>category=="UI",4=>category=="Accent",5=>r["favorite"]==true,_=>true};
+            let selected=match self.builtin_category{1=>category=="Transitions",2=>category=="Impact",3=>category=="UI",4=>category=="Accent",5=>r["favorite"]==true,6=>matches!(category,"Typography"|"UI"|"Accent"),_=>true};
             selected && r.to_string().to_lowercase().contains(&query)
         }).map(|r|SoundCardData{
             id:format!("{BUILTIN}{}",r["id"].as_str().unwrap_or("")).into(),
