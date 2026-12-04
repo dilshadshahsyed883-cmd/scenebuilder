@@ -3173,11 +3173,16 @@ impl Studio {
                 // Same ordered atomic save as the existing GUI/GPU save;
                 // acknowledge only after it completes. Autosaves use the
                 // same ticket order and cannot overwrite a newer snapshot.
-                let (path, document) = session.prepare_save(name.as_deref());
                 self.autosave.stop();
                 let ticket = projects::ticket();
-                match projects::save_finalized_ordered(&path, &document, ticket) {
-                    Ok(_) => {
+                match session.save_with(name.as_deref(), |path, document| {
+                    match projects::save_finalized_ordered(path, document, ticket)? {
+                        projects::Saved::Written => Ok(()),
+                        projects::Saved::Superseded => Err("Save superseded by a newer snapshot".to_owned()),
+                    }
+                }) {
+                    Ok(()) => {
+                        self.project_name = session.settings().name;
                         self.dirty = false;
                         Ok(Reply::Done(concat_api::Done {}))
                     }
