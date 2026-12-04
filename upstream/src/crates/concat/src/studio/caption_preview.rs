@@ -617,9 +617,8 @@ pub(crate) fn install(app: &App) {
                 if studio.caption_preview.preset.as_deref() == Some(id.as_str()) {
                     studio.caption_preview.clear();
                 } else {
+                    studio.caption_preview.clear();
                     studio.caption_preview.preset = Some(id.to_string());
-                    studio.caption_preview.style_override = None;
-                    studio.caption_preview.group_override = None;
                 }
                 studio.request_preview();
             }
@@ -841,8 +840,10 @@ pub(crate) fn install(app: &App) {
                 if let Some(id) = studio.caption_preview.preset.clone()
                     .or_else(|| studio.applied_caption_id().map(str::to_owned))
                 {
+                    studio.flush_commit();
+                    let revision = studio.revision;
                     studio.apply_caption_preset(&id, all);
-                    if all && studio.applied_caption_id() == Some(id.as_str()) {
+                    if all && studio.revision != revision && studio.applied_caption_id() == Some(id.as_str()) {
                         studio.caption_preview.clear();
                     }
                     studio.request_preview();
