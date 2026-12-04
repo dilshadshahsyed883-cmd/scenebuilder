@@ -199,7 +199,8 @@ jobs:
         working-directory: upstream/src
         env:
           CONCAT_GPU: software
-        run: cargo test --locked -j 2 -p concat --lib -- --skip c_builder::tests --skip studio::bulk_presets::tests --skip studio::backdrop::tests --skip presets::tests --skip studio::caption_preview::tests --skip chatgpt_tunnel:: --skip runtime_key_is_redacted_in_debug --skip studio::particle_bulk::tests
+        run: |
+          cargo test --locked -j 2 -p concat --lib -- --skip c_builder::tests --skip studio::bulk_presets::tests --skip studio::backdrop::tests --skip presets::tests --skip studio::caption_preview::tests --skip chatgpt_tunnel:: --skip runtime_key_is_redacted_in_debug --skip studio::particle_bulk::tests
 
   focused-cbuilder-source:
     needs: syntax-and-contract
