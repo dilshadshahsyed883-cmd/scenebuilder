@@ -1548,8 +1548,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             if crate::canvas_preset::protected_tracks_changed(project, &staged, &timeline_id, &locked_tracks) {
                 return Err(CommandError::UnsafeEdit { reason: "An affected track is locked; unlock it before editing".into() });
             }
-            *project = staged;
-            *mint = next;
+            if outcome.applied{*project = staged;*mint = next;}
             Ok(outcome)
         }
         Command::ProtectCanvasTracks {timeline_id,locked_tracks,command} => {
@@ -1559,8 +1558,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             if crate::canvas_preset::protected_tracks_changed(project,&staged,&timeline_id,&locked_tracks) {
                 return Err(CommandError::UnsafeEdit {reason:"A linked Canvas layer is on a locked track; unlock it before editing the group".into()});
             }
-            *project = staged;
-            *mint = next;
+            if outcome.applied{*project = staged;*mint = next;}
             Ok(outcome)
         }
         Command::ClearCanvasPresets { targets, locked_tracks } =>

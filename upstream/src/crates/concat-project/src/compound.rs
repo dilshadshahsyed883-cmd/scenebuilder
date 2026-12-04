@@ -690,6 +690,24 @@ fn rejoin(before:&Project,after:&mut Project,scope:&Scope)->Result<(),CommandErr
     after.active_mut().clips=merged;
     Ok(())
 }
+// Isolation and detachment temporarily hide groups from native pruning.
+ // Recover only missing records that belong to ancestors or outside groups;
+ // never resurrect a deleted child style or overwrite a changed record.
+fn restore_detached_styles(before:&Project,after:&mut Project,scope:&Scope)->Result<(),CommandError>{
+    let old=parent_styles(before.active())?;
+    let hierarchy=nodes(before.active())?;
+    let mut current=parent_styles(after.active())?;
+    for (id,style) in old{
+        if scope.suffix.contains(&id)||hierarchy.get(&id).is_some_and(|n|n.member_ids.iter().any(|child|!scope.members.contains(child))){
+            match current.get(&id){
+                Some(existing) if existing!=&style=>return Err(refused("Scoped edit changed a protected parent style")),
+                Some(_)=>{},
+                None=>{current.insert(id,style);}
+            }
+        }
+    }
+    write_styles(after.active_mut(),&current)
+}
 fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nested_split:bool)->Result<(),CommandError>{
     if !after.media.starts_with(&before.media)||before.fonts!=after.fonts||before.active_timeline_id!=after.active_timeline_id||before.extra!=after.extra
         ||before.timelines.len()!=after.timelines.len()||before.active().tracks!=after.active().tracks
@@ -813,16 +831,7 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
     let nested_split=can_partition(&command);
     let grouping=structural_group_edit(&command);
     let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
-    if grouping {
-        // Native ungroup prunes orphan styles. The detached ancestor IDs are
-        // temporarily absent, not deleted; restore only their original records.
-        let old=parent_styles(project.active())?;
-        let mut current=parent_styles(staged.active())?;
-        for id in &scope.suffix {
-            if let Some(style)=old.get(id){current.insert(id.clone(),style.clone());}
-        }
-        write_styles(staged.active_mut(),&current)?;
-    }
+    restore_detached_styles(project,&mut staged,&scope)?;
     if linked{validate_audio_links(staged.active(),None)?;}
     if isolated{
         let touched:HashSet<String>=original_children.active().clips.iter().chain(staged.active().clips.iter()).map(|c|c.track_id.clone()).collect();
@@ -846,6 +855,7 @@ pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragP
         drag_edit::validate_exact_geometry(&staged,&preview.project,&touched)?;
         rejoin(project,&mut preview.project,&scope)?;
     }
+    restore_detached_styles(project,&mut preview.project,&scope)?;
     restore(project,&mut preview.project,&scope,&request.locked_tracks,isolated)?;
     Ok(preview)
 }
@@ -915,6 +925,24 @@ mod singleton_tests {
             assert!(!scoped_targets(&scope,&Command::SplitClips{clip_ids:ids,time:1.0}));
         }
         assert!(scoped_targets(&scope,&Command::SplitClips{clip_ids:vec!["a".into()],time:1.0}));
+    }
+
+    #[test]
+    fn detached_style_recovery_preserves_ancestor_and_outside_records() {
+        let mut p=Project::new();
+        for (id,group,start) in [("a","outer",0.0),("b","outside",3.0)]{
+            let mut c=Clip::blank(id,"T1",ClipKind::Image,"still",start,2.0);
+            set_path(&mut c,vec![group.into()],vec![group.into()]);
+            p.active_mut().clips.push(Arc::new(c));
+            set_parent_style(&mut p,group,Some(CompoundStyle{opacity:0.5,..Default::default()}),&[]).unwrap();
+        }
+        let mut staged=p.clone();
+        let scope=detach(&mut staged,"outer",&[],false).unwrap();
+        isolate(&mut staged,&scope);
+        prune_orphan_styles(staged.active_mut());
+        assert!(parent_styles(staged.active()).unwrap().is_empty());
+        restore_detached_styles(&p,&mut staged,&scope).unwrap();
+        assert_eq!(parent_styles(staged.active()).unwrap(),parent_styles(p.active()).unwrap());
     }
 
     #[test]

@@ -437,8 +437,8 @@ pub enum Gesture {
     Trim {
         clip: String,
         edge: Edge,
-        start: f32,
-        duration: f32,
+        start: f64,
+        duration: f64,
         request: Option<Command>,
     },
     /// Dragging a transition's duration handle on the timeline.
@@ -6979,8 +6979,8 @@ impl Studio {
             self.gesture = Gesture::Trim {
                 clip: id.to_owned(),
                 edge: if edge == 0 { Edge::Start } else { Edge::End },
-                start: clip.start as f32,
-                duration: clip.duration as f32,
+                start: clip.start,
+                duration: clip.duration,
                 request: None,
             };
             return;
@@ -7075,11 +7075,13 @@ impl Studio {
                 if seconds.is_finite() {
                     let threshold=8.0*self.lanes.seconds_per_pixel;
                     let boundary=if *edge==Edge::Start{*start}else{*start+*duration};
-                    let wanted=self.snapped(boundary+seconds,threshold,clip);
+                    let raw=boundary+f64::from(seconds);
+                    let wanted=self.snapped(raw as f32,threshold,clip);
+                    let delta=if wanted==raw as f32{f64::from(seconds)}else{f64::from(wanted)-boundary};
                     let command=Command::TrimClip{
                         clip_id:clip.clone(),
                         edge:if *edge==Edge::Start{TrimEdge::Start}else{TrimEdge::End},
-                        delta:f64::from(wanted-boundary),
+                        delta,
                         ripple:self.magnetic(),
                     };
                     // Preview exactly the protected native transaction that
@@ -7090,13 +7092,11 @@ impl Studio {
                     match concat_project::commands::apply(&mut staged,&mut mint,self.protect_tracks(command.clone())){
                         Ok(outcome)=>{
                             if outcome.applied{
-                                if self.prefs.trim_follow {
-                                    if let Some(c)=staged.active().clip(clip){
-                                        let at=if *edge==Edge::Start{c.start}else{(c.end()-1.0/f64::from(self.frame_rate().max(1.0))).max(c.start)};
-                                        self.seek(at as f32);
-                                    }
-                                }
+                                let follow=staged.active().clip(clip).map(|c|if *edge==Edge::Start{c.start}else{(c.end()-1.0/f64::from(self.frame_rate().max(1.0))).max(c.start)});
                                 self.echo=Some(staged);
+                                if self.prefs.trim_follow {
+                                    if let Some(at)=follow{self.seek(at as f32);}
+                                }
                                 trim_request=Some(command);
                             }
                         }
