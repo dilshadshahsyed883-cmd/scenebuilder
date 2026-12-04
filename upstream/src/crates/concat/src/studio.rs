@@ -2879,14 +2879,10 @@ impl Studio {
     /// the editing engine and source decoding remain in project seconds.
     pub(crate) fn compound_view_bounds(&self)->Option<(f32,f32)>{
         let group=self.compound_edit_scope.as_ref()?;
-        let mut start=f64::INFINITY;
-        let mut end=f64::NEG_INFINITY;
-        for c in &self.timeline().clips{
-            if concat_project::compound::contains(c,group){
-                start=start.min(c.start);end=end.max(c.start+c.duration);
-            }
-        }
-        (start.is_finite()&&end.is_finite()&&end>start).then_some((start as f32,end as f32))
+        let node=concat_project::compound::nodes(self.timeline()).ok()?.remove(group)?;
+        let end=node.origin+node.duration;
+        (node.origin.is_finite()&&end.is_finite()&&end>node.origin)
+            .then_some((node.origin as f32,end as f32))
     }
     /// Seconds the project runs to, for Fit and for the scroll floor.
     pub fn duration(&self) -> f32 {

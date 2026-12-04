@@ -445,7 +445,7 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
     let (snapshot,geometry_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,CompoundGeometry>)=
         if raw.get("styles").is_some()||raw.get("geometry").is_some(){
             (serde_json::from_value(raw.get("styles").cloned().unwrap_or_default()).map_err(|_|refused("Invalid compound clipboard styles"))?,
-             serde_json::from_value(raw.get("geometry").cloned().unwrap_or_default()).map_err(|_|refused("Invalid compound clipboard geometry"))?)
+             serde_json::from_value(raw.get("geometry").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard geometry"))?)
         }else{
             (serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?,BTreeMap::new())
         };
@@ -502,8 +502,8 @@ pub fn render_specs(t:&Timeline)->Result<BTreeMap<String,CompoundRenderSpec>,Com
     render_specs_with_styles(t,&parent_styles(t)?)
 }
 fn render_specs_with_styles(t:&Timeline,styles:&BTreeMap<String,CompoundStyle>)->Result<BTreeMap<String,CompoundRenderSpec>,CommandError>{
-    if styles.is_empty(){return Ok(BTreeMap::new());}
     let hierarchy=nodes(t)?;
+    if styles.is_empty(){return Ok(BTreeMap::new());}
     let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
     let mut specs=BTreeMap::new();
     for (id,style) in styles{
@@ -596,7 +596,6 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
         let collapsed=drag_edit::collapsed_group_ids(c).into_iter().map(|id|remap.get(&id).cloned().unwrap_or(id)).collect();
         set_path(Arc::make_mut(c),mapped,collapsed);
     }
-    let new_nodes=nodes(after)?;
     let mut geometries=parent_geometries(after)?;
     for (old,new) in &remap{
         if let Some(original)=old_geometries.get(old).copied(){
