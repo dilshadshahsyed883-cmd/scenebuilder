@@ -142,7 +142,11 @@ fn template(base:&Clip,index:i32,seconds:f64)->Result<Template,String>{
     // Keep its resolution independent of timeline FPS and short-clip length.
     local.duration=seconds;
     let frame=seconds/120.0;
-    let requested_strength=(base.duration.min(seconds*2.0)/5.0).min(1.0);
+    // Below the minimum practical gesture length, displacement must fall
+    // quadratically with time: linear attenuation alone keeps velocity
+    // bounded but lets acceleration explode on sub-second phase allocations.
+    let requested_strength=(base.duration.min(seconds*2.0)/5.0).min(1.0)
+        *(seconds/0.35).min(1.0);
     let strength=requested_strength.max(0.1);
     let mut physics=None;
     let result=match curve(index).ok_or_else(||error("Unknown animation preset"))?{
@@ -265,7 +269,11 @@ fn pose(base:&Clip,local:&Template,phase:Phase,t:f64,geometry:Option<Geometry>,i
                 }else{value}
             },
             Phase::Combo=>{
-                if single_traversal(index){
+                if t>=1.0{
+                    // Make closure exact, even when the analytic endpoint
+                    // comparison or the quintic accumulates rounding error.
+                    raw(0.0)
+                }else if single_traversal(index){
                     // Preserve the forward physics/path choreography. Close
                     // only the final recovery, matching position, velocity and
                     // acceleration at the launch pose instead of forcing rest.
@@ -315,7 +323,7 @@ struct Coverage {
     cos:f64,
     half:[f64;2],
     bounds:[f64;2],
-    travel:f64,
+    travel:[f64;2],
 }
 impl Coverage {
     fn new(base:&Clip,g:Geometry,samples:&[Sample])->Self{
@@ -332,7 +340,11 @@ impl Coverage {
         ];
         let dx=samples.iter().map(|(_,v,_)|((v[1]-neutral[1])*g.aspect).abs()).fold(0.0_f64,f64::max);
         let dy=samples.iter().map(|(_,v,_)|(v[2]-neutral[2]).abs()).fold(0.0_f64,f64::max);
-        Self{neutral,aspect:g.aspect,sin,cos,half,bounds,travel:dx.hypot(dy)}
+        // Bounds in the original picture axes. Independent channel handles
+        // can combine x/y extrema, so bound the whole control rectangle, not
+        // just the sampled pairs. This is tighter than a radial bound.
+        let travel=[dx*cos.abs()+dy*sin.abs(),dx*sin.abs()+dy*cos.abs()];
+        Self{neutral,aspect:g.aspect,sin,cos,half,bounds,travel}
     }
     fn required(&self,v:[f64;5])->[f64;2]{
         let dx=(v[1]-self.neutral[1])*self.aspect;
@@ -341,8 +353,8 @@ impl Coverage {
         let ty=(-dx*self.sin+dy*self.cos).abs();
         let turn=(v[3]-self.neutral[3]).to_radians().abs();
         [
-            (self.bounds[0]+tx+(self.bounds[1]+self.travel)*turn)/self.half[0],
-            (self.bounds[1]+ty+(self.bounds[0]+self.travel)*turn)/self.half[1],
+            (self.bounds[0]+tx+(self.bounds[1]+self.travel[1])*turn)/self.half[0],
+            (self.bounds[1]+ty+(self.bounds[0]+self.travel[0])*turn)/self.half[1],
         ]
     }
     fn plan(&self,samples:&mut [Sample]){
@@ -353,28 +365,28 @@ impl Coverage {
             for n in 1..4{pose[n]=self.neutral[n]+(v[n]-self.neutral[n])*fraction;}
             pose
         };
-        let gain=|fraction:f64|original.iter().map(|v|{
+        let fits=|fraction:f64|original.iter().all(|v|{
             let pose=attenuate(*v,fraction);
             let needed=self.required(pose);
-            needed[0].max(needed[1])/pose[0]
-        }).fold(1.0_f64,f64::max);
-        let limit=|fraction:f64|ranges::MAX_SCALE/original.iter()
-            .map(|v|attenuate(*v,fraction)[0]).fold(0.0_f64,f64::max);
+            pose[0].max(needed[0]).max(needed[1])<=ranges::MAX_SCALE
+        });
         let mut fraction=1.0;
-        if gain(fraction)>limit(fraction){
+        if !fits(fraction){
             let (mut lo,mut hi)=(0.0,1.0);
             for _ in 0..32{
                 let mid=(lo+hi)*0.5;
-                if gain(mid)<=limit(mid){lo=mid;}else{hi=mid;}
+                if fits(mid){lo=mid;}else{hi=mid;}
             }
             fraction=lo;
         }
-        // One predictive overscan gain for the whole sequence. Only a scale
-        // ceiling attenuates choreography, uniformly rather than pose by pose.
-        let zoom=gain(fraction);
+        // Predict the required scale at each knot rather than magnifying
+        // every frame by the worst pose's gain. The later convex control-hull
+        // constraint certifies the intervening cubic, while shared tangents
+        // smooth the varying correction. Equal cycle poses get equal scale.
         for (sample,source) in samples.iter_mut().zip(original){
             sample.1=attenuate(source,fraction);
-            sample.1[0]=(sample.1[0]*zoom).min(ranges::MAX_SCALE);
+            let needed=self.required(sample.1);
+            sample.1[0]=sample.1[0].max(needed[0]).max(needed[1]).min(ranges::MAX_SCALE);
         }
     }
     fn contains(&self,v:[f64;5])->bool{
@@ -499,6 +511,18 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         {return Err(error("Invalid animation target, transform or timing"));}
     let duration=base.duration;
     if duration<=MIN_MOTION_SECONDS||slots.empty(){return Ok(Vec::new());}
+    // A full turn is visually equivalent, but baking a primitive against a
+    // baseline near +/-360 can flatten its angular motion at the key limit.
+    // Recenter only the authoring copy; untouched rotation emits no track.
+    let normalized;
+    let base=if base.rotation.abs()>300.0{
+        normalized={
+            let mut clip=base.clone();
+            clip.rotation=(clip.rotation+180.0).rem_euclid(360.0)-180.0;
+            clip
+        };
+        &normalized
+    }else{base};
     // Seconds, not output frame counts, define the motion contract. Tiny
     // clips borrow time for their selected edges instead of rounding to zero.
     let both=slots.entrance.is_some()&&slots.out.is_some();
@@ -585,7 +609,8 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     };
     // Quintic handoffs span both phases. No mandatory neutral stop is inserted
     // between an entrance and an already moving Combo, or before its exit.
-    let bridges:Vec<_>=segments.windows(2).filter(|pair|pair[0].0!=pair[1].0).map(|pair|{
+    let bridges:Vec<_>=segments.windows(2)
+        .filter(|pair|pair[0].0!=pair[1].0&&pair[0].3==pair[1].2).map(|pair|{
         let boundary=pair[0].3;
         let radius=0.12_f64.min((pair[0].3-pair[0].2)*0.18).min((pair[1].3-pair[1].2)*0.18);
         (boundary-radius,boundary+radius)
@@ -618,7 +643,8 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         for i in 0..=count{
             let at=if i==count{end}else{first+(end-first)*i as f64/count as f64};
             let rest=(at==0.0&&phase==Phase::In&&eased_edge(slot.preset_index))
-                ||(at==duration&&phase==Phase::In);
+                ||(at==end&&phase==Phase::In&&(end==duration||slots.combo.is_none()&&middle>0.0))
+                ||(at==first&&phase==Phase::Out&&slots.combo.is_none()&&(middle>0.0||first==0.0));
             knots.push((at,rest));
         }
         if let Some((preset,controls))=templates[group(phase)].as_ref().and_then(|t|t.physics){
@@ -676,6 +702,57 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
                 }
                 for slopes in tangents.iter_mut().take(4){slopes[i]*=lo;}
                 for slopes in incoming.iter_mut().take(4){slopes[i]*=lo;}
+            }
+        }
+    }
+    // Repeated Combo knots have the same analytic pose. Make the encoded
+    // one-sided endpoint derivatives agree as well, including exposed clip
+    // ends, after coverage limiting. A common smaller tangent preserves all
+    // monotonic and convex-hull constraints already established above.
+    let mut seam_times:Vec<f64>=segments.windows(2)
+        .filter(|p|p[0].0==Phase::Combo&&p[1].0==Phase::Combo)
+        .map(|p|p[0].3).collect();
+    if segments.first().is_some_and(|p|p.0==Phase::Combo){seam_times.push(0.0);}
+    if segments.last().is_some_and(|p|p.0==Phase::Combo){seam_times.push(duration);}
+    let seams:Vec<usize>=seam_times.iter()
+        .filter_map(|at|samples.iter().position(|s|s.0==*at)).collect();
+    if seams.len()>1{
+        let common:[f64;5]=std::array::from_fn(|n|{
+            let mut slope=tangents[n][seams[0]];
+            for &i in &seams{
+                for v in [tangents[n][i],incoming[n][i]]{
+                    if slope==0.0||v==0.0||slope.signum()!=v.signum(){slope=0.0;}
+                    else if v.abs()<slope.abs(){slope=v;}
+                }
+            }
+            slope
+        });
+        // Independent coordinate reductions can move a handle outside the
+        // coupled aperture hull. Recheck the common vector at every seam.
+        let safe=|factor:f64|coverage.as_ref().is_none_or(|c|seams.iter().all(|&i|{
+            let control=|other:usize,at_end:bool|{
+                let h=(samples[other].0-samples[i].0).abs();
+                std::array::from_fn(|n|{
+                    let slope=common[n]*factor;
+                    if at_end{control_value(samples[other].1[n],samples[i].1[n],slope,h,true)}
+                    else{control_value(samples[i].1[n],samples[other].1[n],slope,h,false)}
+                })
+            };
+            (i==0||c.contains(control(i-1,true)))&&(i+1==samples.len()||c.contains(control(i+1,false)))
+        }));
+        let mut factor=1.0;
+        if !safe(factor){
+            let (mut lo,mut hi)=(0.0,1.0);
+            for _ in 0..24{
+                let mid=(lo+hi)*0.5;
+                if safe(mid){lo=mid;}else{hi=mid;}
+            }
+            factor=lo;
+        }
+        for &i in &seams{
+            for n in 0..5{
+                let slope=common[n]*if n<4{factor}else{1.0};
+                tangents[n][i]=slope;incoming[n][i]=slope;
             }
         }
     }

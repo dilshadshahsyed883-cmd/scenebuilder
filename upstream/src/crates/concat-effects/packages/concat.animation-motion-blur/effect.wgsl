@@ -24,8 +24,14 @@ fn effect(uv: vec2<f32>) -> vec4<f32> {
         // unstretched source coordinates gives the wrong shutter trajectory.
         let ratio = max(params.stretch_ratio,0.01);
         let q = vec2<f32>(p.x*cos(a)-p.y*sin(a)/ratio,p.x*sin(a)*ratio+p.y*cos(a))*exp(-params.motion_zoom*t);
-        sum += sample_premultiplied(q/vec2<f32>(ar,1.0)+vec2<f32>(0.5));
+        // Composite Simpson integration of a uniform centered exposure.
+        // The 17 existing taps are retained; endpoints no longer receive
+        // the same integration weight as interior exposure intervals.
+        var weight = 2.0;
+        if (k % 2 == 1) { weight = 4.0; }
+        if (k == 0 || k == 16) { weight = 1.0; }
+        sum += weight * sample_premultiplied(q/vec2<f32>(ar,1.0)+vec2<f32>(0.5));
     }
-    let avg=sum/17.0;
+    let avg=sum/48.0;
     return vec4<f32>(avg.rgb/max(avg.a,1e-6),avg.a);
 }

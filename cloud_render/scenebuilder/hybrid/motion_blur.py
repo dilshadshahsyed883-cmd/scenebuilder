@@ -52,10 +52,12 @@ extern "C" __global__ void animation_blur(const float4* src,float4* dst,int w,in
         float u=((px*cosf(a)-py*sinf(a)/stretch_ratio)*z/ar+.5f)*w-.5f;
         float v=((px*sinf(a)*stretch_ratio+py*cosf(a))*z+.5f)*h-.5f;
         float4 c=sample(src,w,h,u,v);
-        acc.x+=c.x;acc.y+=c.y;acc.z+=c.z;acc.w+=c.w;
+        // Composite Simpson integration; match the native WGSL tap weights.
+        float weight=(k==0||k==16)?1.f:((k%2)?4.f:2.f);
+        acc.x+=weight*c.x;acc.y+=weight*c.y;acc.z+=weight*c.z;acc.w+=weight*c.w;
     }
-    dst[i]=acc.w>1e-6f?make_float4(acc.x/acc.w,acc.y/acc.w,acc.z/acc.w,acc.w/17.f)
-                        :make_float4(0,0,0,0);
+    float denominator=fmaxf(acc.w,48e-6f);
+    dst[i]=make_float4(acc.x/denominator,acc.y/denominator,acc.z/denominator,acc.w/48.f);
 }
 '''
 
