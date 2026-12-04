@@ -129,10 +129,13 @@ fn error(s:&str)->String{s.to_owned()}
 
 // Sample the existing distinctive motion math into a reusable native track.
 // Curves are authored against a clean copy, using adaptive amplitude only.
-fn template(base:&Clip,index:i32,seconds:f64,frame:f64)->Result<Clip,String>{
+fn template(base:&Clip,index:i32,seconds:f64)->Result<Clip,String>{
     let mut local=base.clone();
     local.keys.clear();
-    local.duration=seconds.max(3.0*frame);
+    // The primitive is a normalized curve, not an output-frame simulation.
+    // Keep its resolution independent of timeline FPS and short-clip length.
+    local.duration=seconds;
+    let frame=seconds/120.0;
     let strength=(base.duration.min(seconds*2.0)/5.0).clamp(0.20,1.0);
     let result=match curve(index).ok_or_else(||error("Unknown animation preset"))?{
         Curve::Basic(p)=>{
@@ -159,7 +162,32 @@ fn channel(clip:&Clip,p:KeyProperty,t:f64)->f64{
     let end=clip.keys_on(p).last().map_or(0.0,|k|k.at);
     clip.value_at(p,t*end)
 }
-fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>)->[f64;5]{
+// Largest continuous turn from the baseline that fits even the full
+// uncut source rectangle at the scale ceiling. The aperture may be smaller.
+fn turn_limit(ratio:f64,zoom_room:f64)->f64{
+    if zoom_room<=1.0{return 0.0;}
+    let reach=ratio.hypot(1.0);
+    if zoom_room>=reach{return f64::INFINITY;}
+    (ratio.atan()-(zoom_room/reach).clamp(-1.0,1.0).acos()).max(0.0)
+}
+fn soft_limit(value:f64,limit:f64)->f64{
+    if limit<=0.0{return 0.0;}
+    if !limit.is_finite(){return value;}
+    let knee=0.9*limit;
+    let magnitude=value.abs();
+    if magnitude<=knee{return value;}
+    let width=limit-knee;
+    value.signum()*(knee+width*((magnitude-knee)/width).tanh())
+}
+// Curves that already return to their starting pose must not be traversed
+// twice: doing so doubles their cadence and can erase the central pulse.
+fn natural_return(index:i32)->bool{
+    matches!(curve(index),Some(Curve::Basic(MotionPreset::OpacityPulse)
+        |Curve::Physics(PhysicsPreset::FloatingBob|PhysicsPreset::OrbitMotion)
+        |Curve::Path(CanvasMotionPreset::BoomerangReturn|CanvasMotionPreset::BreathingLoop
+            |CanvasMotionPreset::FloatingLoop|CanvasMotionPreset::InHoldOut|CanvasMotionPreset::PushPullZoom)))
+}
+fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>,index:i32)->[f64;5]{
     let mut result=[0.0;5];
     // Keep all axes on the same direction of the original path.
     let distance=|t:f64|CHANNELS.into_iter().map(|p|{
@@ -184,8 +212,8 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>)->[f6
             Phase::Combo=>{
                 // Smooth forward/reverse traversal, returning to the neutral
                 // pose at both ends. There is no terminal hold or reset jump.
-                let u=0.5-0.5*(std::f64::consts::TAU*t).cos();
-                let weight=(std::f64::consts::PI*t).sin().powi(2);
+                let u=if natural_return(index){t}else{0.5-0.5*(std::f64::consts::TAU*t).cos()};
+                let weight=smooth((2.0*t).min(2.0*(1.0-t)));
                 neutral+(channel(local,p,u)-neutral)*weight
             }
         };
@@ -198,6 +226,11 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>)->[f6
     if let Some(g)=geometry{
         let bw=g.source_width*g.aspect*base.scale*0.5;
         let bh=g.source_height*base.scale*0.5;
+        let half_x=g.source_width*g.aspect*0.5;let half_y=g.source_height*0.5;
+        let zoom_room=ranges::MAX_SCALE/base.scale;
+        let limit=turn_limit(half_y/half_x,zoom_room).min(turn_limit(half_x/half_y,zoom_room));
+        let turn=(result[3].clamp(-360.0,360.0)-base.rotation).to_radians();
+        result[3]=base.rotation+soft_limit(turn,limit).to_degrees();
         let (bs,bc)=base.rotation.to_radians().sin_cos();
         let (rs,rc)=result[3].to_radians().sin_cos();
         let ax=g.aperture_width*g.aspect*0.5;
@@ -211,19 +244,16 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>)->[f6
         let bound_x=(bw*relative_cos+bh*relative_sin).min(ax*rc.abs()+ay*rs.abs()+(base.offset_x*g.aspect*rc+base.offset_y*rs).abs());
         let bound_y=(bw*relative_sin+bh*relative_cos).min(ax*rs.abs()+ay*rc.abs()+(-base.offset_x*g.aspect*rs+base.offset_y*rc).abs());
         let tx=dx*rc+dy*rs;let ty=-dx*rs+dy*rc;
-        let half_x=g.source_width*g.aspect*0.5;let half_y=g.source_height*0.5;
         let needed=((bound_x+tx.abs())/half_x).max((bound_y+ty.abs())/half_y);
         result[0]=result[0].max(needed).min(ranges::MAX_SCALE);
-        // If the scale ceiling cannot cover a requested turn, reduce the
-        // turn rather than expose new corners. Existing baseline is retained.
-        if half_x*result[0]+1e-9<bound_x||half_y*result[0]+1e-9<bound_y{
-            result[3]=base.rotation;result[1]=base.offset_x;result[2]=base.offset_y;
-        }else{
-            let tx=tx.clamp(-(half_x*result[0]-bound_x).max(0.0),(half_x*result[0]-bound_x).max(0.0));
-            let ty=ty.clamp(-(half_y*result[0]-bound_y).max(0.0),(half_y*result[0]-bound_y).max(0.0));
-            result[1]=base.offset_x+(tx*rc-ty*rs)/g.aspect;
-            result[2]=base.offset_y+tx*rs+ty*rc;
-        }
+        // The turn has already been limited continuously. Fit translation
+        // to the remaining room without resetting unrelated pose channels.
+        let room_x=(half_x*result[0]-bound_x).max(0.0);
+        let room_y=(half_y*result[0]-bound_y).max(0.0);
+        let tx=tx.clamp(-room_x,room_x);
+        let ty=ty.clamp(-room_y,room_y);
+        result[1]=base.offset_x+(tx*rc-ty*rs)/g.aspect;
+        result[2]=base.offset_y+tx*rs+ty*rc;
     }else{
         // Without actual dimensions, zoom/opacity can be applied safely.
         // Suppress unbounded translation and turn until media probing completes.
@@ -238,6 +268,23 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>)->[f6
     result[3]=result[3].clamp(-360.0,360.0);
     result[4]=result[4].clamp(0.0,1.0);
     result
+}
+// Monotone cubic Hermite tangents using the nonuniform sample intervals.
+// Native timing curves can encode these exactly with x controls at 1/3 and
+// 2/3. Shared tangents remove linear-segment velocity breaks without adding
+// overshoot beyond the intentionally sampled extrema.
+fn tangent(samples:&[(usize,[f64;5])],i:usize,n:usize,rest:&std::collections::BTreeSet<usize>)->f64{
+    if rest.contains(&samples[i].0){return 0.0;}
+    let secant=|a:usize,b:usize|(samples[b].1[n]-samples[a].1[n])/(samples[b].0-samples[a].0) as f64;
+    if i==0{return secant(0,1);}
+    if i+1==samples.len(){return secant(i-1,i);}
+    let before=secant(i-1,i);
+    let after=secant(i,i+1);
+    if before==0.0||after==0.0||before.signum()!=after.signum(){return 0.0;}
+    let h0=(samples[i].0-samples[i-1].0) as f64;
+    let h1=(samples[i+1].0-samples[i].0) as f64;
+    let w0=2.0*h1+h0;let w1=h1+2.0*h0;
+    (w0+w1)/(w0/before+w1/after)
 }
 pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
     keys_with_geometry(base,frame,slots,None)
@@ -277,12 +324,15 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         return Err(error("Clip exceeds native seamless-cycle sampling budget"));
     }
     let mut samples=std::collections::BTreeMap::<usize,[f64;5]>::new();
+    let mut rest=std::collections::BTreeSet::new();
     let neutral=CHANNELS.map(|p|base.constant(p));
     samples.insert(0,neutral);
     samples.insert(last,neutral);
     for (phase,slot,first,end) in segments{
         let span=end-first;
-        let local=template(base,slot.preset_index,(span as f64+1.0)*frame,frame)?;
+        let local=template(base,slot.preset_index,span as f64*frame)?;
+        if phase!=Phase::In{rest.insert(first);}
+        if phase!=Phase::Out{rest.insert(end);}
         // Preserve every visible frame when the native key budget permits;
         // do not downsample high-frequency physics to an unrelated 24 Hz grid.
         let steps=span.min(per_segment).max(1);
@@ -290,7 +340,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
             let at=first+(span*i+steps/2)/steps;
             let t=(at-first) as f64/span as f64;
             let value=if (phase!=Phase::Out&&i==steps)||(phase!=Phase::In&&i==0){neutral}
-                else{pose(base,&local,phase,t,geometry)};
+                else{pose(base,&local,phase,t,geometry,slot.preset_index)};
             samples.insert(at,value);
         }
     }
@@ -298,12 +348,24 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     // endpoint into an unrelated exit property.
     if a>0{samples.insert(a,neutral);}
     if b>0{samples.insert(last-b,neutral);}
+    let samples:Vec<_>=samples.into_iter().collect();
     let mut keys=Vec::new();
     for (n,property) in CHANNELS.into_iter().enumerate(){
         // Omit untouched channels rather than claiming unrelated transform keys.
-        if samples.values().all(|v|(v[n]-neutral[n]).abs()<1e-10){continue;}
-        for (&at,value) in &samples{
-            keys.push(ClipKey{property,at:at as f64*frame/base.duration,value:value[n],ease:KeyEase::LINEAR});
+        if samples.iter().all(|(_,v)|(v[n]-neutral[n]).abs()<1e-10){continue;}
+        let slopes:Vec<_>=(0..samples.len()).map(|i|tangent(&samples,i,n,&rest)).collect();
+        for (i,&(at,value)) in samples.iter().enumerate(){
+            let ease=if i==0{KeyEase::LINEAR}else{
+                let (previous,from)=samples[i-1];
+                let delta=value[n]-from[n];
+                if delta==0.0{KeyEase::LINEAR}else{
+                    let h=(at-previous) as f64;
+                    let y1=(slopes[i-1]*h/delta/3.0).clamp(0.0,1.0);
+                    let y2=(1.0-slopes[i]*h/delta/3.0).clamp(0.0,1.0);
+                    KeyEase([1.0/3.0,y1,2.0/3.0,y2])
+                }
+            };
+            keys.push(ClipKey{property,at:at as f64*frame/base.duration,value:value[n],ease});
         }
     }
     if keys.len()>2048{return Err(error("Native animation key budget exceeded"));}
