@@ -228,6 +228,7 @@ pub(crate) fn collisions(project: &Project, touched: Option<&HashSet<String>>) -
         {
             return Err(refuse("Invalid drag geometry"));
         }
+        if project.active().track(&clip.track_id).is_none(){return Err(CommandError::TrackGone);}
         if touched.is_none_or(|tracks| tracks.contains(&clip.track_id)) {
             lanes.entry(&clip.track_id).or_default().push(clip);
         }

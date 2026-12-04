@@ -1417,7 +1417,8 @@ pub fn apply(
     // can reconcile dependent timing/deletion transactionally at this boundary.
     if project.timelines.iter().any(|t|t.clips.iter().any(|c|c.extra.contains_key("canvasOwner") || c.extra.contains_key("canvasOriginal") || c.detached_from.is_some() || c.transition_in.is_some())) {
         let mut staged = project.clone();
-        let outcome = apply_inner(&mut staged,mint,command)?;
+        let mut next=mint.clone();
+        let outcome = apply_inner(&mut staged,&mut next,command)?;
         if outcome.applied {
             crate::canvas_preset::reconcile_companions(project,&mut staged);
             clips::reconcile_transition_links(project, &mut staged);
@@ -1430,7 +1431,10 @@ pub fn apply(
                 }
             }
         }
-        *project = staged;
+        if outcome.applied {
+            *project = staged;
+            *mint=next;
+        }
         Ok(outcome)
     } else { apply_inner(project,mint,command) }
 }
