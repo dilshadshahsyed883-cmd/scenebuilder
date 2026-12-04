@@ -179,7 +179,7 @@ pub fn overlay_operation_cost(op:&Value)->usize {
                 .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
         }).sum::<usize>());
         26usize.saturating_add(l["keys"].as_array().map_or(0,Vec::len)).saturating_add(effects)
-            .saturating_add(if op["typographyInstance"]==true&&l.get("assetId").is_some(){1}else{0})
+            .saturating_add(if l.get("assetId").is_some(){1}else{0})
     }).sum::<usize>().saturating_add(32)).saturating_add(parent_cost)
 }
 pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{

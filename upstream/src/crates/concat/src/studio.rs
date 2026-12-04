@@ -4886,8 +4886,16 @@ impl Studio {
 
     fn place_builtin_overlay_inner(&mut self, id: &str) -> Result<(), String> {
         if self.compound_edit_scope.is_some(){return Err("Return to the main timeline before inserting overlay layers".into());}
-        let media_id=self.import_portable_overlay_asset(id)?;
-        self.place_overlay_png_media(&media_id,5.0)
+        if concat_project::overlay_assets::builtin_png(id).is_none(){return Err("Unknown built-in overlay PNG".into());}
+        self.flush_commit();
+        let start=f64::from(self.playhead.max(0.0));
+        let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
+        let op=serde_json::json!({"action":"overlay_add","start":start,"duration":5.0,
+            "layers":[{"kind":"image","assetId":id}]});
+        self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true}))
+            .map_err(|e|e.message)?;
+        self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect();
+        Ok(())
     }
 
     fn import_portable_overlay_asset(&mut self,id:&str)->Result<String,String>{
@@ -5276,20 +5284,8 @@ impl Studio {
         let mut resolved=match concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,&[op]){
             Ok(ops)=>ops,Err(e)=>{self.notify(&e.message,true);return;}
         };
-        let Some(mut op)=resolved.pop()else{return;};
-        // Stage Typography asset imports inside the placement transaction.
-        if op["typographyInstance"]!=true{
-        if let Some(layers)=op["layers"].as_array_mut(){
-            for layer in layers{
-                if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
-                    match self.import_portable_overlay_asset(&asset){
-                        Ok(media)=>{layer.as_object_mut().expect("layer object").remove("assetId");layer["mediaId"]=serde_json::json!(media);},
-                        Err(error)=>{self.notify(&error,true);return;}
-                    }
-                }
-            }
-        }
-        }
+        let Some(op)=resolved.pop()else{return;};
+        // Asset imports are staged by the native placement transaction.
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
         match self.live_production(serde_json::json!({"action":"batch_edit","operations":[op],"requireAll":true})){
             Ok(_)=>{self.selection=self.timeline().clips.iter().filter(|c|!before.contains(&c.id)).map(|c|c.id.clone()).collect();},
@@ -5325,16 +5321,7 @@ impl Studio {
             let mut recipe=recipe.clone();recipe["start"]=serde_json::json!(start);recipe["duration"]=serde_json::json!(duration);
             recipe
         }else{serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration})};
-        if let Some(layers)=op["layers"].as_array_mut(){
-            for layer in layers{
-                if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
-                    match self.import_portable_overlay_asset(&asset){
-                        Ok(media)=>{layer.as_object_mut().expect("layer object").remove("assetId");layer["mediaId"]=serde_json::json!(media);},
-                        Err(error)=>{self.notify(&error,true);return;}
-                    }
-                }
-            }
-        }
+        // Portable layer assets are imported inside the placement transaction.
         op["fadeIn"]=serde_json::json!(fade_in);op["fadeOut"]=serde_json::json!(fade_out);
         let modes=["none","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out"];
         let Some(incoming)=usize::try_from(motion_in).ok().and_then(|i|modes.get(i)) else{self.notify("Invalid IN motion",true);return;};

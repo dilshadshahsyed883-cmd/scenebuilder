@@ -2453,12 +2453,12 @@ pub trait NativeEditor {
             .created_id.ok_or_else(|| refused("Overlay track was not created"))
     }
 
-    /// Stage portable Typography media and placement in the caller's native
-    /// transaction. Asset files are immutable shared cache entries; only the
-    /// media-bin entries and timeline placement participate in project undo.
-    /// Headless callers pass their authorized filesystem roots.
+    /// Stage portable media and placement in the caller's native transaction.
+    /// Asset files are immutable shared cache entries; only media-bin entries
+    /// and timeline placement participate in project undo.
+    /// Headless callers retain explicit preparation for non-Typography assets.
     fn native_typography_overlay_add(&mut self,op:&Value,config:&std::path::Path,project_dir:&std::path::Path,roots:Option<&[std::path::PathBuf]>)->Result<Reply,ApiError>{
-        if op["typographyInstance"]!=true||!op["layers"].as_array().is_some_and(|layers|layers.iter().any(|l|l.get("assetId").is_some())){
+        if (roots.is_some()&&op["typographyInstance"]!=true)||!op["layers"].as_array().is_some_and(|layers|layers.iter().any(|l|l.get("assetId").is_some())){
             return self.native_overlay_add(op);
         }
         let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
