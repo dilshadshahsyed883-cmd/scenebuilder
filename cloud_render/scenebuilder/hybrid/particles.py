@@ -233,6 +233,8 @@ def _kernel(): return cuda().RawKernel(_SOURCE,"particle_overlay")
 def apply(pixels, effect: ParticleEffect, frame):
     cp=cuda();source=rgba(pixels);p=effect.settings(frame);seconds=frame/30
     if p["density"]==0 or p["opacity"]==0 or not p["start"]<=seconds<p["end"]:return source
+    # RawKernel uses packed float4 indexing; flips can produce negative strides.
+    source=cp.ascontiguousarray(source)
     height,width=source.shape[:2];out=cp.empty_like(source)
     names=("density","size","size_variance","speed","direction","seed","lifetime","fade","opacity","red","green","blue","glow","twinkle","points","blend_mode")
     _kernel()(((width*height+255)//256,), (256,), (source,out,cp.int32(width),cp.int32(height),cp.int32(PARTICLE_IDS[effect.id]),
