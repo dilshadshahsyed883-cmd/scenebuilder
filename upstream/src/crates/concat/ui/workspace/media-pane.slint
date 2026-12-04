@@ -3564,7 +3564,7 @@ export component MediaPane inherits Rectangle {
                     SearchField { text <=> root.project-style-name; placeholder: "Template name (optional)"; edited(value) => { root.project-style-name = value; } }
                     Button { label: "Save as Template"; glyph: Glyph.slot; primary: true; block: true; clicked => { root.save-template(root.project-style-name); } }
                     for name in root.project-style-names: Button {
-                        label: name; block: true; current: root.project-style-selected == name;
+                        label: name; block: true; primary: root.project-style-selected == name;
                         clicked => { root.project-style-selected = name; root.project-style-confirm-delete = false; }
                     }
                     if root.project-style-selected != "": VerticalLayout {

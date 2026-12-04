@@ -486,6 +486,9 @@ class RenderWorker:
             cancel = self.cancellations.setdefault(job, threading.Event())
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled before processing; source bundle retained")
+            mode = self.status(job).get("render_mode", "native")
+            if mode not in RENDER_MODES:
+                raise RuntimeError("Legacy native Vulkan jobs are retired. Source bundle retained")
             if not reuse_project:
                 archive = directory / "project.zip"
                 accepted = self.status(job)
@@ -500,9 +503,6 @@ class RenderWorker:
                 restore(archive, extracted)
             # Friendly names are metadata only; retained ZIP/output paths remain job-ID based.
             self._change(job, **read_project_names(extracted, fallback=job))
-            mode = self.status(job).get("render_mode", "native")
-            if mode not in RENDER_MODES:
-                raise RuntimeError("Legacy native Vulkan jobs are retired. Source bundle retained")
             caption_result = self.caption_engine.run(extracted,
                 self.outputs/"captions"/job,
                 status=lambda **fields: self._change(job, **fields), cancel=cancel)

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Caption Issue #71 source integration checks (no EXE/image build required)."""
 from pathlib import Path
+import ast
+import re
 import tomllib
 import unittest
 
@@ -21,7 +23,8 @@ class CaptionPresetRegression(unittest.TestCase):
     def test_all_can_apply_with_zero_caption_segments(self):
         self.assertIn("ui.set_can_apply_all(!concat_api::caption_presets::is_custom(chosen)", PREVIEW)
         body = STUDIO.split("pub fn apply_caption_preset", 1)[1].split("fn add_title", 1)[0]
-        self.assertRegex(body, r'if all\s*\{\s*commands.extend\(concat_api::caption_presets::gpu_caption_configuration\(self.project\(\),\s*preset,\s*&style\)\);')
+        self.assertRegex(body, r'if all\s*\{\s*let mut config=concat_api::caption_presets::gpu_caption_configuration_with_range\(self.project\(\),preset,&style,self.caption_group_range\(\).or\(Some\(\(3,7\)\)\)\)\);')
+        self.assertIn('commands.extend(config);', body)
         self.assertIn("Command::SetCaptionPresetSettings", CONFIGURATION)
         self.assertIn('settings: serde_json::json!({', CONFIGURATION)
         self.assertIn("sourceClipId", CONFIGURATION)
@@ -37,7 +40,8 @@ class CaptionPresetRegression(unittest.TestCase):
         self.assertIn('fields.remove("karaokeWord")', CONFIGURATION)
         self.assertNotIn("AddTextClip", CONFIGURATION)
         self.assertNotIn("SetClipTransform", CONFIGURATION)
-        self.assertIn("gpu_caption_configuration(self.project(),preset,&style)", body)
+        self.assertIn("gpu_caption_configuration_with_range(self.project(),preset,&style,self.caption_group_range().or(Some((3,7))))", body)
+        self.assertIn("set_regroup_scope(&mut config,&regroup_ids)", body)
         self.assertIn("Command::Batch { commands }", body)
         self.assertIn('style.contains_key("content")', EDITING)
         self.assertIn('style.contains_key("karaokeWords")', EDITING)
@@ -60,13 +64,21 @@ class CaptionPresetRegression(unittest.TestCase):
             self.assertIn(token, body)
         # Native project retains all user controls, but worker request must
         # exclude fields rejected by PR #76's STYLE_FIELDS validator.
-        native_only = ('"italic"', '"align"', '"lineHeight"', '"tracking"')
+        native_only = ('"italic"', '"align"', '"tracking"')
         gpu_only = body.split("fields.retain(|field, _|", 1)[1].split("));", 1)[0]
+        worker = ROOT.parents[3] / 'cloud_render/scenebuilder/gpu/caption_jobs.py'
+        module = ast.parse(worker.read_text(encoding='utf-8'))
+        supported = next(ast.literal_eval(node.value) for node in module.body
+                         if isinstance(node, ast.Assign)
+                         and any(isinstance(t, ast.Name) and t.id == 'STYLE_FIELDS'
+                                 for t in node.targets))
+        self.assertEqual(set(re.findall(r'"(\w+)"', gpu_only)), supported)
         for key in native_only:
             self.assertNotIn(key, gpu_only)
         for key in ('"fontFamily"', '"fontWeight"', '"color"', '"background"',
                     '"backgroundRadius"', '"backgroundPaddingX"',
-                    '"backgroundPaddingY"', '"karaokeColor"'):
+                    '"backgroundPaddingY"', '"karaokeColor"', '"lineHeight"',
+                    '"wordSpacing"', '"maxLines"'):
             self.assertIn(key, gpu_only)
         self.assertIn('"x": (0.5 + position.get("offsetX")', body)
         self.assertIn('"y": (0.5 + position.get("offsetY")', body)

@@ -187,7 +187,9 @@ class WorkerTests(unittest.TestCase):
         (source / "project.zip").write_bytes(self.data)
         self.worker._save("oldnative", {"job": "oldnative", "state": "queued",
                                        "render_mode": "native", "error": ""})
-        self.worker._process("oldnative")
+        with patch("cloud_render.scenebuilder.gpu.worker.restore") as restore:
+            self.worker._process("oldnative")
+        restore.assert_not_called()
         result = self.worker.status("oldnative")
         self.assertEqual(result["state"], "failed")
         self.assertIn("retired", result["error"])
