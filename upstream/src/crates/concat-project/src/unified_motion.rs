@@ -12,7 +12,7 @@ use serde_json::{Value,json};
 
 pub const ID:&str="motion.unified";
 const CHANNELS:[KeyProperty;5]=[KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity];
-const MAX_INTERVALS:usize=2048/CHANNELS.len()-1;
+const MAX_KEYS:usize=2048;
 const SAMPLES_PER_SECOND:f64=60.0;
 // The supported 30 FPS output cannot display motion in a single frame.
 // Keep this duration policy independent of the editing/preview frame rate.
@@ -421,7 +421,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     if let Some(slot)=slots.combo.filter(|_|middle>0.0){
         let cycles=(middle/7.0).ceil().max(1.0);
         // At least five intervals preserve interior motion in each cycle.
-        if cycles>MAX_INTERVALS as f64/5.0{return Err(error("Clip exceeds native seamless-cycle sampling budget"));}
+        if cycles>(MAX_KEYS-1) as f64/5.0{return Err(error("Clip exceeds native seamless-cycle sampling budget"));}
         let cycles=cycles as usize;
         combo_span=Some(middle/cycles as f64);
         let boundary=|i:usize|if i==0{a}else if i==cycles{middle_end}else{a+middle*i as f64/cycles as f64};
@@ -431,7 +431,36 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     if segments.is_empty(){return Ok(Vec::new());}
     // Reserve room for neutral gaps and endpoints. Distribute remaining
     // samples by each segment's unmet demand, not equally by phase count.
-    let budget=MAX_INTERVALS.saturating_sub(2);
+    // Build each primitive once. Count the union of potentially animated
+    // channels rather than charging every preset for all five tracks.
+    let templates=[
+        slots.entrance.map(|slot|template(base,slot.preset_index,a)).transpose()?,
+        slots.combo.zip(combo_span).map(|(slot,span)|template(base,slot.preset_index,span)).transpose()?,
+        slots.out.map(|slot|template(base,slot.preset_index,duration-middle_end)).transpose()?,
+    ];
+    let mut active=[false;5];
+    for local in templates.iter().flatten(){
+        for key in &local.keys{
+            if key.value==base.constant(key.property){continue;}
+            match key.property{
+                KeyProperty::Scale=>active[0]=true,
+                KeyProperty::OffsetX|KeyProperty::OffsetY=>{
+                    active[0]=true;
+                    if geometry.is_some(){active[1]=true;active[2]=true;}
+                },
+                KeyProperty::Rotation=>{
+                    if geometry.is_some(){active[0]=true;active[3]=true;}
+                },
+                KeyProperty::Opacity=>active[4]=true,
+                _=>{},
+            }
+        }
+    }
+    // A scale-only primitive can still need geometry correction due to
+    // rounding of rotated coordinates. Untouched axes are omitted below.
+    let channels=active.into_iter().filter(|v|*v).count();
+    if channels==0{return Ok(Vec::new());}
+    let budget=(MAX_KEYS/channels).saturating_sub(3);
     // Allocate once per phase group. Every repeated Combo gets precisely
     // the same count and primitive duration, even when the budget is tight.
     let groups:[Phase;3]=[Phase::In,Phase::Combo,Phase::Out];
@@ -457,12 +486,11 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let mut samples=Vec::new();
     let neutral=CHANNELS.map(|p|base.constant(p));
     if segments[0].2>0.0{push_sample(&mut samples,0.0,neutral,true);}
-    let combo_template=slots.combo.zip(combo_span).map(|(slot,span)|template(base,slot.preset_index,span)).transpose()?;
     for (phase,slot,first,end) in segments{
         let span=end-first;
-        let steps=steps[groups.iter().position(|p|*p==phase).unwrap()];
-        let local=if phase==Phase::Combo{combo_template.clone().ok_or_else(||error("Missing Combo curve"))?}
-            else{template(base,slot.preset_index,span)?};
+        let group=groups.iter().position(|p|*p==phase).unwrap();
+        let steps=steps[group];
+        let local=templates[group].as_ref().ok_or_else(||error("Missing motion curve"))?;
         for i in 0..=steps{
             // Include the exact midpoint even for an odd budget. The two
             // halves use the same normalized grid in every repeated cycle.
@@ -471,7 +499,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
                 else{0.5+0.5*(i-half) as f64/(steps-half) as f64};
             let at=if i==0{first}else if i==steps{end}else{first+span*t};
             let neutral_edge=(phase!=Phase::Out&&i==steps)||(phase!=Phase::In&&i==0);
-            let value=if neutral_edge{neutral}else{pose(base,&local,phase,t,geometry,slot.preset_index)};
+            let value=if neutral_edge{neutral}else{pose(base,local,phase,t,geometry,slot.preset_index)};
             let rest=neutral_edge||((i==0||i==steps)&&eased_edge(slot.preset_index));
             push_sample(&mut samples,at,value,rest);
         }
@@ -496,7 +524,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
             keys.push(ClipKey{property,at:at/duration,value:value[n],ease});
         }
     }
-    if keys.len()>2048{return Err(error("Native animation key budget exceeded"));}
+    if keys.len()>MAX_KEYS{return Err(error("Native animation key budget exceeded"));}
     keys.sort_by(|a,b|(a.property as u8).cmp(&(b.property as u8)).then_with(||a.at.total_cmp(&b.at)));
     Ok(keys)
 }
