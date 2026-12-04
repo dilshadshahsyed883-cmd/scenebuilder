@@ -426,7 +426,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "edit_apply",
             "Apply an edit",
-            "Applies any one edit command to an open project, as one undoable step. `command` is an object tagged by `op` - every edit the window can make is one, with the same limits and refusals; the typed tools below are the common ones. `{\"op\": \"batch\", \"commands\": [...]}` applies several commands as one atomic, undoable step: all land or none does, and `createdId` is the last id minted inside. A refusal comes back as the sentence the window would show, with nothing changed. Returns the project summary; a command that creates something puts its id in `createdId`.",
+            "Applies any one edit command to an open project, as one undoable step. `command` is an object tagged by `op` - every edit the window can make is one, with the same limits and refusals; the typed tools below are the common ones. `{\"op\": \"batch\", \"commands\": [...]}` applies several commands as one atomic, undoable step: all land or none does, and `createdId` is the last id minted inside. A refusal comes back as the sentence the window would show, with nothing changed. Returns the project summary; a command that creates something puts its id in `createdId`. Set automatic transition-owned audio with {\"op\":\"setTransitionSfx\",\"enabled\":false}; true restores it. This is project-wide, undoable, and leaves authored audio unchanged.",
             "edit.apply",
             Summary,
         ),
@@ -1448,6 +1448,7 @@ mod tests {
                 "edit_apply",
                 json!({ "path": "/tmp/Cut", "command": { "op": "addTrack" } }),
             ),
+            ("edit_apply", json!({ "path": "/tmp/Cut", "command": { "op": "setTransitionSfx", "enabled": false } })),
             ("edit_undo", json!({ "path": "/tmp/Cut" })),
             ("edit_redo", json!({ "path": "/tmp/Cut" })),
             (

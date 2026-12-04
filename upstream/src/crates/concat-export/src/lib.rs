@@ -644,6 +644,17 @@ fn resolve_transitions_at(
     rate: FrameRate,
     origin: f64,
 ) -> Vec<TransitionSpan> {
+    resolve_transitions_with_audio(clips, rate, origin, &mut Vec::new())
+}
+
+// Audio spans are separate from compositor spans: legacy motion and colour
+// fades must never be sent to the packaged shader path just to obtain timing.
+fn resolve_transitions_with_audio(
+    clips: &mut Vec<ExportClip>,
+    rate: FrameRate,
+    origin: f64,
+    audio: &mut Vec<transition_sfx::ResolvedCue>,
+) -> Vec<TransitionSpan> {
     for clip in clips.iter_mut() {
         clip.track *= 2;
     }
@@ -832,6 +843,13 @@ fn resolve_transitions_at(
                 if !shaped {
                     clips[incoming].video_fade_in = d;
                 }
+                let b = &clips[incoming];
+                let start = quantise_at(b.start, rate, origin);
+                audio.push(transition_sfx::ResolvedCue {
+                    start: start.as_f64(), end: (start + quantise(d, rate)).as_f64(),
+                    id: if shaped { cut.kind.clone() } else { "cross-fade".into() },
+                    params: cut.params.clone(), muted: b.muted,
+                });
             }
             "fade-black" | "fade-white" => {
                 // Half the duration on each side of the cut, counted in the
@@ -843,6 +861,18 @@ fn resolve_transitions_at(
                     [0.0; 3]
                 };
                 let half = cut.duration / 2.0;
+                let a = &clips[cut.outgoing];
+                let b = &clips[cut.incoming];
+                let fade_out = ((half.min(a.duration) * fps).round() as i64).max(1) as f64 / fps;
+                let fade_in = ((half.min(b.duration) * fps).round() as i64).max(1) as f64 / fps;
+                let start = quantise_at(a.start + (a.duration - fade_out).max(0.0), rate, origin);
+                let end = quantise_at(b.start + fade_in.min(b.duration), rate, origin);
+                if cut.duration > 0.0 {
+                    audio.push(transition_sfx::ResolvedCue {
+                        start: start.as_f64(), end: end.as_f64(), id: cut.kind.clone(),
+                        params: cut.params.clone(), muted: b.muted,
+                    });
+                }
                 {
                     let a = &mut clips[cut.outgoing];
                     let frames = ((half.min(a.duration) * fps).round() as i64).max(1);
@@ -887,6 +917,10 @@ fn resolve_transitions_at(
                 }
                 let start = quantise_at(b.start, rate, origin);
                 let end = start + quantise(d, rate);
+                audio.push(transition_sfx::ResolvedCue {
+                    start: start.as_f64(), end: end.as_f64(), id: cut.kind.clone(),
+                    params: cut.params.clone(), muted: b.muted,
+                });
                 spans.push(TransitionSpan {
                     start,
                     end,

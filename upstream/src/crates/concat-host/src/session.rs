@@ -518,8 +518,8 @@ impl Session {
             clips.push(serde_json::json!({"id":format!("__transition_sfx_cue_{i}"),
                 "trackId":"__transition_sfx_render","mediaId":id,"kind":"audio",
                 "start":cue.start,"duration":cue.duration,"sourceStart":cue.source_start,
-                "speed":1.0,"volume":cue.volume,"fadeIn":cue.fade_in,"fadeOut":cue.fade_out,
-                "preservePitch":true}));
+                "speed":cue.speed,"volume":cue.volume,"fadeIn":cue.fade_in,"fadeOut":cue.fade_out,
+                "preservePitch":cue.preserve_pitch}));
         }
         // Avoid collision with any existing authored ID, including imported
         // project IDs not minted by the editor.
