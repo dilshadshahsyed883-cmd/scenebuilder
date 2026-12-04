@@ -381,9 +381,9 @@ export component ConfigPane inherits Rectangle {
     // most, each with a dropdown of its sections, because seven tabs on a
     // strip this narrow cannot be read. Video holds what happens to the
     // picture - its placement, its speed, its colour; Audio
-    // the level, the fades and the voice and room chain; Effects the two
-    // shelves and the picture's chain. A still loses Audio, a sound clip
-    // keeps Audio alone, and a title gets Text alone: its look is its
+    // the level, the fades and the voice and room chain. Applied visual
+    // effects are a contextual section, not a standalone tab. A still loses
+    // Audio, a sound clip keeps Audio alone, and a title gets Text alone: its look is its
     // typography, stroke and box, all on the Text tab, and Video or Audio
     // on a title would be panels that can only say "nothing here".
     property <bool> is-text: root.selected.kind == ClipKind.text;
@@ -400,26 +400,26 @@ export component ConfigPane inherits Rectangle {
     /// tab's sections, so an adjustment layer is graded the way a clip is.
     property <bool> is-layer: root.selected.kind == ClipKind.filter;
     property <[string]> tabs: root.selected.batch-volume ? ["Audio"]
-        : root.is-text ? (root.has-legacy-visual-effects ? ["Text", "Effects"] : ["Text"])
+        : root.is-text ? ["Text"]
         : root.is-layer ? ["Filter"]
         : root.is-shape ? ["Video"]
-        : root.is-image ? (root.has-visual-effects ? ["Video", "Effects"] : ["Video"])
+        : root.is-image ? ["Video"]
         : root.is-audio ? ["Audio"]
-        : root.has-visual-effects ? ["Video", "Audio", "Effects"] : ["Video", "Audio"];
+        : ["Video", "Audio"];
     /// The same tabs in the interface's language. `tabs` stays English,
     /// because the panels are picked by comparing against it.
     property <[string]> tabs-shown: root.selected.batch-volume ? [I18n.t("common.audio")]
-        : root.is-text ? (root.has-legacy-visual-effects ? [I18n.t("common.text"), I18n.t("common.effects")] : [I18n.t("common.text")])
+        : root.is-text ? [I18n.t("common.text")]
         : root.is-layer ? [I18n.t("configPane.filter")]
         : root.is-shape ? [I18n.t("configPane.vectorImage")]
-        : root.is-image ? (root.has-visual-effects ? [I18n.t("common.video"), I18n.t("common.effects")] : [I18n.t("common.video")])
+        : root.is-image ? [I18n.t("common.video")]
         : root.is-audio ? [I18n.t("common.audio")]
-        : root.has-visual-effects ? [I18n.t("common.video"), I18n.t("common.audio"), I18n.t("common.effects")]
         : [I18n.t("common.video"), I18n.t("common.audio")];
     /// A one-segment segmented control is a label wearing a costume, so a lone
     /// tab renders as the panel's plain heading instead.
     property <bool> single: root.tabs.length < 2;
-    property <bool> has-legacy-visual-effects: GpuCompatibility.enabled && root.applied-visual.length > 0;
+    property <bool> has-applied-visual-effects: root.applied-visual.length > 0;
+    property <bool> has-legacy-visual-effects: GpuCompatibility.enabled && root.has-applied-visual-effects;
     property <bool> has-visual-effects: GpuCompatibility.video-effects || root.has-legacy-visual-effects;
 
     // The segmented control owns this: it writes to `current`, which would
@@ -444,8 +444,7 @@ export component ConfigPane inherits Rectangle {
         }
         if (root.selected.kind != root.strip-kind) {
             root.strip-kind = root.selected.kind;
-            // Clamped rather than reset: going from a video to a still should
-            // stay on Effects, which both offer, instead of jumping back.
+            // Clamp the tab when switching between clip kinds.
             root.tab = Math.min(root.tab, root.tabs.length - 1);
         }
     }
@@ -456,29 +455,32 @@ export component ConfigPane inherits Rectangle {
 
     /// The sections of the current tab, as the dropdown lists them.
     property <[string]> sections: root.heading == "Video"
-            ? (GpuCompatibility.enabled || root.is-shape ? ["Basic"] : ["Basic", "Enhance", "Adjust"])
+            ? (root.is-shape ? ["Basic"]
+                : GpuCompatibility.enabled
+                    ? (root.has-applied-visual-effects ? ["Basic", "Effects"] : ["Basic"])
+                    : (root.has-applied-visual-effects ? ["Basic", "Enhance", "Adjust", "Effects"] : ["Basic", "Enhance", "Adjust"]))
         // Audio's chain library is a page of its own, beside the level,
         // fades and treatments rather than under them, the way Video's
         // Adjust sits beside its Basic. Named apart from Video's "Basic"
-        // and the Effects tab's "Effects", since `showing` picks the panel
+        // and the visual "Effects" section, since `showing` picks the panel
         // by this name alone.
         : root.heading == "Audio"
             ? (root.selected.batch-volume || (GpuCompatibility.enabled && root.applied-audio.length == 0)
                 ? ["Sound"] : ["Sound", "AudioEffects"])
-        : root.heading == "Effects" ? ["Effects"]
-        : root.heading == "Text" ? ["Text"]
+        : root.heading == "Text" ? (root.has-applied-visual-effects ? ["Text", "Effects"] : ["Text"])
         : GpuCompatibility.enabled ? (root.has-visual-effects ? ["Layer", "Effects"] : ["Layer"])
         : ["Layer", "Adjust", "Effects"];
     /// The sections as the dropdown shows them; see `tabs-shown`.
     property <[string]> sections-shown: root.heading == "Video"
-            ? (GpuCompatibility.enabled || root.is-shape ? [I18n.t("configPane.basic")]
-                : [I18n.t("configPane.basic"), I18n.t("common.enhance"), I18n.t("common.adjust")])
+            ? (root.is-shape ? [I18n.t("configPane.basic")]
+                : GpuCompatibility.enabled
+                    ? (root.has-applied-visual-effects ? [I18n.t("configPane.basic"), I18n.t("common.effects")] : [I18n.t("configPane.basic")])
+                    : (root.has-applied-visual-effects ? [I18n.t("configPane.basic"), I18n.t("common.enhance"), I18n.t("common.adjust"), I18n.t("common.effects")] : [I18n.t("configPane.basic"), I18n.t("common.enhance"), I18n.t("common.adjust")]))
         : root.heading == "Audio"
             ? (root.selected.batch-volume || (GpuCompatibility.enabled && root.applied-audio.length == 0)
                 ? [I18n.t("configPane.basic")]
                 : [I18n.t("configPane.basic"), I18n.t("configPane.audioEffects")])
-        : root.heading == "Effects" ? [I18n.t("common.effects")]
-        : root.heading == "Text" ? [I18n.t("common.text")]
+        : root.heading == "Text" ? (root.has-applied-visual-effects ? [I18n.t("common.text"), I18n.t("common.effects")] : [I18n.t("common.text")])
         : GpuCompatibility.enabled ? (root.has-visual-effects ? [I18n.t("common.layer"), I18n.t("common.effects")] : [I18n.t("common.layer")])
         : [I18n.t("common.layer"), I18n.t("common.adjust"), I18n.t("common.effects")];
 
@@ -487,19 +489,22 @@ export component ConfigPane inherits Rectangle {
     // for the same reason `tab` is.
     property <int> section-video;
     property <int> section-audio;
-    property <int> section-effects;
     property <int> section-text;
     property <int> section-layer;
     property <int> section: root.heading == "Video" ? root.section-video
         : root.heading == "Audio" ? root.section-audio
-        : root.heading == "Effects" ? root.section-effects
         : root.heading == "Text" ? root.section-text
         : root.heading == "Filter" ? root.section-layer
         : 0;
+    changed has-applied-visual-effects => {
+        if !root.has-applied-visual-effects {
+            if root.section-video == (GpuCompatibility.enabled ? 1 : 3) { root.section-video = 0; }
+            if root.section-text == 1 { root.section-text = 0; }
+        }
+    }
     function pick-section(index: int) {
         if (root.heading == "Video") { root.section-video = index; }
         else if (root.heading == "Audio") { root.section-audio = index; }
-        else if (root.heading == "Effects") { root.section-effects = index; }
         else if (root.heading == "Text") { root.section-text = index; }
         else if (root.heading == "Filter") { root.section-layer = index; }
     }
@@ -524,7 +529,14 @@ export component ConfigPane inherits Rectangle {
         }
         if (root.jump-tab == "Video") { root.tab = 0; }
         else if (root.jump-tab == "Audio") { root.tab = root.is-audio ? 0 : 1; }
-        else if (root.jump-tab == "Effects") { root.tab = root.tabs.length - 1; }
+        else if (root.jump-tab == "Effects") {
+            // The model may publish the applied chain after the jump token.
+            // Select the contextual section's index even before it appears.
+            root.tab = 0;
+            if root.is-text { root.section-text = 1; }
+            else if !root.is-audio && !root.is-shape { root.section-video = GpuCompatibility.enabled ? 1 : 3; }
+            return;
+        }
         // Enhance sits second in the Video tab for a video and a still
         // alike, and Audio effects second in the Audio tab.
         root.pick-section(root.jump-section == "Enhance" || root.jump-section == "AudioEffects"
