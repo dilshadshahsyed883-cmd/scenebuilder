@@ -841,9 +841,11 @@ pub(super) fn apply(
                 return Err(refused("Compound member missing"));
             }
             let ids = expand_groups(staged.active(), &clip_ids);
-            // Collapse a selection containing ungrouped clips directly. Stage
+            // Collapse a selection of distinct logical roots directly. Stage
             // hierarchy, collapse and parent appearance together, including IDs.
-            if collapsed && ids.iter().any(|id| staged.active().clip(id).is_some_and(|c| group_of(c).is_none())) {
+            let first_group = ids.first().and_then(|id| staged.active().clip(id)).and_then(group_of);
+            if collapsed && (first_group.is_none() || ids.iter().any(|id|
+                staged.active().clip(id).and_then(group_of) != first_group)) {
                 if !(2..=512).contains(&ids.len()) {
                     return Err(refused("Compound requires 2 to 512 members"));
                 }
