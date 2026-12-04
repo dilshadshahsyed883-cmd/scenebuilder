@@ -455,7 +455,9 @@ impl Studio {
         let effects = self.bulk_effects.clone();
         let transitions = self.bulk_transitions.clone();
         self.production_transaction = true;
-        let staged = (|| -> Result<(Vec<Value>, String, Option<Value>, Option<Value>), ApiError> {
+        // Restore both the session checkpoint and transient GUI state even
+        // if a staged native operation unwinds unexpectedly.
+        let staged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(Vec<Value>, String, Option<Value>, Option<Value>), ApiError> {
             let mut reports = Vec::with_capacity(operations.len());
             for (index, operation) in operations.iter().enumerate() {
                 let reply = if operation["action"]=="native_commands" {
@@ -517,7 +519,7 @@ impl Studio {
                 Some(gpu_preflight::validate(&candidate).map_err(|error|refused(&error))?)
             }else{None};
             Ok((reports,candidate_revision,include_candidate.then_some(candidate),gpu_receipt))
-        })();
+        })).unwrap_or_else(|_| Err(refused("Native production staging panicked")));
         self.production_transaction = false;
         // No asynchronous callbacks run between staging and this point.
         let committed = self.session.as_mut().expect("live bulk retains the session")
