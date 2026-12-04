@@ -3016,7 +3016,7 @@ impl Studio {
             return command;
         }
         let locked_tracks: Vec<_> = self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        let command=if !self.production_transaction && !matches!(&command,Command::SetCompoundStyle{..}|Command::EditCompoundChildren{..}|Command::RetimeCompound{..}){
+        let command=if !self.production_transaction && !matches!(&command,Command::SetCompoundStyle{..}|Command::EditCompoundChildren{..}|Command::RetimeCompound{..}|Command::SetNestedClipGroupCollapsed{..}){
             if let Some(group)=&self.compound_edit_scope{
                 Command::EditCompoundChildren{group_id:group.clone(),locked_tracks:locked_tracks.clone(),command:Box::new(command)}
             }else{command}
@@ -6887,7 +6887,11 @@ impl Studio {
     }
     fn set_compound_collapsed(&mut self,collapsed:bool){
         self.clip_cancelled();
-        let group=self.selection.first().and_then(|id|self.clip(id)).and_then(|c|if collapsed{concat_project::drag_edit::group_of(c)}else{concat_project::drag_edit::visible_compound_group(c)}).map(str::to_owned);
+        let group=self.selection.first().and_then(|id|self.clip(id)).and_then(|c|{
+            if !collapsed { self.scoped_collapsed(c) }
+            else if let Some(scope)=&self.compound_edit_scope { concat_project::compound::child_group(c,scope) }
+            else { concat_project::drag_edit::group_of(c) }
+        }).map(str::to_owned);
         let Some(group_id)=group else{self.notify("Select a compound clip",true);return;};
         let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
         self.apply(Command::SetNestedClipGroupCollapsed{group_id,locked_tracks,collapsed});
@@ -9783,6 +9787,7 @@ impl Studio {
                 && at < clip.start + clip.duration - f64::from(MIN_DURATION)
                 && (!only_selected || selection.is_empty() || selection.contains(&clip.id))
                 && !self.locked(&clip.track_id)
+                && self.timeline().track(&clip.track_id).is_some_and(|t|t.visible)
         }).map(|clip|clip.id.clone()).collect();
         let groups:HashSet<String>=self.timeline().clips.iter().filter(|c|self.scoped_clip(c)
             && (!only_selected||selection.is_empty()||selection.contains(&c.id)))
@@ -9793,8 +9798,9 @@ impl Studio {
                 let Some(node)=nodes.get(&group)else{continue;};
                 if at<=node.origin||at>=node.origin+node.duration{continue;}
                 if self.compound_edit_scope.is_some(){self.notify("Exit the compound before splitting a nested parent",true);return;}
-                if node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){
-                    self.notify("A compound member is locked",true);return;
+                if node.member_ids.iter().any(|id|self.clip(id).is_none_or(|c|self.locked(&c.track_id)
+                    || !self.timeline().track(&c.track_id).is_some_and(|t|t.visible))){
+                    self.notify("A compound member is hidden or locked",true);return;
                 }
                 victims.extend(node.member_ids.iter().cloned());
             }

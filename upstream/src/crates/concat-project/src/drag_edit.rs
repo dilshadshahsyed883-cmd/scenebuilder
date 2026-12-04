@@ -53,7 +53,10 @@ pub fn compound_anchor<'a>(timeline: &'a crate::model::Timeline, group: &str) ->
         .filter(|c|timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible))
         .filter(|c|!timeline.clips.iter().any(|other|other.track_id==c.track_id&&!clip_in_group(other,group)
             &&other.start<end-EPS&&other.start+other.duration>start+EPS))
-        .max_by_key(|c|timeline.tracks.iter().position(|t|t.id==c.track_id).unwrap_or(0))?;
+        .max_by(|a,b| {
+            let rank=|c:&Clip|timeline.tracks.iter().position(|t|t.id==c.track_id).unwrap_or(0);
+            rank(a).cmp(&rank(b)).then_with(||b.id.cmp(&a.id))
+        })?;
     Some(((*anchor).as_ref(),start,end-start,members.len()))
 }
 pub fn group_of(clip: &Clip) -> Option<&str> {

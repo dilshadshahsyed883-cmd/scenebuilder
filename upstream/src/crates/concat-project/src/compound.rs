@@ -411,6 +411,7 @@ pub fn render_path(c:&Clip,specs:&BTreeMap<String,CompoundRenderSpec>)->Vec<Comp
 }
 /// Detect complete collapsed parents targeted by a timeline split.
 pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,CommandError>{
+    if !time.is_finite() || time < 0.0 { return Err(refused("Invalid compound split time")); }
     let selected:HashSet<_>=ids.iter().map(String::as_str).collect();
     let hierarchy=nodes(t)?;
     let mut roots=HashSet::new();
@@ -772,6 +773,14 @@ mod singleton_tests {
         let before = p.clone();
         assert!(set_parent_style(&mut p, "g1", Some(CompoundStyle::default()), &[]).is_err());
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn split_rejects_invalid_time() {
+        let p = Project::new();
+        for time in [f64::NAN, f64::INFINITY, -1.0] {
+            assert!(split_roots(p.active(), &[], time).is_err());
+        }
     }
 
     #[test]

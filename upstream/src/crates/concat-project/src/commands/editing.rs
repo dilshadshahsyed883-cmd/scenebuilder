@@ -938,7 +938,7 @@ pub(super) fn apply(
                 if collapsed {
                     next.push(group_id.clone());
                 }
-                applied |= next != old;
+                applied |= old.iter().any(|id| id == &group_id) != collapsed;
                 set_collapsed_group_ids(c, next);
             }
             if collapsed && !crate::compound::parent_styles(staged.active())?.contains_key(&group_id) {
