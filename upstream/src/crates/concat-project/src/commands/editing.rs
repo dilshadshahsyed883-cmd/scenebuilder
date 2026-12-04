@@ -837,7 +837,30 @@ pub(super) fn apply(
                 collapsed_group_ids, compound_anchor, expand_groups, group_of,
                 set_collapsed_group_ids,
             };
+            if clip_ids.iter().any(|id| staged.active().clip(id).is_none()) {
+                return Err(refused("Compound member missing"));
+            }
             let ids = expand_groups(staged.active(), &clip_ids);
+            // Collapse a selection containing ungrouped clips directly. Stage
+            // hierarchy, collapse and parent appearance together, including IDs.
+            if collapsed && ids.iter().any(|id| staged.active().clip(id).is_some_and(|c| group_of(c).is_none())) {
+                if !(2..=512).contains(&ids.len()) {
+                    return Err(refused("Compound requires 2 to 512 members"));
+                }
+                let mut next = mint.clone();
+                apply(&mut staged, &mut next, Command::SetClipGroup {
+                    clip_ids: ids.clone(), locked_tracks: locked_tracks.clone(), grouped: true,
+                })?;
+                let group_id = staged.active().clip(&ids[0]).and_then(group_of)
+                    .ok_or_else(|| refused("Compound identity missing"))?.to_owned();
+                apply(&mut staged, &mut next, Command::SetNestedClipGroupCollapsed {
+                    group_id: group_id.clone(), locked_tracks: locked_tracks.clone(), collapsed: true,
+                })?;
+                crate::compound::set_parent_style(&mut staged, &group_id, Some(Default::default()), &locked_tracks)?;
+                *project = staged;
+                *mint = next;
+                return Ok(Outcome { created_id: Some(group_id), applied: true });
+            }
             let mut groups = std::collections::HashSet::new();
             let mut tracks = Vec::new();
             for id in &ids {
@@ -2096,6 +2119,29 @@ mod safety_tests {
             None
         );
     }
+    #[test]
+    fn direct_compound_creation_is_atomic() {
+        let mut p = Project::new();
+        for i in 0..2 {
+            p.active_mut().clips.push(Arc::new(Clip::blank(
+                format!("c{i}"), "T1", ClipKind::Image, "still", i as f64 * 2.0, 2.0,
+            )));
+        }
+        let mut mint = IdMint::default();
+        mint.adopt_project(&p);
+        let command = |locked_tracks| Command::SetClipGroupCollapsed {
+            clip_ids: vec!["c0".into(), "c1".into()], locked_tracks, collapsed: true,
+        };
+        let before = p.clone();
+        assert!(apply(&mut p, &mut mint, command(vec!["T1".into()])).is_err());
+        assert_eq!(p, before);
+        let result = apply(&mut p, &mut mint, command(vec![])).unwrap();
+        let group = result.created_id.unwrap();
+        assert!(p.active().clips.iter().all(|c|
+            crate::drag_edit::visible_compound_group(c) == Some(group.as_str())));
+        assert!(crate::compound::parent_styles(p.active()).unwrap().contains_key(&group));
+    }
+
     #[test]
     fn ungroup_preserves_linked_typography_metadata() {
         let mut p = Project::new();
