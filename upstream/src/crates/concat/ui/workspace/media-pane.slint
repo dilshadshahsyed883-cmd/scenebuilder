@@ -1804,14 +1804,12 @@ component Empty inherits VerticalLayout {
 export struct AnimationCardData {
     index: int,
     name: string,
-    family: string,
     art: image,
 }
 
 component AnimationCard inherits Rectangle {
     in property <AnimationCardData> item;
     in property <bool> current;
-    in property <bool> pool-selectable: false;
     callback picked(index: int);
     callback starred(index: int);
 
@@ -1847,33 +1845,7 @@ component AnimationCard inherits Rectangle {
     }
 }
 
-component AnimationCardGrid inherits Rectangle {
-    in property <[AnimationCardData]> entries;
-    callback picked(index: int);
-    callback starred(index: int);
-    property <length> gap: 6px;
-    property <length> min-card: 140px;
-    property <int> cols: Math.max(1, Math.floor((root.width + root.gap) / (root.min-card + root.gap)));
-    property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
-    property <length> card-h: 104px;
-    property <int> rows: Math.ceil(root.entries.length / root.cols);
-    height: root.rows > 0 ? root.rows * (root.card-h + root.gap) - root.gap : 0px;
-    for entry[index] in root.entries: AnimationCard {
-        x: Math.mod(index, root.cols) * (root.card-w + root.gap);
-        y: Math.floor(index / root.cols) * (root.card-h + root.gap);
-        width: root.card-w;
-        height: root.card-h;
-        item: entry;
-        current: Keyframes.animation-selected == entry.index;
-        picked(id) => { root.picked(id); }
-        starred(id) => { root.starred(id); }
-    }
-}
-
-// Compact Favorites into responsive columns without leaving holes when items
-// are unstarred. Slint cannot filter the in-file preset model; counting
-// previous stars gives each visible card a stable, dense position.
-// The eight-position blocks cover 64 presets (current 29, plus headroom).
+// One responsive grid compacts both All and Favorites by active phase.
 component AnimationFavoriteCards inherits Rectangle {
     in property <[AnimationCardData]> basic;
     in property <[AnimationCardData]> canvas;
@@ -1928,7 +1900,6 @@ component AnimationFavoriteCards inherits Rectangle {
         height: root.card-h;
         visible: root.eligible(entry.index);
         item: entry;
-        pool-selectable: false;
         current: Keyframes.animation-selected == entry.index;
         picked(id) => { root.picked(id); }
         starred(id) => { root.starred(id); }
@@ -1941,7 +1912,6 @@ component AnimationFavoriteCards inherits Rectangle {
         height: root.card-h;
         visible: root.eligible(entry.index);
         item: entry;
-        pool-selectable: false;
         current: Keyframes.animation-selected == entry.index;
         picked(id) => { root.picked(id); }
         starred(id) => { root.starred(id); }
@@ -2234,67 +2204,67 @@ export component MediaPane inherits Rectangle {
     property <int> animation-filter: 0;
     changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 1; }
     property <[AnimationCardData]> animation-basic-cards: [
-        {index: 0, name: "Spring Zoom", family: "Physics", art: @image-url("../assets/animation-card-0.svg")},
-        {index: 1, name: "Pendulum Swing", family: "Physics", art: @image-url("../assets/animation-card-1.svg")},
-        {index: 2, name: "Gravity Bounce", family: "Physics", art: @image-url("../assets/animation-card-2.svg")},
-        {index: 3, name: "Elastic Pop", family: "Physics", art: @image-url("../assets/animation-card-3.svg")},
-        {index: 4, name: "Inertia Glide", family: "Physics", art: @image-url("../assets/animation-card-4.svg")},
-        {index: 5, name: "Damped Shake", family: "Physics", art: @image-url("../assets/animation-card-5.svg")},
-        {index: 6, name: "Push In", family: "Basic", art: @image-url("../assets/animation-card-6.svg")},
-        {index: 7, name: "Pan Right", family: "Basic", art: @image-url("../assets/animation-card-7.svg")},
-        {index: 8, name: "Fade In", family: "Basic", art: @image-url("../assets/animation-card-8.svg")},
-        {index: 30, name: "Spring Slide", family: "Physics", art: @image-url("../assets/animation-card-4.svg")},
-        {index: 31, name: "Floating Bob", family: "Physics", art: @image-url("../assets/animation-card-2.svg")},
-        {index: 32, name: "Recoil Kick", family: "Physics", art: @image-url("../assets/animation-card-5.svg")},
-        {index: 33, name: "Spiral Zoom", family: "Physics", art: @image-url("../assets/animation-card-0.svg")},
-        {index: 34, name: "Orbit Motion", family: "Physics", art: @image-url("../assets/animation-card-1.svg")},
-        {index: 35, name: "Zigzag Drift", family: "Physics", art: @image-url("../assets/animation-card-4.svg")},
-        {index: 36, name: "Tumble Settle", family: "Physics", art: @image-url("../assets/animation-card-5.svg")},
-        {index: 37, name: "Push Out", family: "Basic", art: @image-url("../assets/animation-card-6.svg")},
-        {index: 38, name: "Pan Left", family: "Basic", art: @image-url("../assets/animation-card-7.svg")},
-        {index: 39, name: "Pan Up", family: "Basic", art: @image-url("../assets/animation-card-20.svg")},
-        {index: 40, name: "Pan Down", family: "Basic", art: @image-url("../assets/animation-card-21.svg")},
-        {index: 41, name: "Fade Out", family: "Basic", art: @image-url("../assets/animation-card-8.svg")},
-        {index: 42, name: "Rotate Left", family: "Basic", art: @image-url("../assets/animation-card-5.svg")},
-        {index: 43, name: "Rotate Right", family: "Basic", art: @image-url("../assets/animation-card-5.svg")},
-        {index: 44, name: "Opacity Pulse", family: "Basic", art: @image-url("../assets/animation-card-25.svg")}
+        {index: 0, name: "Spring Zoom", art: @image-url("../assets/animation-card-0.svg")},
+        {index: 1, name: "Pendulum Swing", art: @image-url("../assets/animation-card-1.svg")},
+        {index: 2, name: "Gravity Bounce", art: @image-url("../assets/animation-card-2.svg")},
+        {index: 3, name: "Elastic Pop", art: @image-url("../assets/animation-card-3.svg")},
+        {index: 4, name: "Inertia Glide", art: @image-url("../assets/animation-card-4.svg")},
+        {index: 5, name: "Damped Shake", art: @image-url("../assets/animation-card-5.svg")},
+        {index: 6, name: "Push In", art: @image-url("../assets/animation-card-6.svg")},
+        {index: 7, name: "Pan Right", art: @image-url("../assets/animation-card-7.svg")},
+        {index: 8, name: "Fade In", art: @image-url("../assets/animation-card-8.svg")},
+        {index: 30, name: "Spring Slide", art: @image-url("../assets/animation-card-4.svg")},
+        {index: 31, name: "Floating Bob", art: @image-url("../assets/animation-card-2.svg")},
+        {index: 32, name: "Recoil Kick", art: @image-url("../assets/animation-card-5.svg")},
+        {index: 33, name: "Spiral Zoom", art: @image-url("../assets/animation-card-0.svg")},
+        {index: 34, name: "Orbit Motion", art: @image-url("../assets/animation-card-1.svg")},
+        {index: 35, name: "Zigzag Drift", art: @image-url("../assets/animation-card-4.svg")},
+        {index: 36, name: "Tumble Settle", art: @image-url("../assets/animation-card-5.svg")},
+        {index: 37, name: "Push Out", art: @image-url("../assets/animation-card-6.svg")},
+        {index: 38, name: "Pan Left", art: @image-url("../assets/animation-card-7.svg")},
+        {index: 39, name: "Pan Up", art: @image-url("../assets/animation-card-20.svg")},
+        {index: 40, name: "Pan Down", art: @image-url("../assets/animation-card-21.svg")},
+        {index: 41, name: "Fade Out", art: @image-url("../assets/animation-card-8.svg")},
+        {index: 42, name: "Rotate Left", art: @image-url("../assets/animation-card-5.svg")},
+        {index: 43, name: "Rotate Right", art: @image-url("../assets/animation-card-5.svg")},
+        {index: 44, name: "Opacity Pulse", art: @image-url("../assets/animation-card-25.svg")}
     ];
     property <[AnimationCardData]> animation-canvas-cards: [
-        {index: 9, name: "Top-left to Center", family: "Canvas", art: @image-url("../assets/animation-card-9.svg")},
-        {index: 10, name: "Top-right to Center", family: "Canvas", art: @image-url("../assets/animation-card-10.svg")},
-        {index: 11, name: "Bottom-left to Center", family: "Canvas", art: @image-url("../assets/animation-card-11.svg")},
-        {index: 12, name: "Bottom-right to Center", family: "Canvas", art: @image-url("../assets/animation-card-12.svg")},
-        {index: 13, name: "Center Pop", family: "Canvas", art: @image-url("../assets/animation-card-13.svg")},
-        {index: 14, name: "Zoom at Left", family: "Canvas", art: @image-url("../assets/animation-card-14.svg")},
-        {index: 15, name: "Zoom at Center", family: "Canvas", art: @image-url("../assets/animation-card-15.svg")},
-        {index: 16, name: "Zoom at Right", family: "Canvas", art: @image-url("../assets/animation-card-16.svg")},
-        {index: 17, name: "Reverse to Corner", family: "Canvas", art: @image-url("../assets/animation-card-17.svg")},
-        {index: 18, name: "Slide from Left", family: "Canvas", art: @image-url("../assets/animation-card-18.svg")},
-        {index: 19, name: "Slide from Right", family: "Canvas", art: @image-url("../assets/animation-card-19.svg")},
-        {index: 20, name: "Slide from Top", family: "Canvas", art: @image-url("../assets/animation-card-20.svg")},
-        {index: 21, name: "Slide from Bottom", family: "Canvas", art: @image-url("../assets/animation-card-21.svg")},
-        {index: 22, name: "Diagonal Fly-in", family: "Canvas", art: @image-url("../assets/animation-card-22.svg")},
-        {index: 23, name: "Spring Settle", family: "Canvas", art: @image-url("../assets/animation-card-23.svg")},
-        {index: 24, name: "Documentary Pan", family: "Canvas", art: @image-url("../assets/animation-card-24.svg")},
-        {index: 25, name: "Fade and Scale", family: "Canvas", art: @image-url("../assets/animation-card-25.svg")},
-        {index: 26, name: "Alternating Inset", family: "Canvas", art: @image-url("../assets/animation-card-26.svg")},
-        {index: 27, name: "Breathing Loop", family: "Canvas", art: @image-url("../assets/animation-card-27.svg")},
-        {index: 28, name: "In / Hold / Out", family: "Canvas", art: @image-url("../assets/animation-card-28.svg")},
-        {index: 29, name: "Focus Journey", family: "Canvas", art: @image-url("../assets/animation-card-29.svg")},
-        {index: 45, name: "Orbit In", family: "Canvas", art: @image-url("../assets/animation-card-30.svg")},
-        {index: 46, name: "Spiral Zoom", family: "Canvas", art: @image-url("../assets/animation-card-31.svg")},
-        {index: 47, name: "S-Curve Glide", family: "Canvas", art: @image-url("../assets/animation-card-32.svg")},
-        {index: 48, name: "Boomerang Return", family: "Canvas", art: @image-url("../assets/animation-card-33.svg")},
-        {index: 49, name: "Push-Pull Zoom", family: "Canvas", art: @image-url("../assets/animation-card-34.svg")},
-        {index: 50, name: "Floating Loop", family: "Canvas", art: @image-url("../assets/animation-card-35.svg")},
-        {index: 51, name: "Edge Sweep", family: "Canvas", art: @image-url("../assets/animation-card-36.svg")},
-        {index: 52, name: "Arc Drift", family: "Canvas", art: @image-url("../assets/animation-card-37.svg")},
-        {index: 53, name: "Pinball Journey", family: "Canvas", art: @image-url("../assets/animation-card-38.svg")},
-        {index: 54, name: "Corner Relay", family: "Canvas", art: @image-url("../assets/animation-card-39.svg")},
-        {index: 55, name: "Staircase Motion", family: "Canvas", art: @image-url("../assets/animation-card-40.svg")},
-        {index: 56, name: "Wave Surf", family: "Canvas", art: @image-url("../assets/animation-card-41.svg")},
-        {index: 57, name: "Magnetic Dock", family: "Canvas", art: @image-url("../assets/animation-card-42.svg")},
-        {index: 58, name: "Rail Switch", family: "Canvas", art: @image-url("../assets/animation-card-43.svg")}
+        {index: 9, name: "Top-left to Center", art: @image-url("../assets/animation-card-9.svg")},
+        {index: 10, name: "Top-right to Center", art: @image-url("../assets/animation-card-10.svg")},
+        {index: 11, name: "Bottom-left to Center", art: @image-url("../assets/animation-card-11.svg")},
+        {index: 12, name: "Bottom-right to Center", art: @image-url("../assets/animation-card-12.svg")},
+        {index: 13, name: "Center Pop", art: @image-url("../assets/animation-card-13.svg")},
+        {index: 14, name: "Zoom at Left", art: @image-url("../assets/animation-card-14.svg")},
+        {index: 15, name: "Zoom at Center", art: @image-url("../assets/animation-card-15.svg")},
+        {index: 16, name: "Zoom at Right", art: @image-url("../assets/animation-card-16.svg")},
+        {index: 17, name: "Reverse to Corner", art: @image-url("../assets/animation-card-17.svg")},
+        {index: 18, name: "Slide from Left", art: @image-url("../assets/animation-card-18.svg")},
+        {index: 19, name: "Slide from Right", art: @image-url("../assets/animation-card-19.svg")},
+        {index: 20, name: "Slide from Top", art: @image-url("../assets/animation-card-20.svg")},
+        {index: 21, name: "Slide from Bottom", art: @image-url("../assets/animation-card-21.svg")},
+        {index: 22, name: "Diagonal Fly-in", art: @image-url("../assets/animation-card-22.svg")},
+        {index: 23, name: "Spring Settle", art: @image-url("../assets/animation-card-23.svg")},
+        {index: 24, name: "Documentary Pan", art: @image-url("../assets/animation-card-24.svg")},
+        {index: 25, name: "Fade and Scale", art: @image-url("../assets/animation-card-25.svg")},
+        {index: 26, name: "Alternating Inset", art: @image-url("../assets/animation-card-26.svg")},
+        {index: 27, name: "Breathing Loop", art: @image-url("../assets/animation-card-27.svg")},
+        {index: 28, name: "In / Hold / Out", art: @image-url("../assets/animation-card-28.svg")},
+        {index: 29, name: "Focus Journey", art: @image-url("../assets/animation-card-29.svg")},
+        {index: 45, name: "Orbit In", art: @image-url("../assets/animation-card-30.svg")},
+        {index: 46, name: "Spiral Zoom", art: @image-url("../assets/animation-card-31.svg")},
+        {index: 47, name: "S-Curve Glide", art: @image-url("../assets/animation-card-32.svg")},
+        {index: 48, name: "Boomerang Return", art: @image-url("../assets/animation-card-33.svg")},
+        {index: 49, name: "Push-Pull Zoom", art: @image-url("../assets/animation-card-34.svg")},
+        {index: 50, name: "Floating Loop", art: @image-url("../assets/animation-card-35.svg")},
+        {index: 51, name: "Edge Sweep", art: @image-url("../assets/animation-card-36.svg")},
+        {index: 52, name: "Arc Drift", art: @image-url("../assets/animation-card-37.svg")},
+        {index: 53, name: "Pinball Journey", art: @image-url("../assets/animation-card-38.svg")},
+        {index: 54, name: "Corner Relay", art: @image-url("../assets/animation-card-39.svg")},
+        {index: 55, name: "Staircase Motion", art: @image-url("../assets/animation-card-40.svg")},
+        {index: 56, name: "Wave Surf", art: @image-url("../assets/animation-card-41.svg")},
+        {index: 57, name: "Magnetic Dock", art: @image-url("../assets/animation-card-42.svg")},
+        {index: 58, name: "Rail Switch", art: @image-url("../assets/animation-card-43.svg")}
     ];
 
 

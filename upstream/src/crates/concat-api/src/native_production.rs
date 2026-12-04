@@ -650,7 +650,9 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
                 let phases=[Phase::In,Phase::Out,Phase::Combo].into_iter().filter(|p|unified_motion::compatible(i,*p)).map(Phase::name).collect::<Vec<_>>();
                 rows.push(json!({"id":id,"presetIndex":i,"tool":"bulk_animation","mode":"unified","phases":phases,
                     "supportedModes":["unified","unified_random","unified_favorites","unified_remove"],
-                    "timing":"automatic","minimumRelativeScale":1.0,"comboMaximumSeconds":7.0}));
+                    "timing":"automatic","minimumRelativeScale":1.0,"comboMaximumSeconds":7.0,
+                    "settings":{"phase":match i{8=>"in",41=>"out",_=>"combo"}},
+                    "family":if canvas_preset_index(i).is_some(){"canvas-motion"}else if id.starts_with("physics."){"physics"}else{"basic"}}));
             }
         },
         "canvas"=>for n in concat_project::canvas_preset::ACTIVE_PRESETS{
@@ -1829,31 +1831,17 @@ pub trait NativeEditor {
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
         let action=op["action"].as_str().ok_or_else(||invalid("Missing action"))?;
         let mode=op["mode"].as_str().ok_or_else(||invalid("Missing mode"))?;
-        // Former authoring names are adapters into automatic motion.
-        // Explicit controls are accepted for API compatibility, but the
-        // new automatic timing and amplitude policy is authoritative.
-        if action=="bulk_animation"&&matches!(mode,"apply"|"random"|"favorites"|"canvas_random"|"canvas_favorites"|"smart_apply"|"smart_random"|"smart_favorites"){
-            let index=op["presetIndex"].as_i64();
-            let fixed=matches!(mode,"apply"|"smart_apply");
-            if fixed&&index.is_none(){return Err(invalid("Supply an animation preset index"));}
-            if !fixed&&op.get("presetIndex").is_some(){return Err(invalid("Random/remove does not accept a fixed preset"));}
-            let phase=match index{Some(8)=>"in",Some(41)=>"out",_=>"combo"};
-            let new_mode=match mode{"apply"|"smart_apply"=>"unified","favorites"|"canvas_favorites"|"smart_favorites"=>"unified_favorites",_=>"unified_random"};
-            let mut normalized=op.clone();
-            normalized["mode"]=json!(new_mode);
-            normalized["settings"]=json!({"phase":phase});
-            normalized.as_object_mut().expect("operation object").remove("durationSeconds");
-            return self.saved_preset_operation(&normalized,prefs,project_dir,roots);
-        }
         let compound=op["compoundGroupId"].as_str();
         if compound.is_some() && (action=="bulk_canvas" || (action=="bulk_adjustment" && mode=="canvas")) {
             return Err(refused("Canvas layout requires ungrouped media"));
         }
         let mut commands=Vec::new();
-        let explicit_seconds=if action=="bulk_animation" {
-            if op.get("durationSeconds").is_some() && !matches!(mode,"apply"|"smart_apply") {return Err(invalid("durationSeconds is for apply; IN/OUT duration belongs in each slot"));}
-            op.get("durationSeconds").map(|v|number(v,0.1,3600.0)).transpose()?
-        } else {None};
+        if action=="bulk_animation"{
+            if let Some(value)=op.get("durationSeconds"){
+                if !matches!(mode,"apply"|"smart_apply"){return Err(invalid("durationSeconds is for apply; IN/OUT duration belongs in each slot"));}
+                number(value,0.1,3600.0)?;
+            }
+        }
         match (action,mode){
             ("bulk_adjustment","set"|"canvas")=>{
                 let settings=op.get("settings").filter(|v|v.as_object().is_some_and(|o|!o.is_empty()&&o.values().all(|v|!v.is_null()))).ok_or_else(||invalid("Supply adjustment settings"))?;
@@ -1904,19 +1892,45 @@ pub trait NativeEditor {
                 let targets=ids.iter().filter(|id|self.clip(id).is_some_and(|c|concat_project::canvas_preset::can_clear(self.project(),c,&locked_tracks))).cloned().collect();
                 commands.push(Command::ClearCanvasPresets{targets,locked_tracks});
             }
-            ("bulk_animation","unified"|"unified_random"|"unified_favorites"|"unified_remove")=>{
+            ("bulk_animation","unified"|"unified_random"|"unified_favorites"|"unified_remove"|"apply"|"random"|"favorites"|"canvas_random"|"canvas_favorites"|"smart_apply"|"smart_random"|"smart_favorites")=>{
                 use concat_project::unified_motion::{self,Phase};
                 if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
-                let settings=op["settings"].as_object().filter(|m|m.len()==1).ok_or_else(||invalid("Supply only the animation phase"))?;
-                let phase=settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
-                let fixed=if mode=="unified"{
-                    Some(op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok()).filter(|i|unified_motion::compatible(*i,phase)).ok_or_else(||invalid("Incompatible animation preset"))?)
+                let current=mode.starts_with("unified");
+                let fixed_mode=matches!(mode,"unified"|"apply"|"smart_apply");
+                let starred_only=matches!(mode,"unified_favorites"|"favorites"|"canvas_favorites"|"smart_favorites");
+                let path_only=matches!(mode,"canvas_random"|"canvas_favorites"|"smart_apply"|"smart_random"|"smart_favorites");
+                let basic_only=matches!(mode,"random"|"favorites");
+                let index=op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok());
+                let phase=if current{
+                    let settings=op["settings"].as_object().filter(|m|m.len()==1).ok_or_else(||invalid("Supply only the animation phase"))?;
+                    settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?
+                }else{
+                    // Former tool modes retain their index and family restrictions.
+                    // The automatic composer remains the single execution path.
+                    match index{Some(8)=>Phase::In,Some(41)=>Phase::Out,_=>Phase::Combo}
+                };
+                let fixed=if fixed_mode{
+                    Some(index.filter(|i|unified_motion::compatible(*i,phase)&&(!path_only||canvas_preset_index(*i).is_some())).ok_or_else(||invalid("Incompatible animation preset"))?)
                 }else{
                     if op.get("presetIndex").is_some(){return Err(invalid("This action does not take a fixed preset"));}
                     None
                 };
+                if !current {
+                    if let Some(settings)=op.get("settings"){
+                        if matches!(mode,"canvas_favorites"){return Err(invalid("canvas_favorites does not accept settings"));}
+                        let canvas=path_only||fixed.is_some_and(|i|canvas_preset_index(i).is_some());
+                        if mode.starts_with("smart_"){
+                            let _=smart_motion_override(concat_project::canvas_motion::CanvasMotionControls::smart_defaults(),Some(settings))?;
+                            let _=smart_motion_extra_override(Default::default(),Some(settings))?;
+                        }else{
+                            let _=animation_override(Default::default(),settings,canvas)?;
+                        }
+                    }
+                }
                 let pool:Vec<_>=(0..=58).filter(|i|unified_motion::compatible(*i,phase))
-                    .filter(|i|mode!="unified_favorites"||unified_motion::preset_id(*i).is_some_and(|id|starred(prefs,"physicsMotionFavourites",id))).collect();
+                    .filter(|i|!path_only||canvas_preset_index(*i).is_some())
+                    .filter(|i|!basic_only||canvas_preset_index(*i).is_none())
+                    .filter(|i|!starred_only||unified_motion::preset_id(*i).is_some_and(|id|starred(prefs,"physicsMotionFavourites",id))).collect();
                 if mode!="unified_remove"&&pool.is_empty(){return Err(refused("Star a compatible animation first"));}
                 let frame=1.0/self.timeline().video.rate();
                 let salt=format!("{mode}:{}",stable_project_seed(&before)?);
@@ -1935,9 +1949,13 @@ pub trait NativeEditor {
                         if let Some(command)=unified_motion::command_with_geometry(clip,frame,phase,Some(index),unified_motion::Geometry::for_clip(self.project(),clip)).map_err(|e|refused(&e))?{commands.push(command);}
                         continue;
                     }
-                    let mut candidates:Vec<_>=pool.iter().copied().filter(|i|unified_motion::preferred(*i,phase,clip.duration)).collect();
-                    if candidates.is_empty(){candidates=pool.clone();}
-                    while let Some(index)=deterministic_pick(&candidates,&salt,id,previous){
+                    let prior=unified_motion::saved(clip).and_then(|s|s.get(phase)).map(|s|s.preset_index);
+                    let mut candidates=pool.clone();
+                    candidates.sort_by_key(|i|(!unified_motion::preferred(*i,phase,clip.duration),Some(*i)==prior));
+                    while !candidates.is_empty(){
+                        let rank=(!unified_motion::preferred(candidates[0],phase,clip.duration),Some(candidates[0])==prior);
+                        let preferred:Vec<_>=candidates.iter().copied().filter(|i|(!unified_motion::preferred(*i,phase,clip.duration),Some(*i)==prior)==rank).collect();
+                        let Some(index)=deterministic_pick(&preferred,&salt,id,previous)else{break;};
                         if let Ok(Some(command))=unified_motion::command_with_geometry(clip,frame,phase,Some(index),unified_motion::Geometry::for_clip(self.project(),clip)){
                             commands.push(command);previous=Some(index);break;
                         }

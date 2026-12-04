@@ -449,7 +449,6 @@ impl Studio {
         let duration = self.transition_draft_duration;
         let last_commit = self.last_commit.clone();
         let toast = (self.toast.token, self.toast.message.clone(), self.toast.failed);
-        let motion = self.bulk_motion.clone();
         let effects = self.bulk_effects.clone();
         let transitions = self.bulk_transitions.clone();
         self.production_transaction = true;
@@ -523,7 +522,6 @@ impl Studio {
             self.toast.token = toast.0;
             self.toast.message = toast.1;
             self.toast.failed = toast.2;
-            self.bulk_motion = motion;
             self.bulk_effects = effects;
             self.bulk_transitions = transitions;
             if dry_run {

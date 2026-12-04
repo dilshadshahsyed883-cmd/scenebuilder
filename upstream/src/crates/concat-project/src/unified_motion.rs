@@ -220,12 +220,12 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>)->[f6
             result[2]=base.offset_y+tx*rs+ty*rc;
         }
     }else{
-        // Unknown media geometry: conservative relative transform bounds.
+        // Without actual dimensions, zoom/opacity can be applied safely.
+        // Suppress unbounded translation and turn until media probing completes.
         let travel=(result[1]-base.offset_x).abs().max((result[2]-base.offset_y).abs());
         result[0]=result[0].max(base.scale*(1.0+2.0*travel)).min(ranges::MAX_SCALE);
-        let room=((result[0]/base.scale-1.0)/2.0).max(0.0);
-        result[1]=base.offset_x+(result[1]-base.offset_x).clamp(-room,room);
-        result[2]=base.offset_y+(result[2]-base.offset_y).clamp(-room,room);
+        result[1]=base.offset_x;
+        result[2]=base.offset_y;
         result[3]=base.rotation;
     }
     result[1]=result[1].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
@@ -355,8 +355,10 @@ pub(crate) fn refresh_clip(clip:&mut Clip,frame:f64,geometry:Option<Geometry>)->
 pub(crate) fn refresh_project(before:&crate::Project,after:&mut crate::Project)->Result<(),crate::CommandError>{
     use std::sync::Arc;
     let media_sizes:std::collections::HashMap<_,_>=after.media.iter().filter_map(|m|Some((m.id.clone(),(m.width?,m.height?)))).collect();
+    let before_sizes:std::collections::HashMap<_,_>=before.media.iter().filter_map(|m|Some((m.id.clone(),(m.width?,m.height?)))).collect();
+    let geometry_changed=before_sizes!=media_sizes;
     for timeline in &mut after.timelines{
-        if before.timelines.iter().find(|t|t.id==timeline.id).is_some_and(|old|Arc::ptr_eq(old,timeline)){continue;}
+        if !geometry_changed&&before.timelines.iter().find(|t|t.id==timeline.id).is_some_and(|old|Arc::ptr_eq(old,timeline)){continue;}
         let frame=1.0/timeline.video.rate();
         let size=(timeline.video.width,timeline.video.height);
         let timeline=Arc::make_mut(timeline);
