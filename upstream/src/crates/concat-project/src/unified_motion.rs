@@ -135,7 +135,7 @@ struct Template {
     physics:Option<(PhysicsPreset,PhysicsControls)>,
     attenuation:f64,
 }
-fn template(base:&Clip,index:i32,seconds:f64)->Result<Template,String>{
+fn template(base:&Clip,index:i32,seconds:f64,aspect:f64)->Result<Template,String>{
     let mut local=base.clone();
     local.keys.clear();
     // The primitive is a normalized curve, not an output-frame simulation.
@@ -181,7 +181,7 @@ fn template(base:&Clip,index:i32,seconds:f64)->Result<Template,String>{
                 seed:base.id.bytes().fold(0u64,|h,b|h.wrapping_mul(31).wrapping_add(u64::from(b))),
                 ..CanvasMotionControls::smart_defaults()
             };
-            p.curve_keys(&local,frame,controls)
+            p.curve_keys(&local,frame,controls,aspect)
         }
     };
     local.keys=match result{Ok(keys)=>keys,Err(PresetError::NoChange)=>Vec::new(),Err(e)=>return Err(format!("Motion curve: {e:?}"))};
@@ -463,6 +463,50 @@ fn smooth_tangents(samples:&[Sample],n:usize)->Vec<f64>{
         }
         first=end;
     }
+    // Extrema and rest points partition the exact spline solve above. A
+    // pinned tangent can still have different acceleration on either side.
+    // Refine the neighboring free derivatives by bounded least squares over
+    // all junction equations. Every coordinate update lowers the weighted
+    // squared acceleration residual, without moving the sampled poses,
+    // changing a rest tangent, or introducing new extrema.
+    let last=samples.len()-1;
+    let mut equations=vec![(0.0,0.0,0.0,0.0);samples.len()];
+    let mut bounds=vec![(0.0,0.0);samples.len()];
+    for i in 1..last{
+        let h0=samples[i].0-samples[i-1].0;
+        let h1=samples[i+1].0-samples[i].0;
+        let left=h1/(h0+h1);
+        let right=h0/(h0+h1);
+        let d0=(samples[i].1[n]-samples[i-1].1[n])/h0;
+        let d1=(samples[i+1].1[n]-samples[i].1[n])/h1;
+        // Weight by inverse interval length, with a finite cap for very
+        // close authored knots; this is proportional to physical acceleration.
+        let weight=(1.0/h0+1.0/h1).min(1e4);
+        equations[i]=(left,right,3.0*(left*d0+right*d1),weight);
+        if !samples[i].2&&d0!=0.0&&d1!=0.0&&d0.signum()==d1.signum(){
+            let limit=3.0*d0.abs().min(d1.abs())*d0.signum();
+            bounds[i]=(limit.min(0.0),limit.max(0.0));
+        }
+    }
+    for sweep in 0..8{
+        for step in 1..last{
+            let i=if sweep%2==0{step}else{last-step};
+            let (lo,hi)=bounds[i];
+            if lo==hi{continue;}
+            let mut gradient=0.0;
+            let mut curvature=0.0;
+            for j in i.saturating_sub(1).max(1)..=(i+1).min(last-1){
+                let (left,right,target,weight)=equations[j];
+                let residual=(left*slopes[j-1]+2.0*slopes[j]+right*slopes[j+1]-target)*weight;
+                let coefficient=(if j<i{right}else if j>i{left}else{2.0})*weight;
+                gradient+=coefficient*residual;
+                curvature+=coefficient*coefficient;
+            }
+            if curvature>0.0{
+                slopes[i]=(slopes[i]-gradient/curvature).clamp(lo,hi);
+            }
+        }
+    }
     slopes
 }
 fn hermite_ease(from:f64,to:f64,h:f64,departure:f64,arrival:f64)->KeyEase{
@@ -553,10 +597,11 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     // samples by each segment's unmet demand, not equally by phase count.
     // Build each primitive once. Count the union of potentially animated
     // channels rather than charging every preset for all five tracks.
+    let aspect=geometry.map_or(1.0,|g|g.aspect);
     let templates=[
-        slots.entrance.map(|slot|template(base,slot.preset_index,a)).transpose()?,
-        slots.combo.zip(combo_span).map(|(slot,span)|template(base,slot.preset_index,span)).transpose()?,
-        slots.out.map(|slot|template(base,slot.preset_index,duration-middle_end)).transpose()?,
+        slots.entrance.map(|slot|template(base,slot.preset_index,a,aspect)).transpose()?,
+        slots.combo.zip(combo_span).map(|(slot,span)|template(base,slot.preset_index,span,aspect)).transpose()?,
+        slots.out.map(|slot|template(base,slot.preset_index,duration-middle_end,aspect)).transpose()?,
     ];
     let mut active=[false;5];
     for (group,phase) in [Phase::In,Phase::Combo,Phase::Out].into_iter().enumerate(){
@@ -658,6 +703,20 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     }
     for &(first,end) in &bridges{knots.extend([(first,false),(end,false)]);}
     knots.extend([(0.0,false),(duration,false)]);
+    // Uniform samples can land within floating-point noise of a phase,
+    // bridge or ballistic-impact knot. Canonicalize to the meaningful time
+    // before differentiating; exact seam identity and distinct wire times
+    // are both more important than an almost coincident extra sample.
+    let mut fixed:Vec<f64>=segments.iter().flat_map(|s|[s.2,s.3]).collect();
+    fixed.extend([0.0,duration]);
+    fixed.extend(bridges.iter().flat_map(|&(a,b)|[a,b]));
+    fixed.extend(impact_times.iter().copied());
+    let epsilon=duration*1e-10;
+    for (at,_) in &mut knots{
+        if let Some(&exact)=fixed.iter().find(|&&fixed_at|(fixed_at-*at).abs()<=epsilon){
+            *at=exact;
+        }
+    }
     knots.sort_by(|a,b|a.0.total_cmp(&b.0));
     let mut samples=Vec::new();
     for (at,rest) in knots{

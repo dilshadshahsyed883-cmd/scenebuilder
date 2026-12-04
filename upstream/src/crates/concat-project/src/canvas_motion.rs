@@ -166,14 +166,14 @@ impl CanvasMotionPreset {
         frame: f64,
         controls: CanvasMotionControls,
     ) -> Result<Vec<ClipKey>, PresetError> {
-        self.keys_impl(clip, frame, controls, None, false, false)
+        self.keys_impl(clip, frame, controls, None, false, false, 1.0)
     }
 
     /// Reproduce the immutable v1 compact recipe, including its original timing.
     pub(crate) fn keys_legacy_recipe(
         self, clip: &Clip, frame: f64, controls: CanvasMotionControls,
     ) -> Result<Vec<ClipKey>, PresetError> {
-        self.keys_impl(clip, frame, controls, None, true, false)
+        self.keys_impl(clip, frame, controls, None, true, false, 1.0)
     }
 
     /// Independent Smart Motion: scale is relative to the existing content
@@ -189,13 +189,13 @@ impl CanvasMotionPreset {
     }
 
     pub fn smart_keys_with(self, clip:&Clip, frame:f64, controls:CanvasMotionControls, extra:SmartMotionExtra)->Result<Vec<ClipKey>,PresetError>{
-        self.keys_impl(clip,frame,controls,Some(extra),false,false)
+        self.keys_impl(clip,frame,controls,Some(extra),false,false,1.0)
     }
 
     /// Unconstrained primitive for unified choreography. Coverage is solved once
     /// for the complete sequence, rather than clipping this path at each pose.
-    pub(crate) fn curve_keys(self, clip:&Clip, frame:f64, controls:CanvasMotionControls)->Result<Vec<ClipKey>,PresetError>{
-        self.keys_impl(clip,frame,controls,Some(SmartMotionExtra::default()),false,true)
+    pub(crate) fn curve_keys(self, clip:&Clip, frame:f64, controls:CanvasMotionControls, aspect:f64)->Result<Vec<ClipKey>,PresetError>{
+        self.keys_impl(clip,frame,controls,Some(SmartMotionExtra::default()),false,true,aspect)
     }
 
     fn keys_impl(
@@ -206,6 +206,7 @@ impl CanvasMotionPreset {
         extra: Option<SmartMotionExtra>,
         legacy_recipe: bool,
         primitive: bool,
+        path_aspect: f64,
     ) -> Result<Vec<ClipKey>, PresetError> {
         let independent=extra.is_some();
         if extra.is_some_and(|v|!v.valid()){return Err(PresetError::NoChange);}
@@ -489,7 +490,13 @@ impl CanvasMotionPreset {
                 _ => interpolate(from, to, t),
             };
             let t = if primitive && matches!(self, Self::SCurveGlide|Self::ArcDrift|Self::OrbitIn|Self::SpiralZoom|Self::WaveSurf) {
-                crate::motion_math::arc_parameter(&path_at,t)
+                // Offset X is measured in output widths and Y in heights.
+                // Measure physical screen distance, not square normalized
+                // coordinates, when equalizing speed along curved paths.
+                crate::motion_math::arc_parameter(|q|{
+                    let [x,y]=path_at(q);
+                    [x*path_aspect,y]
+                },t)
             } else { t };
             let path = path_at(t);
             let (scale, x, y) = if independent {
