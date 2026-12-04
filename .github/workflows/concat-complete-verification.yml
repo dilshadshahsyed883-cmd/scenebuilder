@@ -10,6 +10,9 @@ permissions:
   actions: read
 jobs:
   source:
+    permissions:
+      contents: read
+      actions: write
     uses: ./.github/workflows/concat-planned-source.yml
     with:
       orchestrate: false
