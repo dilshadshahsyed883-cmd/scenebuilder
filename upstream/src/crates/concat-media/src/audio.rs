@@ -228,7 +228,7 @@ fn mix_graph_from(clips: &[AudioClip], leads: &[f64]) -> Result<String> {
 
     for (index, clip) in clips.iter().enumerate() {
         validate_chain(&clip.filter_chain)?;
-        let delay_ms = (clip.start * 1000.0).round().max(0.0) as i64;
+        let delay_samples = (clip.start * f64::from(MIX_RATE)).round().max(0.0) as i64;
         let speed = clamp_speed(clip.speed);
 
         // Each input is cut to its in-point, restamped from zero, then delayed
@@ -283,7 +283,8 @@ fn mix_graph_from(clips: &[AudioClip], leads: &[f64]) -> Result<String> {
             ));
         }
 
-        stage.push_str(&format!(",adelay={delay_ms}:all=1[a{index}]"));
+        // Delay in samples on the common mixer clock, not rounded milliseconds.
+        stage.push_str(&format!(",aresample={MIX_RATE},adelay={delay_samples}S:all=1[a{index}]"));
         chains.push(stage);
     }
 
@@ -1040,6 +1041,14 @@ mod tests {
         let graph = mix_graph(&[clip("a.mp4")]).expect("valid");
         assert!(graph.contains("anull[mixed]"), "graph was: {graph}");
         assert!(!graph.contains("amix"), "graph was: {graph}");
+    }
+
+    #[test]
+    fn timeline_delay_uses_the_exact_mix_sample_clock() {
+        let mut cue = clip("a.wav");
+        cue.start = 1.0 / f64::from(MIX_RATE);
+        let graph = mix_graph(&[cue]).expect("valid");
+        assert!(graph.contains("aresample=48000,adelay=1S:all=1"), "{graph}");
     }
 
     #[test]
