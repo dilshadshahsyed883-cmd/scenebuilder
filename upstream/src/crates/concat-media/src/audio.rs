@@ -560,10 +560,12 @@ fn mix_to_file_impl(clips: &[AudioClip], duration: f64, destination: &Path, prot
     // The sink counts output samples, so the lookahead is latency
     // compensated and must not move a transition's onset or shorten a tail.
     let limiter = if protect_peaks {
-        ",alimiter=limit=1:attack=5:release=50:level=0:latency=1"
-    } else { "" };
+        // alimiter may negotiate double-precision PCM internally. Convert
+        // after it as well, so the AAC encoder always receives stereo fltp.
+        format!("aformat=sample_rates={MIX_RATE}:channel_layouts=stereo,alimiter=limit=1:attack=5:release=50:level=0:latency=1,")
+    } else { String::new() };
     let spec = format!(
-        "{graph_spec};[out]aformat=sample_fmts=fltp:sample_rates={MIX_RATE}:channel_layouts=stereo{limiter}[sink]"
+        "{graph_spec};[out]{limiter}aformat=sample_fmts=fltp:sample_rates={MIX_RATE}:channel_layouts=stereo[sink]"
     );
     let mut parser = graph
         .input("sink", 0)
