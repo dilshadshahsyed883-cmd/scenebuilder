@@ -74,6 +74,7 @@ pub enum VoiceoverMsg {
 
 /// A finished take on its way to the timeline.
 pub struct Landed {
+    timeline_id: String,
     result: Result<media::MediaSummary, String>,
     /// Where on the timeline its first sample belongs.
     landing: f64,
@@ -188,6 +189,7 @@ impl Hold {
 
 /// The take being recorded.
 struct Running {
+    timeline_id: String,
     path: PathBuf,
     /// Where the playhead was when it began.
     start: f64,
@@ -201,6 +203,7 @@ struct Running {
 
 /// The take that landed last, for Retake.
 struct Last {
+    timeline_id: String,
     media_id: String,
     start: f64,
 }
@@ -335,6 +338,7 @@ impl VoiceoverPane {
                 }
             }
             VoiceoverMsg::Gain(db) => {
+                if !db.is_finite() { return; }
                 let db = db.clamp(GAIN_FLOOR, GAIN_CEILING);
                 studio.prefs.voiceover.gain_db = db;
                 if let Some(mic) = self.mic.as_ref() {
@@ -387,7 +391,7 @@ impl VoiceoverPane {
             Phase::Recording | Phase::Paused => true,
             Phase::Counting(_) => false,
             Phase::Ready => self.last.as_ref().is_some_and(|last| {
-                studio
+                last.timeline_id == studio.project().active_timeline_id && studio
                     .project()
                     .media
                     .iter()
@@ -553,6 +557,7 @@ impl VoiceoverPane {
             studio.play_toggle();
         }
         self.take = Some(Running {
+            timeline_id: studio.project().active_timeline_id.clone(),
             path,
             start,
             rolled: Instant::now(),
@@ -617,10 +622,12 @@ impl VoiceoverPane {
                 let landing = record::landing(take.start, take.rolled, done.first);
                 let seconds = done.seconds;
                 let start = take.start;
+                let timeline_id = take.timeline_id;
                 spawn_in_project(
                     move || media::probe(&done.path.to_string_lossy()),
                     move |studio, _, _, result| {
                         studio.handle(Msg::Voiceover(VoiceoverMsg::Finished(Box::new(Landed {
+                            timeline_id,
                             result,
                             landing,
                             seconds,
@@ -702,6 +709,10 @@ impl VoiceoverPane {
         }) else {
             return;
         };
+        if landed.timeline_id != studio.project().active_timeline_id {
+            studio.notify("Timeline changed; the recorded take was kept in Media.", false);
+            return;
+        }
         // The lane the last take went on, when it is free over this one.
         let lane = self.lane.clone().filter(|lane| {
             let timeline = studio.project().active();
@@ -729,6 +740,7 @@ impl VoiceoverPane {
                 .find(|placed| placed.id == clip)
                 .map(|placed| placed.track_id.clone());
             self.last = Some(Last {
+                timeline_id: landed.timeline_id,
                 media_id,
                 start: landed.start,
             });
