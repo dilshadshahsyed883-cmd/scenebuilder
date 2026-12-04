@@ -25,6 +25,8 @@ SAFE_MEDIA = re.compile(r"media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?")
 LIMIT = 500 * 1024 ** 3
 # A bounded JSON budget permits large timelines without unbounded ZIP expansion.
 MAX_PROJECT_MANIFEST_BYTES = 128 * 1024 * 1024
+# Match the Windows offline verifier's bounded control manifest.
+MAX_CONTROL_BYTES = 16 * 1024 * 1024
 
 
 class TransferError(ValueError):
@@ -135,7 +137,10 @@ def pack(root: Path, destination: Path) -> dict:
     archive_file = destination.open("xb")
     try:
         with archive_file, zipfile.ZipFile(archive_file, "w", allowZip64=True) as bundle:
-            bundle.writestr("bundle.json", json.dumps(control, sort_keys=True))
+            control_bytes = json.dumps(control, sort_keys=True).encode("utf-8")
+            if len(control_bytes) > MAX_CONTROL_BYTES:
+                raise TransferError("Bundle control manifest exceeds 16 MiB")
+            bundle.writestr("bundle.json", control_bytes)
             if has_projection:
                 manifest_bytes = json.dumps(project, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 if len(manifest_bytes) > MAX_PROJECT_MANIFEST_BYTES:
@@ -177,8 +182,12 @@ def restore(archive: Path, destination: Path) -> dict:
                 raise TransferError("Archive is too large to extract")
             if any(stat.S_ISLNK(info.external_attr >> 16) for info in infos):
                 raise TransferError("Archive contains a symlink")
+            control_size = bundle.getinfo("bundle.json").file_size
+            if not 0 < control_size <= MAX_CONTROL_BYTES:
+                raise TransferError("Invalid bundle control manifest size")
             control = json.loads(bundle.read("bundle.json"))
-            if control.get("version") != 1 or control.get("project_file") not in PROJECT_NAMES:
+            if (not isinstance(control, dict) or control.get("version") != 1
+                    or control.get("project_file") not in PROJECT_NAMES):
                 raise TransferError("Unsupported bundle format")
             # Older stored v1 ZIPs had no contract field: retain recovery/retry support.
             # v2 adds fixed Canvas viewports; this worker also reads stored v1 ZIPs.
@@ -241,6 +250,8 @@ def restore(archive: Path, destination: Path) -> dict:
             if restored_indices != expected_indices:
                 raise TransferError("Missing bundled media reference")
             for member, (digest, size) in members.items():
+                if bundle.getinfo(member).file_size != size:
+                    raise TransferError("Archive media size differs from its reference")
                 target = staging / member
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.open(member) as reader, target.open("xb") as writer:
