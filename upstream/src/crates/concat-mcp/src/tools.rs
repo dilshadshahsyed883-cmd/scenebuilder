@@ -1446,9 +1446,10 @@ mod tests {
             ),
             (
                 "edit_apply",
-                json!({ "path": "/tmp/Cut", "command": { "op": "addTrack" } }),
+                json!({ "path": "/tmp/Cut", "command": { "op": "batch", "commands": [
+                    {"op": "addTrack"}, {"op": "setTransitionSfx", "enabled": false}
+                ] } }),
             ),
-            ("edit_apply", json!({ "path": "/tmp/Cut", "command": { "op": "setTransitionSfx", "enabled": false } })),
             ("edit_undo", json!({ "path": "/tmp/Cut" })),
             ("edit_redo", json!({ "path": "/tmp/Cut" })),
             (
