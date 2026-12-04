@@ -2453,6 +2453,53 @@ pub trait NativeEditor {
             .created_id.ok_or_else(|| refused("Overlay track was not created"))
     }
 
+    /// Stage portable Typography media and placement in the caller's native
+    /// transaction. Asset files are immutable shared cache entries; only the
+    /// media-bin entries and timeline placement participate in project undo.
+    /// Headless callers pass their authorized filesystem roots.
+    fn native_typography_overlay_add(&mut self,op:&Value,config:&std::path::Path,project_dir:&std::path::Path,roots:Option<&[std::path::PathBuf]>)->Result<Reply,ApiError>{
+        if op["typographyInstance"]!=true||!op["layers"].as_array().is_some_and(|layers|layers.iter().any(|l|l.get("assetId").is_some())){
+            return self.native_overlay_add(op);
+        }
+        let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+        if roots.is_some_and(|roots|!roots.iter().any(|root|config.starts_with(root))){
+            return Err(refused("Typography asset library outside authorized roots"));
+        }
+        let mut staged=op.clone();
+        for layer in staged["layers"].as_array_mut().ok_or_else(||invalid("Missing Typography layers"))?{
+            let Some(asset)=layer["assetId"].as_str().map(str::to_owned)else{continue;};
+            if layer.get("mediaId").is_some(){return Err(invalid("Supply either mediaId or assetId"));}
+            let item=match layer["kind"].as_str(){
+                Some("video")=>materialize_portable_overlay_video(&config,project_dir,&asset)?,
+                Some("image")=>{
+                    let (file,width,height)=materialize_portable_overlay_asset(&config,project_dir,&asset)?;
+                    let name=overlay_display_name(&file,&asset);
+                    concat_project::commands::NewMedia{
+                        path:file.to_string_lossy().into_owned(),name,duration:None,kind:model::MediaKind::Image,
+                        width:Some(width),height:Some(height),frame_rate:None,frame_rate_fraction:None,
+                        video_codec:Some("png".into()),audio_codec:None,has_audio:false,audio_tracks:Vec::new(),
+                        origin:None,color_space:Default::default(),
+                    }
+                },
+                _=>return Err(invalid("Portable asset requires an image or video layer")),
+            };
+            let path=std::path::Path::new(&item.path);
+            if roots.is_some_and(|roots|!roots.iter().any(|root|path.starts_with(root))){
+                return Err(refused("Typography asset outside authorized roots"));
+            }
+            let existing=self.project().media.iter().find(|m|m.path==item.path).map(|m|m.id.clone());
+            let media_id=match existing{
+                Some(id)=>id,
+                None=>self.apply_result(Command::AddMedia{item}).map_err(ApiError::failed)?.created_id
+                    .ok_or_else(||refused("Typography asset was not imported"))?,
+            };
+            let fields=layer.as_object_mut().ok_or_else(||invalid("Invalid Typography layer"))?;
+            fields.remove("assetId");
+            fields.insert("mediaId".into(),json!(media_id));
+        }
+        self.native_overlay_add(&staged)
+    }
+
     /// Create editable native overlay children and group them in one production
     /// transaction. A shared opacity envelope is applied to each child.
     fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{

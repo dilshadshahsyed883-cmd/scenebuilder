@@ -402,9 +402,6 @@ impl Studio {
             if matches!(op["action"].as_str(),Some("overlay_add"|"overlay_group")) {
                 concat_mcp::production::validate_overlay_operation(op)?;
                 native_work=native_work.saturating_add(concat_mcp::production::overlay_operation_cost(op));
-                if !candidate_bound&&op["action"]=="overlay_add"&&op["typographyInstance"]==true{
-                    native_work=native_work.saturating_add(op["layers"].as_array().into_iter().flatten().filter(|l|l.get("assetId").is_some()).count());
-                }
             }
             if op["action"]=="clip_group" {native_work=native_work.saturating_add(512);}
             if op.get("compoundGroupId").is_some()&&op["action"]!="native_commands" {
@@ -465,21 +462,9 @@ impl Studio {
                 } else if operation["action"]=="overlay_group" {
                     concat_api::native_production::NativeEditor::native_overlay_group(self,operation)
                 } else if operation["action"]=="overlay_add" {
-                    if !candidate_bound&&operation["typographyInstance"]==true{
-                        let mut staged_op=operation.clone();
-                        if let Some(layers)=staged_op["layers"].as_array_mut(){
-                            for layer in layers{
-                                if let Some(asset)=layer["assetId"].as_str().map(str::to_owned){
-                                    let media=self.import_portable_overlay_asset(&asset).map_err(|e|refused(&e))?;
-                                    layer.as_object_mut().ok_or_else(||invalid("Invalid typography layer"))?.remove("assetId");
-                                    layer["mediaId"]=serde_json::json!(media);
-                                }
-                            }
-                        }
-                        concat_api::native_production::NativeEditor::native_overlay_add(self,&staged_op)
-                    }else{
-                        concat_api::native_production::NativeEditor::native_overlay_add(self,operation)
-                    }
+                    let config=self.host.dirs.config.clone();
+                    let project_dir=std::path::PathBuf::from(self.session.as_ref().ok_or_else(||refused("Project closed"))?.path());
+                    concat_api::native_production::NativeEditor::native_typography_overlay_add(self,operation,&config,&project_dir,None)
                 } else if operation["action"]=="clip_group" {
                     concat_api::native_production::NativeEditor::native_clip_group(self,operation)
                 } else if operation["action"]=="adjustment_layer_add" {

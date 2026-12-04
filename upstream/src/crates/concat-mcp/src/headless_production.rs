@@ -262,6 +262,7 @@ impl State{
         if work>production::MAX_BATCH_NATIVE_COMMANDS{return Err(invalid("Headless batch exceeds bounded native workload"));}
         let prefs=favorite_preferences(api);
         let roots=api.roots().to_vec();
+        let config=api.dirs().config.clone();
         let project_dir=std::path::PathBuf::from(path);
         let out=api.production_transaction(path,dry,|session|{
             let mut editor=SavedEditor{session,editable};
@@ -270,7 +271,7 @@ impl State{
                 let reply=match op["action"].as_str(){
                     Some("native_commands")=>editor.live_native_commands(op),
                     Some("visual_pacing")=>editor.live_visual_pacing(op),
-                    Some("overlay_add")=>editor.native_overlay_add(op),
+                    Some("overlay_add")=>editor.native_typography_overlay_add(op,&config,&project_dir,Some(&roots)),
                     Some("overlay_group")=>editor.native_overlay_group(op),
                     Some("clip_group")=>editor.native_clip_group(op),
                     Some("adjustment_layer_add")=>editor.native_adjustment_layer_add(op),
