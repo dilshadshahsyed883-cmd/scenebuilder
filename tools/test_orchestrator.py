@@ -75,6 +75,7 @@ for key, step in (
     ("native_mcp", "Run MCP production and transaction regressions (manual full native check)"),
     ("native_builder", "Run native C Builder mixed-media and bulk editor regression tests"),
     ("native_features", "Existing native feature libraries and MCP process integration"),
+    ("native_gui", "Existing editor feature and production regressions"),
 ):
     GATES.append(gate(key, NATIVE, "rust-and-slint-typecheck",
         "Concat Rust + Slint library typecheck (no EXE)", step))
@@ -330,7 +331,7 @@ def dispatch_plan(states):
     planned = [k for k in planned_steps if k in pending]
     if planned and not (running & set(planned_steps)):
         calls.append((PLANNED, {"orchestrate": "false", "only_stages": ",".join(planned)}))
-    native = [k.removeprefix("native_") for k in ("native_compile", "native_mcp", "native_builder", "native_features") if k in pending]
+    native = [k.removeprefix("native_") for k in ("native_compile", "native_mcp", "native_builder", "native_features", "native_gui") if k in pending]
     if native and not any(k.startswith("native_") for k in running):
         calls.append((NATIVE, {"full_native_check": "true", "native_only": "true",
                               "native_stages": ",".join(native)}))
