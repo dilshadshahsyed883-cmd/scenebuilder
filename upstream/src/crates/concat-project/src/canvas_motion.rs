@@ -448,10 +448,14 @@ impl CanvasMotionPreset {
                 }
                 Self::SpringSettle => {
                     let damp = (0.5 / controls.intensity).clamp(0.2, 0.95);
-                    let spring = if t >= 1.0 { 1.0 } else {
-                        1.0 - (-12.0 * damp * t).exp()
-                            * (12.0 * (1.0 - damp * damp).sqrt() * t).cos()
-                    };
+                    let decay=12.0*damp;
+                    let frequency=12.0*(1.0-damp*damp).sqrt();
+                    let residual=(-decay*t).exp()*((frequency*t).cos()
+                        +decay/frequency*(frequency*t).sin());
+                    // The spring begins at rest. Fade only the residual
+                    // with pinned derivatives instead of snapping at t=1.
+                    let settle=t*t*t*(10.0+t*(-15.0+6.0*t));
+                    let spring=1.0-residual*(1.0-settle);
                     interpolate(from, to, spring)
                 }
                 _ => interpolate(from, to, t),

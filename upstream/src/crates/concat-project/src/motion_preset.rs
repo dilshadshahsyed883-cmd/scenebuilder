@@ -393,7 +393,7 @@ impl MotionPreset {
             ),
             Self::PushOut => (
                 KeyProperty::Scale,
-                (clip.scale * 1.18).min(ranges::MAX_SCALE),
+                (clip.scale * (1.0 + 0.18 * strength)).min(ranges::MAX_SCALE),
                 clip.scale,
                 last,
             ),
@@ -412,6 +412,8 @@ impl MotionPreset {
             Self::OpacityPulse => (KeyProperty::Opacity, clip.opacity,
                 clip.opacity * 0.65, last),
         };
+        // Push Out scales its starting displacement, not its neutral target.
+        let strength = if self == Self::PushOut { 1.0 } else { strength };
         let final_value = match property {
             KeyProperty::Scale => (first + (final_value - first) * strength)
                 .clamp(ranges::MIN_SCALE, ranges::MAX_SCALE),

@@ -11,6 +11,12 @@ use crate::Command;
 use crate::model::{Clip, ClipKey, ClipKind, KeyEase, KeyProperty, ranges};
 use crate::motion_preset::PresetError;
 
+// A displaced damped oscillator released from rest: the sine term cancels
+// the derivative of the exponential envelope at the release instant.
+fn damped_release(t:f64,decay:f64,frequency:f64)->f64{
+    (-decay*t).exp()*((frequency*t).cos()+decay/frequency*(frequency*t).sin())
+}
+
 /// Stable IDs are used by app preferences, never by the project manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhysicsPreset {
@@ -141,7 +147,7 @@ impl PhysicsPreset {
         let fade = (-5.0 * u / c.intensity).exp();
         let result = match (self, property) {
             (Self::SpringSlide, KeyProperty::OffsetX) =>
-                clip.offset_x - 0.18 * fade * (6.0 * PI * u).cos(),
+                clip.offset_x - 0.18 * damped_release(u,5.0/c.intensity,6.0*PI),
             (Self::FloatingBob, KeyProperty::OffsetY) =>
                 clip.offset_y + 0.045 * (4.0 * PI * u).sin(),
             (Self::RecoilKick, KeyProperty::OffsetX) =>
@@ -161,9 +167,9 @@ impl PhysicsPreset {
             (Self::ZigzagDrift, KeyProperty::OffsetY) =>
                 clip.offset_y + 0.04 * fade * (8.0 * PI * u).sin(),
             (Self::TumbleSettle, KeyProperty::Rotation) =>
-                clip.rotation + 20.0 * fade * (5.0 * PI * u).cos(),
+                clip.rotation + 20.0 * damped_release(u,5.0/c.intensity,5.0*PI),
             (Self::TumbleSettle, KeyProperty::Scale) =>
-                clip.scale * (1.0 + 0.12 * fade * (5.0 * PI * u).cos()),
+                clip.scale * (1.0 + 0.12 * damped_release(u,5.0/c.intensity,5.0*PI)),
             _ => unreachable!("only supported extended properties are sampled"),
         };
         let base = match property {
@@ -267,7 +273,7 @@ impl PhysicsPreset {
             }
             Self::Pendulum => {
                 // Small-angle damped pendulum, with angular drag.
-                clip.rotation + 9.0 * (-4.5 * t / controls.intensity).exp() * (6.0 * PI * t).cos()
+                clip.rotation + 9.0 * damped_release(t,4.5/controls.intensity,6.0*PI)
             }
             Self::GravityBounce => {
                 // Ballistic fall and restitution at each ground impact.
