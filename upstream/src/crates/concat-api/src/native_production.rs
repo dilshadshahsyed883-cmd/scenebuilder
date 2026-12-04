@@ -1088,6 +1088,17 @@ pub fn validate_overlay_gradient(g:&Value)->Result<Value,ApiError>{
     if !g.as_object().is_some_and(|o|o.len()==3){return Err(invalid("Specify start color, end color and gradient angle"));}
     Ok(json!({"from":overlay_hex(&g["from"])?,"to":overlay_hex(&g["to"])?,"angle":number(&g["angle"],-360.0,360.0)?}))
 }
+/// Visual layer index -> persistent linked slot. The order of the recipe
+/// remains the visual stacking order; only its identity map is permuted.
+pub fn template_layer_slots(recipe:&Value,count:usize)->Result<Vec<usize>,ApiError>{
+    if count==0||count>24{return Err(invalid("Invalid template layer count"));}
+    let Some(raw)=recipe.get("templateLayerSlots")else{return Ok((0..count).collect());};
+    let slots=raw.as_array().filter(|a|a.len()==count).ok_or_else(||invalid("Invalid template layer slot map"))?
+        .iter().map(|v|v.as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|*n<count).ok_or_else(||invalid("Invalid template layer slot"))).collect::<Result<Vec<_>,_>>()?;
+    if slots.iter().copied().collect::<std::collections::BTreeSet<_>>().len()!=count{return Err(invalid("Duplicate template layer slot"));}
+    Ok(slots)
+}
+
 pub fn overlay_operation_schema()->Value{
     let num=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
     let color=json!({"type":"string","minLength":7,"maxLength":9});
@@ -1148,6 +1159,7 @@ pub fn overlay_operation_schema()->Value{
         "asTemplate":{"type":"boolean","description":"Custom saved scene only; collapse its outer native compound group into one timeline clip."},
         "expectedTemplateRevision":{"type":"string","minLength":1,"maxLength":64,"description":"Optional saved-template revision guard; reject stale drafts."},
         "templateLinkId":{"type":"string","minLength":1,"maxLength":128},
+        "templateLayerSlots":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"integer","minimum":0,"maximum":23}},
         "typographyOnly":{"type":"boolean","description":"Library classification for authored typography presets."},
         "typographyInstance":{"type":"boolean","description":"Preserve the authored Typography inspector identity."},
         "templateLinkBaseline":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"color":{"type":"string","maxLength":9},"strokeColor":{"type":"string","maxLength":9},"background":{"type":"string","maxLength":9},"fill":{"type":"string","maxLength":9},"stroke":{"type":"string","maxLength":9}},"additionalProperties":false}},
@@ -2577,6 +2589,10 @@ pub trait NativeEditor {
             _=>return Err(invalid("Supply exactly one preset or a custom layer list")),
         };
         let background=op["background"].as_str().unwrap_or("original");
+        let link_slots=if op.get("templateLinkId").is_some(){Some(template_layer_slots(op,layers.len())?)}else{
+            if op.get("templateLayerSlots").is_some(){return Err(invalid("Template slots require a master identity"));}
+            None
+        };
         if op.get("templateLinkId").is_some()&&(background!="original"||layers.len()==1&&layers[0]["kind"]!="text"){return Err(invalid("Linked placement requires an intact saved composition or title"));}
         if let Some(raw)=op.get("templateLinkBaseline"){
             if op["templateLinkId"].as_str().is_none()||!raw.as_array().is_some_and(|a|a.len()==layers.len()){return Err(invalid("Linked baseline must match saved layer slots"));}
@@ -2836,7 +2852,7 @@ pub trait NativeEditor {
                     if let Some(paint)=op["templateLinkBaseline"].get(ids.len()).and_then(Value::as_object){
                         for (key,value) in paint{if baseline.get(key).is_some(){baseline[key]=value.clone();}}
                     }
-                    self.apply_result(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{typography_link:Some(json!({"id":master,"slot":ids.len(),"baseline":baseline})),..Default::default()}}).map_err(ApiError::failed)?;
+                    self.apply_result(Command::UpdateClip{clip_id:id.clone(),patch:ClipPatch{typography_link:Some(json!({"id":master,"slot":link_slots.as_ref().ok_or_else(||invalid("Missing template slots"))?[ids.len()],"baseline":baseline})),..Default::default()}}).map_err(ApiError::failed)?;
                 }
             }
             ids.push(id);

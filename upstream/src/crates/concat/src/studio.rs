@@ -5022,7 +5022,7 @@ impl Studio {
     // Match layer roles without relying on the current timeline track order.
     // Persisted links win; for independent compositions accept only a unique
     // role match, rather than silently assigning style to ambiguous layers.
-    fn typography_layer_slots(members:&[&Clip],layers:&[serde_json::Value],master:Option<&str>)->Option<Vec<usize>>{
+    fn typography_layer_slots(members:&[&Clip],layers:&[serde_json::Value],master:Option<&str>,stable_slots:&[usize])->Option<Vec<usize>>{
         if members.len()!=layers.len(){return None;}
         let mut candidates=Vec::with_capacity(members.len());
         for c in members{
@@ -5036,7 +5036,7 @@ impl Studio {
             }).map(|(i,_)|i).collect::<Vec<_>>();
             if let Some(link)=c.extra.get("concatTypographyLink").filter(|v|master.is_some()&&v["id"].as_str()==master){
                 let slot=usize::try_from(link["slot"].as_u64()?).ok()?;
-                slots.retain(|i|*i==slot);
+                slots.retain(|i|stable_slots.get(*i)==Some(&slot));
             }else if slots.len()>1{
                 let spatial=slots.iter().copied().filter(|i|{
                     let l=&layers[*i];
@@ -5084,6 +5084,7 @@ impl Studio {
             let recipe=lib.templates.get(name).ok_or("Saved template missing")?;
             let layers=recipe["layers"].as_array().ok_or("Saved template has no layers")?;
             let master=recipe["templateLinkId"].as_str();
+            let stable_slots=concat_api::native_production::template_layer_slots(recipe,layers.len()).map_err(|e|e.message)?;
             if !layers.iter().any(|v|v["kind"]=="text"){return Err("Template has no typography layer".into());}
             let groups=if scope==1{vec![self.typography_save_target().ok_or("Select editable typography")?.0]}else{
                 self.timeline().clips.iter().filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned).or_else(||Self::typography_title(c).then(||c.id.clone()))).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
@@ -5092,7 +5093,7 @@ impl Studio {
             for group in groups{
                 let members=self.typography_members(&group);
                 if members.len()!=layers.len()||members.iter().any(|c|(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){continue;}
-                let Some(slots)=Self::typography_layer_slots(&members,layers,master)else{
+                let Some(slots)=Self::typography_layer_slots(&members,layers,master,&stable_slots)else{
                     if scope==1{return Err("Selected composition has incompatible or ambiguous layer roles".into());}
                     continue;
                 };
@@ -5173,6 +5174,7 @@ impl Studio {
             let master=recipe.and_then(|v|v["templateLinkId"].as_str());
             let layers=recipe.and_then(|v|v["layers"].as_array());
             if mode!=2&&(master.is_none()||layers.is_none()){return Err("Invalid master template".into());}
+            let stable_slots=if let Some(recipe)=recipe{concat_api::native_production::template_layer_slots(recipe,layers.ok_or("Master layers missing")?.len()).map_err(|e|e.message)?}else{Vec::new()};
             let groups=if mode==1{
                 self.timeline().clips.iter().filter(|c|c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master).map(|c|concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str()).to_owned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
             }else{vec![self.typography_save_target().ok_or("Select editable typography")?.0]};
@@ -5181,7 +5183,7 @@ impl Studio {
                 let members=self.typography_members(&group);
                 if members.is_empty()||members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)||(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))){return Err("Linked target contains protected layers".into());}
                 let slots=if mode==0{
-                    Some(Self::typography_layer_slots(&members,layers.ok_or("Master layers missing")?,master)
+                    Some(Self::typography_layer_slots(&members,layers.ok_or("Master layers missing")?,master,&stable_slots)
                         .ok_or("Master layout is incompatible or has ambiguous layer roles")?)
                 }else{
                     if mode==1&&layers.is_some_and(|ls|ls.len()!=members.len()){return Err("Master layout changed; relink a compatible composition".into());}
@@ -5194,15 +5196,17 @@ impl Studio {
                     let link=c.extra.get("concatTypographyLink");
                     let index=if mode==1{
                         let slot=link.filter(|v|v["id"].as_str()==master).and_then(|v|v["slot"].as_u64()).and_then(|i|usize::try_from(i).ok()).ok_or("Linked layer identity changed; relink the composition")?;
-                        let layer=layers.and_then(|ls|ls.get(slot)).ok_or("Master layer missing")?;
+                        let visual_index=stable_slots.iter().position(|s|*s==slot).ok_or("Master layer slot missing")?;
+                        let layer=layers.and_then(|ls|ls.get(visual_index)).ok_or("Master layer missing")?;
                         if !used_slots.insert(slot)||match c.kind{model::ClipKind::Text=>layer["kind"]!="text",model::ClipKind::Shape=>layer["kind"]!="shape"||c.shape.as_ref().is_none_or(|shape|layer["shape"].as_str()!=Some(shape.kind.id())),_=>true}{return Err("Master layer identity changed".into());}
-                        slot
+                        visual_index
                     }else{slots.as_ref().map_or(position,|slots|slots[position])};
+                    let stable_slot=if mode==2{position}else{*stable_slots.get(index).ok_or("Master layer slot missing")?};
                     let (field,value)=match mode{
-                        0=>{if link.is_some_and(|v|v["id"].as_str()==master&&v["slot"].as_u64()==Some(index as u64)){continue;}("typographyLink",serde_json::json!({"id":master,"slot":index}))},
+                        0=>{if link.is_some_and(|v|v["id"].as_str()==master&&v["slot"].as_u64()==Some(stable_slot as u64)){continue;}("typographyLink",serde_json::json!({"id":master,"slot":stable_slot}))},
                         2=>{if link.is_none(){continue;}("typographyLink",serde_json::Value::Null)},
                         _=>{
-                            if link.is_none_or(|v|v["id"].as_str()!=master||v["slot"].as_u64()!=Some(index as u64)){return Err("Linked layer identity changed; relink the composition".into());}
+                            if link.is_none_or(|v|v["id"].as_str()!=master||v["slot"].as_u64()!=Some(stable_slot as u64)){return Err("Linked layer identity changed; relink the composition".into());}
                             let layer=&layers.expect("master layers")[index];
                             let mut style=serde_json::Map::new();
                             let keys:&[&str]=if c.kind==model::ClipKind::Text{&["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop"]}else{&["fill","stroke"]};
@@ -5212,7 +5216,7 @@ impl Studio {
                             let old=&link.expect("checked link")["baseline"];
                             style.retain(|key,value|current[key.as_str()]==old[key.as_str()]&&current[key.as_str()]!=*value);
                             if style.is_empty(){continue;}
-                            ("typographySync",serde_json::json!({"id":master,"slot":index,"style":style}))
+                            ("typographySync",serde_json::json!({"id":master,"slot":stable_slot,"style":style}))
                         }
                     };
                     params.push(serde_json::json!({"clipId":c.id,"field":field,"value":value.to_string()}));
@@ -5563,18 +5567,19 @@ impl Studio {
             let recipe=if matches!(mode,"save"|"update"){
                 if typography{
                     let (target,grouped)=self.typography_save_target().ok_or("Select editable text or a text composition")?;
-                    if mode=="update"{
-                        concat_mcp::production::overlay_library::validate_update_slots(&self.host.dirs.config,self.project(),&target,grouped,true,id).map_err(|e|e.message)?;
-                    }
                     let mut recipe=concat_api::native_production::typography_snapshot(self.project(),&target,grouped,&self.host.dirs.config).map_err(|e|e.message)?;
+                    if mode=="update"{
+                        concat_mcp::production::overlay_library::remap_update_slots(&self.host.dirs.config,self.project(),&target,grouped,true,id,&mut recipe).map_err(|e|e.message)?;
+                    }
                     if mode=="save"{recipe["typographyOnly"]=serde_json::json!(true);}
                     Some(recipe)
                 }else{
                     let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
+                    let mut recipe=concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?;
                     if mode=="update"{
-                        concat_mcp::production::overlay_library::validate_update_slots(&self.host.dirs.config,self.project(),&group,true,false,id).map_err(|e|e.message)?;
+                        concat_mcp::production::overlay_library::remap_update_slots(&self.host.dirs.config,self.project(),&group,true,false,id,&mut recipe).map_err(|e|e.message)?;
                     }
-                    Some(concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?)
+                    Some(recipe)
                 }
             }else{None};
             let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});

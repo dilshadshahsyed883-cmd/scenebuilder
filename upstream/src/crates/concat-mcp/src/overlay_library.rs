@@ -64,30 +64,73 @@ fn persist(config:&Path,lib:&Library)->Result<(),ApiError>{
     if result.is_err(){let _=fs::remove_file(&tmp);}result.map_err(fail)
 }
 
-/// Do not overwrite a master with a linked source whose saved slots have
-/// been reordered. Snapshots intentionally follow the current visual stack;
-/// silently assigning old slot numbers to new layers would corrupt sync.
-pub fn validate_update_slots(config:&Path,project:&concat_project::model::Project,target:&str,grouped:bool,typography:bool,id:&str)->Result<(),ApiError>{
+/// Build a stable slot permutation from the selected source and the master.
+/// Existing linked identities are authoritative; unmatched layers must have
+/// a unique compatible role. Never reorder the actual recipe or hierarchy.
+pub fn remap_update_slots(config:&Path,project:&concat_project::model::Project,target:&str,grouped:bool,typography:bool,id:&str,recipe:&mut Value)->Result<(),ApiError>{
     let key=id.strip_prefix("custom:").ok_or_else(||invalid("Choose an existing custom preset"))?;
     let lib=load(config)?;
     let master=lib.templates.get(key).ok_or_else(||invalid("Preset no longer exists"))?;
     let master_id=master["templateLinkId"].as_str().ok_or_else(||invalid("Missing template identity"))?;
+    let old=master["layers"].as_array().ok_or_else(||invalid("Missing master layers"))?;
+    let new=recipe["layers"].as_array().ok_or_else(||invalid("Missing source layers"))?;
     let t=project.active();
     let mut members=t.clips.iter().filter(|c|if grouped{concat_project::drag_edit::group_of(c)==Some(target)}else{c.id==target&&concat_project::drag_edit::group_of(c).is_none()}).collect::<Vec<_>>();
     let track=|c:&concat_project::model::Clip|t.tracks.iter().position(|tr|tr.id==c.track_id).unwrap_or(usize::MAX);
-    if typography{
-        members.sort_by(|a,b|track(a).cmp(&track(b)).then_with(||a.start.total_cmp(&b.start)).then_with(||a.id.cmp(&b.id)));
-    }else{
-        members.sort_by_key(|c|track(c));
+    if typography{members.sort_by(|a,b|track(a).cmp(&track(b)).then_with(||a.start.total_cmp(&b.start)).then_with(||a.id.cmp(&b.id)));}
+    else{members.sort_by_key(|c|track(c));}
+    if members.len()!=new.len(){return Err(invalid("Source layer count changed"));}
+    if !old.iter().any(|l|l["kind"]=="text")&&!new.iter().any(|l|l["kind"]=="text"){
+        recipe["expectedTemplateRevision"]=json!(super::revision(master));
+        return Ok(());
     }
-    let linked=members.iter().enumerate().filter_map(|(index,c)|c.extra.get("concatTypographyLink")
-        .filter(|v|v["id"].as_str()==Some(master_id)).map(|v|(index,v)));
-    for (index,link) in linked{
-        if master["layers"].as_array().is_none_or(|layers|layers.len()!=members.len())
-            ||link["slot"].as_u64()!=Some(index as u64){
-            return Err(invalid("Linked layer order or count changed; restore the master layout or save a new preset"));
+    if old.len()!=new.len(){return Err(invalid("Master layer count changed; save a new preset"));}
+    let old_slots=concat_api::native_production::template_layer_slots(master,old.len())?;
+    let role=|a:&Value,b:&Value|a["kind"]==b["kind"]&&(a["kind"]!="shape"||a["shape"]==b["shape"]);
+    let mut candidates=Vec::new();
+    for (i,c) in members.iter().enumerate(){
+        let mut choices=old.iter().enumerate().filter(|(_,l)|role(l,&new[i])).map(|(j,_)|j).collect::<Vec<_>>();
+        if let Some(link)=c.extra.get("concatTypographyLink").filter(|v|v["id"].as_str()==Some(master_id)){
+            let slot=link["slot"].as_u64().ok_or_else(||invalid("Invalid linked source slot"))?;
+            choices.retain(|j|old_slots[*j] as u64==slot);
+        }else if choices.len()>1{
+            let exact=choices.iter().copied().filter(|j|old[*j]==new[i]).collect::<Vec<_>>();
+            if !exact.is_empty(){choices=exact;}
+            else{
+                let named=choices.iter().copied().filter(|j|match new[i]["kind"].as_str(){
+                    Some("text")=>old[*j]["content"]==new[i]["content"],
+                    Some("shape")=>old[*j]["name"]==new[i]["name"],
+                    Some("image"|"video")=>old[*j]["assetId"]==new[i]["assetId"],
+                    _=>false,
+                }).collect::<Vec<_>>();
+                if !named.is_empty(){choices=named;}
+                if choices.len()>1{
+                    let spatial=choices.iter().copied().filter(|j|[("offsetX",0.0),("offsetY",0.0),("scale",1.0),("rotation",0.0)].iter()
+                        .all(|(k,d)|(old[*j][*k].as_f64().unwrap_or(*d)-new[i][*k].as_f64().unwrap_or(*d)).abs()<1e-5)).collect::<Vec<_>>();
+                    if !spatial.is_empty(){choices=spatial;}
+                }
+            }
         }
+        candidates.push(choices);
     }
+    let mut assigned=vec![None;new.len()];
+    let mut used=std::collections::BTreeSet::new();
+    loop{
+        let mut progress=false;
+        for (i,choices) in candidates.iter_mut().enumerate(){
+            if assigned[i].is_some(){continue;}
+            choices.retain(|j|!used.contains(j));
+            match choices.as_slice(){
+                []=>return Err(invalid("Incompatible master layer identity; save a new preset")),
+                [j]=>{assigned[i]=Some(old_slots[*j]);used.insert(*j);progress=true;},
+                _=>{}
+            }
+        }
+        if !progress{break;}
+    }
+    let slots=assigned.into_iter().collect::<Option<Vec<_>>>().ok_or_else(||invalid("Ambiguous master layer identity; link the source before reordering"))?;
+    recipe["templateLayerSlots"]=json!(slots);
+    recipe["expectedTemplateRevision"]=json!(super::revision(master));
     Ok(())
 }
 
@@ -117,7 +160,16 @@ pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiErro
             if !recipe.is_object(){return Err(invalid("Expected editable recipe object"));}
             let stable_id=if mode=="update"{lib.templates.get(key).and_then(|v|v["templateLinkId"].as_str()).ok_or_else(||invalid("Missing template identity"))?.to_owned()}
                 else{format!("typography-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos())};
+            if mode=="update"{
+                let previous=lib.templates.get(key).ok_or_else(||invalid("Preset no longer exists"))?;
+                let expected=recipe.as_object_mut().and_then(|m|m.remove("expectedTemplateRevision"));
+                if expected.as_ref().and_then(Value::as_str)!=Some(super::revision(previous).as_str()){
+                    return Err(invalid("Master changed; select it again before updating"));
+                }
+            }
             recipe["templateLinkId"]=json!(stable_id);
+            let count=recipe["layers"].as_array().map_or(0,Vec::len);
+            concat_api::native_production::template_layer_slots(&recipe,count)?;
             if mode=="update"&&lib.templates.get(key).is_some_and(|old|old["typographyOnly"]==true){recipe["typographyOnly"]=json!(true);}
             super::validate_overlay_operation(&recipe)?;
             lib.templates.insert(key.to_owned(),recipe);result=format!("custom:{key}");
@@ -207,6 +259,7 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
         if linked&&!collapse{return Err(invalid("Linked insertion requires asTemplate"));}
         if linked{
             resolved["templateLinkId"]=recipe["templateLinkId"].clone();
+            resolved["templateLayerSlots"]=json!(concat_api::native_production::template_layer_slots(recipe,layers.len())?);
             let baseline=recipe["layers"].as_array().ok_or_else(||invalid("Missing master layers"))?.iter().map(|layer|{
                 let mut paint=serde_json::Map::new();
                 for key in ["color","strokeColor","background","fill","stroke"]{
