@@ -444,8 +444,8 @@ impl CanvasMotionPreset {
                 // Retain the authored baseline (e.g. video scale 130%, Y +9).
                 // Conservative zoom-derived travel budget; exact crop coverage
                 // remains dependent on source aspect and the fixed viewport.
-                let base = clip.scale.max(1.0);
-                let target = (base * scale).clamp(1.0, crate::model::ranges::MAX_SCALE);
+                let base = clip.scale.clamp(crate::model::ranges::MIN_SCALE, crate::model::ranges::MAX_SCALE);
+                let target = (base * scale).clamp(crate::model::ranges::MIN_SCALE, crate::model::ranges::MAX_SCALE);
                 let room = ((target / base - 1.0) / 2.0).max(0.0);
                 let limit = crate::model::ranges::MAX_OFFSET;
                 (target,
