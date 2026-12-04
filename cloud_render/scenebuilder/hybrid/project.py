@@ -268,6 +268,15 @@ def positive_time(value, name):
     return result
 
 
+def checked_easing(curve, context):
+    """Validate native easing before accepting a render plan."""
+    if curve is None or (isinstance(curve, str) and curve in ("linear", *EASE)):
+        return curve
+    if isinstance(curve, (list, tuple)) and len(curve) == 4:
+        return tuple(number(value, context) for value in curve)
+    raise ValueError(f"Invalid {context}")
+
+
 def ease(fraction, curve):
     if isinstance(curve, str):
         curve = EASE.get(curve)
@@ -571,14 +580,11 @@ def _compound_plan(timeline, track_order):
             curve = key.get("ease", "linear")
             if not 0 <= at <= 1:
                 raise ValueError("Invalid compound keyframe")
-            if isinstance(curve, list) and len(curve) == 4:
-                curve = tuple(number(v, "compound key easing") for v in curve)
-                if curve == (0, 0, 1, 1):
-                    curve = None
-            elif isinstance(curve, str):
-                curve = EASE.get(curve)
-            else:
-                curve = None
+            curve = checked_easing(curve, "compound key easing")
+            target = mask_keys if prop in MASK_KEYS else keys
+            channel = prop if prop in MASK_KEYS else KEYS[prop]
+            if at in target.setdefault(channel, {}):
+                raise ValueError(f"Duplicate compound keyframe {prop} on {ident}")
             if prop in MASK_KEYS:
                 lo, hi = MASK_BOUNDS[prop]
                 value = number(key.get("value"), prop)
@@ -1268,7 +1274,10 @@ def _plan_project(document, timeline, resolve_media):
             at = number(key.get("at"), f"key position on {ident}")
             if not 0 <= at <= 1:
                 raise ValueError(f"Clip {ident} has a key outside its duration")
-            keys.setdefault(name, {})[at] = (at, number(key.get("value"), f"key value on {ident}"), key.get("ease"))
+            if at in keys.setdefault(name, {}):
+                raise ValueError(f"Duplicate GPU keyframe {key['property']} on {ident}")
+            keys[name][at] = (at, number(key.get("value"), f"key value on {ident}"),
+                              checked_easing(key.get("ease"), f"key easing on {ident}"))
         picture = Picture(ident, kind, None if kind in ("layer", "shape") else resolve_media(item),
                           span, source, speed, constants,
                           {key: sorted(points.values()) for key, points in keys.items()},
