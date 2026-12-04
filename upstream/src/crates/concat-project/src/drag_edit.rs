@@ -31,7 +31,9 @@ pub fn collapsed_group_ids(clip:&Clip)->Vec<String>{
     group_ancestors(clip).into_iter().chain(group_of(clip)).filter(|g|is_group_collapsed(clip,g)).map(str::to_owned).collect()
 }
 pub fn set_collapsed_group_ids(clip:&mut Clip,ids:Vec<String>){
-    let ids=ids.into_iter().filter(|g|clip_in_group(clip,g)).collect::<Vec<_>>();
+    // Persist in hierarchy order, dropping duplicates and stale identities.
+    let ids=group_ancestors(clip).into_iter().chain(group_of(clip))
+        .filter(|g|ids.iter().any(|id|id==g)).map(str::to_owned).collect::<Vec<_>>();
     let outer=group_of(clip).is_some_and(|g|ids.iter().any(|id|id==g));
     clip.extra.remove(COLLAPSED_GROUP_KEY);
     if outer{clip.extra.insert(COLLAPSED_GROUP_KEY.into(),serde_json::Value::Bool(true));}
@@ -778,6 +780,17 @@ mod tests {
         let mut mint = IdMint::default();
         mint.adopt_project(p);
         mint
+    }
+
+    #[test]
+    fn collapsed_metadata_is_canonical_and_discards_stale_ids() {
+        let mut p = fixture();
+        let c = Arc::make_mut(&mut p.active_mut().clips[0]);
+        c.extra.insert(GROUP_KEY.into(), serde_json::json!("outer"));
+        set_group_ancestors(c, vec!["inner".into()]);
+        set_collapsed_group_ids(c, vec!["outer".into(), "stale".into(), "inner".into(), "outer".into()]);
+        assert_eq!(c.extra.get(COLLAPSED_GROUPS_KEY), Some(&serde_json::json!(["inner", "outer"])));
+        assert_eq!(visible_compound_group(c), Some("outer"));
     }
 
     #[test]
