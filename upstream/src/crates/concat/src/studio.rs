@@ -4978,7 +4978,7 @@ impl Studio {
 
     // Smart template inspector uses the existing catalogue row model, with
     // group = native layer index, category = override field and description = draft value.
-    pub(crate) fn smart_template_fields(&self,id:&str)->Result<Vec<CatalogueEntryData>,String>{
+    pub(crate) fn smart_template_draft(&self,id:&str)->Result<(f32,Vec<CatalogueEntryData>),String>{
         let name=id.strip_prefix("custom:").ok_or("Choose a saved template")?;
         let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
         let recipe=lib.templates.get(name).ok_or("Template no longer exists")?;
@@ -5002,7 +5002,8 @@ impl Studio {
                     category:field.into(),group:index as i32,description:value.into(),art:slint::Image::default(),favourite:false});
             }
         }
-        Ok(rows)
+        let duration=recipe["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0).ok_or("Invalid saved template duration")?;
+        Ok((duration as f32,rows))
     }
 
     fn selected_template_instance(&self)->Option<(String,Vec<CatalogueEntryData>)>{
@@ -5205,6 +5206,9 @@ impl Studio {
         if self.session.is_none(){return;}
         if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting templates",true);return;}
         let start=f64::from(self.playhead.max(0.0));
+        if fields.iter().any(|row|row.category.as_str()=="content"&&row.description.is_empty()){
+            self.notify("Template text cannot be empty. Enter text before applying.",true);return;
+        }
         let overrides=fields.iter().filter(|row|!row.description.is_empty()).map(|row|serde_json::json!({
             "layerIndex":row.group,"field":row.category.as_str(),"value":row.description.as_str()
         })).collect::<Vec<_>>();
@@ -11456,7 +11460,9 @@ impl Studio {
             overlays.set_preset_label(if overlays.get_smart_template_mode() { "Choose typography".into() } else { "Choose a preset".into() });
             overlays.set_template_fields(ModelRc::new(VecModel::from(Vec::<CatalogueEntryData>::new())));
         }
-        overlays.set_group_id(self.selected_overlay_group().unwrap_or_default().into());
+        let selected_group=self.selected_overlay_group().filter(|group|!overlays.get_smart_template_mode()||self.timeline().clips.iter().any(|clip|
+            clip.kind==model::ClipKind::Text&&concat_project::drag_edit::group_of(clip)==Some(group.as_str())));
+        overlays.set_group_id(selected_group.unwrap_or_default().into());
         let (instance_group,instance_fields)=self.selected_template_instance().unwrap_or_default();
         let old_fields=overlays.get_instance_fields();
         if overlays.get_instance_group().as_str()!=instance_group.as_str()||old_fields.row_count()!=instance_fields.len()||

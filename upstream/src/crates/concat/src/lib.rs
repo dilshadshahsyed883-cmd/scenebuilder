@@ -913,9 +913,21 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                     let controls=app.global::<OverlayControls>();
                     controls.set_selected_custom(name.into());
                     if controls.get_smart_template_mode(){
-                        let mut rows=Vec::new();
-                        Shell::with(|shell,_|{rows=shell.studio.borrow().smart_template_fields(id.as_str()).unwrap_or_default();});
-                        controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
+                        let mut draft=None;
+                        Shell::with(|shell,_|{
+                            let mut studio=shell.studio.borrow_mut();
+                            match studio.smart_template_draft(id.as_str()){
+                                Ok(value)=>draft=Some(value),
+                                Err(error)=>studio.notify(&error,true),
+                            }
+                        });
+                        if let Some((duration,rows))=draft{
+                            controls.set_typography_duration(duration);
+                            controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
+                        }else{
+                            controls.set_selected_custom("".into());
+                            controls.set_template_fields(ModelRc::new(VecModel::from(Vec::<CatalogueEntryData>::new())));
+                        }
                     }
                 }
             }
@@ -972,6 +984,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         Shell::with(|shell,app|{
             let controls=app.global::<OverlayControls>();
             let mut studio=shell.studio.borrow_mut();
+            if controls.get_smart_template_mode() && matches!(mode.as_str(),"save"|"update") && controls.get_group_id().is_empty(){
+                studio.notify("Select an editable composition containing text",true);
+                return;
+            }
             if let Some(updated)=studio.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str()){
                 if mode.as_str()=="delete"&&controls.get_preset().as_str()==id.as_str(){
                     controls.set_selected_custom("".into());
@@ -984,7 +1000,17 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                         controls.set_preset(updated.as_str().into());
                         controls.set_preset_label(name.into());
                         if controls.get_smart_template_mode(){
-                            controls.set_template_fields(ModelRc::new(VecModel::from(studio.smart_template_fields(&updated).unwrap_or_default())));
+                            match studio.smart_template_draft(&updated){
+                                Ok((duration,rows))=>{
+                                    controls.set_typography_duration(duration);
+                                    controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
+                                },
+                                Err(error)=>{
+                                    studio.notify(&error,true);
+                                    controls.set_selected_custom("".into());
+                                    controls.set_template_fields(ModelRc::new(VecModel::from(Vec::<CatalogueEntryData>::new())));
+                                }
+                            }
                         }
                     }
                 }

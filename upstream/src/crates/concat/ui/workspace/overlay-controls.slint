@@ -9,6 +9,7 @@ export global OverlayControls {
     in-out property <string> preset: "newspaper";
     in-out property <string> preset-label: "Newspaper";
     in-out property <float> duration: 5;
+    in-out property <float> typography-duration: 5;
     in-out property <int> background-mode: 0;
     in-out property <string> background-color: "#000000";
     in-out property <float> background-opacity: 0.55;
@@ -159,8 +160,8 @@ export component TypographyInspector inherits VerticalLayout {
         changed(index) => { OverlayControls.typography-scope = index; }
     }
     if OverlayControls.typography-scope == 0: Param {
-        label: "Duration"; value <=> OverlayControls.duration;
-        minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s";
+        label: "Duration"; value <=> OverlayControls.typography-duration;
+        minimum: 0.034; maximum: 14400; step: 0.1; default-value: 5; unit: "s";
     }
     layers := SectionHeader { title: "Editable Layers"; collapsible: true; }
     if layers.open: VerticalLayout {
@@ -261,7 +262,7 @@ export component TypographyApplyBar inherits VerticalLayout {
         enabled: OverlayControls.selected-custom != "" && (OverlayControls.typography-scope != 1 || OverlayControls.group-id != "");
         clicked => {
             if OverlayControls.typography-scope == 0 {
-                OverlayControls.apply-template(OverlayControls.preset,OverlayControls.duration,OverlayControls.link-on-insert);
+                OverlayControls.apply-template(OverlayControls.preset,OverlayControls.typography-duration,OverlayControls.link-on-insert);
             } else {
                 OverlayControls.apply-typography-style(OverlayControls.preset,OverlayControls.typography-scope,OverlayControls.typography-style-mode,OverlayControls.typography-motion-mode);
             }

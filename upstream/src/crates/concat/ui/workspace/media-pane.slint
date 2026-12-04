@@ -2122,6 +2122,8 @@ export component MediaPane inherits Rectangle {
     property <int> filter-section: 0; // Looks, Color
     property <int> overlay-section <=> OverlayControls.section; // Presets, PNG Assets, Custom, Favorites
     property <int> ordinary-overlay-section: 0;
+    property <string> ordinary-overlay-query: "";
+    property <string> typography-query: "";
     property <bool> smart-template-shelf-active: false;
     // Typography uses the same native editable composition library as Overlays.
     property <bool> typography-shelf: root.tab == 1 && root.text-category == 3;
@@ -2129,6 +2131,8 @@ export component MediaPane inherits Rectangle {
         OverlayControls.smart-template-mode = root.typography-shelf;
         if root.typography-shelf && !root.smart-template-shelf-active {
             root.ordinary-overlay-section = root.overlay-section;
+            root.ordinary-overlay-query = OverlayControls.query;
+            OverlayControls.query = root.typography-query;
             root.smart-template-shelf-active = true;
             root.overlay-section = 4;
             OverlayControls.selected-custom = "";
@@ -2137,6 +2141,8 @@ export component MediaPane inherits Rectangle {
             OverlayControls.refresh();
         } else if !root.typography-shelf && root.smart-template-shelf-active {
             root.smart-template-shelf-active = false;
+            root.typography-query = OverlayControls.query;
+            OverlayControls.query = root.ordinary-overlay-query;
             root.overlay-section = root.ordinary-overlay-section;
             OverlayControls.selected-custom = "";
             OverlayControls.preset = "newspaper";
