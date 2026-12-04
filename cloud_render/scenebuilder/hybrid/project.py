@@ -506,12 +506,15 @@ def _compound_plan(timeline, track_order):
     members (including audio/hidden clips), rank from visual members, and
     activate only explicitly styled parents. No source media is synthesized.
     """
-    if "concatCompoundStylesV1" not in timeline:
-        return {}, {}
-    styles = timeline["concatCompoundStylesV1"]
+    styles = timeline.get("concatCompoundStylesV1", {})
+    geometries = timeline.get("concatCompoundGeometryV1", {})
     if not isinstance(styles, dict) or len(styles) > 512:
         raise ValueError("Invalid compound parent styles")
-    nodes, paths = {}, {}
+    if not isinstance(geometries, dict) or len(geometries) > 512:
+        raise ValueError("Invalid compound parent geometries")
+    if not styles and not geometries:
+        return {}, {}
+    nodes, paths, member_windows = {}, {}, {}
     for clip in timeline["clips"]:
         inner = clip.get("concatClipGroupAncestors", [])
         # Match strict native admission for explicit compound documents.
@@ -533,6 +536,9 @@ def _compound_plan(timeline, track_order):
         end = start + positive_time(clip.get("duration"), "compound child duration")
         for i, ident in enumerate(ids):
             parent = ids[i+1] if i+1 < len(ids) else None
+            member_windows.setdefault(ident, []).append((start, end))
+            if len(member_windows[ident]) > 512:
+                raise ValueError("Compound exceeds 512 members")
             node = nodes.setdefault(ident, [parent, start, end, -1])
             if node[0] != parent:
                 raise ValueError("Compound node has multiple parents")
@@ -540,6 +546,25 @@ def _compound_plan(timeline, track_order):
             node[2] = max(node[2], end)
             if clip["kind"] != "audio":
                 node[3] = max(node[3], track_order[clip["trackId"]])
+    # Validate the same persisted geometry records as the native model.
+    # A geometry-only group gets a neutral render descriptor, not a saved style.
+    styles = dict(styles)
+    for ident, geometry in geometries.items():
+        if (not isinstance(ident, str) or not 1 <= len(ident) <= 128
+                or not isinstance(geometry, dict) or set(geometry) != {"start", "duration"}):
+            raise ValueError("Invalid compound parent geometry")
+        start = number(geometry["start"], "compound parent start")
+        duration = number(geometry["duration"], "compound parent duration")
+        end = start + duration
+        if start < 0 or duration < 1 / 60 or end > 360000:
+            raise ValueError("Invalid compound parent time window")
+        if ident not in nodes:
+            continue
+        if not any(a < end - 1e-9 and b > start + 1e-9
+                   for a, b in member_windows[ident]):
+            raise ValueError("Compound parent window does not intersect its contents")
+        nodes[ident][1:3] = [start, end]
+        styles.setdefault(ident, {})
     parents = {}
     bounds = {"scale": (.01, 100), "offsetX": (-10, 10), "offsetY": (-10, 10),
               "rotation": (-36000, 36000), "opacity": (0, 1),
@@ -598,7 +623,9 @@ def _compound_plan(timeline, track_order):
                 raise ValueError("Invalid compound effect")
             if effect.get("enabled", True) and effect["id"] not in allowed:
                 raise ValueError(f"Unsupported CUDA compound effect {effect['id']}")
-        span = FrameSpan(floor(start * FPS + .5), floor(end * FPS + .5))
+        # Native visibility is half-open at the actual timeline sample time.
+        # A sub-frame window can legitimately contain no 30 fps sample.
+        span = FrameSpan(floor(start * FPS + .5), max(floor(start * FPS + .5) + 1, floor(end * FPS + .5)))
         parent = Picture(ident, "compound", None, span, 0, 1, constants,
                          {name: sorted(points.values()) for name, points in keys.items()},
                          filters_for({"id": ident, "videoEffects": effects}, start, end-start),

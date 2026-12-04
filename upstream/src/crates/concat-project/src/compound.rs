@@ -610,10 +610,16 @@ pub fn render_specs(t:&Timeline)->Result<BTreeMap<String,CompoundRenderSpec>,Com
 }
 fn render_specs_with_styles(t:&Timeline,styles:&BTreeMap<String,CompoundStyle>)->Result<BTreeMap<String,CompoundRenderSpec>,CommandError>{
     let hierarchy=nodes(t)?;
-    if styles.is_empty(){return Ok(BTreeMap::new());}
+    // Geometry-only parents must also own a visible render window.
+    // Do not persist a synthetic style or activate ordinary groups.
+    let mut active_styles=styles.clone();
+    for id in parent_geometries(t)?.keys(){
+        active_styles.entry(id.clone()).or_default();
+    }
+    if active_styles.is_empty(){return Ok(BTreeMap::new());}
     let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
     let mut specs=BTreeMap::new();
-    for (id,style) in styles{
+    for (id,style) in &active_styles{
         let Some(node)=hierarchy.get(id)else{continue;};
         style.validate()?;
         if node.member_ids.iter().any(|id|t.clip(id).is_none_or(|c|!ranks.contains_key(c.track_id.as_str()))){
@@ -1182,11 +1188,16 @@ mod singleton_tests {
         set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:2.0,duration:3.0}),&[]).unwrap();
         let node=nodes(p.active()).unwrap().remove("g").unwrap();
         assert_eq!((node.origin,node.duration),(2.0,3.0));
+        let specs=render_specs(p.active()).unwrap();
+        assert_eq!((specs["g"].origin,specs["g"].duration),(2.0,3.0));
+        assert_eq!(specs["g"].style,CompoundStyle::default());
+        assert!(parent_styles(p.active()).unwrap().is_empty());
         assert_eq!(p.active().clip("a").unwrap().start,before.start);
         assert_eq!(p.active().clip("a").unwrap().duration,before.duration);
         set_parent_geometry(&mut p,"g",None,&[]).unwrap();
         let node=nodes(p.active()).unwrap().remove("g").unwrap();
         assert_eq!((node.origin,node.duration),(0.0,8.0));
+        assert!(render_specs(p.active()).unwrap().is_empty());
     }
 
     #[test]
