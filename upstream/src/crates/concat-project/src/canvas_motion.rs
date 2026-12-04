@@ -325,15 +325,22 @@ impl CanvasMotionPreset {
                     ease((u - peak) / (1.0 - peak)))
             };
             let mut scale = start + (finish - start) * leg;
+            // Fade supplemental impulses into/out of their checkpoints.
+            // Keep the original motion through the middle of each leg.
+            let gate=|q:f64|{
+                let x=q.clamp(0.0,1.0);
+                x*x*x*(10.0+x*(-15.0+6.0*x))
+            };
+            let checkpoint_gate=|q:f64|gate(q/0.15)*gate((1.0-q)/0.15);
             if self == Self::CenterPop {
                 // A fast impulse followed by a softer settle, unlike the
                 // ordinary centered Zoom. The pulse is zero at checkpoints.
                 let q = if u <= peak { u / peak }
                     else { (u - peak) / (1.0 - peak) };
                 scale += if u <= peak {
-                    0.10 * (std::f64::consts::PI * q).sin() * (1.0 - q)
+                    0.10 * (std::f64::consts::PI * q).sin() * (1.0 - q)*checkpoint_gate(q)
                 } else {
-                    0.035 * (2.0 * std::f64::consts::PI * q).sin() * (1.0 - q)
+                    0.035 * (2.0 * std::f64::consts::PI * q).sin() * (1.0 - q)*checkpoint_gate(q)
                 };
             } else if self == Self::SpringSettle {
                 // The spring has a damped overshoot/return, not a second copy
@@ -341,14 +348,14 @@ impl CanvasMotionPreset {
                 let q = if u <= peak { u / peak }
                     else { (u - peak) / (1.0 - peak) };
                 scale += 0.075 * (3.0 * std::f64::consts::PI * q).sin()
-                    * (-2.0 * q).exp() * (1.0 - q);
+                    * (-2.0 * q).exp() * (1.0 - q)*checkpoint_gate(q);
             } else if self == Self::PushPullZoom {
                 // Alternating inward/outward impulse within each leg. The
                 // universal Start/Peak/End values remain intact.
                 let q = if u <= peak { u / peak }
                     else { (u - peak) / (1.0 - peak) };
                 scale += 0.075 * (2.0 * std::f64::consts::PI * q).sin()
-                    * (std::f64::consts::PI * q).sin();
+                    * (std::f64::consts::PI * q).sin()*checkpoint_gate(q);
             }
             if self == Self::BreathingLoop {
                 // Exactly zero supplemental pulse at start, peak and end.
@@ -356,7 +363,8 @@ impl CanvasMotionPreset {
                 let cycles = ((clip.duration * controls.speed
                     / controls.duration_seconds).round() as i32).clamp(1, 12) as f64;
                 let wave = (std::f64::consts::TAU * cycles * u).sin().powi(2);
-                let envelope = u * (1.0 - u) * (u - peak).abs();
+                let envelope = u * (1.0 - u) * (u - peak).abs()
+                    * gate((u-peak).abs()/0.1);
                 scale += 0.12 * controls.strength * wave * envelope;
             }
             scale = if independent { scale.clamp(1.0, 2.0) } else { scale.clamp(0.05, 1.0) };
@@ -396,19 +404,19 @@ impl CanvasMotionPreset {
                     -0.22 * (std::f64::consts::PI * t).sin()],
                 Self::PinballJourney => {
                     let spots = [[-0.3,-0.25],[0.3,0.25],[-0.3,0.25],[0.0,0.0]];
-                    let leg = (t * 3.0).min(2.999999);
-                    let n = leg.floor() as usize;
+                    let leg = t * 3.0;
+                    let n = (leg.floor() as usize).min(spots.len()-2);
                     interpolate(spots[n], spots[n+1], ease(leg - n as f64))
                 }
                 Self::CornerRelay => {
                     let spots = [[-0.3,-0.3],[0.3,-0.3],[0.3,0.3],[-0.3,0.3],[0.0,0.0]];
-                    let leg = (t * 4.0).min(3.999999);
-                    let n = leg.floor() as usize;
+                    let leg = t * 4.0;
+                    let n = (leg.floor() as usize).min(spots.len()-2);
                     interpolate(spots[n], spots[n+1], ease(leg - n as f64))
                 }
                 Self::StaircaseMotion => {
-                    let q = (t * 6.0).min(5.999999);
-                    let step = q.floor() as i32;
+                    let q = t * 6.0;
+                    let step = (q.floor() as i32).min(5);
                     let next = ease(((q - step as f64) / 0.75).clamp(0.0,1.0));
                     let x = -0.3 + ((step + 1) / 2) as f64 * 0.2
                         + if step % 2 == 0 { 0.2 * next } else { 0.0 };

@@ -59,10 +59,10 @@ impl Ease {
         Ease { x1, y1, x2, y2 }
     }
 
-    /// Whether this is the straight line, to within a hair. What lets the
-    /// mixer skip resampling a ride that has nothing to resample.
+    /// Whether this is exactly a straight line. A near-linear authored
+    /// curve still carries its endpoint derivatives.
     pub fn is_linear(self) -> bool {
-        (self.x1 - self.y1).abs() < 1e-6 && (self.x2 - self.y2).abs() < 1e-6
+        self.x1 == self.y1 && self.x2 == self.y2
     }
 
     /// The eased fraction for a linear one.
@@ -98,6 +98,11 @@ pub fn bezier_y_at_x(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
     if x == 0.0 || x == 1.0 {
         return x;
+    }
+    // With these x control points, x(t) is exactly t. Generated Hermite
+    // tracks use this form; evaluate their polynomial without root error.
+    if x1 == 1.0/3.0 && x2 == 2.0/3.0 {
+        return bezier_axis(y1, y2, x);
     }
     let mut t = x;
 

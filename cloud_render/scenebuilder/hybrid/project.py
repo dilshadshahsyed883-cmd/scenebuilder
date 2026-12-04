@@ -274,12 +274,16 @@ def ease(fraction, curve):
     # Match concat_core::animate::Ease::apply and its bounded Newton solve.
     x1, x2 = min(max(x1, 0), 1), min(max(x2, 0), 1)
     fraction = min(max(fraction, 0.0), 1.0)
-    if fraction == 0 or fraction == 1 or (abs(x1 - y1) < 1e-6 and abs(x2 - y2) < 1e-6):
+    if fraction == 0 or fraction == 1 or (x1 == y1 and x2 == y2):
         return fraction
 
     def axis(t, p1, p2):
         inv = 1 - t
         return 3 * inv * inv * t * p1 + 3 * inv * t * t * p2 + t * t * t
+
+    # Hermite-generated tracks have an identity time axis.
+    if x1 == 1.0/3.0 and x2 == 2.0/3.0:
+        return axis(fraction, y1, y2)
 
     t = fraction
     for _ in range(8):
