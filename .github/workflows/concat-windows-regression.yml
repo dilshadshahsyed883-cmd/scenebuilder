@@ -12,7 +12,7 @@ on:
         description: Select regression group
         type: choice
         default: all
-        options: [all, project, mcp, tunnel, host, export, effects, gpu]
+        options: [all, project, mcp, tunnel, host, export, export-sfx, effects, gpu]
 
 permissions:
   contents: read
@@ -111,7 +111,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
           workspaces: upstream/src
-          key: windows-regression-v028-${{ matrix.group }}
+          key: windows-regression-v028-${{ matrix.group == 'export-sfx' && 'export' || matrix.group }}
           cache-on-failure: true
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ORT
       - name: Add pinned sherpa DLLs to test PATH
@@ -165,6 +165,11 @@ jobs:
         timeout-minutes: 95
         working-directory: upstream/src
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-export --lib --target x86_64-pc-windows-msvc
+      - name: Test transition SFX cue timing regression only
+        if: matrix.group == 'export-sfx'
+        timeout-minutes: 95
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-export --lib --target x86_64-pc-windows-msvc transition_sfx::tests::derived_cues_follow_cut_timing_mute_clear_and_authored_audio_occupancy -- --exact
       - name: Test Recent Projects rename, forget and manifest safety
         if: matrix.group == 'host'
         timeout-minutes: 95

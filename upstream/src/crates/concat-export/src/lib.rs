@@ -846,7 +846,7 @@ fn resolve_transitions_with_audio(
                 let b = &clips[incoming];
                 let start = quantise_at(b.start, rate, origin);
                 audio.push(transition_sfx::ResolvedCue {
-                    start: start.as_f64(), end: (start + quantise(d, rate)).as_f64(),
+                    start, end: start + quantise(d, rate),
                     id: if shaped { cut.kind.clone() } else { "cross-fade".into() },
                     params: cut.params.clone(), muted: b.muted,
                 });
@@ -869,7 +869,7 @@ fn resolve_transitions_with_audio(
                 let end = quantise_at(b.start + fade_in.min(b.duration), rate, origin);
                 if cut.duration > 0.0 {
                     audio.push(transition_sfx::ResolvedCue {
-                        start: start.as_f64(), end: end.as_f64(), id: cut.kind.clone(),
+                        start, end, id: cut.kind.clone(),
                         params: cut.params.clone(), muted: b.muted,
                     });
                 }
@@ -918,7 +918,7 @@ fn resolve_transitions_with_audio(
                 let start = quantise_at(b.start, rate, origin);
                 let end = start + quantise(d, rate);
                 audio.push(transition_sfx::ResolvedCue {
-                    start: start.as_f64(), end: end.as_f64(), id: cut.kind.clone(),
+                    start, end, id: cut.kind.clone(),
                     params: cut.params.clone(), muted: b.muted,
                 });
                 spans.push(TransitionSpan {

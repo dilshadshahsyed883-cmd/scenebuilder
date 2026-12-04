@@ -16,8 +16,8 @@ enum Motion { Sweep, Impact, Glitch, Soft }
 
 /// A timing record emitted by the visual resolver, never a shader input.
 pub(crate) struct ResolvedCue {
-    pub start: f64,
-    pub end: f64,
+    pub start: crate::Rational,
+    pub end: crate::Rational,
     pub id: String,
     pub params: BTreeMap<String, f64>,
     pub muted: bool,
@@ -292,6 +292,14 @@ fn occupied_level(clip: &ExportClip, start: f64, stop: f64,
         .unwrap_or_else(|| if clip.filter_chain.is_empty() { gain } else { gain.max(1.0) })
 }
 
+// Subtract on the exact frame grid before converting to seconds. Only a
+// project-end trim can be fractional, and it must not extend the cue.
+fn cue_bounds(span: &ResolvedCue, project_end: f64) -> (f64, f64) {
+    let start = span.start.max(crate::Rational::ZERO);
+    let trim = (span.end.as_f64() - project_end).max(0.0);
+    (start.as_f64(), (span.end - start).as_f64() - trim)
+}
+
 /// Derive a fresh audio-only render list from the real resolved visual spans.
 /// Reapplying, moving, replacing, undoing or clearing a transition cannot
 /// leave an orphan: the resolved transition list is the sole owner.
@@ -305,13 +313,11 @@ pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) 
     let mut paths: HashMap<&'static str, Option<PathBuf>> = HashMap::new();
     // Stable chronological order keeps the bounded analysis budget and
     // cue IDs reproducible across preview, export and manifest generation.
-    spans.sort_by(|a,b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)).then(a.id.cmp(&b.id)));
+    spans.sort_by(|a,b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)).then(a.id.cmp(&b.id)));
     let mut used = HashSet::new();
     let mut result = Vec::new();
     for span in spans {
-        let start = span.start.max(0.0);
-        let stop = span.end.min(end);
-        let length = stop - start;
+        let (start, length) = cue_bounds(&span, end);
         if !length.is_finite() || length < 0.02 { continue; }
         // A muted incoming track remains silent. Unchecking the project
         // switch does not change any authored media or music gain.
@@ -469,7 +475,21 @@ mod tests {
         assert_eq!(first.len(), 1);
         let cue = &first[0];
         assert!(cue.start >= 0.0 && cue.start + cue.duration <= 4.0);
-        assert!(cue.duration > 0.0 && cue.duration <= 0.4);
+        const TIME_TOLERANCE: f64 = 1e-9;
+        assert!(cue.duration > 0.0 && cue.duration <= 0.4 + TIME_TOLERANCE,
+            "cue duration {} exceeds the resolved transition", cue.duration);
+        // Verify exact frame-span subtraction, including NTSC and a
+        // fractional project boundary, rather than just relaxing the assertion.
+        for (rate, expected) in [(FrameRate::THIRTY, 0.4), (FrameRate::NTSC_30, 0.4004)] {
+            let mut resolved = originals.to_vec();
+            let mut spans = Vec::new();
+            let _ = resolve_transitions_with_audio(&mut resolved, rate, 0.0, &mut spans);
+            assert_eq!(spans.len(), 1);
+            let (start, length) = cue_bounds(&spans[0], 4.0);
+            assert_eq!(length, expected);
+            let (_, trimmed) = cue_bounds(&spans[0], start + length / 2.0);
+            assert!((trimmed - length / 2.0).abs() <= TIME_TOLERANCE);
+        }
         assert!(cue.volume.is_finite() && cue.volume > 0.0 && cue.volume <= 1.0);
         assert!(cue.preserve_pitch && cue.fade_in > 0.0 && cue.fade_out > 0.0);
         let repeat = cues(&originals, 30, 1, &project.0);
