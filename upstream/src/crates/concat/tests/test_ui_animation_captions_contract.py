@@ -67,7 +67,13 @@ class DesktopUiContractTests(unittest.TestCase):
 
     def test_left_layout_subtabs_and_consolidated_motion_presets(self):
         layout = (ROOT / "ui/workspace/media-layout.slint").read_text()
-        self.assertIn('["Transform", "Mirror / Flip", "Canvas", "Canvas Presets", "Content Zoom / Crop"]', MEDIA)
+        self.assertIn('["Transform", "Mirror / Flip", "Canvas", "Canvas Presets"]', MEDIA)
+        self.assertIn('options: ["Standard Transform", "Canvas Content Only"]', layout)
+        self.assertIn('Adjustment.canvas-content-only = index == 1', layout)
+        self.assertEqual(layout.count('root.page == 0 && Adjustment.canvas-content-only ? 3 : root.page'), 2)
+        self.assertIn('Keyframes.apply-adjustment(root.effective-page,', layout)
+        self.assertIn('if root.effective-page == 3:', layout)
+        self.assertIn('label:"Content Zoom"', layout)
         self.assertNotIn('root.animation-page', MEDIA)
         for name in ("Push In", "Pan Right", "Fade In"):
             self.assertIn('"' + name + '"', MEDIA)
