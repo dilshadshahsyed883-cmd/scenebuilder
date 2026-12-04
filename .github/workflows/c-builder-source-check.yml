@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       native_stages:
-        description: 'Comma-separated native stages: compile,mcp,builder'
+        description: 'Comma-separated native stages: compile,mcp,builder,features'
         type: string
         default: 'compile,mcp,builder'
       full_native_check:
@@ -116,7 +116,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import os
-          allowed = {"compile", "mcp", "builder"}
+          allowed = {"compile", "mcp", "builder", "features"}
           selected = set(os.environ["NATIVE_STAGES"].split(","))
           if not selected or not selected <= allowed:
               raise SystemExit("Invalid native stage selection")
@@ -184,6 +184,17 @@ jobs:
           cargo test -p concat --lib --locked -j 2 studio::backdrop::tests
           cargo test -p concat --lib --locked -j 2 presets::tests
           cargo test -p concat --lib --locked -j 2 studio::caption_preview::tests
+
+      - name: Existing native feature libraries and MCP process integration
+        if: steps.native.outputs.features == 'true'
+        working-directory: upstream/src
+        env:
+          CONCAT_GPU: software
+        run: |
+          cargo test --locked -j 2 -p concat-core -p concat-media -p concat-render --lib
+          cargo test --locked -j 2 -p concat-api --lib -- --skip live_
+          cargo test --locked -j 2 -p concat-mcp --test e2e
+          cargo test --locked -j 2 -p concat --lib -- --skip c_builder::tests --skip studio::bulk_presets::tests --skip studio::backdrop::tests --skip presets::tests --skip studio::caption_preview::tests --skip chatgpt_tunnel:: --skip runtime_key_is_redacted_in_debug --skip live_access_tests:: --skip studio::live_production::production_report_tests --skip studio::particle_bulk::tests
 
   focused-cbuilder-source:
     needs: syntax-and-contract
