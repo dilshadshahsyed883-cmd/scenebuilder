@@ -15,6 +15,7 @@ pub fn caption_hidden(clip: &Clip) -> bool {
 pub fn caption_target(clip: &Clip) -> bool {
     clip.kind == ClipKind::Text
         && !clip.extra.contains_key("canvasOwner")
+        && clip.extra.get("concatAuthoredTitle").and_then(serde_json::Value::as_bool) != Some(true)
         && clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool) != Some(true)
         && clip.extra.get("concatTypographyInstance").and_then(serde_json::Value::as_bool) != Some(true)
         && !clip.extra.contains_key("concatTypographyLink")

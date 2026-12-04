@@ -4845,13 +4845,14 @@ impl Studio {
         // Over the picture, not under it: the first free lane above every
         // occupied one, minted at the top when there is none. A drop onto a
         // lane names its track and is placed there regardless.
-        let add = Command::AddTextClip {
-            track_id,
-            start,
-            style: Some(style),
-            duration: Some(duration),
-            offset_y,
-            above: true,
+        let add = if preset=="custom-text" || !cfg!(windows) {
+            // The dedicated Custom Text shelf creates an authored title, not a caption.
+            style.karaoke=false;
+            style.karaoke_words.clear();
+            style.karaoke_background.clear();
+            Command::AddAuthoredTextClip {track_id,start,style:Some(style),duration:Some(duration),offset_y,above:true}
+        }else{
+            Command::AddTextClip {track_id,start,style:Some(style),duration:Some(duration),offset_y,above:true}
         };
         match font {
             Some((family, path)) => self.apply(Command::Batch {

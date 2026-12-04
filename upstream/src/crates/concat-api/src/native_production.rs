@@ -3154,7 +3154,7 @@ pub trait NativeEditor {
             if start+duration>14400.0{return Err(invalid("Text exceeds supported timeline range"));}
             if op["style"]["content"].as_str().is_none_or(|s|s.trim().is_empty()){return Err(invalid("Supply title content"));}
             let style=title_style(&TextStyle::default(),&op["style"])?;
-            let view=self.apply_result(Command::AddTextClip{track_id:Some(track.to_owned()),above:false,start,
+            let view=self.apply_result(Command::AddAuthoredTextClip{track_id:Some(track.to_owned()),above:false,start,
                 style:Some(style),duration:Some(duration),offset_y:None}).map_err(ApiError::failed)?;
             let id=view.created_id.ok_or_else(||refused("Native title creation did not return an ID"))?;
             let clip=self.clip(&id).ok_or_else(||refused("Title was not created"))?;

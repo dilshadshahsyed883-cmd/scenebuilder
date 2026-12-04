@@ -428,6 +428,19 @@ pub enum Command {
         #[serde(default)]
         offset_y: Option<f64>,
     },
+    /// Places independently authored text using the same native title placement.
+    /// The ownership marker excludes it from speech-caption preset operations.
+    AddAuthoredTextClip {
+        track_id: Option<String>,
+        #[serde(default)]
+        above: bool,
+        start: f64,
+        style: Option<TextStyle>,
+        #[serde(default)]
+        duration: Option<f64>,
+        #[serde(default)]
+        offset_y: Option<f64>,
+    },
     /// Places a shape: a clip with no media behind it that draws one
     /// figure over the picture, minting a "c" id. Lands the way a title
     /// does - above the picture - since a shape is drawn over it.
@@ -1221,6 +1234,12 @@ impl Command {
                 offset_y,
                 style,
                 ..
+            } | Command::AddAuthoredTextClip {
+                start,
+                duration,
+                offset_y,
+                style,
+                ..
             } => {
                 bad([*start])
                     || bad(*duration)
@@ -1457,7 +1476,7 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
             crate::compound::retime_parent(project,&group_id,factor,&all)
         }
         command @ (Command::AddClipAtFirstFree {..} | Command::AddClipsInSequence {..}
-            | Command::AddTextClip {..} | Command::AddShapeClip {..} | Command::AddLayerClip {..}) =>
+            | Command::AddTextClip {..} | Command::AddAuthoredTextClip {..} | Command::AddShapeClip {..} | Command::AddLayerClip {..}) =>
             clips::apply_with_locks(project, mint, command, locked),
         command @ (Command::DetachAudio {..} | Command::ExtractAudio {..} | Command::ApplyMusicDucking {..} | Command::ApplySpeechDucking {..} | Command::ClearMusicDucking {..}) => audio::apply_with_locks(project, mint, command, locked),
         Command::EditCompoundChildren{group_id,locked_tracks,command} => {
@@ -1555,6 +1574,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         | Command::AddClipAtFirstFree { .. }
         | Command::AddClipsInSequence { .. }
         | Command::AddTextClip { .. }
+        | Command::AddAuthoredTextClip { .. }
         | Command::AddShapeClip { .. }
         | Command::AddLayerClip { .. }
         | Command::MoveClips { .. }

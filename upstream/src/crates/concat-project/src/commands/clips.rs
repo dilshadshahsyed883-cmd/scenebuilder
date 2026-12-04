@@ -20,6 +20,7 @@ pub(super) fn apply(
 pub(super) fn apply_with_locks(
     project: &mut Project, mint: &mut IdMint, command: Command, locked: &[String],
 ) -> Result<Outcome, CommandError> {
+    let authored_text=matches!(&command,Command::AddAuthoredTextClip{..});
     match command {
         Command::CopyClips { copies } => {
             let mut staged = project.clone();
@@ -230,6 +231,13 @@ pub(super) fn apply_with_locks(
             duration,
             offset_y,
             above,
+        } | Command::AddAuthoredTextClip {
+            track_id,
+            start,
+            style,
+            duration,
+            offset_y,
+            above,
         } => {
             let style = style.unwrap_or_default();
             let duration = duration
@@ -258,6 +266,9 @@ pub(super) fn apply_with_locks(
             );
             clip.offset_y = offset_y.unwrap_or(0.0).clamp(-MAX_OFFSET, MAX_OFFSET);
             clip.text = Some(style);
+            if authored_text {
+                clip.extra.insert("concatAuthoredTitle".into(),serde_json::Value::Bool(true));
+            }
             timeline.clips.push(Arc::new(clip));
             Ok(Outcome {
                 created_id: Some(id),
