@@ -254,10 +254,7 @@ pub fn builtin_caption_commands_with_options(project:&concat_project::model::Pro
         commands.push(concat_project::caption_preview::visibility_command(restore_ids, false, true));
     }
     for clip in &project.active().clips {
-        if clip.kind!=ClipKind::Text||!editable.contains(clip.track_id.as_str())||clip.extra.contains_key("canvasOwner")||
-            !(clip.extra.contains_key("gpuCaptionSource")||clip.extra.contains_key("captionWords")||
-              concat_project::caption_preview::caption_hidden(clip)||
-              clip.text.as_ref().is_some_and(|t|!t.karaoke_words.is_empty())){continue;}
+        if !editable.contains(clip.track_id.as_str())||!concat_project::caption_preview::identified_caption(clip){continue;}
         let next=match concat_project::caption_preview::style_for_clip(clip,&style,preset){
             Ok(next)=>next,
             Err(_)=>{
@@ -271,7 +268,7 @@ pub fn builtin_caption_commands_with_options(project:&concat_project::model::Pro
     }
     let mut configuration=gpu_caption_configuration_with_range(project,preset,&style,range);
     if options.get("wordGroup").is_some(){
-        let ids:Vec<_>=project.active().clips.iter().filter(|c|c.kind==ClipKind::Text&&editable.contains(c.track_id.as_str())&&c.extra.contains_key("gpuCaptionSource")&&!c.extra.contains_key("canvasOwner")).map(|c|c.id.clone()).collect();
+        let ids:Vec<_>=project.active().clips.iter().filter(|c|concat_project::caption_preview::identified_caption(c)&&editable.contains(c.track_id.as_str())&&c.extra.contains_key("gpuCaptionSource")).map(|c|c.id.clone()).collect();
         set_regroup_scope(&mut configuration,&ids);
     }
     commands.extend(configuration);

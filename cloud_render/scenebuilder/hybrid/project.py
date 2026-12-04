@@ -975,9 +975,9 @@ def _caption(clip, first, end, index, track_rank):
     style = clip.get("text")
     if not isinstance(style, dict) or not isinstance(style.get("content"), str):
         raise ValueError(f"Invalid caption text on clip {ident}")
-    # Keep unsupported fields fail-closed. Registered typography and multiline
-    # authored text use the desktop's shared glyph shaper, including at zero
-    # tracking; timed captions retain their existing word-aware renderer.
+    # All static native text uses the desktop's shared glyph shaper, including
+    # ordinary unlinked titles and zero tracking. Timed captions and Canvas
+    # retain their existing dedicated renderer.
     supported = {"content", "fontFamily", "fontSize", "fontWeight", "italic", "color",
                  "opacity", "strokeWidth", "strokeColor", "shadow", "align",
                  "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "wordSpacing", "maxLines", "decoration", "backdrop", "backgroundFit", "tracking"}
@@ -1010,11 +1010,7 @@ def _caption(clip, first, end, index, track_rank):
                        or bool(style.get("karaokeBackground")))
     if tracking and timed_or_canvas:
         raise ValueError(f"Unsupported caption styling tracking on timed or Canvas text {ident}")
-    shared_title = not timed_or_canvas and (bool(tracking)
-        or clip.get("concatOverlayMember") is True
-        or clip.get("concatTypographyInstance") is True
-        or "concatTypographyLink" in clip
-        or "\n" in style["content"] or "\r" in style["content"])
+    shared_title = not timed_or_canvas
     if shared_title and not shutil.which("concat-title-raster"):
         raise ValueError(f"Shared title rasterizer is not installed for clip {ident}")
     shadow = style.get("shadow", True)
