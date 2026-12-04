@@ -16,6 +16,7 @@ pub fn caption_target(clip: &Clip) -> bool {
     clip.kind == ClipKind::Text
         && !clip.extra.contains_key("canvasOwner")
         && clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool) != Some(true)
+        && clip.extra.get("concatTypographyInstance").and_then(serde_json::Value::as_bool) != Some(true)
 }
 
 pub fn identified_caption(clip: &Clip) -> bool {
@@ -51,26 +52,19 @@ pub struct StagedCaption {
 /// Generated canvas headlines never become implicit caption targets merely by outnumbering cues.
 pub fn caption_lane(timeline: &Timeline, selected: Option<&str>) -> Option<String> {
     if let Some(clip) = selected.and_then(|id| timeline.clip(id)).filter(|c| {
-        c.kind == ClipKind::Text
-            && !c.extra.contains_key("canvasOwner")
+        caption_target(c)
             && timeline.track(&c.track_id).is_some_and(|t| t.visible)
     }) {
         return Some(clip.track_id.clone());
     }
     let mut counts = std::collections::BTreeMap::<String, (usize, usize)>::new();
     for clip in &timeline.clips {
-        if clip.kind != ClipKind::Text
-            || clip.extra.contains_key("canvasOwner")
+        if !caption_target(clip)
             || !timeline.track(&clip.track_id).is_some_and(|t| t.visible)
         {
             continue;
         }
-        let known = clip.extra.contains_key("gpuCaptionSource")
-            || clip.extra.contains_key("captionWords")
-            || clip
-                .text
-                .as_ref()
-                .is_some_and(|s| !s.karaoke_words.is_empty());
+        let known = identified_caption(clip);
         let count = counts.entry(clip.track_id.clone()).or_default();
         count.0 += usize::from(known);
         count.1 += 1;
@@ -93,8 +87,7 @@ pub fn caption_candidates(
         .clips
         .iter()
         .filter(|clip| {
-            clip.kind == ClipKind::Text
-                && !clip.extra.contains_key("canvasOwner")
+            caption_target(clip)
                 && lane.as_deref() == Some(clip.track_id.as_str())
                 && timeline.track(&clip.track_id).is_some_and(|t| t.visible)
         })
