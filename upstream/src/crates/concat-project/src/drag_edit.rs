@@ -47,9 +47,16 @@ pub fn group_collapsed(clip:&Clip)->bool{visible_compound_group(clip).is_some()}
 pub fn compound_anchor<'a>(timeline: &'a crate::model::Timeline, group: &str) -> Option<(&'a Clip,f64,f64,usize)> {
     let members: Vec<_>=timeline.clips.iter().filter(|c|clip_in_group(c,group)).collect();
     if members.is_empty() {return None;}
-    let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
-    let end=members.iter().map(|c|c.start+c.duration).fold(0.0_f64,f64::max);
-    let anchor=members.iter().filter(|c|(c.start-start).abs()<EPS)
+    let content_start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
+    let node=crate::compound::nodes(timeline).ok()?.remove(group)?;
+    let start=node.origin;
+    let end=start+node.duration;
+    // The anchor is a stable member identity, not the parent time window.
+    // Prefer a member intersecting the visible window after a parent trim.
+    let anchor=members.iter().filter(|c|c.start<end-EPS&&c.start+c.duration>start+EPS)
+        .filter(|c| (c.start-content_start).abs()<EPS
+            || !members.iter().any(|other| (other.start-content_start).abs()<EPS
+                &&other.start<end-EPS&&other.start+other.duration>start+EPS))
         .filter(|c|timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible))
         .filter(|c|!timeline.clips.iter().any(|other|other.track_id==c.track_id&&!clip_in_group(other,group)
             &&other.start<end-EPS&&other.start+other.duration>start+EPS))
