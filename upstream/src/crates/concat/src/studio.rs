@@ -2904,9 +2904,7 @@ impl Studio {
         }
         let moving:std::collections::HashSet<_>=moving.iter().copied().collect();
         let mut targets=vec![f64::from(self.compound_view_bounds().map_or(0.0,|b|b.0)),f64::from(self.playhead)];
-        for clip in &self.timeline().clips {
-            if self.scoped_clip(clip)&&!moving.contains(clip.id.as_str()){targets.extend([clip.start,clip.start+clip.duration]);}
-        }
+        targets.extend(self.visible_snap_edges(&moving, false));
         targets.sort_by(f64::total_cmp);
         let mut best=0.0;let mut best_distance=threshold;
         for &edge in edges {
@@ -2919,6 +2917,31 @@ impl Studio {
             }
         }
         best
+    }
+
+    /// Publish the same logical edges used by the timeline rectangles.
+    /// A collapsed parent contributes only its outer span, never hidden child cuts.
+    fn visible_snap_edges(&self, selected: &HashSet<&str>, moving: bool) -> Vec<f64> {
+        let compounds = self.collapsed_compounds();
+        let mut seen = HashSet::new();
+        let mut edges = Vec::new();
+        for clip in &self.timeline().clips {
+            if !self.scoped_clip(clip) { continue; }
+            if let Some(group) = self.scoped_collapsed(clip) {
+                if let Some((_, start, duration, _)) = compounds.get(group) {
+                    if !seen.insert(group) { continue; }
+                    let selected_parent = self.timeline().clips.iter().any(|c|
+                        selected.contains(c.id.as_str()) && concat_project::compound::contains(c, group));
+                    if selected_parent == moving { edges.extend([*start, *start + *duration]); }
+                    continue;
+                }
+            }
+            if self.timeline().track(&clip.track_id).is_some_and(|t| t.visible)
+                && selected.contains(clip.id.as_str()) == moving {
+                edges.extend([clip.start, clip.start + clip.duration]);
+            }
+        }
+        edges
     }
 
     pub fn snapped(&self, time: f32, threshold: f32, exclude: &str) -> f32 {
@@ -2934,14 +2957,11 @@ impl Studio {
                 best_distance = distance;
             }
         };
-        consider(0.0);
+        consider(self.compound_view_bounds().map_or(0.0, |b| b.0));
         consider(self.playhead);
-        for clip in &self.timeline().clips {
-            if clip.id == exclude {
-                continue;
-            }
-            consider(clip.start as f32);
-            consider((clip.start + clip.duration) as f32);
+        let excluded = HashSet::from([exclude]);
+        for edge in self.visible_snap_edges(&excluded, false) {
+            consider(edge as f32);
         }
         best
     }
@@ -6998,7 +7018,9 @@ impl Studio {
                 if !seconds.is_finite() || !pixels.is_finite() {self.gesture=gesture;self.clip_cancelled();return;}
                 let threshold=8.0*self.lanes.seconds_per_pixel;
                 let moving:Vec<&str>=origins.iter().map(|o|o.clip.as_str()).collect();
-                let edges:Vec<f64>=origins.iter().filter_map(|o|self.clip(&o.clip).map(|c|[c.start+f64::from(seconds),c.start+c.duration+f64::from(seconds)])).flatten().collect();
+                let selected: HashSet<&str> = moving.iter().copied().collect();
+                let edges: Vec<f64> = self.visible_snap_edges(&selected, true).into_iter()
+                    .map(|edge| edge + f64::from(seconds)).collect();
                 let first=origins.iter().filter_map(|o|self.clip(&o.clip).map(|c|c.start)).fold(f64::INFINITY,f64::min);
                 let shift=(f64::from(seconds)+self.snap_shift(&edges,f64::from(threshold),&moving)).max(-first);
                 let rows=if self.spacer_mode{0}else{nearest_row(lanes,row_top(lanes,anchor.row)+pixels)-anchor.row};
