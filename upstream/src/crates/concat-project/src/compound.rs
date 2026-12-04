@@ -110,6 +110,16 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
     let hierarchy=nodes(project.active())?;
     let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
     if node.member_ids.is_empty()||node.member_ids.len()>512{return Err(refused("Compound requires 1–512 members"));}
+    if project.active().clips.iter().any(|clip|clip.id==id)
+        ||project.active().tracks.iter().any(|track|track.id==id)
+        ||project.media.iter().any(|media|media.id==id)
+        ||project.timelines.iter().any(|timeline|timeline.id==id){
+        return Err(refused("Compound parent ID collides with another project object"));
+    }
+    if project.timelines.iter().any(|timeline|timeline.id!=project.active_timeline_id
+        &&timeline.clips.iter().any(|clip|clip.id==id||contains(clip,id))){
+        return Err(refused("Compound parent ID is already used in another timeline"));
+    }
     if project.active().clips.iter().filter(|clip|node.member_ids.contains(&clip.id)).any(|clip|
         locked.contains(&clip.track_id)||!project.active().track(&clip.track_id).is_some_and(|track|
             track.visible&&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))){
