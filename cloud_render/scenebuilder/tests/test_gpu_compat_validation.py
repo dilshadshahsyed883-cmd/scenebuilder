@@ -275,7 +275,7 @@ class GpuManifestValidationTests(unittest.TestCase):
 
     def test_existing_custom_caption_style_is_not_silently_dropped(self):
         for field, value in (("fontFamily", 123), ("fontWeight", 901), ("italic", "yes"),
-                             ("tracking", .01), ("background", "not-a-color")):
+                             ("tracking", 2.0), ("background", "not-a-color")):
             with self.subTest(field=field):
                 document = minimal_project()
                 native_caption(document, **{field: value})
@@ -586,7 +586,8 @@ class GpuManifestValidationTests(unittest.TestCase):
         capabilities = json.loads((Path(__file__).parents[1] / "hybrid"
                                    / "gpu_ui_capabilities.json").read_text())
         from cloud_render.scenebuilder.hybrid.particles import PARTICLE_IDS
-        self.assertEqual(set(capabilities["video_effects"]), {"concat.exposure", "concat.contrast", "concat.saturation", "concat.adjust",
+        from cloud_render.scenebuilder.hybrid.filters import CINEMATIC_LUT_IDS
+        self.assertEqual(set(capabilities["video_effects"]), {*CINEMATIC_LUT_IDS, "concat.exposure", "concat.contrast", "concat.saturation", "concat.adjust",
                           "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur", *PARTICLE_IDS})
         for effect_id in ("concat.sharpen", "concat.unsupported-test-effect"):
             with self.subTest(effect=effect_id):

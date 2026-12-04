@@ -300,8 +300,8 @@ export component SmartTemplateInstanceInspector inherits VerticalLayout {
         spacing: 3px;
         Text { text: parameter.name; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
         if parameter.category != "mediaId": VerticalLayout {
-            field := SearchField { text: parameter.description; placeholder: "Value"; }
-            Button { label: "Update"; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,field.text); } }
+            value-field := SearchField { text: parameter.description; placeholder: "Value"; }
+            Button { label: "Update"; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,value-field.text); } }
         }
         if parameter.category == "mediaId": VerticalLayout {
             Text { text: parameter.description; color: Theme.fg-muted; wrap: word-wrap; }
@@ -317,8 +317,8 @@ export component SmartTemplateInstanceInspector inherits VerticalLayout {
                 text: "Layer \{parameter.group + 1}"; color: Theme.fg; font-weight: Theme.weight-title;
             }
             if parameter.category == "content": VerticalLayout {
-                field := TypographyTextField { text: parameter.description; placeholder: "Text"; multiline: true; }
-                Button { label: "Update Text"; enabled: field.text != "" && field.text != parameter.description; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,field.text); } }
+                content-field := TypographyTextField { text: parameter.description; placeholder: "Text"; multiline: true; }
+                Button { label: "Update Text"; enabled: content-field.text != "" && content-field.text != parameter.description; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,content-field.text); } }
             }
             if parameter.category == "color" || parameter.category == "background" || parameter.category == "strokeColor" || parameter.category == "fill" || parameter.category == "stroke": ColourField {
                 label: parameter.category == "color" ? "Text color" : parameter.category == "background" ? "Background" : parameter.category == "strokeColor" || parameter.category == "stroke" ? "Stroke" : "Fill";

@@ -254,7 +254,10 @@ jobs:
       - name: Build shared animation generator for CUDA manifest parity
         if: steps.resume.outputs.worker == 'true' && steps.scope.outputs.ui_only != 'true'
         working-directory: upstream/src
-        run: cargo build --locked -p concat-project --bin concat-motion-expand
+        run: |
+          cargo build --locked -p concat-project --bin concat-motion-expand
+          cargo build --locked -p concat-text --bin concat-title-raster
+          echo "${{ github.workspace }}/upstream/src/target/debug" >> "$GITHUB_PATH"
       - name: Worker source regressions
         if: steps.resume.outputs.worker == 'true' && steps.scope.outputs.ui_only != 'true'
         env:

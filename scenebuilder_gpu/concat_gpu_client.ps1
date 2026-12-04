@@ -224,11 +224,19 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { $manifest=Join-Path $dir "wolfcut.json" }
     if ($snapshot) {$manifest=$snapshot}
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "No saved Concat project (concat.json)" }
-    $manifestSize=(Get-Item -LiteralPath $manifest).Length
-    if ($manifestSize -le 0 -or $manifestSize -gt 128MB) {
-        throw "GPU project JSON is $(Format-ByteSize $manifestSize); permitted size is 1 byte to 128 MiB."
-    }
-    $project=Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    # Parse and archive the same bounded byte snapshot, even if the GUI
+    # atomically replaces its manifest while media are being hashed.
+    $manifestInput=[IO.File]::Open($manifest,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $manifestSize=$manifestInput.Length
+        if ($manifestSize -le 0 -or $manifestSize -gt 128MB) {
+            throw "GPU project JSON is $(Format-ByteSize $manifestSize); permitted size is 1 byte to 128 MiB."
+        }
+        $reader=[IO.BinaryReader]::new($manifestInput)
+        try {$manifestBytes=$reader.ReadBytes(([int]$manifestSize + 1))} finally {$reader.Dispose()}
+        if ($manifestBytes.Length -ne $manifestSize) {throw "Project manifest changed while taking its snapshot."}
+    } finally {$manifestInput.Dispose()}
+    $project=[Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
     if ($null -eq $project.media) { throw "Concat document has no media table" }
     # Project-owned SFX become ordinary mixer inputs in this render-only
     # copy, never editable timeline tracks in the saved project.
@@ -299,11 +307,14 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
             $names=Project-Names $project ([IO.Path]::GetFileName($dir.TrimEnd([char[]]'\/')))
             foreach ($key in @($names.Keys | Sort-Object)) {$controlData[$key]=$names[$key]}
             $control=$controlData | ConvertTo-Json -Depth 8 -Compress
+            if ([Text.Encoding]::UTF8.GetByteCount($control) -gt 16MB) {throw "ZIP control manifest exceeds 16 MiB."}
             $entry=$archive.CreateEntry("bundle.json",[IO.Compression.CompressionLevel]::Optimal)
             $writer=[IO.StreamWriter]::new($entry.Open(),[Text.UTF8Encoding]::new($false))
             try {$writer.Write($control)} finally {$writer.Dispose()}
             if ($null -eq $manifestOverride) {
-            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$manifest,("project/"+[IO.Path]::GetFileName($manifest)),[IO.Compression.CompressionLevel]::Optimal) | Out-Null
+                $entry=$archive.CreateEntry(("project/"+[IO.Path]::GetFileName($manifest)),[IO.Compression.CompressionLevel]::Optimal)
+                $manifestStream=$entry.Open()
+                try {$manifestStream.Write($manifestBytes,0,$manifestBytes.Length)} finally {$manifestStream.Dispose()}
             } else {
                 $entry=$archive.CreateEntry(("project/"+[IO.Path]::GetFileName($manifest)),[IO.Compression.CompressionLevel]::Optimal)
                 $writer=[IO.StreamWriter]::new($entry.Open(),[Text.UTF8Encoding]::new($false))
@@ -324,6 +335,10 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
             }
         } finally {$archive.Dispose()}
     } finally {$stream.Dispose()}
+    # All producers (direct, queued and offline) verify their actual ZIP
+    # contents before reporting a ready package or starting an upload.
+    if ($Operation -eq "OfflineBundle") {Report "Verifying ZIP media checksums..." 99}
+    Verify-OfflineBundle $zip
     Report "Packaged $($lookup.Count) media files." $(if ($Operation -eq "OfflineBundle") {99} else {0})
 }
 function Format-ByteSize([long]$bytes) {
@@ -841,8 +856,6 @@ if ($Operation -eq "OfflineBundle") {
         Report "Preparing local GPU ZIP (offline)..." 0
         Check-OfflineCancel
         Concat-Bundle $root $stage $snapshotManifest
-        Report "Verifying ZIP media checksums..." 99
-        Verify-OfflineBundle $stage
         Check-OfflineCancel
         # Move on the same volume, atomically publishing only a complete ZIP.
         [IO.File]::Move($stage,$target)

@@ -108,7 +108,7 @@ class StageTests(unittest.TestCase):
         self.assertEqual(jobs["source"]["with"], {"orchestrate": False, "resume_from": "full"})
         self.assertFalse(jobs["engine"]["strategy"]["fail-fast"])
         self.assertIn("always()", jobs["result"]["if"])
-        self.assertIn("group['result'] != 'success'", str(jobs["result"]["steps"]))
+        self.assertIn("group['result'] != 'success'", jobs["result"]["steps"][0]["run"])
         home = yaml.safe_load((ROOT / ".github/workflows/concat-home-project-management-tests.yml").read_text())
         self.assertNotIn("needs", home["jobs"]["windows-recycle-bin"])
 

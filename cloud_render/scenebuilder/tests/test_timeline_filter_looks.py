@@ -43,7 +43,9 @@ class TimelineFilterLookTests(unittest.TestCase):
         self.assertEqual(tuple(item["name"] for item in LOOK_CATALOGUE), names)
         self.assertEqual(len(FILTER_LOOKS), len(names))
         capabilities = json.loads((ROOT / "cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json").read_text())
-        self.assertEqual(set(capabilities["filters"]), set(FILTER_LOOKS))
+        from cloud_render.scenebuilder.hybrid.filters import CINEMATIC_LUT_IDS
+        self.assertEqual(set(capabilities["filters"]), set(FILTER_LOOKS) | CINEMATIC_LUT_IDS)
+        self.assertEqual(len(CINEMATIC_LUT_IDS), 10)
         for item in LOOK_CATALOGUE:
             with self.subTest(name=item["name"]):
                 folder = ROOT / "upstream/src/crates/concat-effects/packages" / item["id"]

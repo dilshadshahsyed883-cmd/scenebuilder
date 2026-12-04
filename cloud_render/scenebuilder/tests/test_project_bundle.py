@@ -54,7 +54,7 @@ class TransferTests(unittest.TestCase):
         with zipfile.ZipFile(self.bundle) as original, zipfile.ZipFile(tampered, "w") as output:
             for member in original.namelist():
                 content = original.read(member)
-                output.writestr(member, b"invalid" if member.startswith("media/") else content)
+                output.writestr(member, bytes([content[0] ^ 1]) + content[1:] if member.startswith("media/") else content)
         with self.assertRaisesRegex(TransferError, "checksum"):
             restore(tampered, self.root / "worker")
         self.assertFalse((self.root / "worker").exists())
