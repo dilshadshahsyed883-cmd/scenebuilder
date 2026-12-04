@@ -3,6 +3,7 @@
 The user's previously approved desktop UI is the authoritative design baseline. Preserve the existing implementation unless the user explicitly authorizes a specific change. The main reference for the current consolidated editor work is commit 7cb531b40ed9a5672dd492d2876ee55af74225d4 plus subsequent explicitly approved UI changes. A feature request alone is not permission to redesign unrelated UI.
 
 ## Mandatory rules
+- Fresh-project policy: The user has no existing projects to preserve. Do not design around legacy project files, old project formats, migration, or backward compatibility with historical saved projects. Prioritize clean current architecture and correct behavior for newly created projects. This does not authorize unrelated feature removal or breaking existing MCP/API contracts.
 - Preserve editor docking, pane proportions, tab/sidebar order, timeline layout, window/header layout, theme tokens, fonts, icons, margins, spacing, sizing, and existing responsive behavior.
 - Reuse native Slint components and Theme tokens; no duplicate control families, arbitrary styling, or unrelated rearrangements.
 - Library/browsing controls belong in the existing library; contextual settings, parameters and Apply actions belong in the existing right inspector. Preserve existing selection, None/Clear, defaults, bulk scope, Favorites and Undo behavior.
