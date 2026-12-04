@@ -2484,27 +2484,13 @@ pub trait NativeEditor {
             .created_id.ok_or_else(|| refused("Overlay track was not created"))
     }
 
-    /// Stage portable media and placement in the caller's native transaction.
-    /// Asset files are immutable shared cache entries; only media-bin entries
-    /// and timeline placement participate in project undo.
-    /// Headless callers retain explicit preparation for non-Typography assets.
-    fn native_typography_overlay_add(&mut self,op:&Value,config:&std::path::Path,project_dir:&std::path::Path,roots:Option<&[std::path::PathBuf]>)->Result<Reply,ApiError>{
-        if (roots.is_some()&&op["typographyInstance"]!=true)||!op["layers"].as_array().is_some_and(|layers|layers.iter().any(|l|l.get("assetId").is_some())){
-            return self.native_overlay_add(op);
-        }
-        let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
-        if roots.is_some_and(|roots|!roots.iter().any(|root|config.starts_with(root))){
-            return Err(refused("Typography asset library outside authorized roots"));
-        }
-        let mut staged=op.clone();
-        for layer in staged["layers"].as_array_mut().ok_or_else(||invalid("Missing Typography layers"))?{
-            let Some(asset)=layer["assetId"].as_str().map(str::to_owned)else{continue;};
-            if layer.get("mediaId").is_some(){return Err(invalid("Supply either mediaId or assetId"));}
-            let item=match layer["kind"].as_str(){
-                Some("video")=>materialize_portable_overlay_video(&config,project_dir,&asset)?,
-                Some("image")=>{
-                    let (file,width,height)=materialize_portable_overlay_asset(&config,project_dir,&asset)?;
-                    let name=overlay_display_name(&file,&asset);
+    /// Import immutable portable media into the caller's active transaction.
+    fn stage_portable_overlay_media(&mut self,kind:&str,asset:&str,config:&std::path::Path,project_dir:&std::path::Path,roots:Option<&[std::path::PathBuf]>)->Result<String,ApiError>{
+            let item=match kind{
+                "video"=>materialize_portable_overlay_video(config,project_dir,asset)?,
+                "image"=>{
+                    let (file,width,height)=materialize_portable_overlay_asset(config,project_dir,asset)?;
+                    let name=overlay_display_name(&file,asset);
                     concat_project::commands::NewMedia{
                         path:file.to_string_lossy().into_owned(),name,duration:None,kind:model::MediaKind::Image,
                         width:Some(width),height:Some(height),frame_rate:None,frame_rate_fraction:None,
@@ -2516,17 +2502,48 @@ pub trait NativeEditor {
             };
             let path=std::path::Path::new(&item.path);
             if roots.is_some_and(|roots|!roots.iter().any(|root|path.starts_with(root))){
-                return Err(refused("Typography asset outside authorized roots"));
+                return Err(refused("Overlay asset outside authorized roots"));
             }
             let existing=self.project().media.iter().find(|m|m.path==item.path).map(|m|m.id.clone());
             let media_id=match existing{
                 Some(id)=>id,
                 None=>self.apply_result(Command::AddMedia{item}).map_err(ApiError::failed)?.created_id
-                    .ok_or_else(||refused("Typography asset was not imported"))?,
+                    .ok_or_else(||refused("Overlay asset was not imported"))?,
             };
+        Ok(media_id)
+    }
+
+    /// Stage portable media and placement in the caller's native transaction.
+    /// Asset files are immutable shared cache entries; only media-bin entries
+    /// and timeline placement participate in project undo.
+    /// Headless callers retain explicit preparation for non-Typography assets.
+    fn native_typography_overlay_add(&mut self,op:&Value,config:&std::path::Path,project_dir:&std::path::Path,roots:Option<&[std::path::PathBuf]>)->Result<Reply,ApiError>{
+        let stage_gradient=roots.is_none()&&op["background"]=="image"&&op.get("backgroundGradient").is_some()&&op.get("backgroundMediaId").is_none();
+        let stage_layers=(roots.is_none()||op["typographyInstance"]==true)&&op["layers"].as_array().is_some_and(|layers|layers.iter().any(|l|l.get("assetId").is_some()));
+        if !stage_gradient&&!stage_layers{
+            return self.native_overlay_add(op);
+        }
+        let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+        if roots.is_some_and(|roots|!roots.iter().any(|root|config.starts_with(root))){
+            return Err(refused("Typography asset library outside authorized roots"));
+        }
+        let mut staged=op.clone();
+        if stage_gradient{
+            let g=validate_overlay_gradient(&op["backgroundGradient"])?;
+            let asset=prepare_overlay_gradient(&config,g["from"].as_str().unwrap_or(""),g["to"].as_str().unwrap_or(""),g["angle"].as_f64().unwrap_or(0.0))?;
+            let id=self.stage_portable_overlay_media("image",&asset,&config,project_dir,roots)?;
+            staged["backgroundMediaId"]=json!(id);
+        }
+        if stage_layers{
+        for layer in staged["layers"].as_array_mut().ok_or_else(||invalid("Missing Typography layers"))?{
+            let Some(asset)=layer["assetId"].as_str().map(str::to_owned)else{continue;};
+            if layer.get("mediaId").is_some(){return Err(invalid("Supply either mediaId or assetId"));}
+            let kind=layer["kind"].as_str().ok_or_else(||invalid("Missing portable layer kind"))?;
+            let media_id=self.stage_portable_overlay_media(kind,&asset,&config,project_dir,roots)?;
             let fields=layer.as_object_mut().ok_or_else(||invalid("Invalid Typography layer"))?;
             fields.remove("assetId");
             fields.insert("mediaId".into(),json!(media_id));
+        }
         }
         self.native_overlay_add(&staged)
     }

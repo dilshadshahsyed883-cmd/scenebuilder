@@ -4903,33 +4903,6 @@ impl Studio {
         Ok(())
     }
 
-    fn import_portable_overlay_asset(&mut self,id:&str)->Result<String,String>{
-        let project=self.session.as_ref().ok_or("No project is open")?;
-        if id.starts_with("video-"){
-            let item=concat_api::native_production::materialize_portable_overlay_video(&self.host.dirs.config,std::path::Path::new(project.path()),id).map_err(|e|e.message)?;
-            if let Some(existing)=self.project().media.iter().find(|m|m.path==item.path){return Ok(existing.id.clone());}
-            return self.apply_result(Command::AddMedia{item})?.created_id.ok_or("Overlay video was not imported".into());
-        }
-        let (file,width,height)=concat_api::native_production::materialize_portable_overlay_asset(
-            &self.host.dirs.config,std::path::Path::new(project.path()),id).map_err(|e|e.message)?;
-        let name=concat_api::native_production::overlay_display_name(&file,id);
-        let path = file.to_string_lossy().into_owned();
-        let existing = self.project().media.iter().find(|m| m.path == path).map(|m| m.id.clone());
-        let media_id = match existing {
-            Some(id) => id,
-            None => self.apply_result(Command::AddMedia {
-                item: concat_project::commands::NewMedia {
-                    path, name, duration: None, kind: model::MediaKind::Image,
-                    width: Some(width), height: Some(height), frame_rate: None,
-                    frame_rate_fraction: None, video_codec: Some("png".into()),
-                    audio_codec: None, has_audio: false, audio_tracks: Vec::new(),
-                    origin: None, color_space: Default::default(),
-                },
-            })?.created_id.ok_or("Overlay media was not imported")?,
-        };
-        Ok(media_id)
-    }
-
     fn selected_png_media(&self)->Option<String>{
         if self.media.selected.len()!=1{return None;}
         self.project().media.iter().find(|m|self.media.selected.contains(&m.id)&&m.kind==model::MediaKind::Image
@@ -5347,11 +5320,8 @@ impl Studio {
                 let fields=color.split('|').collect::<Vec<_>>();
                 if fields.len()!=3{self.notify("Specify both gradient colors and angle",true);return;}
                 let Ok(angle)=fields[2].parse::<f64>()else{self.notify("Invalid gradient angle",true);return;};
-                let asset=match concat_api::native_production::prepare_overlay_gradient(&self.host.dirs.config,fields[0],fields[1],angle){
-                    Ok(id)=>id,Err(e)=>{self.notify(&e.message,true);return;}
-                };
-                let id=match self.import_portable_overlay_asset(&asset){Ok(id)=>id,Err(e)=>{self.notify(&e,true);return;}};
-                op["background"]=serde_json::json!("image");op["backgroundMediaId"]=serde_json::json!(id);op["backgroundOpacity"]=serde_json::json!(opacity);
+                // Native placement stages the gradient media and clip in one undo transaction.
+                op["background"]=serde_json::json!("image");op["backgroundOpacity"]=serde_json::json!(opacity);
                 op["backgroundGradient"]=serde_json::json!({"from":fields[0],"to":fields[1],"angle":angle});
             },
             4=>{op["background"]=serde_json::json!("blurred");

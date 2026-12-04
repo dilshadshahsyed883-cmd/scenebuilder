@@ -181,6 +181,7 @@ pub fn overlay_operation_cost(op:&Value)->usize {
         26usize.saturating_add(l["keys"].as_array().map_or(0,Vec::len)).saturating_add(effects)
             .saturating_add(if l.get("assetId").is_some(){1}else{0})
     }).sum::<usize>().saturating_add(32)).saturating_add(parent_cost)
+        .saturating_add(if op.get("backgroundGradient").is_some()&&op.get("backgroundMediaId").is_none(){1}else{0})
 }
 pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{
     let contract=if op["action"]=="overlay_group"{concat_api::native_production::overlay_group_schema()}
