@@ -419,9 +419,10 @@ pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::coll
         }
     }
     if styles.len()>512||geometries.len()>512{return Err(refused("Too many compound parent records"));}
+    write_parent_geometries(after,&geometries)?;
+    nodes(after)?;
     render_specs_with_styles(after,&styles)?;
-    write_styles(after,&styles)?;
-    write_parent_geometries(after,&geometries)
+    write_styles(after,&styles)
 }
 /// Copying a child from an open parent does not copy that enclosing parent.
 pub fn detach_copy_scope(clip:&mut Clip,group:&str){
@@ -485,10 +486,10 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
         geometries.insert(id.clone(),value);
     }
     if styles.len()>512||geometries.len()>512{return Err(refused("Too many compound parent records"));}
-    render_specs_with_styles(t,&styles)?;
-    write_styles(t,&styles)?;
     write_parent_geometries(t,&geometries)?;
     nodes(t)?;
+    render_specs_with_styles(t,&styles)?;
+    write_styles(t,&styles)?;
     Ok(())
 }
 /// Remove records whose last member disappeared, only after a committed
