@@ -66,6 +66,10 @@ fn write_parent_geometries(t:&mut Timeline,geometries:&BTreeMap<String,CompoundG
     else{t.extra.insert(PARENT_GEOMETRY_KEY.into(),serde_json::to_value(geometries).map_err(|_|refused("Cannot serialize compound geometry"))?);}
     Ok(())
 }
+fn content_origin(t:&Timeline,node:&CompoundNode)->Option<f64>{
+    node.member_ids.iter().filter_map(|id|t.clip(id).map(|clip|clip.start))
+        .min_by(f64::total_cmp)
+}
 pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
     let mut nodes=BTreeMap::<String,CompoundNode>::new();
     for c in &t.clips{
@@ -425,8 +429,10 @@ pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::coll
             if let Some(style)=source_styles.get(old).cloned(){styles.insert(new.clone(),style);}
             if let (Some(geometry),Some(source),Some(destination))=
                 (source_geometry.get(old),hierarchy.get(old),destination_hierarchy.get(new)){
+                let source_origin=content_origin(before,source).ok_or_else(||refused("Missing source compound content"))?;
+                let destination_origin=content_origin(after,destination).ok_or_else(||refused("Missing copied compound content"))?;
                 geometries.insert(new.clone(),CompoundGeometry{
-                    start:destination.origin+(geometry.start-source.origin),
+                    start:destination_origin+(geometry.start-source_origin),
                     duration:geometry.duration,
                 });
             }
@@ -462,7 +468,7 @@ pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),Comm
     let geometry_snapshot:BTreeMap<String,ClipboardGeometry>=geometries.into_iter().filter_map(|(id,geometry)|{
         let node=hierarchy.get(&id)?;
         (copies.iter().any(|c|contains(c,&id))&&node.member_ids.iter().all(|child|selected.contains(child)))
-            .then_some((id,ClipboardGeometry{offset:geometry.start-node.origin,duration:geometry.duration}))
+            .then(||(id,ClipboardGeometry{offset:geometry.start-content_origin(t,node)?,duration:geometry.duration}))
     }).collect();
     let snapshot=serde_json::json!({"styles":styles,"geometry":geometry_snapshot});
     if let Some(clip)=copies.first_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot);}
