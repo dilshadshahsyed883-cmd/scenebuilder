@@ -27,6 +27,7 @@ class FakeGpu:
     if np is not None:
         float32 = np.float32
         float64 = np.float64
+        int64 = np.int64
         interp = staticmethod(np.interp)
         maximum = staticmethod(np.maximum)
         searchsorted = staticmethod(np.searchsorted)
@@ -70,6 +71,20 @@ class CudaAudioContractTests(unittest.TestCase):
         self.assertAlmostEqual(float(pcm[3*FRAME_SAMPLES+4800, 0]), .125, delta=.003)
         self.assertAlmostEqual(float(pcm[3*FRAME_SAMPLES+9599, 0]), 0, delta=.003)
         self.assertTrue(np.all(pcm[3*FRAME_SAMPLES+9600:] == 0))
+
+    def test_compound_window_preserves_gain_clock_across_blocks(self):
+        sound = self.sound(start=1, seconds=.2, fade_in=.1,
+                           compound_window=(FRAME_SAMPLES+1234, FRAME_SAMPLES+5678))
+        def mix(block):
+            return np.frombuffer(b"".join(mixed_pcm([sound], 30,
+                backend=FakeGpu, block_samples=block)), dtype="<f4").reshape((-1, 2))
+        small, large = mix(997), mix(4096)
+        np.testing.assert_array_equal(small, large)
+        first, last = sound.compound_window
+        self.assertTrue(np.all(small[:first] == 0))
+        self.assertTrue(np.all(small[last:] == 0))
+        self.assertAlmostEqual(float(small[first, 0]), .125*1234/4800, delta=.002)
+        self.assertAlmostEqual(float(small[last-1, 0]), .125, delta=.002)
 
     def test_additive_mix_is_independent_of_chunk_boundary(self):
         sound = self.sound(volume=.4)

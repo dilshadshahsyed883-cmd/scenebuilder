@@ -1381,8 +1381,10 @@ fn audio_pieces_at(clip:&ExportClip,offset:f64)->Vec<AudioClip>{
         if from>0.0||to<piece.duration{
             // Gate after source processing, without restarting the original
             // volume envelope or altering source consumption.
-            let first=(from*48000.0).ceil() as i64;
-            let last=(to*48000.0).ceil() as i64;
+            let origin=(piece.start*48000.0).round() as i64;
+            let first=((start*48000.0).ceil() as i64).saturating_sub(origin).max(0);
+            let last=((end*48000.0).ceil() as i64).saturating_sub(origin)
+                .min((piece.duration*48000.0).round() as i64);
             if last<=first{return false;}
             if !piece.filter_chain.is_empty(){piece.filter_chain.push(',');}
             piece.filter_chain.push_str(&format!("aresample=48000,aeval=exprs='val(ch)*gte(n,{first})*lt(n,{last})'"));
