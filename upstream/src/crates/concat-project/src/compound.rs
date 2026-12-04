@@ -777,6 +777,9 @@ fn protected(c:&Clip)->bool{
 }
 struct Scope{members:HashSet<String>,suffix:Vec<String>,collapsed:Vec<String>,start:f64,end:f64}
 fn detach(project:&mut Project,group:&str,locked:&[String],linked_insert:bool)->Result<Scope,CommandError>{
+    detach_for_edit(project,group,locked,linked_insert,false)
+}
+fn detach_for_edit(project:&mut Project,group:&str,locked:&[String],linked_insert:bool,hierarchy_only:bool)->Result<Scope,CommandError>{
     let nodes=nodes(project.active())?;
     let node=nodes.get(group).ok_or_else(||refused("Compound no longer exists"))?;
     if node.member_ids.is_empty()||node.member_ids.len()>512{return Err(refused("Compound must contain 1–512 clips"));}
@@ -788,7 +791,7 @@ fn detach(project:&mut Project,group:&str,locked:&[String],linked_insert:bool)->
     for c in project.active().clips.iter().filter(|c|members.contains(&c.id)){
         let safe_link=linked_insert&&c.kind==crate::model::ClipKind::Audio&&c.detached_from.as_ref().is_some_and(|id|members.contains(id))
             &&["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().all(|k|!c.extra.contains_key(*k));
-        if (protected(c)&&!safe_link)||locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
+        if (protected(c)&&!safe_link&&!hierarchy_only)||locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
             return Err(refused("Compound contains locked, hidden or linked clips"));
         }
         let p=path(c);let at=p.iter().position(|g|g==group).ok_or(CommandError::MediaGone)?;
@@ -796,7 +799,7 @@ fn detach(project:&mut Project,group:&str,locked:&[String],linked_insert:bool)->
         let state=drag_edit::collapsed_group_ids(c).into_iter().filter(|g|suffix.contains(g)).collect::<Vec<_>>();
         if state!=collapsed{return Err(refused("Inconsistent compound collapse state"));}
     }
-    if project.active().clips.iter().any(|c|!members.contains(&c.id)&&(
+    if !hierarchy_only&&project.active().clips.iter().any(|c|!members.contains(&c.id)&&(
         c.detached_from.as_ref().is_some_and(|id|members.contains(id))||["canvasOwner","gpuCaptionSource"].iter().any(|k|c.extra.get(*k).and_then(serde_json::Value::as_str).is_some_and(|id|members.contains(id))))){
         return Err(refused("Compound has linked layers outside the edit scope"));
     }
@@ -1077,7 +1080,11 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
     if !allowed(&command){return Err(refused("This edit is not available inside a compound; exit the compound first"));}
     let linked=linked_insert(&command);
     if contains_linked_insert(&command)&&!linked{return Err(refused("Linked insert must be a separate scoped operation"));}
-    let mut staged=project.clone();let scope=detach(&mut staged,group,locked,linked)?;
+    // Group/ungroup changes hierarchy only, so protected media links can
+    // survive even when the linked source is outside the current scope.
+    // Collapse and timing edits keep their existing stricter admission.
+    let hierarchy_only=matches!(&command,Command::SetClipGroup{..});
+    let mut staged=project.clone();let scope=detach_for_edit(&mut staged,group,locked,linked,hierarchy_only)?;
     if !scoped_targets(&scope,&command){return Err(refused("Edit source is outside the compound"));}
     validate_insert(project,&scope,locked,&command)?;
     let isolated=requires_isolation(&command);
@@ -1101,6 +1108,19 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
         rejoin(project,&mut staged,&scope)?;
     }
     restore(project,&mut staged,&scope,locked,nested_split||grouping)?;
+    if hierarchy_only{
+        if staged.active().clips.len()!=project.active().clips.len(){
+            return Err(refused("Hierarchy edit changed clip identities"));
+        }
+        for old in &project.active().clips{
+            let new=staged.active().clip(&old.id).ok_or_else(||refused("Hierarchy edit removed a clip"))?;
+            let mut normalized=new.as_ref().clone();
+            set_path(&mut normalized,path(old),drag_edit::collapsed_group_ids(old));
+            if &normalized!=old.as_ref(){
+                return Err(refused("Hierarchy edit changed protected clip content or timing"));
+            }
+        }
+    }
     if outcome.applied{*project=staged;*mint=next;}
     Ok(outcome)
 }
@@ -1362,6 +1382,26 @@ mod singleton_tests {
         apply(&mut p,&mut mint,"outer",&[],Command::SetClipGroup{clip_ids:ids,locked_tracks:vec![],grouped:false}).unwrap();
         assert_eq!(nodes(p.active()).unwrap().len(),1);
         assert_eq!(parent_styles(p.active()).unwrap()["outer"],style);
+    }
+
+    #[test]
+    fn scoped_grouping_preserves_external_links_and_typography(){
+        let mut p=Project::new();let mut mint=IdMint::default();
+        let source=Clip::blank("source","T1",ClipKind::Image,"source",0.0,2.0);
+        p.active_mut().clips.push(Arc::new(source));
+        for (id,start) in [("a",2.0),("b",4.0)]{
+            let mut c=Clip::blank(id,"T1",ClipKind::Image,"layer",start,2.0);
+            set_path(&mut c,vec!["outer".into()],vec!["outer".into()]);
+            c.extra.insert("gpuCaptionSource".into(),serde_json::json!("source"));
+            c.extra.insert("concatTypographyLink".into(),serde_json::json!({"templateId":"master","instanceId":"instance","layerId":id}));
+            p.active_mut().clips.push(Arc::new(c));
+        }
+        mint.adopt_project(&p);
+        let before=p.active().clips.clone();
+        for grouped in [true,false]{
+            apply(&mut p,&mut mint,"outer",&[],Command::SetClipGroup{clip_ids:vec!["a".into(),"b".into()],locked_tracks:vec![],grouped}).unwrap();
+        }
+        assert_eq!(p.active().clips,before);
     }
 
     #[test]

@@ -783,6 +783,12 @@ pub(super) fn apply(
             }
             if !grouped {
                 let styles = crate::compound::parent_styles(staged.active())?;
+                let geometries = crate::compound::parent_geometries(staged.active())?;
+                if staged.active().clips.iter().filter(|c| ids.contains(&c.id))
+                    .filter_map(|c| crate::drag_edit::group_of(c))
+                    .any(|id| geometries.contains_key(id)) {
+                    return Err(refused("Reset the compound parent window before breaking apart; child timing will be preserved"));
+                }
                 if staged.active().clips.iter().filter(|c| ids.contains(&c.id))
                     .filter_map(|c| crate::drag_edit::group_of(c))
                     .any(|id| styles.get(id).is_some_and(|style| *style != crate::compound::CompoundStyle::default())) {
@@ -2143,6 +2149,25 @@ mod safety_tests {
         }).unwrap();
         assert!(crate::compound::parent_styles(p.active()).unwrap().is_empty());
         assert!(p.active().clips.iter().all(|c| crate::drag_edit::group_of(c).is_none()));
+    }
+
+    #[test]
+    fn ungroup_requires_explicit_reset_of_parent_window() {
+        let mut p=Project::new();
+        for (id,start) in [("a",0.0),("b",2.0)] {
+            p.active_mut().clips.push(Arc::new(Clip::blank(id,"T1",ClipKind::Image,"still",start,2.0)));
+        }
+        let mut mint=IdMint::default();mint.adopt_project(&p);
+        let set=|grouped|Command::SetClipGroup{clip_ids:vec!["a".into(),"b".into()],locked_tracks:vec![],grouped};
+        apply(&mut p,&mut mint,set(true)).unwrap();
+        let id=crate::drag_edit::group_of(p.active().clip("a").unwrap()).unwrap().to_owned();
+        crate::compound::set_parent_geometry(&mut p,&id,Some(crate::compound::CompoundGeometry{start:1.0,duration:2.0}),&[]).unwrap();
+        let before=p.clone();
+        assert!(apply(&mut p,&mut mint,set(false)).is_err());
+        assert_eq!(p,before);
+        crate::compound::set_parent_geometry(&mut p,&id,None,&[]).unwrap();
+        apply(&mut p,&mut mint,set(false)).unwrap();
+        assert!(p.active().clips.iter().all(|c|crate::drag_edit::group_of(c).is_none()));
     }
 
     #[test]
