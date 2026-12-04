@@ -1504,6 +1504,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             // successful run, so one bad command cannot leave a half-applied
             // batch behind (and the editor records it as one undo step).
             let mut staged = project.clone();
+            let mut next_mint = mint.clone();
             let mut created = None;
             let mut applied = false;
             // Property-only edits cannot change relationships. Reconcile once
@@ -1513,9 +1514,9 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             let property_only = commands.iter().all(is_visual_property_edit);
             for command in commands {
                 let outcome = if property_only {
-                    apply_inner(&mut staged, mint, command)?
+                    apply_inner(&mut staged, &mut next_mint, command)?
                 } else {
-                    apply(&mut staged, mint, command)?
+                    apply(&mut staged, &mut next_mint, command)?
                 };
                 if outcome.created_id.is_some() {
                     created = outcome.created_id;
@@ -1523,6 +1524,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
                 applied |= outcome.applied;
             }
             *project = staged;
+            *mint = next_mint;
             Ok(Outcome {
                 created_id: created,
                 applied,
