@@ -126,13 +126,7 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
         return Err(refused("Compound contains a hidden or locked track"));
     }
     let mut geometries=parent_geometries(project.active())?;
-    let previous=geometries.get(id).copied().unwrap_or(CompoundGeometry{start:node.origin,duration:node.duration});
-    if geometry.is_some_and(|value|value!=previous)||geometry.is_none()&&geometries.contains_key(id){
-        if parent_styles(project.active())?.get(id).is_some_and(|style|
-            !style.keys.is_empty()||style.motion.is_some()||style.effects.iter().any(|effect|!effect.keys.is_empty())){
-            return Err(refused("Trim animated compound parents only after independent animation time mapping is available"));
-        }
-    }
+    let mut styles=parent_styles(project.active())?;
     match geometry{
         Some(value)=>{
             value.validate()?;
@@ -144,7 +138,14 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
     if geometries.len()>512{return Err(refused("Too many compound parent geometries"));}
     let mut staged=project.clone();
     write_parent_geometries(staged.active_mut(),&geometries)?;
-    nodes(staged.active())?;
+    let next=nodes(staged.active())?;
+    let window=next.get(id).ok_or_else(||refused("Missing compound window"))?;
+    if let Some(style)=styles.get_mut(id){
+        if style.has_animation() && (node.origin!=window.origin||node.duration!=window.duration){
+            style.animation_clock=Some(style.clock(node.duration).rewindow(node.origin,window.origin)?);
+        }
+    }
+    write_styles(staged.active_mut(),&styles)?;
     render_specs(staged.active())?;
     *project=staged;
     Ok(Outcome{created_id:None,applied:true})
@@ -167,18 +168,27 @@ pub struct CompoundStyle{
     /// Native generated-motion ownership; renderer uses only the actual keys.
     #[serde(skip_serializing_if="Option::is_none")]
     pub motion:Option<serde_json::Value>,
+    /// Independent authored time domain, relative to the visible parent start.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub animation_clock:Option<CompoundAnimationClock>,
 }
 impl Default for CompoundStyle{
     fn default()->Self{Self{scale:1.0,offset_x:0.0,offset_y:0.0,rotation:0.0,
-        stretch_x:1.0,stretch_y:1.0,opacity:1.0,keys:vec![],effects:vec![],mask:None,motion:None}}
+        stretch_x:1.0,stretch_y:1.0,opacity:1.0,keys:vec![],effects:vec![],mask:None,motion:None,animation_clock:None}}
 }
 impl CompoundStyle{
+    pub fn has_animation(&self)->bool{
+        !self.keys.is_empty()||self.motion.is_some()||self.effects.iter().any(|effect|!effect.keys.is_empty())
+    }
+    pub fn clock(&self,duration:f64)->CompoundAnimationClock{
+        self.animation_clock.unwrap_or(CompoundAnimationClock{offset:0.0,duration})
+    }
     /// A transient native authoring target, never inserted into the timeline.
-    /// All generated keys use the parent's visible local duration.
+    /// Generated keys share the existing authored domain when one is present.
     pub fn motion_target(&self,duration:f64)->Result<Clip,CommandError>{
         self.validate()?;
         if !duration.is_finite()||duration<crate::model::ranges::MIN_CLIP_DURATION||duration>crate::model::ranges::MAX_TIME{return Err(refused("Invalid compound motion duration"));}
-        let mut clip=Clip::blank("","",crate::model::ClipKind::Image,"Compound",0.0,duration);
+        let mut clip=Clip::blank("","",crate::model::ClipKind::Image,"Compound",0.0,self.clock(duration).duration);
         clip.scale=self.scale;clip.offset_x=self.offset_x;clip.offset_y=self.offset_y;
         clip.rotation=self.rotation;clip.stretch_x=self.stretch_x;clip.stretch_y=self.stretch_y;
         clip.opacity=self.opacity;clip.mask=self.mask.clone();clip.keys=self.keys.clone();
@@ -228,6 +238,7 @@ impl CompoundStyle{
     }
     pub fn validate(&self)->Result<(),CommandError>{
         use crate::model::KeyProperty::*;
+        if let Some(clock)=self.animation_clock{clock.validate()?;}
         fn between(n:f64,lo:f64,hi:f64)->bool{n.is_finite()&&n>=lo&&n<=hi}
         if !between(self.scale,0.01,100.0)||!between(self.stretch_x,0.1,10.0)
             ||!between(self.stretch_y,0.1,10.0)||!between(self.offset_x,-10.0,10.0)
@@ -341,7 +352,7 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
     let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
     if !(1..=512).contains(&node.member_ids.len()){return Err(refused("Compound requires 1–512 members"));}
     if factor==1.0{return Ok(Outcome::default());}
-    let styles=parent_styles(project.active())?;
+    let mut styles=parent_styles(project.active())?;
     let mut ancestor=node.parent_id.as_ref();
     while let Some(parent)=ancestor {
         if styles.get(parent).is_some_and(|style|!style.keys.is_empty()||style.motion.is_some()
@@ -416,6 +427,19 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
         }
     }
     write_parent_geometries(staged.active_mut(),&geometries)?;
+    for (group,style) in &mut styles{
+        let mut current=Some(group.as_str());
+        while let Some(candidate)=current{
+            if candidate==id{
+                if let Some(clock)=style.animation_clock{
+                    style.animation_clock=Some(clock.retimed(factor)?);
+                }
+                break;
+            }
+            current=hierarchy.get(candidate).and_then(|n|n.parent_id.as_deref());
+        }
+    }
+    write_styles(staged.active_mut(),&styles)?;
     // Validate actual lane geometry and native transition seams without
     // requiring rigid displacement (retiming intentionally changes spacing).
     drag_edit::collisions(&staged,Some(&touched))?;
@@ -559,6 +583,7 @@ impl CompoundNode{
 /// Authored animation clock, independent of the visible composition window.
 /// The offset is measured from the visible window's start to animation zero.
 /// A negative offset represents a window trimmed into an existing animation.
+#[cfg_attr(feature="schema",derive(schemars::JsonSchema))]
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct CompoundAnimationClock{
@@ -592,10 +617,9 @@ impl CompoundAnimationClock{
     }
 }
 impl CompoundRenderSpec{
-    /// Until independent clocks are persisted and consumed by both renderers,
-    /// the authored domain remains the full visible window.
+    /// The authored domain is independent of the visible composition window.
     pub fn animation_clock(&self)->CompoundAnimationClock{
-        CompoundAnimationClock{offset:0.0,duration:self.duration}
+        self.style.clock(self.duration)
     }
     /// Normalized local progress for the existing native keyframe evaluator.
     pub fn progress_at(&self,absolute:f64)->f64{
@@ -730,10 +754,15 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
         let original=old_nodes.get(&old).ok_or_else(||refused("Missing original compound"))?;
         for id in [old,new]{
             let node=new_nodes.get(&id).ok_or_else(||refused("Missing split compound"))?;
-            let mut target=style.motion_target(original.duration)?;
-            target.rewindow_keys(original.duration,node.origin-original.origin,node.origin+node.duration-original.origin);
             let mut windowed=style.clone();
-            windowed.update_from_target(target);windowed.validate()?;
+            if let Some(clock)=style.animation_clock{
+                windowed.animation_clock=Some(clock.rewindow(original.origin,node.origin)?);
+            }else{
+                let mut target=style.motion_target(original.duration)?;
+                target.rewindow_keys(original.duration,node.origin-original.origin,node.origin+node.duration-original.origin);
+                windowed.update_from_target(target);
+            }
+            windowed.validate()?;
             styles.insert(id,windowed);
         }
     }
@@ -1238,7 +1267,7 @@ mod singleton_tests {
     }
 
     #[test]
-    fn animated_parent_window_changes_are_refused_without_time_mapping() {
+    fn animated_parent_window_changes_preserve_authored_time() {
         let mut p=Project::new();
         let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
         set_path(&mut clip,vec!["g".into()],vec!["g".into()]);
@@ -1246,8 +1275,16 @@ mod singleton_tests {
         let style=CompoundStyle{keys:vec![crate::model::ClipKey{
             property:crate::model::KeyProperty::Opacity,at:0.0,value:0.5,ease:Default::default()
         }],..Default::default()};
-        set_parent_style(&mut p,"g",Some(style),&[]).unwrap();
-        assert!(set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:1.0,duration:4.0}),&[]).is_err());
+        set_parent_style(&mut p,"g",Some(style.clone()),&[]).unwrap();
+        set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:1.0,duration:4.0}),&[]).unwrap();
+        let spec=render_specs(p.active()).unwrap().remove("g").unwrap();
+        assert_eq!(spec.progress_at(2.0),0.25);
+        assert_eq!(spec.style.keys,style.keys);
+        assert_eq!(spec.style.animation_clock,Some(CompoundAnimationClock{offset:-1.0,duration:8.0}));
+        set_parent_geometry(&mut p,"g",None,&[]).unwrap();
+        let spec=render_specs(p.active()).unwrap().remove("g").unwrap();
+        assert_eq!(spec.progress_at(2.0),0.25);
+        assert_eq!(spec.style.keys,style.keys);
     }
 
     #[test]

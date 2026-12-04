@@ -407,7 +407,7 @@ class Picture:
         return length / FPS * speed_consumed(self.speed_curve, frames / length)
 
     def progress(self, index):
-        timing = self.compound_timing if self.compound_timing is not None else self.key_timing
+        timing = self.key_timing if self.key_timing is not None else self.compound_timing
         if timing is not None:
             start, duration = timing
             fraction = min(max((index / FPS - start) / duration, 0), 1)
@@ -572,7 +572,7 @@ def _compound_plan(timeline, track_order):
     allowed = {"concat.box-blur", "concat.gaussian-blur", MOTION_BLUR, ANIMATION_BLUR,
                ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *CINEMATIC_LUT_IDS, *PARTICLE_IDS}
     for ident, style in styles.items():
-        if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask", "motion"}:
+        if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask", "motion", "animationClock"}:
             raise ValueError(f"Invalid compound parent style {ident}")
         if ident not in nodes:
             continue
@@ -625,11 +625,21 @@ def _compound_plan(timeline, track_order):
                 raise ValueError(f"Unsupported CUDA compound effect {effect['id']}")
         # Native visibility is half-open at the actual timeline sample time.
         # A sub-frame window can legitimately contain no 30 fps sample.
+        clock = style.get("animationClock")
+        animation_start, animation_duration = start, end-start
+        if clock is not None:
+            if not isinstance(clock, dict) or set(clock) != {"offset", "duration"}:
+                raise ValueError("Invalid compound animation clock")
+            offset = number(clock["offset"], "compound animation offset")
+            animation_duration = number(clock["duration"], "compound animation duration")
+            if abs(offset) > 360000 or not 1 / 60 <= animation_duration <= 360000:
+                raise ValueError("Invalid compound animation clock")
+            animation_start += offset
         span = FrameSpan(floor(start * FPS + .5), max(floor(start * FPS + .5) + 1, floor(end * FPS + .5)))
         parent = Picture(ident, "compound", None, span, 0, 1, constants,
                          {name: sorted(points.values()) for name, points in keys.items()},
-                         filters_for({"id": ident, "videoEffects": effects}, start, end-start),
-                         compound_timing=(start, end-start), mask=mask,
+                         filters_for({"id": ident, "videoEffects": effects}, animation_start, animation_duration),
+                         compound_timing=(start, end-start), key_timing=(animation_start, animation_duration), mask=mask,
                          mask_keys={name: sorted(points.values()) for name, points in mask_keys.items()})
         parents[ident] = (rank, parent)
     paths = {ident: tuple(g for g in reversed(ids) if g in parents)

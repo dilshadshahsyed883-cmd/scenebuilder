@@ -41,3 +41,24 @@ class CompoundWindowTests(unittest.TestCase):
         timeline = self.timeline()
         del timeline["concatCompoundGeometryV1"]
         self.assertEqual(_compound_plan(timeline, {"T1": 0}), ({}, {}))
+
+    def test_animation_clock_independent_of_visibility(self):
+        timeline = self.timeline()
+        timeline["concatCompoundStylesV1"] = {"outer": {
+            "animationClock": {"offset": -2, "duration": 8},
+            "keys": [{"property": "opacity", "at": 0, "value": 0},
+                     {"property": "opacity", "at": 1, "value": 1}],
+        }}
+        parents, _ = _compound_plan(timeline, {"T1": 0})
+        parent = parents["outer"][1]
+        self.assertEqual(parent.compound_timing, (2, 4))
+        self.assertEqual(parent.progress(60), .25)
+        self.assertEqual(parent.progress(120), .5)
+
+    def test_invalid_animation_clock_refused(self):
+        timeline = self.timeline()
+        timeline["concatCompoundStylesV1"] = {"outer": {
+            "animationClock": {"offset": 0, "duration": 0},
+        }}
+        with self.assertRaises(ValueError):
+            _compound_plan(timeline, {"T1": 0})

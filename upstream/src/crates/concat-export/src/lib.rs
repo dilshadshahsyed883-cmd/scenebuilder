@@ -2184,8 +2184,10 @@ fn resolve_compound_plan(
     fn parent_layer(spec:&CompoundRenderSpec,time:Rational,shutter:(Rational,f64))->Result<PlannedLayer,String>{
         spec.style.validate().map_err(|e|e.to_string())?;
         let start=Rational::approximate(spec.origin).ok_or("Invalid compound start")?;
-        let duration=Rational::approximate(spec.duration).filter(|d|*d>Rational::ZERO).ok_or("Invalid compound duration")?;
-        let mut clip=Clip::new(MediaRef::new(""),start,duration);
+        let clock=spec.animation_clock();
+        let animation_start=Rational::approximate(spec.origin+clock.offset).ok_or("Invalid compound animation start")?;
+        let duration=Rational::approximate(clock.duration).filter(|d|*d>Rational::ZERO).ok_or("Invalid compound animation duration")?;
+        let mut clip=Clip::new(MediaRef::new(""),animation_start,duration);
         let style=&spec.style;
         let base=|prop:KeyProperty,value:f64,neutral:f64|if style.keys.iter().any(|k|k.property==prop){neutral}else{value};
         clip.transform=Transform{scale:base(KeyProperty::Scale,style.scale,1.0),offset_x:base(KeyProperty::OffsetX,style.offset_x,0.0),
