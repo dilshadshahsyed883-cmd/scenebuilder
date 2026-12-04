@@ -42,10 +42,44 @@ fn curve(i:i32)->Option<Curve>{
 pub fn preset_id(i:i32)->Option<&'static str>{Some(match curve(i)?{
     Curve::Basic(p)=>p.id(),Curve::Physics(p)=>p.id(),Curve::Path(p)=>p.id()
 })}
-// Directional and cyclic curves have phase-compatible variants; the two
-// explicit fades remain entrance/exit-only. Stable IDs are shared by variants.
+/// Phase-specific library membership. These are intentionally curated rather
+/// than exposing every curve in every slot:
+/// - IN contains arrival, reveal and settle gestures.
+/// - OUT contains departure, directional exit and disappearance gestures.
+/// - COMBO contains loops, returns and continuous journeys.
+///
+/// A small number of gestures are shared where their native trajectory is
+/// meaningful in more than one phase (for example a spring settle or a
+/// directional slide). New presets should be added to the phase(s) they were
+/// designed for, not automatically enabled everywhere.
 pub fn compatible(i:i32,phase:Phase)->bool{
-    curve(i).is_some()&&match i{8=>phase==Phase::In,41=>phase==Phase::Out,_=>true}
+    if curve(i).is_none(){return false;}
+    match phase{
+        // Spring/impact arrivals, basic reveal, corner/zoom/slide entrances,
+        // and authored paths that settle into the neutral pose.
+        Phase::In=>matches!(i,
+            0|2|3|4|6|7|8
+            |9..=16
+            |18..=23
+            |25
+            |30|32|33|36
+            |45|47
+        ),
+        // Exit-specific paths are named by their actual departure direction
+        // in the library; the shared slide primitives are phase-remapped.
+        Phase::Out=>matches!(i,
+            17|18..=21
+            |30|32|36
+            |37..=43
+        ),
+        // Oscillators, breathing/return cycles and multi-point journeys.
+        Phase::Combo=>matches!(i,
+            1|2|5
+            |24|26..=29
+            |31|34|35|44
+            |46|48..=58
+        ),
+    }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -918,4 +952,50 @@ pub(crate) fn refresh_project(before:&crate::Project,after:&mut crate::Project)-
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod phase_catalogue_tests {
+    use super::*;
+
+    fn indices(phase:Phase)->Vec<i32>{
+        (0..59).filter(|index|compatible(*index,phase)).collect()
+    }
+
+    #[test]
+    fn phase_libraries_are_curated_and_not_the_same_collection(){
+        let incoming=indices(Phase::In);
+        let outgoing=indices(Phase::Out);
+        let continuous=indices(Phase::Combo);
+
+        assert_ne!(incoming,outgoing);
+        assert_ne!(incoming,continuous);
+        assert_ne!(outgoing,continuous);
+
+        assert!(incoming.contains(&8)); // Fade In
+        assert!(!outgoing.contains(&8));
+        assert!(outgoing.contains(&41)); // Fade Out
+        assert!(!incoming.contains(&41));
+        assert!(continuous.contains(&27)); // Breathing Loop
+        assert!(!incoming.contains(&27));
+        assert!(!outgoing.contains(&27));
+    }
+
+    #[test]
+    fn every_existing_preset_has_an_explicit_phase_home(){
+        for index in 0..59 {
+            assert!(
+                compatible(index,Phase::In)
+                    || compatible(index,Phase::Out)
+                    || compatible(index,Phase::Combo),
+                "preset {index} is not assigned to any phase"
+            );
+        }
+        for invalid in [-1,59,100] {
+            assert!(!compatible(invalid,Phase::In));
+            assert!(!compatible(invalid,Phase::Out));
+            assert!(!compatible(invalid,Phase::Combo));
+        }
+    }
 }
