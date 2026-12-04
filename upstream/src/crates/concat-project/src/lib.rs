@@ -26,6 +26,7 @@ pub mod doc;
 pub mod editor;
 pub mod model;
 pub mod motion_preset;
+mod motion_math;
 pub mod unified_motion;
 pub mod motion_wire;
 pub mod project_style;

@@ -40,7 +40,7 @@ extern "C" __global__ void motion_blur(const float4* src,float4* dst,int w,int h
                         :make_float4(0,0,0,0);
 }
 extern "C" __global__ void animation_blur(const float4* src,float4* dst,int w,int h,
-                                           float dx,float dy,float zoom,float angle,float aspect) {
+                                           float dx,float dy,float zoom,float angle,float aspect,float stretch_ratio) {
     long long i=(long long)blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=(long long)w*h)return;
     float ar=(float)w/h, fx=fmaxf(1.f,aspect/ar), fy=fmaxf(1.f,ar/aspect);
@@ -49,8 +49,8 @@ extern "C" __global__ void animation_blur(const float4* src,float4* dst,int w,in
     for(int k=0;k<17;k++){
         float t=(k-8)/16.f, a=-angle*t, z=expf(-zoom*t);
         float px=(x-dx*fx*t)*ar, py=y-dy*fy*t;
-        float u=((px*cosf(a)-py*sinf(a))*z/ar+.5f)*w-.5f;
-        float v=((px*sinf(a)+py*cosf(a))*z+.5f)*h-.5f;
+        float u=((px*cosf(a)-py*sinf(a)/stretch_ratio)*z/ar+.5f)*w-.5f;
+        float v=((px*sinf(a)*stretch_ratio+py*cosf(a))*z+.5f)*h-.5f;
         float4 c=sample(src,w,h,u,v);
         acc.x+=c.x;acc.y+=c.y;acc.z+=c.z;acc.w+=c.w;
     }
@@ -103,5 +103,6 @@ def apply_animation_blur(pixels, before, after, center, strength, aspect):
     h,w=src.shape[:2]
     dst=cp.empty_like(src)
     _animation_kernel()(((w*h+255)//256,),(256,),
-        (src,dst,cp.int32(w),cp.int32(h),*(cp.float32(v) for v in (dx,dy,zoom,angle,aspect))))
+        (src,dst,cp.int32(w),cp.int32(h),*(cp.float32(v) for v in (dx,dy,zoom,angle,aspect,
+            clamp(center.stretch_x/center.stretch_y,100.)))))
     return dst

@@ -5,6 +5,7 @@ struct Params {
     motion_zoom: f32,
     motion_angle: f32,
     canvas_aspect: f32,
+    stretch_ratio: f32,
 }
 fn effect(uv: vec2<f32>) -> vec4<f32> {
     let angle = radians(params.motion_angle);
@@ -19,7 +20,10 @@ fn effect(uv: vec2<f32>) -> vec4<f32> {
         let t = f32(k-8)/16.0;
         let a = -angle*t;
         let p = (uv-vec2<f32>(0.5)-delta*t)*vec2<f32>(ar,1.0);
-        let q = vec2<f32>(p.x*cos(a)-p.y*sin(a),p.x*sin(a)+p.y*cos(a))*exp(-params.motion_zoom*t);
+        // Conjugate rotation by the authored non-uniform stretch. Rotating
+        // unstretched source coordinates gives the wrong shutter trajectory.
+        let ratio = max(params.stretch_ratio,0.01);
+        let q = vec2<f32>(p.x*cos(a)-p.y*sin(a)/ratio,p.x*sin(a)*ratio+p.y*cos(a))*exp(-params.motion_zoom*t);
         sum += sample_premultiplied(q/vec2<f32>(ar,1.0)+vec2<f32>(0.5));
     }
     let avg=sum/17.0;

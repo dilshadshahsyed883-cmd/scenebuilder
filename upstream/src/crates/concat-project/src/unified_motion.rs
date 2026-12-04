@@ -125,15 +125,17 @@ pub(crate) fn validated_recipe(clip:&Clip,generated:&[ClipKey],raw:Option<&Value
     keys_with_geometry(&base,frame,&slots,geometry).is_ok_and(|expected|expected.as_slice()==generated)
 }
 // Zero velocity and acceleration at both ends of the neutral blend.
-fn smooth(t:f64)->f64{t*t*t*(10.0+t*(-15.0+6.0*t))}
-// Monotonic time warp: retain the original first derivative at the moving
-// edge, but arrive at the neutral handoff with zero velocity and acceleration.
-fn settle(t:f64)->f64{t+t*t*t*(1.0-t)*(4.0-3.0*t)}
+fn smooth(t:f64)->f64{crate::motion_math::smootherstep(t)}
 fn error(s:&str)->String{s.to_owned()}
 
 // Sample the existing distinctive motion math into a reusable native track.
 // Curves are authored against a clean copy, using adaptive amplitude only.
-fn template(base:&Clip,index:i32,seconds:f64)->Result<Clip,String>{
+struct Template {
+    clip:Clip,
+    physics:Option<(PhysicsPreset,PhysicsControls)>,
+    attenuation:f64,
+}
+fn template(base:&Clip,index:i32,seconds:f64)->Result<Template,String>{
     let mut local=base.clone();
     local.keys.clear();
     // The primitive is a normalized curve, not an output-frame simulation.
@@ -142,21 +144,40 @@ fn template(base:&Clip,index:i32,seconds:f64)->Result<Clip,String>{
     let frame=seconds/120.0;
     let requested_strength=(base.duration.min(seconds*2.0)/5.0).min(1.0);
     let strength=requested_strength.max(0.1);
+    let mut physics=None;
     let result=match curve(index).ok_or_else(||error("Unknown animation preset"))?{
         Curve::Basic(p)=>{
             let a=if matches!(p,MotionPreset::FadeIn|MotionPreset::FadeOut){1.0}else{strength};
             p.keys_with(&local,frame,a,1.0,1.0).map(|x|x.0)
         },
-        Curve::Physics(p)=>p.keys_with(&local,frame,PhysicsControls{strength,..Default::default()}).map(|x|x.0),
+        Curve::Physics(p)=>{
+            // Keep oscillations in real time: a short edge is a smaller,
+            // simpler gesture, never three compressed spring cycles.
+            let controls=PhysicsControls{strength,speed:(seconds/2.4).clamp(0.25,1.0),..Default::default()};
+            physics=Some((p,PhysicsControls{strength:requested_strength.max(0.1),..controls}));
+            p.keys_with(&local,frame,controls).map(|x|x.0)
+        },
         Curve::Path(p)=>{
+            use CanvasMotionPreset::*;
+            let scales=match p{
+                BreathingLoop=>[1.0,1.055,1.0],
+                FloatingLoop=>[1.04,1.055,1.04],
+                Documentary=>[1.0,1.045,1.09],
+                CenterPop=>[1.0,1.16,1.0],
+                SpringSettle=>[1.12,1.035,1.0],
+                PushPullZoom=>[1.0,1.14,1.0],
+                ZoomLeft|ZoomCenter|ZoomRight=>[1.0,1.08,1.16],
+                FadeScale=>[1.14,1.045,1.0],
+                _=>[1.08,1.13,1.02],
+            };
             let controls=CanvasMotionControls{
-                start_scale:1.0+0.08*strength,middle_scale:1.0+0.18*strength,
-                end_scale:1.0+0.08*strength,strength:0.65*strength,
-                focus_hold_seconds:0.0,blur:0.0,
+                start_scale:1.0+(scales[0]-1.0)*strength,middle_scale:1.0+(scales[1]-1.0)*strength,
+                end_scale:1.0+(scales[2]-1.0)*strength,strength:0.65*strength,
+                focus_hold_seconds:0.0,blur:0.0,easing:crate::canvas_motion::MotionEasing::Cinematic,
                 seed:base.id.bytes().fold(0u64,|h,b|h.wrapping_mul(31).wrapping_add(u64::from(b))),
                 ..CanvasMotionControls::smart_defaults()
             };
-            p.smart_keys(&local,frame,controls)
+            p.curve_keys(&local,frame,controls)
         }
     };
     local.keys=match result{Ok(keys)=>keys,Err(PresetError::NoChange)=>Vec::new(),Err(e)=>return Err(format!("Motion curve: {e:?}"))};
@@ -172,28 +193,18 @@ fn template(base:&Clip,index:i32,seconds:f64)->Result<Clip,String>{
         }
     }
     local.sort_keys();
-    Ok(local)
+    if matches!(curve(index),Some(Curve::Path(_))){smooth_primitive(&mut local);}
+    Ok(Template{clip:local,physics,attenuation})
 }
-fn channel(clip:&Clip,p:KeyProperty,t:f64)->f64{
+fn channel(local:&Template,p:KeyProperty,t:f64)->f64{
+    let clip=&local.clip;
+    if let Some((preset,controls))=local.physics{
+        let value=preset.sample(clip,p,t,controls);
+        // Match the below-minimum-strength attenuation used for baked curves.
+        return clip.constant(p)+(value-clip.constant(p))*local.attenuation;
+    }
     let end=clip.keys_on(p).last().map_or(0.0,|k|k.at);
     clip.value_at(p,t*end)
-}
-// Largest continuous turn from the baseline that fits even the full
-// uncut source rectangle at the scale ceiling. The aperture may be smaller.
-fn turn_limit(ratio:f64,zoom_room:f64)->f64{
-    if zoom_room<=1.0{return 0.0;}
-    let reach=ratio.hypot(1.0);
-    if zoom_room>=reach{return f64::INFINITY;}
-    (ratio.atan()-(zoom_room/reach).clamp(-1.0,1.0).acos()).max(0.0)
-}
-fn soft_limit(value:f64,limit:f64)->f64{
-    if limit<=0.0{return 0.0;}
-    if !limit.is_finite(){return value;}
-    let knee=0.9*limit;
-    let magnitude=value.abs();
-    if magnitude<=knee{return value;}
-    let width=limit-knee;
-    value.signum()*(knee+width*((magnitude-knee)/width).tanh())
 }
 // An oscillator, damped release or multi-leg journey already has its own
 // chronology. Reversing it doubles the cadence and can turn decay into
@@ -217,96 +228,70 @@ fn preferred_samples(index:i32)->usize{
         _=>8,
     }
 }
-fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>,index:i32)->[f64;5]{
+fn pose(base:&Clip,local:&Template,phase:Phase,t:f64,geometry:Option<Geometry>,index:i32)->[f64;5]{
     let mut result=[0.0;5];
-    // Keep all axes on the same direction of the original path.
-    let distance=|t:f64|CHANNELS.into_iter().map(|p|{
-        let d=channel(local,p,t)-base.constant(p);
-        let d=match p{KeyProperty::Rotation=>d/90.0,KeyProperty::Scale=>d/base.scale.max(ranges::MIN_SCALE),_=>d};
-        d*d
-    }).sum::<f64>();
-    let reverse=match phase{Phase::In=>distance(0.0)<distance(1.0),Phase::Out=>distance(0.0)>distance(1.0),Phase::Combo=>false};
     for (n,p) in CHANNELS.into_iter().enumerate(){
         let neutral=base.constant(p);
         let start=channel(local,p,0.0);
         let end=channel(local,p,1.0);
+        // Scale offsets are additive in log space; rotation remains unwrapped
+        // because these primitives author relative turns, not orientations.
+        let encode=|v:f64|if p==KeyProperty::Scale{v.max(ranges::MIN_SCALE).ln()}else{v};
+        let decode=|v:f64|if p==KeyProperty::Scale{v.exp()}else{v};
+        let origin=encode(neutral);
+        let raw=|q:f64|encode(channel(local,p,q.clamp(0.0,1.0)));
+        let jets=|q:f64|{
+            let h=0.0001;
+            let (x,y,z)=if q<=h{(raw(q),raw(q+h),raw(q+2.0*h))}
+                else if q>=1.0-h{(raw(q-2.0*h),raw(q-h),raw(q))}
+                else{(raw(q-h),raw(q),raw(q+h))};
+            let v=if q<=h{(-3.0*x+4.0*y-z)/(2.0*h)}
+                else if q>=1.0-h{(3.0*z-4.0*y+x)/(2.0*h)}else{(z-x)/(2.0*h)};
+            [raw(q),v,(z-2.0*y+x)/(h*h)]
+        };
         let value=match phase{
             Phase::In|Phase::Out=>{
-                let progress=if phase==Phase::In{settle(t)}else{1.0-settle(1.0-t)};
-                let u=if reverse{1.0-progress}else{progress};
-                let v=channel(local,p,u);
-                let terminal=if phase==Phase::In{if reverse{start}else{end}}else if reverse{end}else{start};
-                let blend=if phase==Phase::In{smooth(t)}else{smooth(1.0-t)};
-                v+(neutral-terminal)*blend
+                // Anchor the gesture spatially, never reverse its clock. A
+                // rightward pan still moves right in either phase; decay and
+                // gravity retain their causal direction.
+                let anchor=if phase==Phase::In{encode(end)}else{encode(start)};
+                let value=raw(t)+origin-anchor;
+                if phase==Phase::In && t>0.82{
+                    let mut from=jets(0.82);from[0]+=origin-anchor;
+                    crate::motion_math::quintic((t-0.82)/0.18,0.18,from,[origin,0.0,0.0])
+                }else if phase==Phase::Out && t<0.18{
+                    let mut to=jets(0.18);to[0]+=origin-anchor;
+                    crate::motion_math::quintic(t/0.18,0.18,[origin,0.0,0.0],to)
+                }else{value}
             },
             Phase::Combo=>{
-                // Smooth forward/reverse traversal, returning to the neutral
-                // pose at both ends. There is no terminal hold or reset jump.
-                let single=single_traversal(index);
-                let u=if single{t}else{0.5-0.5*(std::f64::consts::TAU*t).cos()};
-                // Preserve the authored interior of a one-way physics/path
-                // curve. Only its edges need to be blended to the baseline.
-                let ramp=if single{0.20}else{0.50};
-                let weight=smooth((t/ramp).min((1.0-t)/ramp).clamp(0.0,1.0));
-                neutral+(channel(local,p,u)-neutral)*weight
+                if single_traversal(index){
+                    // Preserve the forward physics/path choreography. Close
+                    // only the final recovery, matching position, velocity and
+                    // acceleration at the launch pose instead of forcing rest.
+                    let head=jets(0.0);let tail=jets(1.0);
+                    let periodic=(0..3).all(|i|(head[i]-tail[i]).abs()<1e-5);
+                    if periodic||t<=0.8{raw(t)}else{
+                        crate::motion_math::quintic((t-0.8)/0.2,0.2,jets(0.8),head)
+                    }
+                }else{
+                    let u=0.5-0.5*(std::f64::consts::TAU*t).cos();
+                    raw(u)
+                }
             }
         };
+        let value=decode(value);
         result[n]=value;
     }
-    result[0]=result[0].max(base.scale).min(ranges::MAX_SCALE);
-    // Preserve the visible baseline region, not necessarily the full output:
-    // contain-fitted portrait/landscape media can already have intentional bars.
-    // Work in physical output units, including the authored rotation and crop.
-    if let Some(g)=geometry{
-        let bw=g.source_width*g.aspect*base.scale*0.5;
-        let bh=g.source_height*base.scale*0.5;
-        let half_x=g.source_width*g.aspect*0.5;let half_y=g.source_height*0.5;
-        let zoom_room=ranges::MAX_SCALE/base.scale;
-        let limit=turn_limit(half_y/half_x,zoom_room).min(turn_limit(half_x/half_y,zoom_room));
-        let turn=(result[3].clamp(-360.0,360.0)-base.rotation).to_radians();
-        result[3]=base.rotation+soft_limit(turn,limit).to_degrees();
-        let (bs,bc)=base.rotation.to_radians().sin_cos();
-        let (rs,rc)=result[3].to_radians().sin_cos();
-        let ax=g.aperture_width*g.aspect*0.5;
-        let ay=g.aperture_height*0.5;
-        // The aperture rectangle and original picture both bound the region
-        // to protect. Project both onto the animated picture's own axes.
-        let dx=(result[1]-base.offset_x)*g.aspect;
-        let dy=result[2]-base.offset_y;
-        let relative_cos=(bc*rc+bs*rs).abs();
-        let relative_sin=(bs*rc-bc*rs).abs();
-        let bound_x=(bw*relative_cos+bh*relative_sin).min(ax*rc.abs()+ay*rs.abs()+(base.offset_x*g.aspect*rc+base.offset_y*rs).abs());
-        let bound_y=(bw*relative_sin+bh*relative_cos).min(ax*rs.abs()+ay*rc.abs()+(-base.offset_x*g.aspect*rs+base.offset_y*rc).abs());
-        let tx=dx*rc+dy*rs;let ty=-dx*rs+dy*rc;
-        let needed=((bound_x+tx.abs())/half_x).max((bound_y+ty.abs())/half_y);
-        result[0]=result[0].max(needed).min(ranges::MAX_SCALE);
-        // The turn has already been limited continuously. Fit translation
-        // to the remaining room without resetting unrelated pose channels.
-        let room_x=(half_x*result[0]-bound_x).max(0.0);
-        let room_y=(half_y*result[0]-bound_y).max(0.0);
-        let tx=tx.clamp(-room_x,room_x);
-        let ty=ty.clamp(-room_y,room_y);
-        // Project into the public offset range along the displacement ray.
-        // Clamping world X/Y independently after a turn can enlarge a local
-        // axis component and invalidate the coverage calculation above.
-        let move_x=(tx*rc-ty*rs)/g.aspect;
-        let move_y=tx*rs+ty*rc;
-        let allowed=|origin:f64,delta:f64|{
-            if delta>0.0{((ranges::MAX_OFFSET-origin)/delta).clamp(0.0,1.0)}
-            else if delta<0.0{((-ranges::MAX_OFFSET-origin)/delta).clamp(0.0,1.0)}
-            else{1.0}
-        };
-        let fraction=allowed(base.offset_x,move_x).min(allowed(base.offset_y,move_y));
-        result[1]=base.offset_x+move_x*fraction;
-        result[2]=base.offset_y+move_y*fraction;
-    }else{
-        // Without actual dimensions, zoom/opacity can be applied safely.
-        // Suppress unbounded translation and turn until media probing completes.
-        let travel=(result[1]-base.offset_x).abs().max((result[2]-base.offset_y).abs());
-        result[0]=result[0].max(base.scale*(1.0+2.0*travel)).min(ranges::MAX_SCALE);
-        result[1]=base.offset_x;
-        result[2]=base.offset_y;
-        result[3]=base.rotation;
+    result[0]=result[0].clamp(ranges::MIN_SCALE,ranges::MAX_SCALE);
+    if geometry.is_none(){
+        // Wait for actual dimensions rather than claiming safe framing.
+        result[1]=base.offset_x;result[2]=base.offset_y;result[3]=base.rotation;
+    }
+    if phase==Phase::Out{
+        result[4]=base.opacity*(1.0-smooth(t));
+    }else if phase==Phase::In && channel(local,KeyProperty::Opacity,1.0)<1e-9 && base.opacity>0.0{
+        result[4]=base.opacity*smooth(t);
     }
     result[1]=result[1].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
     result[2]=result[2].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
@@ -360,18 +345,37 @@ impl Coverage {
             (self.bounds[1]+ty+(self.bounds[0]+self.travel)*turn)/self.half[1],
         ]
     }
-    fn fit(&self,v:&mut [f64;5]){
-        let origin=self.required(self.neutral);
-        let needed=self.required(*v);
-        let mut fraction=1.0_f64;
-        for i in 0..2{
-            if needed[i]>ranges::MAX_SCALE{
-                fraction=fraction.min(((ranges::MAX_SCALE-origin[i])/(needed[i]-origin[i])).clamp(0.0,1.0));
+    fn plan(&self,samples:&mut [Sample]){
+        let original:Vec<_>=samples.iter().map(|s|s.1).collect();
+        let attenuate=|v:[f64;5],fraction:f64|{
+            let mut pose=v;
+            pose[0]=crate::motion_math::log_lerp(self.neutral[0],v[0],fraction);
+            for n in 1..4{pose[n]=self.neutral[n]+(v[n]-self.neutral[n])*fraction;}
+            pose
+        };
+        let gain=|fraction:f64|original.iter().map(|v|{
+            let pose=attenuate(*v,fraction);
+            let needed=self.required(pose);
+            needed[0].max(needed[1])/pose[0]
+        }).fold(1.0_f64,f64::max);
+        let limit=|fraction:f64|ranges::MAX_SCALE/original.iter()
+            .map(|v|attenuate(*v,fraction)[0]).fold(0.0_f64,f64::max);
+        let mut fraction=1.0;
+        if gain(fraction)>limit(fraction){
+            let (mut lo,mut hi)=(0.0,1.0);
+            for _ in 0..32{
+                let mid=(lo+hi)*0.5;
+                if gain(mid)<=limit(mid){lo=mid;}else{hi=mid;}
             }
+            fraction=lo;
         }
-        for n in 1..4{v[n]=self.neutral[n]+(v[n]-self.neutral[n])*fraction;}
-        let needed=self.required(*v);
-        v[0]=v[0].max(needed[0]).max(needed[1]).min(ranges::MAX_SCALE);
+        // One predictive overscan gain for the whole sequence. Only a scale
+        // ceiling attenuates choreography, uniformly rather than pose by pose.
+        let zoom=gain(fraction);
+        for (sample,source) in samples.iter_mut().zip(original){
+            sample.1=attenuate(source,fraction);
+            sample.1[0]=(sample.1[0]*zoom).min(ranges::MAX_SCALE);
+        }
     }
     fn contains(&self,v:[f64;5])->bool{
         let needed=self.required(v);
@@ -449,6 +453,28 @@ fn smooth_tangents(samples:&[Sample],n:usize)->Vec<f64>{
     }
     slopes
 }
+fn hermite_ease(from:f64,to:f64,h:f64,departure:f64,arrival:f64)->KeyEase{
+    let delta=to-from;
+    if delta==0.0{return KeyEase::LINEAR;}
+    KeyEase([1.0/3.0,(departure*h/delta/3.0).clamp(0.0,1.0),
+        2.0/3.0,(1.0-arrival*h/delta/3.0).clamp(0.0,1.0)])
+}
+// Path primitives already use sampled native keys. Give those samples shared
+// derivatives before measuring their boundary state: differentiating a linear
+// sample corner would invent an arbitrarily large acceleration for a handoff.
+fn smooth_primitive(clip:&mut Clip){
+    let times:Vec<_>=clip.keys_on(KeyProperty::Scale).map(|k|k.at).collect();
+    if times.len()<2{return;}
+    let samples:Vec<Sample>=times.iter().enumerate().map(|(i,&at)|
+        (at,CHANNELS.map(|p|clip.value_at(p,at)),i==0||i+1==times.len())).collect();
+    let slopes:[Vec<f64>;5]=std::array::from_fn(|n|smooth_tangents(&samples,n));
+    for key in &mut clip.keys{
+        let Some(n)=CHANNELS.iter().position(|p|*p==key.property)else{continue;};
+        let Some(i)=times.iter().position(|at|*at==key.at)else{continue;};
+        if i>0{key.ease=hermite_ease(samples[i-1].1[n],samples[i].1[n],
+            times[i]-times[i-1],slopes[n][i-1],slopes[n][i]);}
+    }
+}
 fn push_sample(samples:&mut Vec<Sample>,at:f64,value:[f64;5],rest:bool){
     if let Some(last)=samples.last_mut().filter(|last|last.0==at){
         last.1=value;
@@ -462,8 +488,7 @@ fn push_sample(samples:&mut Vec<Sample>,at:f64,value:[f64;5],rest:bool){
 fn eased_edge(index:i32)->bool{
     matches!(curve(index),Some(Curve::Basic(_)|Curve::Path(_)
         |Curve::Physics(PhysicsPreset::SpringZoom|PhysicsPreset::Pendulum
-            |PhysicsPreset::GravityBounce|PhysicsPreset::SpringSlide|PhysicsPreset::TumbleSettle)))
-        && !matches!(curve(index),Some(Curve::Path(CanvasMotionPreset::CenterPop|CanvasMotionPreset::SpringSettle)))
+            |PhysicsPreset::GravityBounce|PhysicsPreset::ElasticPop|PhysicsPreset::SpringSlide|PhysicsPreset::TumbleSettle)))
 }
 pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
     keys_with_geometry(base,frame,slots,None)
@@ -478,9 +503,12 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     // clips borrow time for their selected edges instead of rounding to zero.
     let both=slots.entrance.is_some()&&slots.out.is_some();
     let fraction=if slots.combo.is_some(){if both{0.25}else{0.5}}else if both{0.5}else{1.0};
-    let edge=(duration*0.15).clamp(0.12,1.2).min(duration*fraction);
-    let a=if slots.entrance.is_some(){edge}else{0.0};
-    let b=if slots.out.is_some(){edge}else{0.0};
+    let edge=|slot:Slot|{
+        let preferred:f64=match curve(slot.preset_index){Some(Curve::Physics(_))=>1.6,Some(Curve::Path(_))=>1.4,_=>0.8};
+        preferred.min(duration*fraction)
+    };
+    let a=slots.entrance.map_or(0.0,edge);
+    let b=slots.out.map_or(0.0,edge);
     let middle_end=(duration-b).max(a);
     let middle=middle_end-a;
     let mut segments:Vec<(Phase,Slot,f64,f64)>=Vec::new();
@@ -507,28 +535,24 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         slots.out.map(|slot|template(base,slot.preset_index,duration-middle_end)).transpose()?,
     ];
     let mut active=[false;5];
-    for local in templates.iter().flatten(){
-        for key in &local.keys{
-            if key.value==base.constant(key.property){continue;}
-            match key.property{
-                KeyProperty::Scale=>active[0]=true,
-                KeyProperty::OffsetX|KeyProperty::OffsetY=>{
-                    active[0]=true;
-                    if geometry.is_some(){active[1]=true;active[2]=true;}
-                },
-                KeyProperty::Rotation=>{
-                    if geometry.is_some(){active[0]=true;active[3]=true;}
-                },
-                KeyProperty::Opacity=>active[4]=true,
-                _=>{},
-            }
+    for (group,phase) in [Phase::In,Phase::Combo,Phase::Out].into_iter().enumerate(){
+        let Some(local)=templates[group].as_ref() else{continue;};
+        let index=slots.get(phase).expect("phase slot").preset_index;
+        for i in 0..=24{
+            let value=pose(base,local,phase,i as f64/24.0,geometry,index);
+            for n in 0..5{active[n]|=(value[n]-base.constant(CHANNELS[n])).abs()>1e-10;}
         }
     }
+    if geometry.is_some()&&active[1..4].iter().any(|v|*v){active[0]=true;}
     // A scale-only primitive can still need geometry correction due to
     // rounding of rotated coordinates. Untouched axes are omitted below.
     let channels=active.into_iter().filter(|v|*v).count();
     if channels==0{return Ok(Vec::new());}
-    let budget=(MAX_KEYS/channels).saturating_sub(3);
+    let extra:usize=segments.iter().map(|(phase,_,_,_)|{
+        let group=match phase{Phase::In=>0,Phase::Combo=>1,Phase::Out=>2};
+        templates[group].as_ref().and_then(|t|t.physics).map_or(0,|(p,c)|p.impacts(c).len())
+    }).sum();
+    let budget=(MAX_KEYS/channels).saturating_sub(3+extra+segments.len()*2);
     // Allocate once per phase group. Every repeated Combo gets precisely
     // the same count and primitive duration, even when the budget is tight.
     let groups:[Phase;3]=[Phase::In,Phase::Combo,Phase::Out];
@@ -551,33 +575,80 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         let Some(i)=next else{break;};
         steps[i]+=1;used+=counts[i];
     }
-    let mut samples=Vec::new();
     let neutral=CHANNELS.map(|p|base.constant(p));
-    if segments[0].2>0.0{push_sample(&mut samples,0.0,neutral,true);}
-    for (phase,slot,first,end) in segments{
-        let span=end-first;
-        let group=groups.iter().position(|p|*p==phase).unwrap();
-        let steps=steps[group];
-        let local=templates[group].as_ref().ok_or_else(||error("Missing motion curve"))?;
-        for i in 0..=steps{
-            // Include the exact midpoint even for an odd budget. The two
-            // halves use the same normalized grid in every repeated cycle.
-            let half=steps/2;
-            let t=if i<=half{0.5*i as f64/half as f64}
-                else{0.5+0.5*(i-half) as f64/(steps-half) as f64};
-            let at=if i==0{first}else if i==steps{end}else{first+span*t};
-            let neutral_edge=(phase!=Phase::Out&&i==steps)||(phase!=Phase::In&&i==0);
-            let value=if neutral_edge{neutral}else{pose(base,local,phase,t,geometry,slot.preset_index)};
-            let rest=neutral_edge||((i==0||i==steps)&&eased_edge(slot.preset_index));
-            push_sample(&mut samples,at,value,rest);
+    let group=|phase:Phase|groups.iter().position(|p|*p==phase).unwrap();
+    let raw_at=|at:f64|{
+        if let Some((phase,slot,first,end))=segments.iter().find(|(_,_,first,end)|at>=*first&&at<=*end){
+            pose(base,templates[group(*phase)].as_ref().expect("phase template"),*phase,
+                ((at-first)/(end-first)).clamp(0.0,1.0),geometry,slot.preset_index)
+        }else{neutral}
+    };
+    // Quintic handoffs span both phases. No mandatory neutral stop is inserted
+    // between an entrance and an already moving Combo, or before its exit.
+    let bridges:Vec<_>=segments.windows(2).filter(|pair|pair[0].0!=pair[1].0).map(|pair|{
+        let boundary=pair[0].3;
+        let radius=0.12_f64.min((pair[0].3-pair[0].2)*0.18).min((pair[1].3-pair[1].2)*0.18);
+        (boundary-radius,boundary+radius)
+    }).collect();
+    let evaluate=|at:f64|{
+        if let Some(&(first,end))=bridges.iter().find(|&&(first,end)|at>=first&&at<=end){
+            let h=((end-first)*0.001).min(0.0001);
+            let left=[raw_at(first-h),raw_at(first),raw_at(first+h)];
+            let right=[raw_at(end-h),raw_at(end),raw_at(end+h)];
+            std::array::from_fn(|n|{
+                let coord=|v:[f64;5]|if n==0{v[n].max(ranges::MIN_SCALE).ln()}else{v[n]};
+                let jet=|p:[[f64;5];3]|{
+                    let [x,y,z]=p.map(coord);
+                    [y,(z-x)/(2.0*h),(z-2.0*y+x)/(h*h)]
+                };
+                let value=crate::motion_math::quintic((at-first)/(end-first),end-first,jet(left),jet(right));
+                match n{
+                    0=>value.exp().clamp(ranges::MIN_SCALE,ranges::MAX_SCALE),
+                    1|2=>value.clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET),
+                    3=>value.clamp(-360.0,360.0),
+                    _=>value.clamp(0.0,1.0),
+                }
+            })
+        }else{raw_at(at)}
+    };
+    let mut knots=Vec::new();
+    let mut impact_times=Vec::new();
+    for &(phase,slot,first,end) in &segments{
+        let count=steps[group(phase)];
+        for i in 0..=count{
+            let at=if i==count{end}else{first+(end-first)*i as f64/count as f64};
+            let rest=(at==0.0&&phase==Phase::In&&eased_edge(slot.preset_index))
+                ||(at==duration&&phase==Phase::In);
+            knots.push((at,rest));
+        }
+        if let Some((preset,controls))=templates[group(phase)].as_ref().and_then(|t|t.physics){
+            for t in preset.impacts(controls){
+                if (phase==Phase::Combo&&t>0.8)||(phase==Phase::In&&t>0.82)||(phase==Phase::Out&&t<0.18){continue;}
+                let at=first+(end-first)*t;
+                if !bridges.iter().any(|&(a,b)|at>=a&&at<=b){impact_times.push(at);}
+                knots.push((at,false));
+            }
         }
     }
-    if samples.last().is_some_and(|last|last.0<duration){push_sample(&mut samples,duration,neutral,true);}
-    let coverage=geometry.map(|g|Coverage::new(base,g,&samples));
-    if let Some(coverage)=&coverage{
-        for (_,value,_) in &mut samples{coverage.fit(value);}
+    for &(first,end) in &bridges{knots.extend([(first,false),(end,false)]);}
+    knots.extend([(0.0,false),(duration,false)]);
+    knots.sort_by(|a,b|a.0.total_cmp(&b.0));
+    let mut samples=Vec::new();
+    for (at,rest) in knots{
+        push_sample(&mut samples,at,evaluate(at),rest);
     }
+    let coverage=geometry.map(|g|Coverage::new(base,g,&samples));
+    if let Some(coverage)=&coverage{coverage.plan(&mut samples);}
     let mut tangents:[Vec<f64>;5]=std::array::from_fn(|n|smooth_tangents(&samples,n));
+    let mut incoming=tangents.clone();
+    for (i,sample) in samples.iter().enumerate(){
+        if i==0||i+1==samples.len()||!impact_times.contains(&sample.0){continue;}
+        // Impacts alone may have unequal incoming/outgoing velocity. Keep
+        // gravity's corners rather than converting every impact to a rest key.
+        let n=2;
+        incoming[n][i]=(sample.1[n]-samples[i-1].1[n])/(sample.0-samples[i-1].0);
+        tangents[n][i]=(samples[i+1].1[n]-sample.1[n])/(samples[i+1].0-sample.0);
+    }
     if let Some(coverage)=&coverage{
         // If an independently eased handle would leave the convex safe
         // region, shorten the shared spatial tangent on that knot until
@@ -589,7 +660,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
                 let control=|other:usize,at_end:bool|{
                     let h=(samples[other].0-samples[i].0).abs();
                     std::array::from_fn(|n|{
-                        let slope=tangents[n][i]*factor;
+                        let slope=if at_end{incoming[n][i]}else{tangents[n][i]}*factor;
                         if at_end{control_value(samples[other].1[n],current[n],slope,h,true)}
                         else{control_value(current[n],samples[other].1[n],slope,h,false)}
                     })
@@ -604,6 +675,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
                     if safe(mid){lo=mid;}else{hi=mid;}
                 }
                 for slopes in tangents.iter_mut().take(4){slopes[i]*=lo;}
+                for slopes in incoming.iter_mut().take(4){slopes[i]*=lo;}
             }
         }
     }
@@ -615,13 +687,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         for (i,&(at,value,_)) in samples.iter().enumerate(){
             let ease=if i==0{KeyEase::LINEAR}else{
                 let (previous,from,_)=samples[i-1];
-                let delta=value[n]-from[n];
-                if delta==0.0{KeyEase::LINEAR}else{
-                    let h=at-previous;
-                    let y1=(slopes[i-1]*h/delta/3.0).clamp(0.0,1.0);
-                    let y2=(1.0-slopes[i]*h/delta/3.0).clamp(0.0,1.0);
-                    KeyEase([1.0/3.0,y1,2.0/3.0,y2])
-                }
+                hermite_ease(from[n],value[n],at-previous,slopes[i-1],incoming[n][i])
             };
             keys.push(ClipKey{property,at:at/duration,value:value[n],ease});
         }

@@ -1922,7 +1922,7 @@ fn render_picture(
         // that takes over. The copy is cheap - the pictures are shared.
         let (root_transitions,scoped_transitions)=partition_compound_transitions(&frame_plan,&compound_paths,&transitions)?;
         let final_treatments=root_treatments_after_boundaries(&treatments,&scoped_transitions);
-        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset)?;
+        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
         let mut composed = composite_treated(
             &mut EffectClock {
                 inner: &mut compositor,
@@ -1942,7 +1942,7 @@ fn render_picture(
                 time.as_f64(),
             );
             compositor = recovered(losses, hdr)?;
-            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset)?;
+            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
             composed = composite_treated(
                 &mut EffectClock {
                     inner: &mut compositor,
@@ -2011,12 +2011,18 @@ fn passes_at(
     let before=engine_clip.transform_at(time-half);
     let after=engine_clip.transform_at(time+half);
     let center=engine_clip.transform_at(time);
-    let mut resolved=effects.clone();
+    let resolved=resolve_animation_blur(effects,at,before,after,center,
+        f64::from(timeline.width)/f64::from(timeline.height));
+    Catalogue::builtin().shader_passes_at(&resolved,at,reveal_maps.get(&clip).cloned())
+}
+
+/// One shutter resolver for leaf clips and isolated compound surfaces.
+fn resolve_animation_blur(effects:&[AppliedFilter],at:f64,before:Transform,after:Transform,center:Transform,aspect:f64)->Vec<AppliedFilter>{
+    let mut resolved=effects.to_vec();
     for effect in &mut resolved {
         if effect.id!="concat.animation-motion-blur" {continue;}
         let strength=effect.value_at("strength",at,50.0).clamp(0.0,100.0)/100.0;
         let scale=center.scale.max(0.0001);
-        let aspect=f64::from(timeline.width)/f64::from(timeline.height);
         let a=center.rotation.to_radians();
         let x=(after.offset_x-before.offset_x)*aspect;
         let y=after.offset_y-before.offset_y;
@@ -2026,10 +2032,11 @@ fn passes_at(
             ("motion_zoom",((after.scale.max(0.0001)/before.scale.max(0.0001)).ln()*strength).clamp(-2.0,2.0)),
             ("motion_angle",((after.rotation-before.rotation)*strength).clamp(-180.0,180.0)),
             ("canvas_aspect",aspect.clamp(0.1,10.0)),
+            ("stretch_ratio",(center.stretch_x/center.stretch_y).clamp(0.01,100.0)),
         ];
         for (key,value) in values {effect.keys.remove(key);effect.params.insert(key.into(),value);}
     }
-    Catalogue::builtin().shader_passes_at(&resolved,at,reveal_maps.get(&clip).cloned())
+    resolved
 }
 
 /// Only the shader clock moves. Planning, source decoding, animated effect
@@ -2079,13 +2086,13 @@ type CompoundPaths=HashMap<ClipId,Vec<concat_project::compound::CompoundRenderSp
 /// Resolve isolated surfaces on the original document clock, just like
 /// EffectClock. Selection exports retain original compound origins.
 fn resolve_compound_at(
-    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],offset:Rational,
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],offset:Rational,frame:Rational,
 )->Result<FramePlan,String>{
-    if offset==Rational::ZERO{return resolve_compound_plan(compositor,plan,paths,treatments,scoped,plan.time);}
+    if offset==Rational::ZERO{return resolve_compound_plan(compositor,plan,paths,treatments,scoped,plan.time,frame);}
     let mut global=plan.clone();
     global.time=global.time+offset;
     for layer in &mut global.layers{layer.clip_start=layer.clip_start+offset;}
-    let mut resolved=resolve_compound_plan(compositor,&global,paths,treatments,scoped,plan.time)?;
+    let mut resolved=resolve_compound_plan(compositor,&global,paths,treatments,scoped,plan.time,frame)?;
     resolved.time=plan.time;
     for layer in &mut resolved.layers{layer.clip_start=layer.clip_start-offset;}
     Ok(resolved)
@@ -2174,7 +2181,7 @@ fn partition_compound_transitions(
     Ok((root,scoped))
 }
 fn resolve_compound_plan(
-    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],local_time:Rational,
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],local_time:Rational,frame:Rational,
 )->Result<FramePlan,String>{
     use concat_render::plan::CompoundLayer;
     use concat_project::compound::CompoundRenderSpec;
@@ -2183,7 +2190,7 @@ fn resolve_compound_plan(
     let scoped_treatments:Vec<_>=treatments.iter().filter(|t|t.covers(local_time)
         &&(!t.compound_path.is_empty()||root_top.is_some_and(|rank|t.track<=rank))).collect();
     if scoped.is_empty()&&scoped_treatments.is_empty()&&!plan.layers.iter().any(|l|paths.contains_key(&l.clip)){return Ok(plan.clone());}
-    fn parent_layer(spec:&CompoundRenderSpec,time:Rational)->Result<PlannedLayer,String>{
+    fn parent_layer(spec:&CompoundRenderSpec,time:Rational,shutter:(Rational,f64))->Result<PlannedLayer,String>{
         spec.style.validate().map_err(|e|e.to_string())?;
         let start=Rational::approximate(spec.origin).ok_or("Invalid compound start")?;
         let duration=Rational::approximate(spec.duration).filter(|d|*d>Rational::ZERO).ok_or("Invalid compound duration")?;
@@ -2206,6 +2213,8 @@ fn resolve_compound_plan(
         let at=spec.progress_at(time.as_f64());
         let effects=resolve::shaded(&style.effects);
         if effects.len()!=style.effects.iter().filter(|e|e.enabled).count(){return Err("Unsupported compound parent effect".into());}
+        let effects=resolve_animation_blur(&effects,at,clip.transform_at(time-shutter.0),
+            clip.transform_at(time+shutter.0),parent.transform,shutter.1);
         parent.effects=Catalogue::builtin().shader_passes_at(&effects,at,None);
         parent.effects_are_local=true;
         Ok(parent)
@@ -2214,7 +2223,7 @@ fn resolve_compound_plan(
     enum Leaf<'a>{Picture(&'a PlannedLayer,Option<f32>),Treatment(&'a Treatment),Transition(&'a ScopedCompoundTransition)}
     #[derive(Clone,Copy)]
     struct Entry<'a>{track:usize,start:f64,path:&'a [CompoundRenderSpec],leaf:Leaf<'a>}
-    fn descend(rows:&[Entry<'_>],depth:usize,time:Rational,local_time:Rational,budget:&mut usize)->Result<Vec<CompoundLayer>,String>{
+    fn descend(rows:&[Entry<'_>],depth:usize,time:Rational,local_time:Rational,budget:&mut usize,shutter:(Rational,f64))->Result<Vec<CompoundLayer>,String>{
         if depth>16{return Err("Compound render depth exceeds 16".into());}
         *budget=(*budget).checked_sub(rows.len().max(1)).ok_or("Compound transition planning budget exceeded")?;
         // Build the highest active boundary first. Lower independent cuts
@@ -2273,10 +2282,10 @@ fn resolve_compound_plan(
             let to=side(false);
             let pass=Catalogue::builtin().transition_pass(&cut.span.id,&cut.span.params,cut.span.progress(local_time))
                 .ok_or("Unsupported compound boundary transition")?;
-            let from=descend(&from,depth,time,local_time,budget)?;
-            let to=descend(&to,depth,time,local_time,budget)?;
+            let from=descend(&from,depth,time,local_time,budget,shutter)?;
+            let to=descend(&to,depth,time,local_time,budget,shutter)?;
             let mut out=vec![CompoundLayer::BoundaryTransition{track:b.high,from,to,pass}];
-            if !suffix.is_empty(){out.extend(descend(&suffix,depth,time,local_time,budget)?);}
+            if !suffix.is_empty(){out.extend(descend(&suffix,depth,time,local_time,budget,shutter)?);}
             return Ok(out);
         }
         let mut out=Vec::new();
@@ -2306,10 +2315,10 @@ fn resolve_compound_plan(
         // Parent surfaces occupy their highest member lane, never absorb
         // outside content, and include only treatments in their own scope.
         for (_, (spec,children,ordinal)) in groups{
-            let mut parent=parent_layer(spec,time)?;
+            let mut parent=parent_layer(spec,time,shutter)?;
             parent.track=parent.track.max(children.iter().map(|row|row.track).max().unwrap_or(0));
             out.push((parent.track,spec.origin,ordinal,CompoundLayer::Group{
-                parent,children:descend(&children,depth+1,time,local_time,budget)?}));
+                parent,children:descend(&children,depth+1,time,local_time,budget,shutter)?}));
         }
         out.sort_by(|a,b|a.0.cmp(&b.0).then_with(||a.1.total_cmp(&b.1)).then_with(||a.2.cmp(&b.2)));
         Ok(out.into_iter().map(|(_,_,_,layer)|layer).collect())
@@ -2320,7 +2329,8 @@ fn resolve_compound_plan(
         path:&t.compound_path,leaf:Leaf::Treatment(t)}));
     rows.extend(scoped.iter().map(|t|Entry{track:t.track(),start:t.span.start.as_f64(),
         path:&t.path,leaf:Leaf::Transition(t)}));
-    let tree=descend(&rows,0,plan.time,local_time,&mut 65536usize)?;
+    let tree=descend(&rows,0,plan.time,local_time,&mut 65536usize,
+        (frame/Rational::from_int(2),f64::from(plan.width)/f64::from(plan.height)))?;
     let mut result=plan.clone();
     result.layers=compositor.resolve_compounds(plan,&tree).ok_or_else(||"Compound RGBA composition refused or failed".to_owned())?;
     Ok(result)
@@ -2502,6 +2512,7 @@ pub struct PreviewSources {
     compound_paths: CompoundPaths,
     treatments: Vec<Treatment>,
     transitions: Vec<TransitionSpan>,
+    frame_duration: Rational,
 }
 
 impl PreviewSources {
@@ -2540,7 +2551,7 @@ impl PreviewSources {
     /// instead of silently exporting flat children.
     pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
         let (root,scoped)=partition_compound_transitions(&self.plan,&self.compound_paths,&self.transitions)?;
-        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.treatments,&scoped,self.plan.time)?;
+        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.treatments,&scoped,self.plan.time,self.frame_duration)?;
         let final_treatments=root_treatments_after_boundaries(&self.treatments,&scoped);
         Ok(composite_treated(compositor,plan,&final_treatments,&root))
     }
@@ -2737,6 +2748,7 @@ pub fn preview_sources_of(
         compound_paths: compound_paths.clone(),
         treatments: treatments.clone(),
         transitions: transitions.clone(),
+        frame_duration: plan.rate.frame_duration(),
     })
 }
 

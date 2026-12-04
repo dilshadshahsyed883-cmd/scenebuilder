@@ -141,6 +141,7 @@ impl CanvasMotionPreset {
             Self::Diagonal => ([-0.32, -0.32], [0.04, 0.04]),
             Self::Documentary => ([-0.03, 0.0], [0.03, 0.0]),
             Self::FocusJourney => ([-0.32, 0.0], [0.32, 0.0]),
+            Self::SpringSettle => ([-0.18, 0.04], [0.0, 0.0]),
             // A boomerang must actually leave its launch point before
             // returning. The shared center scale peak is independent.
             Self::BoomerangReturn => ([-0.3, -0.12], [0.3, 0.18]),
@@ -165,14 +166,14 @@ impl CanvasMotionPreset {
         frame: f64,
         controls: CanvasMotionControls,
     ) -> Result<Vec<ClipKey>, PresetError> {
-        self.keys_impl(clip, frame, controls, None, false)
+        self.keys_impl(clip, frame, controls, None, false, false)
     }
 
     /// Reproduce the immutable v1 compact recipe, including its original timing.
     pub(crate) fn keys_legacy_recipe(
         self, clip: &Clip, frame: f64, controls: CanvasMotionControls,
     ) -> Result<Vec<ClipKey>, PresetError> {
-        self.keys_impl(clip, frame, controls, None, true)
+        self.keys_impl(clip, frame, controls, None, true, false)
     }
 
     /// Independent Smart Motion: scale is relative to the existing content
@@ -188,7 +189,13 @@ impl CanvasMotionPreset {
     }
 
     pub fn smart_keys_with(self, clip:&Clip, frame:f64, controls:CanvasMotionControls, extra:SmartMotionExtra)->Result<Vec<ClipKey>,PresetError>{
-        self.keys_impl(clip,frame,controls,Some(extra),false)
+        self.keys_impl(clip,frame,controls,Some(extra),false,false)
+    }
+
+    /// Unconstrained primitive for unified choreography. Coverage is solved once
+    /// for the complete sequence, rather than clipping this path at each pose.
+    pub(crate) fn curve_keys(self, clip:&Clip, frame:f64, controls:CanvasMotionControls)->Result<Vec<ClipKey>,PresetError>{
+        self.keys_impl(clip,frame,controls,Some(SmartMotionExtra::default()),false,true)
     }
 
     fn keys_impl(
@@ -198,6 +205,7 @@ impl CanvasMotionPreset {
         controls: CanvasMotionControls,
         extra: Option<SmartMotionExtra>,
         legacy_recipe: bool,
+        primitive: bool,
     ) -> Result<Vec<ClipKey>, PresetError> {
         let independent=extra.is_some();
         if extra.is_some_and(|v|!v.valid()){return Err(PresetError::NoChange);}
@@ -302,16 +310,21 @@ impl CanvasMotionPreset {
                             if u<1.0/d{n*u*u}else if u<2.0/d{let t=u-1.5/d;n*t*t+0.75}
                             else if u<2.5/d{let t=u-2.25/d;n*t*t+0.9375}
                             else{let t=u-2.625/d;n*t*t+0.984375}},
-                        5=>1.0-(1.0-u)*(-4.0*u).exp()*(std::f64::consts::TAU*2.5*u).cos(),
-                        _=>1.0-(1.0-u)*(-3.0*u).exp()*(std::f64::consts::TAU*1.5*u).cos(),
+                        5=>1.0-crate::motion_math::spring(u,1.0,0.0,4.0,std::f64::consts::TAU*2.5)
+                            *(1.0-crate::motion_math::smootherstep(u)),
+                        _=>1.0-crate::motion_math::spring(u,1.0,0.0,3.0,std::f64::consts::TAU*1.5)
+                            *(1.0-crate::motion_math::smootherstep(u)),
                     };
-                    return q.clamp(0.0,1.0);
+                    // Spring/elastic timing must be allowed past the target.
+                    // The supported transform bounds are applied to the pose,
+                    // not used to erase characteristic easing overshoot.
+                    return q;
                 }
             }
             match controls.easing {
                 MotionEasing::Linear => u,
                 MotionEasing::Smooth => u * u * (3.0 - 2.0 * u),
-                MotionEasing::Cinematic => u * u * u * (u * (u * 6.0 - 15.0) + 10.0),
+                MotionEasing::Cinematic => crate::motion_math::smootherstep(u),
             }
         };
         let mut keys = Vec::with_capacity(frames.len() * if extra.is_some_and(|v|v.rotation_degrees!=0.0){5}else{4});
@@ -324,20 +337,23 @@ impl CanvasMotionPreset {
                 (controls.middle_scale, controls.end_scale,
                     ease((u - peak) / (1.0 - peak)))
             };
-            let mut scale = start + (finish - start) * leg;
+            let mut scale = if primitive { crate::motion_math::log_lerp(start,finish,leg) }
+                else { start + (finish - start) * leg };
+            if primitive && matches!(self,Self::ZoomLeft|Self::ZoomCenter|Self::ZoomRight|Self::Documentary|Self::FadeScale){
+                // A continuous camera push has no artificial stop at the
+                // inspector's middle checkpoint.
+                scale=crate::motion_math::log_lerp(controls.start_scale,controls.end_scale,ease(u));
+            }
             // Fade supplemental impulses into/out of their checkpoints.
             // Keep the original motion through the middle of each leg.
-            let gate=|q:f64|{
-                let x=q.clamp(0.0,1.0);
-                x*x*x*(10.0+x*(-15.0+6.0*x))
-            };
+            let gate=crate::motion_math::smootherstep;
             let checkpoint_gate=|q:f64|gate(q/0.15)*gate((1.0-q)/0.15);
             if self == Self::CenterPop {
                 // A fast impulse followed by a softer settle, unlike the
                 // ordinary centered Zoom. The pulse is zero at checkpoints.
                 let q = if u <= peak { u / peak }
                     else { (u - peak) / (1.0 - peak) };
-                scale += if u <= peak {
+                scale += (if primitive { controls.strength } else { 1.0 }) * if u <= peak {
                     0.10 * (std::f64::consts::PI * q).sin() * (1.0 - q)*checkpoint_gate(q)
                 } else {
                     0.035 * (2.0 * std::f64::consts::PI * q).sin() * (1.0 - q)*checkpoint_gate(q)
@@ -347,14 +363,14 @@ impl CanvasMotionPreset {
                 // of centered Zoom; both endpoints and the peak are exact.
                 let q = if u <= peak { u / peak }
                     else { (u - peak) / (1.0 - peak) };
-                scale += 0.075 * (3.0 * std::f64::consts::PI * q).sin()
+                scale += (if primitive { controls.strength } else { 1.0 }) * 0.075 * (3.0 * std::f64::consts::PI * q).sin()
                     * (-2.0 * q).exp() * (1.0 - q)*checkpoint_gate(q);
             } else if self == Self::PushPullZoom {
                 // Alternating inward/outward impulse within each leg. The
                 // universal Start/Peak/End values remain intact.
                 let q = if u <= peak { u / peak }
                     else { (u - peak) / (1.0 - peak) };
-                scale += 0.075 * (2.0 * std::f64::consts::PI * q).sin()
+                scale += (if primitive { controls.strength } else { 1.0 }) * 0.075 * (2.0 * std::f64::consts::PI * q).sin()
                     * (std::f64::consts::PI * q).sin()*checkpoint_gate(q);
             }
             if self == Self::BreathingLoop {
@@ -367,16 +383,20 @@ impl CanvasMotionPreset {
                     * gate((u-peak).abs()/0.1);
                 scale += 0.12 * controls.strength * wave * envelope;
             }
-            scale = if independent { scale.clamp(1.0, 2.0) } else { scale.clamp(0.05, 1.0) };
+            if primitive && self==Self::CenterPop && u<0.18{
+                scale *= (-0.04*controls.strength*(std::f64::consts::PI*u/0.18).sin().powi(2)).exp();
+            }
+            scale = if primitive { scale.clamp(0.5,2.0) }
+                else if independent { scale.clamp(1.0, 2.0) } else { scale.clamp(0.05, 1.0) };
             let reverse = controls.reverse ^ (self == Self::ReverseCorner);
             let path_time = if reverse { 1.0 - u } else { u };
             // Speed changes trajectory cadence but never shortens Auto Fit or
             // moves the scale peak. Both path endpoints remain deterministic.
-            let t = ease(path_time.powf(1.0 / controls.speed));
+            let t = ease(if primitive { path_time } else { path_time.powf(1.0 / controls.speed) });
             let interpolate = |a: [f64;2], b: [f64;2], q: f64| -> [f64;2] {
                 [a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q]
             };
-            let path = match self {
+            let path_at = |t:f64| match self {
                 Self::OrbitIn => {
                     let radius = 0.3 * (1.0 - t);
                     [radius * (1.5 * std::f64::consts::PI * t).cos(),
@@ -395,7 +415,8 @@ impl CanvasMotionPreset {
                 }
                 Self::PushPullZoom => [0.0, 0.0],
                 Self::FloatingLoop => {
-                    let cycles = (controls.speed * 2.0).round().clamp(1.0, 5.0);
+                    let cycles = if primitive { (clip.duration/3.0).clamp(0.2,2.0) }
+                        else { (controls.speed * 2.0).round().clamp(1.0, 5.0) };
                     [0.12 * (std::f64::consts::TAU * cycles * t).sin(),
                         0.06 * ((std::f64::consts::TAU * cycles * t).cos() - 1.0)]
                 }
@@ -458,16 +479,19 @@ impl CanvasMotionPreset {
                     let damp = (0.5 / controls.intensity).clamp(0.2, 0.95);
                     let decay=12.0*damp;
                     let frequency=12.0*(1.0-damp*damp).sqrt();
-                    let residual=(-decay*t).exp()*((frequency*t).cos()
-                        +decay/frequency*(frequency*t).sin());
+                    let residual=crate::motion_math::spring(t,1.0,0.0,decay,frequency);
                     // The spring begins at rest. Fade only the residual
                     // with pinned derivatives instead of snapping at t=1.
-                    let settle=t*t*t*(10.0+t*(-15.0+6.0*t));
+                    let settle=crate::motion_math::smootherstep(t);
                     let spring=1.0-residual*(1.0-settle);
                     interpolate(from, to, spring)
                 }
                 _ => interpolate(from, to, t),
             };
+            let t = if primitive && matches!(self, Self::SCurveGlide|Self::ArcDrift|Self::OrbitIn|Self::SpiralZoom|Self::WaveSurf) {
+                crate::motion_math::arc_parameter(&path_at,t)
+            } else { t };
+            let path = path_at(t);
             let (scale, x, y) = if independent {
                 // Retain the authored baseline (e.g. video scale 130%, Y +9).
                 // Conservative zoom-derived travel budget; exact crop coverage
@@ -476,9 +500,10 @@ impl CanvasMotionPreset {
                 let target = (base * scale).clamp(crate::model::ranges::MIN_SCALE, crate::model::ranges::MAX_SCALE);
                 let room = ((target / base - 1.0) / 2.0).max(0.0);
                 let limit = crate::model::ranges::MAX_OFFSET;
+                let travel = |v:f64| if primitive { v } else { v.clamp(-room,room) };
                 (target,
-                    (clip.offset_x + (path[0] * controls.strength).clamp(-room, room)).clamp(-limit, limit),
-                    (clip.offset_y + (path[1] * controls.strength).clamp(-room, room)).clamp(-limit, limit))
+                    (clip.offset_x + travel(path[0] * controls.strength)).clamp(-limit, limit),
+                    (clip.offset_y + travel(path[1] * controls.strength)).clamp(-limit, limit))
             } else {
                 let room = (1.0 - scale) / 2.0;
                 (scale, (path[0] * controls.strength).clamp(-room, room),

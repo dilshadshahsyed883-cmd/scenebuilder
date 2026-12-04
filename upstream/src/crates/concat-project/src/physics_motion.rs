@@ -14,7 +14,7 @@ use crate::motion_preset::PresetError;
 // A displaced damped oscillator released from rest: the sine term cancels
 // the derivative of the exponential envelope at the release instant.
 fn damped_release(t:f64,decay:f64,frequency:f64)->f64{
-    (-decay*t).exp()*((frequency*t).cos()+decay/frequency*(frequency*t).sin())
+    crate::motion_math::spring(t,1.0,0.0,decay,frequency)
 }
 
 /// Stable IDs are used by app preferences, never by the project manifest.
@@ -112,6 +112,36 @@ impl PhysicsPreset {
         }
     }
 
+    /// Continuous primitive shared by the unified baker. Sampling the equation
+    /// directly avoids interpolating a second, low-resolution key track first.
+    pub(crate) fn sample(self, clip: &Clip, property: KeyProperty, t: f64, controls: PhysicsControls) -> f64 {
+        if !self.extended_properties().is_empty() {
+            if self.extended_properties().contains(&property) {
+                self.extended_value(clip, property, t, controls)
+            } else { clip.constant(property) }
+        } else if property == self.property() {
+            self.value_with(clip, t, controls)
+        } else { clip.constant(property) }
+    }
+
+    /// Impact instants in normalized primitive time, including restitution.
+    pub(crate) fn impacts(self, controls: PhysicsControls) -> Vec<f64> {
+        if self != Self::GravityBounce { return Vec::new(); }
+        let c = controls.safe();
+        let restitution = (0.56*c.intensity).clamp(0.1,0.95);
+        let mut time = 0.32;
+        let mut flight = 0.64*restitution;
+        let mut result = Vec::new();
+        for _ in 0..12 {
+            let at = time*c.duration/c.speed;
+            if at >= c.duration || at >= 1.0 { break; }
+            result.push(at);
+            time += flight;
+            flight *= restitution;
+        }
+        result
+    }
+
     fn property(self) -> KeyProperty {
         match self {
             Self::SpringZoom | Self::ElasticPop => KeyProperty::Scale,
@@ -151,9 +181,13 @@ impl PhysicsPreset {
             (Self::FloatingBob, KeyProperty::OffsetY) =>
                 clip.offset_y + 0.045 * (4.0 * PI * u).sin(),
             (Self::RecoilKick, KeyProperty::OffsetX) =>
-                clip.offset_x - 0.085 * fade * (3.0 * PI * u).sin(),
-            (Self::RecoilKick, KeyProperty::Rotation) =>
-                clip.rotation - 9.0 * fade * (3.0 * PI * u).sin(),
+                clip.offset_x + crate::motion_math::spring(u,0.0,-0.085*3.0*PI,5.0/c.intensity,3.0*PI),
+            (Self::RecoilKick, KeyProperty::Rotation) => {
+                // The angular response trails the translational kick with a
+                // differentiable lag, rather than duplicating the same wave.
+                let lag=u-0.06*(1.0-(-u/0.06).exp());
+                clip.rotation - 9.0 * (-5.0*lag/c.intensity).exp() * (3.0*PI*lag).sin()
+            },
             (Self::SpiralZoom, KeyProperty::Scale) =>
                 clip.scale * (1.0 + 0.16 * (1.0 - (-6.0 * u).exp())),
             (Self::SpiralZoom, KeyProperty::Rotation) =>
@@ -169,7 +203,7 @@ impl PhysicsPreset {
             (Self::TumbleSettle, KeyProperty::Rotation) =>
                 clip.rotation + 20.0 * damped_release(u,5.0/c.intensity,5.0*PI),
             (Self::TumbleSettle, KeyProperty::Scale) =>
-                clip.scale * (1.0 + 0.12 * damped_release(u,5.0/c.intensity,5.0*PI)),
+                clip.scale * (1.0 + 0.12 * damped_release(u,5.0/c.intensity,4.0*PI)),
             _ => unreachable!("only supported extended properties are sampled"),
         };
         let base = match property {
@@ -266,9 +300,8 @@ impl PhysicsPreset {
                 let zeta: f64 = (0.45 / controls.intensity).clamp(0.05, 0.95);
                 let natural_frequency: f64 = 18.0;
                 let damped = natural_frequency * (1.0 - zeta * zeta).sqrt();
-                let response = 1.0 - (-zeta * natural_frequency * t).exp()
-                    * ((damped * t).cos()
-                        + zeta / (1.0 - zeta * zeta).sqrt() * (damped * t).sin());
+                let response = 1.0 - crate::motion_math::spring(
+                    t,1.0,0.0,zeta*natural_frequency,damped);
                 clip.scale * (1.0 + 0.12 * response)
             }
             Self::Pendulum => {
@@ -302,8 +335,8 @@ impl PhysicsPreset {
                 }
             }
             Self::ElasticPop => {
-                // Underdamped elastic impulse, preserving the initial framing.
-                clip.scale * (1.0 + 0.17 * (-5.0 * t / controls.intensity).exp() * (19.0 * t).sin())
+                // Displaced elastic release starts at rest, overshoots, then settles.
+                clip.scale * (1.0 + crate::motion_math::spring(t,-0.17,0.0,5.0/controls.intensity,19.0))
             }
             Self::InertiaGlide => {
                 // Exponential velocity decay with near-zero residual motion.
