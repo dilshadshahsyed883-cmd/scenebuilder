@@ -370,9 +370,25 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             if locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
                 return Err(refused("Compound contains hidden or locked tracks"));
             }
-            if ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))||
+            if ["canvasOwner","canvasOriginal"].iter().any(|k|c.extra.contains_key(*k))||
                 c.detached_from.as_ref().is_some_and(|source|!members.contains(source.as_str())){
-                return Err(refused("Compound retiming requires complete unprotected media and audio links"));
+                return Err(refused("Compound retiming requires complete media and audio links; canvas restoration is not yet supported"));
+            }
+            if let Some(source)=c.extra.get("gpuCaptionSource"){
+                if !source.as_str().is_some_and(|id|members.contains(id)&&project.active().clip(id).is_some()){
+                    return Err(refused("Include the caption source in the compound before retiming"));
+                }
+            }
+            if c.extra.contains_key("captionWords")&&c.text.as_ref().is_none_or(|text|text.karaoke_words.is_empty()){
+                return Err(refused("Caption timing metadata has no canonical word timings"));
+            }
+            if let Some(text)=c.text.as_ref().filter(|text|!text.karaoke_words.is_empty()){
+                text.validate_caption_words(c.duration).map_err(|e|refused(&e))?;
+                if let Some(raw)=c.extra.get("captionWords"){
+                    if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+                        return Err(refused("Caption timing metadata disagrees with canonical words"));
+                    }
+                }
             }
         }else if c.detached_from.as_ref().is_some_and(|source|members.contains(source.as_str()))||
             ["canvasOwner","gpuCaptionSource"].iter().any(|k|c.extra.get(*k).and_then(serde_json::Value::as_str).is_some_and(|source|members.contains(source))){
@@ -394,6 +410,18 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
                 for point in curve{point.speed*=factor;
                     if !point.speed.is_finite()||!(MIN_SPEED..=MAX_SPEED).contains(&point.speed){return Err(refused("Compound speed exceeds child curve rate bounds"));}
                 }
+            }
+        }
+        // Speech timings are local milliseconds, unlike normalized visual
+        // keys. Scale both canonical words and their persisted mirror.
+        if let Some(text)=c.text.as_mut().filter(|text|!text.karaoke_words.is_empty()){
+            for word in &mut text.karaoke_words{
+                word.start_ms=(word.start_ms as f64/factor).round() as u64;
+                word.end_ms=(word.end_ms as f64/factor).round() as u64;
+            }
+            text.validate_caption_words(c.duration).map_err(|e|refused(&e))?;
+            if c.extra.contains_key("captionWords"){
+                c.extra.insert("captionWords".into(),serde_json::to_value(&text.karaoke_words).map_err(|e|refused(&e.to_string()))?);
             }
         }
         c.fade_in/=factor;c.fade_out/=factor;
@@ -1317,6 +1345,31 @@ mod singleton_tests {
         retime_parent(&mut p,"g",2.0,&[]).unwrap();
         let node=nodes(p.active()).unwrap().remove("g").unwrap();
         assert_eq!((node.origin,node.duration),(2.0,2.0));
+    }
+
+    #[test]
+    fn retime_caption_words_with_complete_source_scope(){
+        let mut p=Project::new();
+        let mut source=Clip::blank("source","T1",ClipKind::Image,"source",0.0,4.0);
+        set_path(&mut source,vec!["g".into()],vec!["g".into()]);
+        let mut caption=Clip::blank("caption","T2",ClipKind::Text,"caption",0.0,4.0);
+        set_path(&mut caption,vec!["g".into()],vec!["g".into()]);
+        let mut text=crate::model::TextStyle::default();
+        text.content="hello world".into();
+        text.karaoke_words=vec![
+            crate::model::CaptionWord{text:"hello".into(),start_ms:0,end_ms:1000},
+            crate::model::CaptionWord{text:"world".into(),start_ms:1000,end_ms:3000},
+        ];
+        caption.extra.insert("captionWords".into(),serde_json::to_value(&text.karaoke_words).unwrap());
+        caption.extra.insert("gpuCaptionSource".into(),serde_json::json!("source"));
+        caption.text=Some(text);
+        p.active_mut().clips.extend([Arc::new(source),Arc::new(caption)]);
+        retime_parent(&mut p,"g",2.0,&[]).unwrap();
+        let caption=p.active().clip("caption").unwrap();
+        let words=&caption.text.as_ref().unwrap().karaoke_words;
+        assert_eq!((words[1].start_ms,words[1].end_ms),(500,1500));
+        assert_eq!(caption.extra["captionWords"],serde_json::to_value(words).unwrap());
+        assert_eq!(caption.extra["gpuCaptionSource"],"source");
     }
 
     #[test]
