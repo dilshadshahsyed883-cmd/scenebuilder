@@ -30,7 +30,7 @@ import { SegmentedControl } from "primitives/segmented-control.slint";
 //   one in its folder, a missing folder shown as missing, and
 //   a search and a sort once there are more than a page of them;
 // - learn and community: the Concat Server login, keyboard shortcuts,
-//   and the installed application version.
+//   WhatsApp support, and the installed application version.
 //
 // The settings are behind the title strip's gear, as they are in the
 // editor.
@@ -1618,8 +1618,12 @@ global Learn {
         name: "shortcuts", glyph: Glyph.keyboard, external: false,
         title: I18n.t("start.keyboardShortcuts"), note: I18n.t("start.keyboardShortcutsNote"),
     };
-    out property <[LearnItem]> desk: [server, keys];
-    out property <[LearnItem]> phone: [server];
+    out property <LearnItem> contact: {
+        name: "contact-whatsapp", glyph: Glyph.help, external: true,
+        title: "Contact / Report a problem", note: "WhatsApp: 0344 2277804",
+    };
+    out property <[LearnItem]> desk: [server, keys, contact];
+    out property <[LearnItem]> phone: [server, contact];
 }
 
 // The learn cards as a grid of rows, for the wide page under the projects

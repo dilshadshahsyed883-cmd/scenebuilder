@@ -114,6 +114,7 @@ pub const REPOSITORY: &str = "https://github.com/jub0t/Concat";
 pub fn link(name: &str) -> Option<String> {
     Some(match name {
         "concat-server" => "https://concat.scenebuilder.online/auth/login".to_owned(),
+        "contact-whatsapp" => "https://wa.me/923442277804".to_owned(),
         "guides" => format!("{SITE}/guides/"),
         "first-edit" => format!("{SITE}/guides/first-edit/"),
         "report" => format!("{SITE}/guides/report-a-problem/"),
@@ -743,6 +744,10 @@ mod tests {
         assert_eq!(
             link("concat-server").as_deref(),
             Some("https://concat.scenebuilder.online/auth/login")
+        );
+        assert_eq!(
+            link("contact-whatsapp").as_deref(),
+            Some("https://wa.me/923442277804")
         );
         assert_eq!(link("nowhere"), None);
     }
