@@ -135,6 +135,11 @@ jobs:
           $env:PATH = "$env:SHERPA_DLL_DIR;$env:PATH"
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-api -p concat-mcp --lib --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "Live MCP tests failed" }
+      - name: Test headless and Live MCP process handshake edits and export
+        if: matrix.group == 'mcp' && !cancelled()
+        timeout-minutes: 95
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-mcp --test e2e --target x86_64-pc-windows-msvc
       - name: Test ChatGPT tunnel configuration and loopback readiness
         if: matrix.group == 'tunnel'
         timeout-minutes: 95

@@ -267,8 +267,16 @@ class GpuManifestValidationTests(unittest.TestCase):
             (1080, 1920, 4), (tile.height, tile.width, 4), style, 0)
         self.assertAlmostEqual(top + tile.height / 2, 1080 * .85, delta=1)
         self.assertAlmostEqual(left + tile.width / 2, 1920 * .4, delta=1)
-        self.assertEqual((visible_top, visible_bottom, visible_left, visible_right),
-                         (top, top + tile.height, left, left + tile.width))
+        # The shared native painter returns a transparent full-frame surface.
+        # Its padding may be clipped; all visible glyph and shadow pixels must fit.
+        self.assertEqual(tile.size, (1920, 1080))
+        self.assertIsNotNone(style.native_title)
+        bounds = tile.getchannel("A").getbbox()
+        self.assertIsNotNone(bounds)
+        self.assertGreaterEqual(top + bounds[1], visible_top)
+        self.assertLessEqual(top + bounds[3], visible_bottom)
+        self.assertGreaterEqual(left + bounds[0], visible_left)
+        self.assertLessEqual(left + bounds[2], visible_right)
         colors = tile.getcolors(tile.width * tile.height)
         self.assertTrue(any(alpha and red == green == blue == 0
                             for _, (red, green, blue, alpha) in colors))
@@ -385,16 +393,21 @@ class GpuManifestValidationTests(unittest.TestCase):
                 cue, style = load_fixture(document).captions[0]
                 self.assertEqual(style.align, align)
                 tile = _glyph_texture(cue, None, style, 1920, 1080)
-                self.assertEqual(tile.width, round(.4 * 1920))
+                self.assertEqual(tile.size, (1920, 1080))
+                self.assertIsNotNone(style.native_title)
                 bounds = tile.getchannel("A").getbbox()
                 self.assertIsNotNone(bounds)
                 positions[align] = (bounds[0], bounds[2])
         left, center, right = (positions[align] for align in ("left", "center", "right"))
-        self.assertGreater(center[0] - left[0], 100)
-        self.assertGreater(right[0] - center[0], 100)
+        # Native alignment anchors the chosen block edge at the canvas center.
+        self.assertGreater(left[0], center[0])
+        self.assertGreater(center[0], right[0])
+        self.assertAlmostEqual(left[0], 960, delta=15)
+        self.assertAlmostEqual((center[0] + center[1]) / 2, 960, delta=15)
+        self.assertAlmostEqual(right[1], 960, delta=15)
         self.assertEqual(left[1] - left[0], center[1] - center[0])
         self.assertEqual(center[1] - center[0], right[1] - right[0])
-        self.assertAlmostEqual(center[0] - left[0], right[0] - center[0], delta=1)
+        self.assertAlmostEqual(left[0] - center[0], center[0] - right[0], delta=1)
 
     def test_seven_caption_looks_and_karaoke_timing_pass_worker_validation(self):
         document = minimal_project()
