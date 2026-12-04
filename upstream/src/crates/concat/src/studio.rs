@@ -5045,6 +5045,21 @@ impl Studio {
         }
     }
 
+    fn typography_title(c:&Clip)->bool{
+        c.kind==model::ClipKind::Text&&!c.extra.contains_key("canvasOwner")&&!c.extra.contains_key("gpuCaptionSource")&&!c.extra.contains_key("captionWords")
+            &&c.text.as_ref().is_some_and(|t|!t.karaoke&&t.karaoke_words.is_empty())
+    }
+    fn typography_members(&self,target:&str)->Vec<&Clip>{
+        let mut members=self.timeline().clips.iter().filter(|c|
+            concat_project::drag_edit::group_of(c)==Some(target)
+            ||(c.id==target&&concat_project::drag_edit::group_of(c).is_none()&&Self::typography_title(c)))
+            .map(|c|c.as_ref()).collect::<Vec<_>>();
+        members.sort_by(|a,b|{
+            let track=|c:&Clip|self.timeline().tracks.iter().position(|t|t.id==c.track_id).unwrap_or(usize::MAX);
+            track(a).cmp(&track(b)).then_with(||a.start.total_cmp(&b.start)).then_with(||a.id.cmp(&b.id))
+        });
+        members
+    }
     // Reuse the native compound parameter transaction; never copy text or media
     // into an existing scene. Match the complete ordered layer signature.
     pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32,motion_mode:i32){
@@ -5054,14 +5069,13 @@ impl Studio {
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
             let layers=lib.templates.get(name).and_then(|v|v["layers"].as_array()).ok_or("Saved template has no layers")?;
             if !layers.iter().any(|v|v["kind"]=="text"){return Err("Template has no typography layer".into());}
-            let groups=if scope==1{vec![self.selected_overlay_group().ok_or("Select an editable typography group")?]}else{
-                self.timeline().clips.iter().filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+            let groups=if scope==1{vec![self.typography_save_target().ok_or("Select editable typography")?.0]}else{
+                self.timeline().clips.iter().filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned).or_else(||Self::typography_title(c).then(||c.id.clone()))).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
             };
             let mut ops=Vec::new();
             for group in groups{
-                let mut members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group.as_str())).collect::<Vec<_>>();
-                if members.len()!=layers.len()||members.iter().any(|c|c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){continue;}
-                members.sort_by_key(|c|self.timeline().tracks.iter().position(|t|t.id==c.track_id).unwrap_or(usize::MAX));
+                let members=self.typography_members(&group);
+                if members.len()!=layers.len()||members.iter().any(|c|(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){continue;}
                 if members.iter().zip(layers).any(|(c,layer)|match c.kind{
                     model::ClipKind::Text=>layer["kind"]!="text"||c.text.as_ref().is_none_or(|t|t.karaoke||!t.karaoke_words.is_empty()),
                     model::ClipKind::Shape=>layer["kind"]!="shape"||layer["name"].as_str().is_some_and(|n|n!=c.name.as_str())||c.shape.as_ref().is_none_or(|v|layer["shape"].as_str()!=Some(v.kind.id())),
@@ -5145,24 +5159,30 @@ impl Studio {
             let layers=recipe.and_then(|v|v["layers"].as_array());
             if mode!=2&&(master.is_none()||layers.is_none()){return Err("Invalid master template".into());}
             let groups=if mode==1{
-                self.timeline().clips.iter().filter(|c|c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master).filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned)).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
-            }else{vec![self.selected_overlay_group().ok_or("Select one editable typography group")?]};
+                self.timeline().clips.iter().filter(|c|c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master).map(|c|concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str()).to_owned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+            }else{vec![self.typography_save_target().ok_or("Select editable typography")?.0]};
             let mut ops=Vec::new();
             for group in groups{
-                let mut members=self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group.as_str())).collect::<Vec<_>>();
-                if members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)||c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)){return Err("Linked group contains protected layers".into());}
-                members.sort_by_key(|c|self.timeline().tracks.iter().position(|t|t.id==c.track_id).unwrap_or(usize::MAX));
+                let members=self.typography_members(&group);
+                if members.is_empty()||members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)||(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))){return Err("Linked target contains protected layers".into());}
                 if let Some(layers)=layers{
-                    if members.len()!=layers.len()||members.iter().zip(layers).any(|(c,v)|match c.kind{
+                    if members.len()!=layers.len()||mode!=1&&members.iter().zip(layers).any(|(c,v)|match c.kind{
                         model::ClipKind::Text=>v["kind"]!="text",
                         model::ClipKind::Shape=>v["kind"]!="shape"||c.shape.as_ref().is_none_or(|s|v["shape"].as_str()!=Some(s.kind.id())),
                         model::ClipKind::Image=>v["kind"]!="image",model::ClipKind::Video=>v["kind"]!="video",model::ClipKind::Layer=>v["kind"]!="blur",_=>true
                     }){return Err("Master layout changed; relink a compatible composition".into());}
                 }
                 let mut params=Vec::new();
-                for (index,c) in members.iter().enumerate(){
+                let mut used_slots=std::collections::BTreeSet::new();
+                for (position,c) in members.iter().enumerate(){
                     if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
                     let link=c.extra.get("concatTypographyLink");
+                    let index=if mode==1{
+                        let slot=link.filter(|v|v["id"].as_str()==master).and_then(|v|v["slot"].as_u64()).and_then(|i|usize::try_from(i).ok()).ok_or("Linked layer identity changed; relink the composition")?;
+                        let layer=layers.and_then(|ls|ls.get(slot)).ok_or("Master layer missing")?;
+                        if !used_slots.insert(slot)||match c.kind{model::ClipKind::Text=>layer["kind"]!="text",model::ClipKind::Shape=>layer["kind"]!="shape"||c.shape.as_ref().is_none_or(|shape|layer["shape"].as_str()!=Some(shape.kind.id())),_=>true}{return Err("Master layer identity changed".into());}
+                        slot
+                    }else{position};
                     let (field,value)=match mode{
                         0=>{if link.is_some_and(|v|v["id"].as_str()==master&&v["slot"].as_u64()==Some(index as u64)){continue;}("typographyLink",serde_json::json!({"id":master,"slot":index}))},
                         2=>{if link.is_none(){continue;}("typographyLink",serde_json::Value::Null)},
@@ -5506,7 +5526,7 @@ impl Studio {
             if self.selection.len()!=1{return None;}
             vec![first]
         };
-        let title=|c:&Clip|c.kind==model::ClipKind::Text&&!c.extra.contains_key("canvasOwner")&&!c.extra.contains_key("gpuCaptionSource")&&!c.extra.contains_key("captionWords")&&c.text.as_ref().is_some_and(|t|!t.karaoke&&t.karaoke_words.is_empty());
+        let title=Self::typography_title;
         if !(1..=24).contains(&members.len())||!members.iter().any(|c|title(c))||members.iter().any(|c|
             self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
             ||(!title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))
@@ -11492,6 +11512,7 @@ impl Studio {
         }
         let selected_group=self.selected_overlay_group().filter(|group|!overlays.get_smart_template_mode()||self.timeline().clips.iter().any(|clip|
             clip.kind==model::ClipKind::Text&&concat_project::drag_edit::group_of(clip)==Some(group.as_str())));
+        overlays.set_typography_target(self.typography_save_target().map(|(id,_)|id).unwrap_or_default().into());
         overlays.set_group_id(selected_group.unwrap_or_default().into());
         overlays.set_can_save_typography(self.typography_save_target().is_some());
         let (instance_group,instance_fields)=self.selected_template_instance().unwrap_or_default();

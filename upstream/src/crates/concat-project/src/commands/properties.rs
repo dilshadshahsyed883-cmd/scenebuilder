@@ -66,7 +66,8 @@ pub(super) fn apply(
                 applied |= old.as_ref()!=clip.extra.get("concatOverlayMember");
             }
             if let Some(link)=patch.typography_link{
-                if clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true)
+                let title=clip.kind==ClipKind::Text&&clip.text.as_ref().is_some_and(|t|!t.karaoke&&t.karaoke_words.is_empty());
+                if (!title&&clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))
                     || !matches!(clip.kind,crate::model::ClipKind::Text|crate::model::ClipKind::Shape)
                     || clip.extra.contains_key("canvasOwner")||clip.extra.contains_key("gpuCaptionSource")||clip.extra.contains_key("captionWords"){
                     return Err(CommandError::UnsafeEdit{reason:"Protected typography link target".into()});

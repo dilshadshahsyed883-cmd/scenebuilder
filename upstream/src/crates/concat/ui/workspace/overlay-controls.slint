@@ -47,6 +47,7 @@ export global OverlayControls {
     in-out property <string> selected-custom;
     callback library-edit(string,string,string);
     in property <bool> can-save-typography: false;
+    in property <string> typography-target;
     callback save-typography(string);
     in property <int> typography-layer-count: 0;
     in-out property <float> move-x: 0;
@@ -241,16 +242,16 @@ export component TypographyInspector inherits VerticalLayout {
     links := SectionHeader { title: "Linked Templates"; collapsible: true; open: false; }
     if links.open: VerticalLayout {
         spacing: 5px;
-        if OverlayControls.typography-scope == 0 && OverlayControls.typography-layer-count > 1: HorizontalLayout {
+        if OverlayControls.typography-scope == 0: HorizontalLayout {
             spacing: 8px;
             Check { checked: OverlayControls.link-on-insert; toggled(on) => { OverlayControls.link-on-insert = on; } }
             Text { text: "Link on insert"; color: Theme.fg; vertical-alignment: center; }
         }
         HorizontalLayout {
             spacing: 4px;
-            Button { horizontal-stretch: 1; label: "Link"; enabled: OverlayControls.group-id != "" && OverlayControls.selected-custom != ""; clicked => { OverlayControls.typography-link-action(OverlayControls.preset,0); } }
+            Button { horizontal-stretch: 1; label: "Link"; enabled: OverlayControls.typography-target != "" && OverlayControls.selected-custom != ""; clicked => { OverlayControls.typography-link-action(OverlayControls.preset,0); } }
             Button { horizontal-stretch: 1; label: "Sync All"; enabled: OverlayControls.selected-custom != ""; clicked => { OverlayControls.typography-link-action(OverlayControls.preset,1); } }
-            Button { horizontal-stretch: 1; label: "Detach"; enabled: OverlayControls.group-id != ""; clicked => { OverlayControls.typography-link-action(OverlayControls.preset,2); } }
+            Button { horizontal-stretch: 1; label: "Detach"; enabled: OverlayControls.typography-target != ""; clicked => { OverlayControls.typography-link-action(OverlayControls.preset,2); } }
         }
         Text { text: "Sync linked styles only; manual changes stay intact."; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
     }
@@ -274,10 +275,10 @@ export component TypographyApplyBar inherits VerticalLayout {
     Rectangle { height: 1px; background: Theme.line; }
     Button {
         label: "Apply Typography";
-        enabled: OverlayControls.selected-custom != "" && (OverlayControls.typography-scope != 1 || OverlayControls.group-id != "");
+        enabled: OverlayControls.selected-custom != "" && (OverlayControls.typography-scope != 1 || OverlayControls.typography-target != "");
         clicked => {
             if OverlayControls.typography-scope == 0 {
-                OverlayControls.apply-template(OverlayControls.preset,OverlayControls.typography-duration,OverlayControls.typography-layer-count > 1 && OverlayControls.link-on-insert);
+                OverlayControls.apply-template(OverlayControls.preset,OverlayControls.typography-duration,OverlayControls.link-on-insert);
             } else {
                 OverlayControls.apply-typography-style(OverlayControls.preset,OverlayControls.typography-scope,OverlayControls.typography-style-mode,OverlayControls.typography-motion-mode);
             }

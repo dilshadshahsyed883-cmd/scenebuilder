@@ -1172,7 +1172,7 @@ fn snapshot_composition(project:&Project,target:&str,grouped:bool,typography:boo
     if !(minimum..=24).contains(&members.len()) {return Err(invalid(if typography{"Select an editable composition within the native layer limit"}else{"Select a native overlay group of 2–24 layers"}));}
     if typography&&!members.iter().any(|c|is_title(c)){return Err(invalid("Typography requires an authored text layer"));}
     let styles=concat_project::compound::parent_styles(t).map_err(|e|refused(&e.to_string()))?;
-    members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));
+    if typography{members.sort_by(|a,b|{let track=|c:&Clip|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX);track(a).cmp(&track(b)).then_with(||a.start.total_cmp(&b.start)).then_with(||a.id.cmp(&b.id))});}else{members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));}
     let hierarchy=concat_project::compound::nodes(t).map_err(|e|refused(&e.to_string()))?;
     let mut groups=Vec::new();
     for (id,node) in &hierarchy{
@@ -2479,7 +2479,7 @@ pub trait NativeEditor {
             _=>return Err(invalid("Supply exactly one preset or a custom layer list")),
         };
         let background=op["background"].as_str().unwrap_or("original");
-        if op.get("templateLinkId").is_some()&&(background!="original"||layers.len()<2){return Err(invalid("Linked placement requires an intact saved composition"));}
+        if op.get("templateLinkId").is_some()&&(background!="original"||layers.len()==1&&layers[0]["kind"]!="text"){return Err(invalid("Linked placement requires an intact saved composition or title"));}
         if let Some(raw)=op.get("templateLinkBaseline"){
             if op["templateLinkId"].as_str().is_none()||!raw.as_array().is_some_and(|a|a.len()==layers.len()){return Err(invalid("Linked baseline must match saved layer slots"));}
         }
@@ -2833,11 +2833,13 @@ pub trait NativeEditor {
             }
             let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
             let ids=edits.keys().cloned().collect::<Vec<_>>();
+            let standalone=edits.len()==1&&edits.contains_key(group)&&self.clip(group).is_some_and(|c|is_title(c)&&concat_project::drag_edit::group_of(c).is_none());
             let mut commands=Vec::new();
             for (id,mut fields) in edits{
-                let c=self.clip(&id).filter(|c|concat_project::compound::contains(c,group)&&
-                    c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)&&
-                    !locked_tracks.contains(&c.track_id)&&!c.extra.contains_key("canvasOwner")).ok_or_else(||refused("Template child is outside the editable overlay compound"))?;
+                let typography_only=fields.keys().all(|k|matches!(k.as_str(),"textStyle"|"motionStyle"|"typographyLink"|"typographySync"));
+                let c=self.clip(&id).filter(|c|((!standalone&&concat_project::compound::contains(c,group))||(standalone&&id==group&&typography_only))&&
+                    (c.extra.get("concatOverlayMember").and_then(Value::as_bool)==Some(true)||typography_only&&is_title(c))&&
+                    !locked_tracks.contains(&c.track_id)&&!c.extra.contains_key("canvasOwner")).ok_or_else(||refused("Target is outside editable typography or overlay scope"))?;
                 if fields.contains_key("typographyLink")||fields.contains_key("typographySync"){
                     if fields.len()!=1||!(is_title(c)||c.kind==ClipKind::Shape){return Err(refused("Typography links require a single text or shape operation"));}
                     let current=if is_title(c){
@@ -2962,7 +2964,9 @@ pub trait NativeEditor {
             }
             if commands.is_empty(){return Err(invalid("No template parameter changes"));}
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-            let view=self.apply_result(Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks,command:Box::new(Command::Batch{commands})}).map_err(ApiError::failed)?;
+            let batch=Command::Batch{commands};
+            let command=if standalone{batch}else{Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks,command:Box::new(batch)}};
+            let view=self.apply_result(command).map_err(ApiError::failed)?;
             let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
             return reported_view(&before,result,&ids,true);
         }

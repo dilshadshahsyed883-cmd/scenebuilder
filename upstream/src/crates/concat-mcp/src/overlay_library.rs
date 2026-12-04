@@ -185,8 +185,7 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
             resolved["templateLinkBaseline"]=json!(baseline);
         }
         if collapse&&layers.len()==1&&layers[0]["kind"]=="text"{
-            if linked{return Err(invalid("Linked insertion requires a multi-layer composition"));}
-            // A single title is already one editable timeline clip.
+            // A single title is already one editable timeline clip, including when linked.
         }else if collapse{
             if layers.len()<2{return Err(invalid("A smart template requires at least two layers"));}
             if resolved["background"].as_str().is_some_and(|v|v!="original"){return Err(invalid("Replace a template background through its existing layer parameter"));}
