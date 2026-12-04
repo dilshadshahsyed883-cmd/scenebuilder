@@ -90,10 +90,12 @@ pub fn validate_group_motion(before: &Project, after: &Project) -> Result<(), Co
     let after_by_id: HashMap<_,_> = after.active().clips.iter().map(|c| (c.id.as_str(),c.as_ref())).collect();
     let mut offsets = HashMap::<&str,f64>::new();
     for old in &before.active().clips {
-        if let (Some(group),Some(new)) = (group_of(old),after_by_id.get(old.id.as_str())) {
+        if let Some(new) = after_by_id.get(old.id.as_str()) {
             let delta = new.start-old.start;
-            if let Some(first)=offsets.insert(group,delta) {
-                if (first-delta).abs()>EPS {return Err(refuse("This edit would separate a clip group; ungroup first"));}
+            for group in group_ancestors(old).into_iter().chain(group_of(old)) {
+                if let Some(first)=offsets.insert(group,delta) {
+                    if (first-delta).abs()>EPS {return Err(refuse("This edit would separate a clip group; ungroup first"));}
+                }
             }
         }
     }
@@ -776,6 +778,21 @@ mod tests {
         let mut mint = IdMint::default();
         mint.adopt_project(p);
         mint
+    }
+
+    #[test]
+    fn nested_group_geometry_rejects_partial_displacement() {
+        let mut p = fixture();
+        for c in p.active_mut().clips.iter_mut().take(2) {
+            let c = Arc::make_mut(c);
+            c.extra.insert(GROUP_KEY.into(), serde_json::json!("outer"));
+            set_group_ancestors(c, vec!["inner".into()]);
+        }
+        let mut after = p.clone();
+        Arc::make_mut(&mut after.active_mut().clips[0]).start += 1.0;
+        assert!(validate_group_motion(&p, &after).is_err());
+        Arc::make_mut(&mut after.active_mut().clips[1]).start += 1.0;
+        assert!(validate_group_motion(&p, &after).is_ok());
     }
 
     #[test]
