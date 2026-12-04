@@ -26,7 +26,10 @@ fn effect(uv: vec2<f32>) -> vec4<f32> {
         let mode=0;
         if (mode==0 || mode==1) {
             shape=exp(-abs(d.x*d.y)*16.0-sqrt(r2)*1.5);
-            if (params.points>5.0) { shape=max(shape,exp(-abs((0.5*d.x+0.8660254*d.y)*(-0.8660254*d.x+0.5*d.y))*16.0-sqrt(r2)*1.5)); }
+            if (params.points>5.0) {
+                let distance=min(abs(d.y),min(abs(-0.8660254*d.x+0.5*d.y),abs(0.8660254*d.x+0.5*d.y)));
+                shape=exp(-distance*sqrt(r2)*16.0-sqrt(r2)*1.5);
+            }
         } else if (mode==4) { shape=exp(-r2*2.0)*0.5+exp(-abs(sqrt(r2)-0.8)*12.0)*0.3; }
         else if (mode==7 || mode==10) { shape=exp(-d.x*d.x*25.0-d.y*d.y*0.12); }
         else if (mode==9) { shape=exp(-r2*0.25)*0.35; }

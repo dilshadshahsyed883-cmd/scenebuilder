@@ -130,7 +130,9 @@ def _shape(mode,x,y,t,phase,points,phase2=0.,grain=0.):
     r2=x*x+y*y
     if mode in (0,1):
         star=exp(-abs(x*y)*16-sqrt(r2)*1.5)
-        if points==6: star=max(star,exp(-abs((.5*x+.8660254*y)*(-.8660254*x+.5*y))*16-sqrt(r2)*1.5))
+        if points==6:
+            distance=min(abs(y),abs(-.8660254*x+.5*y),abs(.8660254*x+.5*y))
+            star=exp(-distance*sqrt(r2)*16-sqrt(r2)*1.5)
         return star
     if mode==4: return exp(-r2*2)*.5+exp(-abs(sqrt(r2)-.8)*12)*.3
     if mode in (7,10): return exp(-x*x*25-y*y*.12)
@@ -202,7 +204,8 @@ extern "C" __global__ void particle_overlay(const float4* src,float4* out,int wi
   float dx=(qx-x-.2f-.6f*h)/radius,dy=(qy-y-.2f-.6f*h2)/radius,r2=dx*dx+dy*dy;
   float shape=expf(-r2*3.f);
   if(mode==0||mode==1){shape=expf(-fabsf(dx*dy)*16.f-sqrtf(r2)*1.5f);
-   if(points>5.f)shape=fmaxf(shape,expf(-fabsf((.5f*dx+.8660254f*dy)*(-.8660254f*dx+.5f*dy))*16.f-sqrtf(r2)*1.5f));}
+   if(points>5.f){float distance=fminf(fabsf(dy),fminf(fabsf(-.8660254f*dx+.5f*dy),fabsf(.8660254f*dx+.5f*dy)));
+    shape=expf(-distance*sqrtf(r2)*16.f-sqrtf(r2)*1.5f);}}
   else if(mode==4)shape=expf(-r2*2.f)*.5f+expf(-fabsf(sqrtf(r2)-.8f)*12.f)*.3f;
   else if(mode==7||mode==10)shape=expf(-dx*dx*25.f-dy*dy*.12f);
   else if(mode==9)shape=expf(-r2*.25f)*.35f;
