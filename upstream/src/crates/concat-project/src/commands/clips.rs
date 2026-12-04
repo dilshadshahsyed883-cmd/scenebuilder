@@ -47,8 +47,8 @@ pub(super) fn apply_with_locks(
                     || !source.source_start.is_finite() || source.source_start < 0.0
                     || source.duration < MIN_CLIP_DURATION || source.speed <= 0.0
                     || !(source.start+source.duration).is_finite()
-                    || source.start < 0.0 || source.start+source.duration>MAX_TIME
-                    || source.source_start>MAX_TIME || !(MIN_SPEED..=MAX_SPEED).contains(&source.speed) {
+                    || source.start < 0.0 || source.start+source.duration>crate::model::ranges::MAX_TIME
+                    || source.source_start>crate::model::ranges::MAX_TIME || !(MIN_SPEED..=MAX_SPEED).contains(&source.speed) {
                     return Err(CommandError::UnsafeEdit { reason: "Invalid copied clip timing".into() });
                 }
                 ids.insert(source.id.clone(), next.next("c"));
