@@ -465,6 +465,8 @@ class Sound:
     speed_curve: tuple = ()
     # Standalone audio is independent of the 30 fps picture clock.
     start_sample: int | None = None
+    # Absolute half-open sample window of the activated parent ancestry.
+    compound_window: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -1409,6 +1411,19 @@ def _plan_project(document, timeline, resolve_media):
             raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition")
         if cut.extend_audio:
             _native_cut_audio(sounds, cut)
+    # Apply after transition audio extensions, preserving the authored
+    # source clock and gain/fade envelope.
+    for ident, sound in list(sounds.items()):
+        ancestry = compound_paths.get(ident, ())
+        if not ancestry:
+            continue
+        windows = [compound_parents[parent][1].compound_timing for parent in ancestry]
+        first = ceil(max(start for start, _ in windows) * 48_000)
+        last = ceil(min(start + duration for start, duration in windows) * 48_000)
+        if last <= first:
+            del sounds[ident]
+        else:
+            sounds[ident] = replace(sound, compound_window=(first, last))
     if not captions and not any(clip.kind in ("image", "video", "shape")
                                 for lane in sorted_lanes for clip in lane):
         raise ValueError("The active timeline contains no visible video, images, shapes or text")

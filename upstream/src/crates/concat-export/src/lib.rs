@@ -1334,7 +1334,7 @@ pub fn render_on(
         } else {
             reporter.cancelled()?;
             reporter.emit(0, total_frames, "mixing audio");
-            let mix: Vec<AudioClip> = sound.iter().flat_map(|clip| audio_pieces(clip)).collect();
+            let mix: Vec<AudioClip> = sound.iter().flat_map(|clip| audio_pieces_at(clip,request.effect_time_offset)).collect();
             audio::mix_timeline_to_file(&mix, timeline_end, &mixed).map_err(|error| error.to_string())?;
 
             reporter.cancelled()?;
@@ -1366,6 +1366,33 @@ fn volume_track(clip: &ExportClip) -> AnimTrack {
 /// into pieces of constant rate, each at the mean of its stretch of the
 /// curve and starting where the curve says the source had got to.
 pub fn audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
+    audio_pieces_at(clip,0.0)
+}
+
+fn audio_pieces_at(clip:&ExportClip,offset:f64)->Vec<AudioClip>{
+    let mut pieces=unwindowed_audio_pieces(clip);
+    if clip.compound_path.is_empty(){return pieces;}
+    let start=clip.compound_path.iter().map(|p|p.origin-offset).fold(f64::NEG_INFINITY,f64::max);
+    let end=clip.compound_path.iter().map(|p|p.origin+p.duration-offset).fold(f64::INFINITY,f64::min);
+    pieces.retain_mut(|piece|{
+        let from=(start-piece.start).max(0.0);
+        let to=(end-piece.start).min(piece.duration);
+        if to<=from{return false;}
+        if from>0.0||to<piece.duration{
+            // Gate after source processing, without restarting the original
+            // volume envelope or altering source consumption.
+            let first=(from*48000.0).ceil() as i64;
+            let last=(to*48000.0).ceil() as i64;
+            if last<=first{return false;}
+            if !piece.filter_chain.is_empty(){piece.filter_chain.push(',');}
+            piece.filter_chain.push_str(&format!("aresample=48000,aeval=exprs='val(ch)*gte(n,{first})*lt(n,{last})'"));
+        }
+        true
+    });
+    pieces
+}
+
+fn unwindowed_audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
     let chain = clip.filter_chain.clone();
     let track = volume_track(clip);
     let Some(curve) = SpeedCurve::new(&clip.speed_curve) else {
