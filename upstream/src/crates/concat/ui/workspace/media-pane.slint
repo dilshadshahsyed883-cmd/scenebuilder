@@ -1987,7 +1987,7 @@ component AnimationFavoriteCards inherits Rectangle {
     }
 
     property <int> favorite-count: root.favourite-rank(root.basic.length + root.canvas.length);
-    property <bool> none-visible: !root.favorites-only && root.matches("None / No Animation");
+    property <bool> none-visible: !root.favorites-only && root.category == 0 && root.matches("None / No Animation");
     out property <int> visible-count: root.favorite-count + (root.none-visible ? 1 : 0);
 
     height: root.visible-count > 0
