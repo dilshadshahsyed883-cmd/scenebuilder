@@ -49,7 +49,7 @@ export global OverlayControls {
     in property <bool> can-save-typography: false;
     in property <string> typography-target;
     callback save-typography(string);
-    in property <int> typography-layer-count: 0;
+    in property <bool> instance-typography: false;
     in-out property <float> move-x: 0;
     in-out property <float> move-y: 0;
     in-out property <float> scale-factor: 1;
@@ -129,19 +129,21 @@ component OverlayGroupInspector inherits VerticalLayout {
 component TypographyTextField inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
+    in property <bool> multiline: false;
     callback edited(string);
-    height: Theme.h;
+    height: root.multiline ? 64px : Theme.h;
     border-radius: Theme.r-sm;
     background: Theme.field;
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : Theme.line;
     input := TextInput {
         x: 8px;
-        y: (parent.height - self.height) / 2;
+        y: root.multiline ? 6px : (parent.height - self.height) / 2;
         width: parent.width - 16px;
-        height: self.preferred-height;
+        height: root.multiline ? parent.height - 12px : self.preferred-height;
         text <=> root.text;
-        single-line: true;
+        single-line: !root.multiline;
+        wrap: word-wrap;
         color: Theme.fg;
         font-size: Theme.fs;
         edited => { root.edited(self.text); }
@@ -201,7 +203,7 @@ export component TypographyInspector inherits VerticalLayout {
                 if parameter.category == "content": VerticalLayout {
                     Text { text: "Text"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
                     TypographyTextField {
-                        text: parameter.description; placeholder: "Text";
+                        text: parameter.description; placeholder: "Text"; multiline: true;
                         edited(value) => { OverlayControls.template-field-edit(index,value); }
                     }
                 }
@@ -230,8 +232,8 @@ export component TypographyInspector inherits VerticalLayout {
         }
         HorizontalLayout {
             spacing: 4px;
-            Button { horizontal-stretch: 1; label: "Save New"; enabled: OverlayControls.group-id != ""; clicked => { OverlayControls.library-edit("save","",OverlayControls.custom-name); } }
-            Button { horizontal-stretch: 1; label: "Update"; enabled: OverlayControls.group-id != "" && OverlayControls.selected-custom != ""; clicked => { OverlayControls.library-edit("update","custom:" + OverlayControls.selected-custom,""); } }
+            Button { horizontal-stretch: 1; label: "Save New"; enabled: OverlayControls.can-save-typography && OverlayControls.custom-name != ""; clicked => { OverlayControls.library-edit("save","",OverlayControls.custom-name); } }
+            Button { horizontal-stretch: 1; label: "Update"; enabled: OverlayControls.can-save-typography && OverlayControls.selected-custom != ""; clicked => { OverlayControls.library-edit("update","custom:" + OverlayControls.selected-custom,""); } }
         }
         HorizontalLayout {
             spacing: 4px;
@@ -289,6 +291,7 @@ export component TypographyApplyBar inherits VerticalLayout {
 export component SmartTemplateInstanceInspector inherits VerticalLayout {
     spacing: 6px;
     Text { text: "Template parameters"; color: Theme.fg; font-weight: Theme.weight-title; }
+    if !OverlayControls.instance-typography: VerticalLayout {
     for parameter in OverlayControls.instance-fields: VerticalLayout {
         spacing: 3px;
         Text { text: parameter.name; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
@@ -301,4 +304,34 @@ export component SmartTemplateInstanceInspector inherits VerticalLayout {
             Button { label: "Replace with selected media"; clicked => { OverlayControls.instance-use-media(OverlayControls.instance-group,parameter.id); } }
         }
     }
+    }
+    if OverlayControls.instance-typography: VerticalLayout {
+        spacing: 6px;
+        for parameter[index] in OverlayControls.instance-fields: VerticalLayout {
+            spacing: 4px;
+            if index == 0 || parameter.group != OverlayControls.instance-fields[Math.max(0,index - 1)].group: Text {
+                text: "Layer \{parameter.group + 1}"; color: Theme.fg; font-weight: Theme.weight-title;
+            }
+            if parameter.category == "content": VerticalLayout {
+                field := TypographyTextField { text: parameter.description; placeholder: "Text"; multiline: true; }
+                Button { label: "Update Text"; enabled: field.text != ""; clicked => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,field.text); } }
+            }
+            if parameter.category == "color" || parameter.category == "background" || parameter.category == "strokeColor" || parameter.category == "fill" || parameter.category == "stroke": ColourField {
+                label: parameter.category == "color" ? "Text color" : parameter.category == "background" ? "Background" : parameter.category == "strokeColor" || parameter.category == "stroke" ? "Stroke" : "Fill";
+                value: Fmt.color-of(parameter.description,#00000000);
+                alpha: true;
+                changed(colour) => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,Fmt.hex-of(colour,true)); }
+            }
+            if parameter.category == "blurRadius": Param {
+                label: "Blur radius"; minimum: 1; maximum: 50; step: 1;
+                value: parameter.description.is-float() ? parameter.description.to-float() : 10;
+                changed(v) => { OverlayControls.instance-edit(OverlayControls.instance-group,parameter.id,parameter.category,"\{v}"); }
+            }
+            if parameter.category == "mediaId": VerticalLayout {
+                Text { text: parameter.description; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
+                Button { label: "Replace with selected media"; clicked => { OverlayControls.instance-use-media(OverlayControls.instance-group,parameter.id); } }
+            }
+        }
+    }
+
 }

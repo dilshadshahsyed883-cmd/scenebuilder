@@ -122,6 +122,9 @@ pub struct ClipPatch {
     /// Persistent typography link and last synchronized style; JSON null detaches.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_json_value")]
     pub typography_link: Option<serde_json::Value>,
+    /// Identifies a native Typography insertion independently of its optional link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typography_instance: Option<bool>,
     /// Editable gradient parameters for an overlay image layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay_gradient: Option<serde_json::Value>,

@@ -91,6 +91,7 @@ pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiErro
             let stable_id=if mode=="update"{lib.templates.get(key).and_then(|v|v["templateLinkId"].as_str()).ok_or_else(||invalid("Missing template identity"))?.to_owned()}
                 else{format!("typography-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos())};
             recipe["templateLinkId"]=json!(stable_id);
+            if mode=="update"&&lib.templates.get(key).is_some_and(|old|old["typographyOnly"]==true){recipe["typographyOnly"]=json!(true);}
             super::validate_overlay_operation(&recipe)?;
             lib.templates.insert(key.to_owned(),recipe);result=format!("custom:{key}");
         },
@@ -184,6 +185,7 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
             }).collect::<Vec<_>>();
             resolved["templateLinkBaseline"]=json!(baseline);
         }
+        if collapse&&layers.iter().any(|layer|layer["kind"]=="text"){resolved["typographyInstance"]=json!(true);}
         if collapse&&layers.len()==1&&layers[0]["kind"]=="text"{
             // A single title is already one editable timeline clip, including when linked.
         }else if collapse{

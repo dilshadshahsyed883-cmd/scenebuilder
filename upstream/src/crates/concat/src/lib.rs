@@ -921,9 +921,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                                 Err(error)=>studio.notify(&error,true),
                             }
                         });
-                        if let Some((duration,count,rows))=draft{
+                        if let Some((duration,rows))=draft{
                             controls.set_typography_duration(duration);
-                            controls.set_typography_layer_count(count);
                             controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
                         }else{
                             controls.set_selected_custom("".into());
@@ -988,11 +987,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         Shell::with(|shell,app|{
             let controls=app.global::<OverlayControls>();
             let mut studio=shell.studio.borrow_mut();
-            if controls.get_smart_template_mode() && matches!(mode.as_str(),"save"|"update") && controls.get_group_id().is_empty(){
-                studio.notify("Select an editable composition containing text",true);
-                return;
-            }
-            if let Some(updated)=studio.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str()){
+            if let Some(updated)=studio.overlay_library_edit(mode.as_str(),id.as_str(),name.as_str(),controls.get_smart_template_mode()){
                 if mode.as_str()=="delete"&&controls.get_preset().as_str()==id.as_str(){
                     controls.set_selected_custom("".into());
                     controls.set_preset("".into());
@@ -1005,9 +1000,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                         controls.set_preset_label(name.into());
                         if controls.get_smart_template_mode(){
                             match studio.smart_template_draft(&updated){
-                                Ok((duration,count,rows))=>{
+                                Ok((duration,rows))=>{
                                     controls.set_typography_duration(duration);
-                                    controls.set_typography_layer_count(count);
                                     controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
                                 },
                                 Err(error)=>{

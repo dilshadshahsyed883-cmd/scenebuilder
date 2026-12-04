@@ -4977,7 +4977,7 @@ impl Studio {
 
     // Smart template inspector uses the existing catalogue row model, with
     // group = native layer index, category = override field and description = draft value.
-    pub(crate) fn smart_template_draft(&self,id:&str)->Result<(f32,i32,Vec<CatalogueEntryData>),String>{
+    pub(crate) fn smart_template_draft(&self,id:&str)->Result<(f32,Vec<CatalogueEntryData>),String>{
         let name=id.strip_prefix("custom:").ok_or("Choose a saved template")?;
         let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
         let recipe=lib.templates.get(name).ok_or("Template no longer exists")?;
@@ -5002,7 +5002,7 @@ impl Studio {
             }
         }
         let duration=recipe["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0).ok_or("Invalid saved template duration")?;
-        Ok((duration as f32,layers.len() as i32,rows))
+        Ok((duration as f32,rows))
     }
 
     fn selected_template_instance(&self)->Option<(String,Vec<CatalogueEntryData>)>{
@@ -5017,7 +5017,7 @@ impl Studio {
                 let style=clip.text.as_ref()?;
                 let raw=serde_json::to_value(style).ok()?;
                 ["content","color","background","strokeColor"].iter().filter_map(|field|{
-                    raw[*field].as_str().filter(|s|!s.is_empty()).map(|value|(*field,value.to_owned()))
+                    raw[*field].as_str().filter(|s|!s.is_empty()||clip.extra.get("concatTypographyInstance").and_then(serde_json::Value::as_bool)==Some(true)).map(|value|(*field,value.to_owned()))
                 }).collect()
             }else if clip.kind==model::ClipKind::Shape{
                 clip.shape.as_ref().map(|s|vec![("fill",s.fill.clone()),("stroke",s.stroke.clone())]).unwrap_or_default()
@@ -5496,7 +5496,10 @@ impl Studio {
                 if kind!=2 || section==5&&!favourite{return;}
                 let Some(name)=id.strip_prefix("custom:") else{return;};
                 if !self.prefs.overlay_presets.get(name).and_then(|recipe|recipe["layers"].as_array()).is_some_and(|layers|layers.iter().any(|layer|layer["kind"]=="text")){return;}
-            }else if !(section==kind||section==3&&favourite){return;}
+            }else{
+                if !(section==kind||section==3&&favourite){return;}
+                if id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true){return;}
+            }
             if !q.is_empty()&&![&id,&name,&category].iter().any(|s|s.to_lowercase().contains(&q)){return;}
             rows.push(CatalogueEntryData{id:id.as_str().into(),name:name.into(),category:category.into(),group:kind,
                 description:if kind==1{"Transparent PNG asset".into()}else{"Editable native composition".into()},
@@ -5535,24 +5538,26 @@ impl Studio {
     }
 
     pub(crate) fn save_typography_preset(&mut self,name:&str){
-        self.flush_commit();
-        let result=(||->Result<(),String>{
-            let (target,grouped)=self.typography_save_target().ok_or("Select editable text or a text composition")?;
-            let recipe=concat_api::native_production::typography_snapshot(self.project(),&target,grouped,&self.host.dirs.config).map_err(|e|e.message)?;
-            let spec=serde_json::json!({"mode":"save","name":name,"confirm":true});
-            concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,Some(recipe)).map_err(|e|e.message)?;
-            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
-            self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
-            Ok(())
-        })();
-        match result{Ok(())=>self.notify("Typography preset saved",false),Err(error)=>self.notify(&error,true)}
+        self.edit_native_template_library("save","",name,true);
     }
 
-    pub(crate) fn overlay_library_edit(&mut self,mode:&str,id:&str,name:&str)->Option<String>{
+    pub(crate) fn overlay_library_edit(&mut self,mode:&str,id:&str,name:&str,typography:bool)->Option<String>{
+        self.edit_native_template_library(mode,id,name,typography)
+    }
+
+    fn edit_native_template_library(&mut self,mode:&str,id:&str,name:&str,typography:bool)->Option<String>{
+        if matches!(mode,"save"|"update"){self.flush_commit();}
         let result=(||->Result<String,String>{
             let recipe=if matches!(mode,"save"|"update"){
-                let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
-                Some(concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?)
+                if typography{
+                    let (target,grouped)=self.typography_save_target().ok_or("Select editable text or a text composition")?;
+                    let mut recipe=concat_api::native_production::typography_snapshot(self.project(),&target,grouped,&self.host.dirs.config).map_err(|e|e.message)?;
+                    if mode=="save"{recipe["typographyOnly"]=serde_json::json!(true);}
+                    Some(recipe)
+                }else{
+                    let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
+                    Some(concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?)
+                }
             }else{None};
             let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
             let edited=concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe).map_err(|e|e.message)?;
@@ -5560,7 +5565,7 @@ impl Studio {
             self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
             Ok(edited["id"].as_str().unwrap_or("").to_owned())
         })();
-        match result{Ok(id)=>{self.notify("Overlay library updated",false);Some(id)},Err(error)=>{self.notify(&error,true);None}}
+        match result{Ok(id)=>{self.notify(if typography{"Typography library updated"}else{"Overlay library updated"},false);Some(id)},Err(error)=>{self.notify(&error,true);None}}
     }
 
     fn selected_overlay_group(&self)->Option<String>{
@@ -11516,6 +11521,7 @@ impl Studio {
         overlays.set_group_id(selected_group.unwrap_or_default().into());
         overlays.set_can_save_typography(self.typography_save_target().is_some());
         let (instance_group,instance_fields)=self.selected_template_instance().unwrap_or_default();
+        overlays.set_instance_typography(!instance_group.is_empty()&&self.timeline().clips.iter().any(|c|concat_project::compound::contains(c,&instance_group)&&c.extra.get("concatTypographyInstance").and_then(serde_json::Value::as_bool)==Some(true)));
         let old_fields=overlays.get_instance_fields();
         if overlays.get_instance_group().as_str()!=instance_group.as_str()||old_fields.row_count()!=instance_fields.len()||
             instance_fields.iter().enumerate().any(|(i,row)|old_fields.row_data(i).is_none_or(|old|
@@ -11531,8 +11537,8 @@ impl Studio {
                 && c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool) == Some(true)
                 && !c.extra.contains_key("canvasOwner")
                 && matches!(c.kind, model::ClipKind::Image | model::ClipKind::Video | model::ClipKind::Text | model::ClipKind::Shape)));
-        overlays.set_custom_names(ModelRc::new(VecModel::from(self.prefs.overlay_presets.keys().map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
-        overlays.set_favourites(ModelRc::new(VecModel::from(self.prefs.overlay_favourites.iter().map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
+        overlays.set_custom_names(ModelRc::new(VecModel::from(self.prefs.overlay_presets.iter().filter(|(_,recipe)|recipe["typographyOnly"]!=true).map(|(name,_)|SharedString::from(name.as_str())).collect::<Vec<_>>())));
+        overlays.set_favourites(ModelRc::new(VecModel::from(self.prefs.overlay_favourites.iter().filter(|id|!id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true)).map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
         let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str());
         let current=overlays.get_entries();
         if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.art!=c.art)){

@@ -62,8 +62,13 @@ pub(super) fn apply(
                 }
                 let old=clip.extra.remove("concatOverlayMember");
                 if member {clip.extra.insert("concatOverlayMember".into(),serde_json::Value::Bool(true));}
-                else{applied|=clip.extra.remove("concatTypographyLink").is_some();}
+                else{applied|=clip.extra.remove("concatTypographyLink").is_some();applied|=clip.extra.remove("concatTypographyInstance").is_some();}
                 applied |= old.as_ref()!=clip.extra.get("concatOverlayMember");
+            }
+            if let Some(instance)=patch.typography_instance{
+                if instance&&clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true){return Err(CommandError::UnsafeEdit{reason:"Typography instance must be a native composition layer".into()});}
+                if instance{applied|=clip.extra.insert("concatTypographyInstance".into(),serde_json::Value::Bool(true)).as_ref()!=Some(&serde_json::Value::Bool(true));}
+                else{applied|=clip.extra.remove("concatTypographyInstance").is_some();}
             }
             if let Some(link)=patch.typography_link{
                 let title=clip.kind==ClipKind::Text&&clip.text.as_ref().is_some_and(|t|!t.karaoke&&t.karaoke_words.is_empty());

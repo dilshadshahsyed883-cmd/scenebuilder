@@ -1132,6 +1132,8 @@ pub fn overlay_operation_schema()->Value{
         "presetId":{"type":"string","minLength":1,"maxLength":128,"description":"Native overlay ID or custom:<name> from the overlay catalogue; prepare/import portable PNG assets before the batch."},
         "asTemplate":{"type":"boolean","description":"Custom saved scene only; collapse its outer native compound group into one timeline clip."},
         "templateLinkId":{"type":"string","minLength":1,"maxLength":128},
+        "typographyOnly":{"type":"boolean","description":"Library classification for authored typography presets."},
+        "typographyInstance":{"type":"boolean","description":"Preserve the authored Typography inspector identity."},
         "templateLinkBaseline":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"color":{"type":"string","maxLength":9},"strokeColor":{"type":"string","maxLength":9},"background":{"type":"string","maxLength":9},"fill":{"type":"string","maxLength":9},"stroke":{"type":"string","maxLength":9}},"additionalProperties":false}},
         "linkTemplate":{"type":"boolean","description":"Opt-in persistent link for a saved editable composition."},
         "templateOverrides":{"type":"array","minItems":1,"maxItems":96,"description":"Custom preset only. Zero-based layer indices from preset_catalogue includeSettings; replace text, same-kind imported media or colors without changing stored layout.","items":{"type":"object","properties":{"layerIndex":{"type":"integer","minimum":0,"maximum":23},"field":{"enum":["content","mediaId","color","background","strokeColor","fill","stroke"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["layerIndex","field","value"],"additionalProperties":false}},
@@ -2663,7 +2665,7 @@ pub trait NativeEditor {
             }
             let is_blur=layer["kind"]=="blur";
             let mut commands=Vec::new();
-            let mut patch=ClipPatch{opacity:Some(opacity),overlay_member:Some(true),..Default::default()};
+            let mut patch=ClipPatch{opacity:Some(opacity),overlay_member:Some(true),typography_instance:(op["typographyInstance"]==true).then_some(true),..Default::default()};
             if layer["kind"]=="video"{patch.muted=Some(true);}
             if matches!(layer["kind"].as_str(),Some("image"|"video")){
                 patch.flip_h=layer["flipH"].as_bool();patch.flip_v=layer["flipV"].as_bool();
