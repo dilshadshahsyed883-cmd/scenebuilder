@@ -988,6 +988,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.global::<OverlayControls>().on_instance_use_media(on_window!(|state,group:SharedString,clip:SharedString|{
         if let Some(media)=state.selected_smart_template_media(){
             state.edit_smart_template_instance(group.as_str(),clip.as_str(),"mediaId",&media);
+        }else{
+            state.notify("Select exactly one imported PNG or video in Media first",true);
         }
     }));
     app.global::<OverlayControls>().on_save_typography(on_window!(|state,name:SharedString|{
@@ -1002,6 +1004,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                     controls.set_selected_custom("".into());
                     controls.set_preset("".into());
                     controls.set_preset_label("Choose a preset".into());
+                    controls.set_template_revision("".into());
                     controls.set_template_fields(ModelRc::new(VecModel::from(Vec::new())));
                 }else if matches!(mode.as_str(),"save"|"update"|"rename"){
                     if let Some(name)=updated.strip_prefix("custom:"){

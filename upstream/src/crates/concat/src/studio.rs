@@ -5011,8 +5011,11 @@ impl Studio {
     }
 
     pub(crate) fn edit_smart_template_instance(&mut self,group:&str,clip:&str,field:&str,value:&str){
-        if self.selected_template_instance().as_ref().map(|(id,_)|id.as_str())!=Some(group){
+        let Some((current,rows))=self.selected_template_instance()else{
             self.notify("Select the current template compound first",true);return;
+        };
+        if current!=group||!rows.iter().any(|row|row.id.as_str()==clip&&row.category.as_str()==field){
+            self.notify("Template layer or parameter changed; select it again",true);return;
         }
         let op=serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters",
             "parameters":[{"clipId":clip,"field":field,"value":value}]});
@@ -11497,7 +11500,7 @@ impl Studio {
         let old_fields=overlays.get_instance_fields();
         if overlays.get_instance_group().as_str()!=instance_group.as_str()||old_fields.row_count()!=instance_fields.len()||
             instance_fields.iter().enumerate().any(|(i,row)|old_fields.row_data(i).is_none_or(|old|
-                old.id!=row.id||old.category!=row.category||old.description!=row.description)){
+                old.id!=row.id||old.category!=row.category||old.description!=row.description||old.group!=row.group||old.name!=row.name)){
             overlays.set_instance_group(instance_group.into());
             overlays.set_instance_fields(ModelRc::new(VecModel::from(instance_fields)));
         }
