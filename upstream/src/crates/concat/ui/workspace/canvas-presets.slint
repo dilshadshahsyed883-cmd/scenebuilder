@@ -78,17 +78,13 @@ export component CanvasPresetPanel inherits VerticalLayout {
     }
     VerticalLayout {
         spacing: 7px;
-        Text { text: "Picture Size changes the foreground opening and frame, not Content Zoom / Crop. Default target: 120%; safe canvas bounds may limit the actual size.";
-            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-        Param { label: "Picture Size"; value: CanvasPresets.foreground-size;
+        Param { label: "Size"; value: CanvasPresets.foreground-size;
             minimum: 40; maximum: 130; step: 1; default-value: 120; unit: "%"; fmt: ParamFormat.percent;
             changed(v) => { CanvasPresets.edit-number("foregroundSize", v); } }
-        Param { label: "Left"; value: CanvasPresets.foreground-x; minimum: 0; maximum: 1 - CanvasPresets.foreground-width; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("foregroundX", v); } }
-        Param { label: "Top"; value: CanvasPresets.foreground-y; minimum: 0; maximum: 1 - CanvasPresets.foreground-height; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("foregroundY", v); } }
-        Param { label: "Width"; value: CanvasPresets.foreground-width; minimum: 0.05; maximum: 1 - CanvasPresets.foreground-x; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("foregroundWidth", v); } }
-        Param { label: "Height"; value: CanvasPresets.foreground-height; minimum: 0.05; maximum: 1 - CanvasPresets.foreground-y; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("foregroundHeight", v); } }
+        Param { label: "Position X"; value: CanvasPresets.foreground-x; minimum: 0; maximum: 1 - CanvasPresets.foreground-width; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("foregroundX", v); } }
+        Param { label: "Position Y"; value: CanvasPresets.foreground-y; minimum: 0; maximum: 1 - CanvasPresets.foreground-height; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("foregroundY", v); } }
         Param { label: "Border thickness"; value: CanvasPresets.border-width; minimum: 0; maximum: 0.1; step: 0.001; unit: "%"; unit-scale: 100; fmt: ParamFormat.outline; changed(v) => { CanvasPresets.edit-number("borderWidth", v); } }
-        ColourField { label: "Border color"; value: CanvasPresets.border-color; changed(c) => { CanvasPresets.edit-colour("borderColor", c); } }
+        ColourField { show-hex: false; label: "Border color"; value: CanvasPresets.border-color; changed(c) => { CanvasPresets.edit-colour("borderColor", c); } }
         Param { label: "Corner radius"; value: CanvasPresets.radius; minimum: 0; maximum: 0.5; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("radius", v); } }
         Text { text: "Background"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
         Select {
@@ -104,13 +100,13 @@ export component CanvasPresetPanel inherits VerticalLayout {
             text: "Extract dominant colors from the original media once. Video colors stay stable during playback.";
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
         }
-        if CanvasPresets.background-mode == 2 || CanvasPresets.background-mode >= 5: ColourField {
+        if CanvasPresets.background-mode == 2 || CanvasPresets.background-mode >= 5: ColourField { show-hex: false;
             label: "Background color"; value: CanvasPresets.background-color;
             changed(c) => { CanvasPresets.edit-colour("backgroundColor", c); }
         }
         if CanvasPresets.background-mode >= 5: VerticalLayout {
             spacing: 5px;
-            if CanvasPresets.background-mode != 10: ColourField { label: "Accent color"; value: CanvasPresets.tint-color; changed(c) => { CanvasPresets.edit-colour("backgroundTint", c); } }
+            if CanvasPresets.background-mode != 10: ColourField { show-hex: false; label: "Accent color"; value: CanvasPresets.tint-color; changed(c) => { CanvasPresets.edit-colour("backgroundTint", c); } }
             Param { label: "Intensity"; value: CanvasPresets.pattern-intensity; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("patternIntensity", v); } }
             Param { label: "Opacity"; value: CanvasPresets.pattern-opacity; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("patternOpacity", v); } }
             if CanvasPresets.background-mode == 8 || CanvasPresets.background-mode == 9 || CanvasPresets.background-mode >= 11: Param { label: "Texture density"; value: CanvasPresets.pattern-density; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("patternDensity", v); } }
@@ -118,20 +114,29 @@ export component CanvasPresetPanel inherits VerticalLayout {
             if CanvasPresets.background-mode == 5 || CanvasPresets.background-mode == 7 || CanvasPresets.background-mode == 9 || CanvasPresets.background-mode == 14 || CanvasPresets.background-mode == 16: Param { label: "Lighting spread"; value: CanvasPresets.lighting-spread; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("lightingSpread", v); } }
             if CanvasPresets.background-mode == 6 || CanvasPresets.background-mode == 8 || CanvasPresets.background-mode == 11 || CanvasPresets.background-mode == 14 || CanvasPresets.background-mode == 16: Param { label: "Blur softness"; value: CanvasPresets.blur; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("blur", v); } }
         }
-        if CanvasPresets.background-mode < 5: ColourField { label: "Background tint"; value: CanvasPresets.tint-color; changed(c) => { CanvasPresets.edit-colour("backgroundTint", c); } }
-        if CanvasPresets.background-mode < 5: Param { label: "Tint opacity"; value: CanvasPresets.tint-opacity; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("tintOpacity", v); } }
+    }
+    Button {
+        label: root.advanced-open ? "Hide Advanced Settings" : "Advanced Settings";
+        clicked => { root.advanced-open = !root.advanced-open; }
+    }
+    if root.advanced-open: VerticalLayout {
+        spacing: 7px;
+        Param { label: "Width"; value: CanvasPresets.foreground-width; minimum: 0.05; maximum: 1 - CanvasPresets.foreground-x; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("foregroundWidth", v); } }
+        Param { label: "Height"; value: CanvasPresets.foreground-height; minimum: 0.05; maximum: 1 - CanvasPresets.foreground-y; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("foregroundHeight", v); } }
+        if CanvasPresets.background-mode < 4 && CanvasPresets.tint-opacity > 0: ColourField { show-hex: false; label: "Background tint"; value: CanvasPresets.tint-color; changed(c) => { CanvasPresets.edit-colour("backgroundTint", c); } }
+        if CanvasPresets.background-mode < 4: Param { label: "Tint opacity"; value: CanvasPresets.tint-opacity; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("tintOpacity", v); } }
         Param { label: "Shadow opacity"; value: CanvasPresets.shadow-opacity; minimum: 0; maximum: 1; step: 0.01; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("shadowOpacity", v); } }
         if CanvasPresets.shadow-opacity > 0: VerticalLayout {
             spacing: 4px;
             Param { label: "Shadow offset"; value: CanvasPresets.shadow-offset; minimum: 0; maximum: 0.08; step: 0.001; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("shadowOffset", v); } }
-            ColourField { label: "Shadow color"; value: CanvasPresets.shadow-color; changed(c) => { CanvasPresets.edit-colour("shadowColor", c); } }
+            ColourField { show-hex: false; label: "Shadow color"; value: CanvasPresets.shadow-color; changed(c) => { CanvasPresets.edit-colour("shadowColor", c); } }
         }
         if CanvasPresets.selected == 6: VerticalLayout {
             spacing: 4px;
             Param { label: "Print bottom mat"; value: CanvasPresets.mat-bottom; minimum: 0; maximum: 0.2; step: 0.005; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; changed(v) => { CanvasPresets.edit-number("matBottom", v); } }
-            ColourField { label: "Print mat color"; value: CanvasPresets.mat-color; changed(c) => { CanvasPresets.edit-colour("matColor", c); } }
+            ColourField { show-hex: false; label: "Print mat color"; value: CanvasPresets.mat-color; changed(c) => { CanvasPresets.edit-colour("matColor", c); } }
         }
-        if CanvasPresets.selected == 14: ColourField {
+        if CanvasPresets.selected == 14: ColourField { show-hex: false;
             label: "Projector mount color"; value: CanvasPresets.mat-color;
             changed(c) => { CanvasPresets.edit-colour("matColor", c); }
         }
@@ -154,29 +159,15 @@ export component CanvasPresetPanel inherits VerticalLayout {
             label: "Rotation"; value: CanvasPresets.rotation; minimum: -12; maximum: 12; step: 1; unit: "°"; fmt: ParamFormat.degrees;
             changed(v) => { CanvasPresets.edit-number("rotation", v); }
         }
-    }
-    Button {
-        label: root.advanced-open ? "Hide Advanced JSON" : "Advanced JSON";
-        clicked => {
-            if (root.advanced-open) { CanvasPresets.sync-profile(); }
-            root.advanced-open = !root.advanced-open;
+        HorizontalLayout {
+            spacing: 8px;
+            Button { label: "Save as Default"; clicked => { CanvasPresets.save-default(CanvasPresets.profile); } }
+            Button { label: "Reset Default"; clicked => { CanvasPresets.reset-default(); } }
         }
-    }
-    if root.advanced-open: Rectangle {
-        height: 220px; background: Theme.field; border-radius: Theme.r;
-        TextInput {
-            x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
-            text <=> CanvasPresets.profile; color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap;
+        if CanvasPresets.default-status != "": Text {
+            text: CanvasPresets.default-status;
+            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
         }
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        Button { label: "Save as Default"; clicked => { CanvasPresets.save-default(CanvasPresets.profile); } }
-        Button { label: "Reset Default"; clicked => { CanvasPresets.reset-default(); } }
-    }
-    if CanvasPresets.default-status != "": Text {
-        text: CanvasPresets.default-status;
-        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
     }
 }
 
@@ -187,8 +178,8 @@ export component CanvasPresetApplyBar inherits VerticalLayout {
     in property <bool> videos: true;
     spacing: 5px;
     padding: 8px;
-    Button { label: "Apply Selected"; enabled: root.images || root.videos; clicked => { CanvasPresets.apply(CanvasPresets.profile, false, root.images, root.videos); } }
-    Button { label: "Apply All"; enabled: root.images || root.videos; clicked => { CanvasPresets.apply(CanvasPresets.profile, true, root.images, root.videos); } }
+    Button { label: "Apply Canvas Preset"; primary: true; enabled: root.images || root.videos;
+        clicked => { CanvasPresets.apply(CanvasPresets.profile, Keyframes.animation-scope != 1, root.images, root.videos); } }
     Button { label: "Apply Favorites Randomly"; enabled: root.images || root.videos;
         clicked => { CanvasPresets.random-favourites(root.images,root.videos,Keyframes.animation-scope == 1); } }
 }
@@ -200,14 +191,10 @@ export component CanvasPresetClearBar inherits VerticalLayout {
     spacing: 6px;
     padding: 8px;
     Button {
-        label: "Clear Selected Canvas Presets";
+        label: "Clear Canvas Presets";
+        primary: true;
         enabled: root.images || root.videos;
-        clicked => { CanvasPresets.clear(true, root.images, root.videos); }
-    }
-    Button {
-        label: "Clear All Eligible Canvas Presets";
-        enabled: root.images || root.videos;
-        clicked => { CanvasPresets.clear(false, root.images, root.videos); }
+        clicked => { CanvasPresets.clear(Keyframes.animation-scope == 1, root.images, root.videos); }
     }
 }
 
@@ -246,9 +233,10 @@ export component CanvasPresetLibrary inherits VerticalLayout {
         LibraryFocus.selected-description = "Configure framing and target scope in the right inspector. Browsing does not apply a preset.";
     }
     spacing: 8px;
-    Button {
-        label: root.favourites-only ? "★ Favorites" : "☆ Favorites";
-        clicked => { root.favourites-only = !root.favourites-only; }
+    HorizontalLayout {
+        spacing: 6px;
+        Button { label: "All"; block: true; primary: !root.favourites-only; clicked => { root.favourites-only = false; } }
+        Button { label: "Favorites"; block: true; primary: root.favourites-only; clicked => { root.favourites-only = true; } }
     }
     Button {
         label: CanvasPresets.selected == 0 ? "✓ None / No Canvas Preset" : "None / No Canvas Preset";
@@ -262,7 +250,7 @@ export component CanvasPresetLibrary inherits VerticalLayout {
         }
     }
     if root.favourites-only && root.visible-count == 0: Text {
-        text: "No starred Canvas presets. Turn off Favorites to browse all presets.";
+        text: "No starred Canvas presets. Choose All to browse available presets.";
         color: Theme.fg-muted;
         font-size: Theme.fs-sm;
         wrap: word-wrap;

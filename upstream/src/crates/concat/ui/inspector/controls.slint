@@ -793,6 +793,8 @@ export component SearchField inherits Rectangle {
 export component ColourField inherits HorizontalLayout {
     in property <string> label;
     in property <color> value;
+    // Compact consumers may use only the existing visual picker.
+    in property <bool> show-hex: true;
     /// The colour carries an alpha of its own; see ColorPicker.
     in property <bool> alpha: false;
 
@@ -843,7 +845,8 @@ export component ColourField inherits HorizontalLayout {
         alignment: center;
 
         field := Rectangle {
-            width: 86px;
+            visible: root.show-hex;
+            width: root.show-hex ? 86px : 0px;
             height: 24px;
             border-radius: Theme.r-sm;
             clip: true;

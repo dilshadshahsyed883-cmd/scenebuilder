@@ -687,13 +687,7 @@ export component ConfigPane inherits Rectangle {
                     }
                     if LibraryFocus.page == 8 && CanvasPresets.selected == 0: VerticalLayout {
                         spacing: 8px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Check { checked: Keyframes.animation-images; toggled(on) => { Keyframes.animation-images = on; } }
-                            Text { text: "Images"; color: Theme.fg; vertical-alignment: center; }
-                            Check { checked: Keyframes.animation-videos; toggled(on) => { Keyframes.animation-videos = on; } }
-                            Text { text: "Video Clips"; color: Theme.fg; vertical-alignment: center; }
-                        }
+                        MediaTargetControls { }
                         Text {
                             text: "None / No Canvas Preset";
                             color: Theme.fg;
@@ -701,7 +695,7 @@ export component ConfigPane inherits Rectangle {
                             font-weight: Theme.weight-title;
                         }
                         Text {
-                            text: "Selecting None does not change the timeline. Use the Clear buttons below to remove applied Canvas Presets. Customized or locked layers are protected.";
+                            text: "Clear removes applied Canvas Presets from the chosen scope. Customized or locked layers are protected.";
                             color: Theme.fg-muted;
                             font-size: Theme.fs-sm;
                             wrap: word-wrap;
