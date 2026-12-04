@@ -529,7 +529,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                             continue
                     parent = plan.compound_parents[child_path[-1]][1]
                     start, duration = parent.compound_timing
-                    if not start <= index / RATE < start + duration:
+                    if not start <= index / FPS < start + duration:
                         continue
                     transform = parent.transform(index)
                     if transform.opacity <= 0:
