@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from bisect import bisect_right
 from dataclasses import dataclass, field, replace
-from math import floor, isfinite
+from math import ceil, floor, isfinite
 from pathlib import Path
 
 from .animations import Transform
@@ -451,6 +451,8 @@ class Sound:
     key_duration: float = 0.0
     filter_chain: str = ""
     speed_curve: tuple = ()
+    # Standalone audio is independent of the 30 fps picture clock.
+    start_sample: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1188,10 +1190,18 @@ def _plan_project(document, timeline, resolve_media):
         duration = positive_time(clip.get("duration"), f"clip duration on {ident}")
         # Match native half-up frame rounding at both absolute boundaries.
         first, end = floor(start * FPS + .5), floor((start + duration) * FPS + .5)
-        if end <= first:
-            raise ValueError(f"GPU clip {ident} has a sub-frame duration")
-        end_frame = max(end_frame, end)
-        span = FrameSpan(first, end)
+        if kind == "audio":
+            audio_first = floor(start * 48_000 + .5)
+            audio_end = floor((start + duration) * 48_000 + .5)
+            if audio_end <= audio_first:
+                raise ValueError(f"GPU audio clip {ident} has a sub-sample duration")
+            # The output still has whole picture frames; do not truncate a tail.
+            end_frame = max(end_frame, ceil(audio_end / (48_000 // FPS)))
+        else:
+            if end <= first:
+                raise ValueError(f"GPU clip {ident} has a sub-frame duration")
+            end_frame = max(end_frame, end)
+            span = FrameSpan(first, end)
         visible = (kind != "audio" and track.get("visible", True)
                    and not (kind == "text" and clip.get("captionPresetHidden") is True))
         media_id = clip.get("mediaId")
@@ -1205,12 +1215,14 @@ def _plan_project(document, timeline, resolve_media):
             raise ValueError(f"Clip {ident} has unsupported playback speed")
         source = positive_time(clip.get("sourceStart", 0), "source start")
         if audible:
-            sounds[ident] = Sound(resolve_media(item), first, source, (end-first)/FPS, speed,
+            seconds = (audio_end-audio_first)/48_000 if kind == "audio" else (end-first)/FPS
+            sounds[ident] = Sound(resolve_media(item), first, source, seconds, speed,
                                   clip.get("audioStream"), number(clip.get("volume", 1), "volume"),
                                   positive_time(clip.get("fadeIn", 0), "fade in"),
                                   positive_time(clip.get("fadeOut", 0), "fade out"),
                                   _volume_keys(clip), start, duration,
-                                  audio_filter_chain(clip), speed_points(clip))
+                                  audio_filter_chain(clip), speed_points(clip),
+                                  start_sample=audio_first if kind == "audio" else None)
         if not visible:
             continue
         if kind == "text":

@@ -41,6 +41,19 @@ fn choice(text:&str,intent:&str)->Choice{
         _=>Choice{intent:"emphasis",preset:37,sound:"sfx.pop",exit:false},
     }
 }
+// Prefer short intent-matched additions; retain the original preset as a
+// fallback. Choose an imported sound if it fits, otherwise suggest an asset.
+fn sound_candidates(selected:Choice)->Vec<&'static str>{
+    let variants:&[&str]=match selected.intent{
+        "opening"=>&["sfx.pack-riser-08","sfx.pack-riser-01","sfx.pack-riser-03"],
+        "reveal"=>&["sfx.pack-impact-01","sfx.pack-impact-03","sfx.pack-impact-02"],
+        "transition"=>&["sfx.pack-whoosh-04","sfx.pack-transition-02","sfx.pack-whoosh-01"],
+        "reflective"=>&["sfx.pack-chime-02","sfx.pack-chime-04","sfx.pack-chime-01"],
+        "closing"=>&["sfx.pack-transition-08","sfx.pack-whoosh-08","sfx.pack-whoosh-01"],
+        _=>&["sfx.pack-pop-05","sfx.pack-pop-01","sfx.pack-click-03","sfx.pack-typing-04"],
+    };
+    variants.iter().copied().chain(std::iter::once(selected.sound)).collect()
+}
 fn num(c:&Value,k:&str)->f64{c[k].as_f64().unwrap_or(0.0)}
 fn end(c:&Value)->f64{num(c,"start")+num(c,"duration")}
 fn overlap(a:f64,b:f64,c:f64,d:f64)->bool{a<d-1e-6&&b>c+1e-6}
@@ -60,7 +73,7 @@ pub fn plan(args:&Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let sfx_track=args["sfxTrackId"].as_str();
     if sfx_track==Some(visual){return Err(invalid("Use a separate sound effects track"));}
     let valid_track=|id:&str|tracks.iter().any(|t|t["id"]==id&&t["visible"]!=false&&t["locked"]!=true);
-    if !valid_track(visual)||sfx_track.is_some_and(|id|!valid_track(id)){
+    if !valid_track(visual)||sfx_track.is_some_and(|id|!valid_track(id)||tracks.iter().any(|t|t["id"]==id&&t["muted"]==true)){
         return Err(refused("Missing or non-editable target track"));
     }
     let source=args["sourceClipId"].as_str().expect("validated source");
@@ -126,22 +139,35 @@ pub fn plan(args:&Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
             row["animation"]=json!({"clipId":id,"presetIndex":selected.preset,"startsAt":at,"cueSkewSeconds":skew,"durationSeconds":duration});
         }else{row["animationSkipped"]=json!("No eligible unowned clip edge inside alignment tolerance");}
         if let Some(track)=sfx_track{
-            let filename=format!("{}.wav",selected.sound);
-            let item=media.iter().find(|m|m["kind"]=="audio"&&m["path"].as_str().is_some_and(|p|p.rsplit(['\\','/']).next()==Some(filename.as_str())));
-            if let Some(m)=item{
-                let len=num(m,"duration");
+            let fits=|len:f64|{
                 let finish=time+len;
-                if len<=0.0||finish>picture_end+1e-6||clips.iter().any(|c|c["trackId"]==track&&overlap(time,finish,num(c,"start"),end(c)))||sounds.iter().any(|(a,b)|overlap(time,finish,*a,*b)){
-                    row["sfxSkipped"]=json!("Sound overlaps another clip or exceeds visual endpoint");
-                }else{
-                    let gain=concat_api::sfx::default_volume(selected.sound).ok_or_else(||invalid("Unknown built-in sound"))?;
-                    operations.push(json!({"action":"sfx_add","mediaId":m["id"],"trackId":track,"start":time,"volume":gain}));
-                    sounds.push((time,finish));
-                    row["sfx"]=json!({"id":selected.sound,"mediaId":m["id"],"start":time,"volume":gain});
-                }
-            }else{
-                required_sfx.insert(selected.sound.to_owned());
+                len.is_finite()&&len>0.0&&finish<=picture_end+1e-6
+                    &&!clips.iter().any(|c|c["trackId"]==track&&overlap(time,finish,num(c,"start"),end(c)))
+                    &&!sounds.iter().any(|(a,b)|overlap(time,finish,*a,*b))
+            };
+            let mut candidates=sound_candidates(selected);
+            let target=(cue_duration*0.45).clamp(0.08,0.8);
+            candidates.sort_by(|a,b|{
+                let distance=|id:&str|(concat_api::sfx::duration_seconds(id).unwrap_or(f64::INFINITY)-target).abs();
+                distance(a).total_cmp(&distance(b))
+            });
+            let imported=|id:&str|{
+                let filename=format!("{}.wav",id);
+                media.iter().find(|m|m["kind"]=="audio"&&m["placeholder"]!=true&&m["path"].as_str().is_some_and(|p|p.rsplit(['\\','/']).next()==Some(filename.as_str())))
+            };
+            let ready=candidates.iter().find_map(|&id|imported(id).filter(|m|fits(num(m,"duration"))).map(|m|(id,m)));
+            if let Some((id,m))=ready{
+                let gain=concat_api::sfx::default_volume(id).ok_or_else(||invalid("Unknown built-in sound"))?;
+                operations.push(json!({"action":"sfx_add","mediaId":m["id"],"trackId":track,"start":time,"volume":gain}));
+                sounds.push((time,time+num(m,"duration")));
+                row["suggestedSfx"]=json!(id);
+                row["sfx"]=json!({"id":id,"mediaId":m["id"],"start":time,"volume":gain});
+            }else if let Some(&id)=candidates.iter().find(|&&id|imported(id).is_none()&&concat_api::sfx::duration_seconds(id).is_some_and(|len|fits(len))){
+                required_sfx.insert(id.to_owned());
+                row["suggestedSfx"]=json!(id);
                 row["sfxSkipped"]=json!("Prepare and import this built-in sound, then replan");
+            }else{
+                row["sfxSkipped"]=json!("No intent-matched sound fits the unoccupied visual timeline span");
             }
         }
         report.push(row);

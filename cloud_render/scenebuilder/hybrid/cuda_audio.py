@@ -33,11 +33,20 @@ def tempo(speed):
     return ",".join(f"atempo={factor:.9f}" for factor in (*factors, speed))
 
 
+def start_sample(sound):
+    """Standalone audio uses its exact sample offset; video handles remain frame-aligned."""
+    exact = getattr(sound, "start_sample", None)
+    return sound.start * FRAME_SAMPLES if exact is None else exact
+
+
 def decoder_command(sound):
     """Return a PCM-only decode/retime pipeline, with no CPU mixing."""
     stream = "0:a:0" if sound.stream is None else f"0:{int(sound.stream)}"
+    # atempo has a minimum analysis window; bypass unity speed to preserve
+    # even very short unretimed transients.
+    retime = "" if sound.speed == 1.0 else tempo(sound.speed) + ","
     filt = (f"atrim=duration={sound.seconds * sound.speed:.9f},"
-            f"asetpts=PTS-STARTPTS,{tempo(sound.speed)},"
+            f"asetpts=PTS-STARTPTS,{retime}"
             "aresample=48000,aformat=channel_layouts=stereo")
     chain = getattr(sound, "filter_chain", "")
     if chain:
@@ -71,7 +80,7 @@ class CurvedSource:
     """Decode one bounded native tempo piece at a time; preserve outer gain/fades."""
     def __init__(self, sound):
         self.sound = sound
-        self.start = sound.start * FRAME_SAMPLES
+        self.start = start_sample(sound)
         self.end = self.start + round(sound.seconds*SAMPLE_RATE)
         self.pieces = iter(speed_pieces(sound))
         self.current = None
@@ -112,7 +121,7 @@ class DecodedSource:
     """Lazily stream one source; never materialize a full soundtrack in RAM."""
     def __init__(self, sound):
         self.sound = sound
-        self.start = sound.start * FRAME_SAMPLES
+        self.start = start_sample(sound)
         self.end = self.start + round(sound.seconds * SAMPLE_RATE)
         self.proc = None
         self.errors = None
@@ -170,7 +179,7 @@ def volume_envelope(indices, sound, xp):
     # Subtract the two timeline origins before adding the local clock. The
     # local clock is float64 for keyed audio, retaining individual samples
     # on long projects and across arbitrary CUDA block boundaries.
-    fraction = xp.clip((indices + (sound.start / 30 - sound.key_start)) / sound.key_duration, 0, 1)
+    fraction = xp.clip((indices + (start_sample(sound) / SAMPLE_RATE - sound.key_start)) / sound.key_duration, 0, 1)
     if all(tuple(p[2]) == (0, 0, 1, 1) for p in points):
         # Generated ducking uses linear ramps; avoid the per-sample Bezier
         # search and its temporary arrays for this common case.

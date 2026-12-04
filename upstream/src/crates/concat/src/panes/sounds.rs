@@ -277,7 +277,12 @@ impl SoundsPane {
                 }
             }
             SoundsMsg::Preview(card) => {
-                if let Some((name, path)) = self.file_of(&card) {
+                if card.starts_with(BUILTIN) {
+                    match self.prepare_builtin(&card) {
+                        Ok((name,path))=>studio.preview_file(&card,&name,&path),
+                        Err(error)=>studio.notify(&error,true),
+                    }
+                } else if let Some((name, path)) = self.file_of(&card) {
                     studio.preview_file(&card, &name, &path);
                 } else {
                     self.fetch(&card, Then::Preview);
@@ -285,7 +290,12 @@ impl SoundsPane {
             }
             SoundsMsg::Add(card) => {
                 let start = f64::from(studio.playhead.max(0.0));
-                if let Some((name, path)) = self.file_of(&card) {
+                if card.starts_with(BUILTIN) {
+                    match self.prepare_builtin(&card) {
+                        Ok((name,path))=>studio.place_sound_with_gain(&name,&path,None,start,self.card_gain(&card)),
+                        Err(error)=>studio.notify(&error,true),
+                    }
+                } else if let Some((name, path)) = self.file_of(&card) {
                     studio.place_sound_with_gain(&name, &path, None, start, self.card_gain(&card));
                 } else {
                     self.fetch(&card, Then::Place(None, start, crate::host::project_epoch(), studio.project().active_timeline_id.clone()));
@@ -322,13 +332,7 @@ impl SoundsPane {
     /// The name and the file a card stands for, when it is on disk: a
     /// sound of the user's own, or one of Concat's already downloaded.
     pub fn file_of(&self, card: &str) -> Option<(String, PathBuf)> {
-        if let Some(id)=card.strip_prefix(BUILTIN){
-            let dirs=self.dirs.as_ref()?;
-            let rows=concat_api::sfx::catalogue(&dirs.config).ok()?;
-            let row=rows.iter().find(|r|r["id"]==id)?;
-            let data=concat_api::sfx::edit_library(&dirs.config,&serde_json::json!({"mode":"prepare","id":id,"confirm":true})).ok()?;
-            return Some((row["name"].as_str()?.to_owned(),PathBuf::from(data["file"].as_str()?)));
-        }
+        if card.starts_with(BUILTIN){return self.prepare_builtin(card).ok();}
         if let Some(sound) = self.listed(card) {
             let path = sounds::cached_file(self.dirs.as_ref()?, sound);
             return path.is_file().then(|| (sound.name.clone(), path));
@@ -336,6 +340,17 @@ impl SoundsPane {
         let id = card.strip_prefix(MINE)?;
         let sound = self.library.get(id)?;
         Some((sound.name.clone(), self.library.path_of(sound)))
+    }
+
+    fn prepare_builtin(&self, card:&str)->Result<(String,PathBuf),String>{
+        let id=card.strip_prefix(BUILTIN).ok_or_else(||"Invalid built-in sound card".to_owned())?;
+        let dirs=self.dirs.as_ref().ok_or_else(||"Local sound library is unavailable".to_owned())?;
+        let rows=concat_api::sfx::catalogue(&dirs.config).map_err(|e|e.message)?;
+        let row=rows.iter().find(|r|r["id"]==id).ok_or_else(||"Unknown built-in sound".to_owned())?;
+        let data=concat_api::sfx::edit_library(&dirs.config,&serde_json::json!({"mode":"prepare","id":id,"confirm":true})).map_err(|e|e.message)?;
+        let name=row["name"].as_str().ok_or_else(||"Missing sound name".to_owned())?;
+        let file=data["file"].as_str().ok_or_else(||"Missing prepared sound path".to_owned())?;
+        Ok((name.to_owned(),PathBuf::from(file)))
     }
 
     /// A card as a payload names it, for a drop: its name and its length.
@@ -603,7 +618,15 @@ impl Studio {
     /// A card dropped on a lane, or added at the playhead: see
     /// [`Studio::place_sound`].
     pub fn place_card(&mut self, card: &str, track_id: Option<String>, start: f64) {
-        if let Some((name, path)) = self.sounds.file_of(card) {
+        if card.starts_with(BUILTIN) {
+            match self.sounds.prepare_builtin(card) {
+                Ok((name,path))=>{
+                    let gain=self.sounds.card_gain(card);
+                    self.place_sound_with_gain(&name,&path,track_id,start,gain);
+                }
+                Err(error)=>self.notify(&error,true),
+            }
+        } else if let Some((name, path)) = self.sounds.file_of(card) {
             let gain=self.sounds.card_gain(card);
             self.place_sound_with_gain(&name, &path, track_id, start,gain);
         } else {
@@ -629,6 +652,19 @@ impl Studio {
                 return;
             }
         };
+        // A built-in cue is placed at the requested time without rippling
+        // neighboring clips. General sound-library drag behavior is unchanged.
+        if gain.is_some() {
+            if let Some(track)=track_id.as_deref() {
+                let duration=self.project().media_by_id(&media_id).and_then(|m|m.duration).unwrap_or(0.0);
+                if !duration.is_finite() || duration<=0.0
+                    || !self.timeline().tracks.iter().any(|t|t.id==track&&t.visible&&!t.muted&&!self.locked(track))
+                    || self.timeline().clips.iter().any(|c|c.track_id==track&&c.start<start+duration-1e-6&&c.start+c.duration>start+1e-6) {
+                    self.notify("Choose an unlocked, visible, unmuted track with room for the sound effect.",true);
+                    return;
+                }
+            }
+        }
         // Onto the timeline: the monitor and the speakers go back to it.
         self.close_source();
         let created = match track_id {
@@ -636,7 +672,7 @@ impl Studio {
                 media_id,
                 track_id,
                 start,
-                ripple: true,
+                ripple: gain.is_none(),
             }),
             None => self.apply(Command::AddClipAtFirstFree { media_id, start }),
         };
