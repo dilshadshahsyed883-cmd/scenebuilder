@@ -2296,6 +2296,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_transition_intensity_set(on_window!(|state, amount: f32| {
         state.set_transition_intensity(amount as f64);
     }));
+    editor.on_transition_sfx_set(on_window!(|state, enabled: bool| {
+        state.apply(concat_project::Command::SetTransitionSfx { enabled });
+    }));
     editor.on_transition_draft_duration_set(on_window!(|state, seconds: f32| {
         state.set_transition_draft_duration(seconds as f64);
     }));

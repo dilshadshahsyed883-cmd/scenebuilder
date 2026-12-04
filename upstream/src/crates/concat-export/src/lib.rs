@@ -22,6 +22,10 @@
 
 pub mod chains;
 pub mod flatten;
+// The API's existing bundled assets and catalogue are shared, not copied.
+#[path = "../../concat-api/src/sfx_catalogue.rs"]
+pub mod sfx_catalogue;
+pub mod transition_sfx;
 mod resolve;
 
 use resolve::{

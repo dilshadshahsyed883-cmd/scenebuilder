@@ -87,6 +87,21 @@ def _expand_parameterized_motion(document):
 
 def validate_gpu_manifest(document):
     """Run the render planner without reading media from the desktop's paths."""
+    # Validate the same derived mixer inputs that the bundle transport adds,
+    # without mutating the caller's manifest or reading desktop media paths.
+    projection = document.get("transitionSfxRender") if isinstance(document, dict) else None
+    if projection and document.get("transitionSfxEnabled", True):
+        timelines = document["timelines"]
+        index = next((i for i, t in enumerate(timelines)
+                      if t["id"] == document.get("activeTimelineId")), 0)
+        active = timelines[index]
+        active = dict(active, tracks=active["tracks"] + [projection["track"]],
+                      clips=active["clips"] + projection["clips"])
+        timelines = list(timelines)
+        timelines[index] = active
+        document = dict(document, timelines=timelines,
+                        media=document["media"] + projection["media"])
+        document.pop("transitionSfxRender", None)
     document = _expand_parameterized_motion(document)
     timeline = _validated_timeline(document)
     _plan_project(document, timeline, _media_path)

@@ -3025,6 +3025,11 @@ pub struct MissingMedia {
 }
 
 impl Project {
+    /// Project-wide automatic transition sound switch; enabled on new projects.
+    pub fn transition_sfx_enabled(&self) -> bool {
+        self.extra.get("transitionSfxEnabled").and_then(serde_json::Value::as_bool).unwrap_or(true)
+    }
+
     /// A new project: one timeline, four lanes, at the default frame.
     pub fn new() -> Self {
         Self::with_video(VideoSettings::default())

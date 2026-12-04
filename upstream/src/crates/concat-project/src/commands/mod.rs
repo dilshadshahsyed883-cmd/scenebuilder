@@ -672,6 +672,8 @@ pub enum Command {
     SetPlanningProfile { profile: serde_json::Value },
     /// Persists the independent magnetic-edit setting with this timeline.
     SetTimelineMagnetic { enabled: bool },
+    /// Enable or disable transition-owned sounds without changing media audio.
+    SetTransitionSfx { enabled: bool },
     /// Commit a timeline drag, guarding links/locks and magnetically closing only newly vacated contiguous slots.
     ScopedMoveClips { moves: Vec<ClipMove>, locked_tracks: Vec<String>, magnetic: bool },
     /// Exact, previewable native drag/reorder; never relocates silently to a nearby gap.
@@ -1471,6 +1473,13 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         return Err(CommandError::NotANumber);
     }
     match command {
+        Command::SetTransitionSfx { enabled } => {
+            let applied = project.transition_sfx_enabled() != enabled;
+            if applied {
+                project.extra.insert("transitionSfxEnabled".to_owned(), serde_json::Value::Bool(enabled));
+            }
+            Ok(Outcome { created_id: None, applied })
+        }
         Command::Batch { commands } => {
             // All or nothing: apply to a staged copy and commit only a fully
             // successful run, so one bad command cannot leave a half-applied

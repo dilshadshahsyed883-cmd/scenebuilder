@@ -105,6 +105,11 @@ component TransitionTargetControls inherits VerticalLayout {
     spacing: 8px;
     HorizontalLayout {
         spacing: 8px;
+        Check { checked: Editor.transition-sfx-enabled; toggled(on) => { Editor.transition-sfx-set(on); } }
+        Text { text: "Use Sound Effects (SFX)"; color: Theme.fg; vertical-alignment: center; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
         Check { checked: Editor.transition-images; toggled(on) => { Editor.transition-images = on; } }
         Text { text: "Images"; color: Theme.fg; vertical-alignment: center; }
         Check { checked: Editor.transition-videos; toggled(on) => { Editor.transition-videos = on; } }

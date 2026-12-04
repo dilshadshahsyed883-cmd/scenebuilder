@@ -230,6 +230,25 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     }
     $project=Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($null -eq $project.media) { throw "Concat document has no media table" }
+    # Project-owned SFX become ordinary mixer inputs in this render-only
+    # copy, never editable timeline tracks in the saved project.
+    $sfxProjection=$false
+    if ($project.transitionSfxRender -and $project.transitionSfxEnabled -ne $false) {
+        $sfx=$project.transitionSfxRender
+        $available=@($sfx.media | Where-Object {Test-Path -LiteralPath ([string]$_.path) -PathType Leaf})
+        $availableIds=@($available | ForEach-Object {$_.id})
+        $cues=@($sfx.clips | Where-Object {$availableIds -contains $_.mediaId})
+        if ($cues.Count -gt 0) {
+            $active=@($project.timelines | Where-Object {$_.id -eq $project.activeTimelineId}) | Select-Object -First 1
+            if (-not $active) {$active=@($project.timelines)[0]}
+            if (-not $active) {throw "Missing active timeline for transition SFX"}
+            $project.media=@($project.media)+$available
+            $active.tracks=@($active.tracks)+@($sfx.track)
+            $active.clips=@($active.clips)+$cues
+        }
+        $project.PSObject.Properties.Remove("transitionSfxRender")
+        $sfxProjection=$true
+    }
     $media=@($project.media)
     if ($media.Count -gt 20000) { throw "Too many media records" }
     $lookup=New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
@@ -259,6 +278,10 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     }
     $provided=Groq-BundleTranscript $project $dir $refs
     $manifestOverride=$null
+    if ($sfxProjection) {
+        $manifestOverride=$project | ConvertTo-Json -Depth 100 -Compress
+        if ([Text.Encoding]::UTF8.GetByteCount($manifestOverride) -gt 128MB) {throw "GPU project with transition SFX exceeds 128 MiB"}
+    }
     if ($null -ne $provided) {
         $project.gpuCaptionRequest | Add-Member -NotePropertyName transcript -NotePropertyValue $provided -Force
         $candidateJson=$project | ConvertTo-Json -Depth 100 -Compress

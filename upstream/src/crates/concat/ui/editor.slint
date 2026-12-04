@@ -419,6 +419,8 @@ export global Editor {
     in-out property <bool> transition-videos: true;
     in-out property <int> transition-scope: 0;
     // Session draft for NEW transitions; Save Default persists it explicitly.
+    in property <bool> transition-sfx-enabled: true;
+    callback transition-sfx-set(enabled: bool);
     in-out property <float> transition-draft-duration: 0.9;
     in-out property <float> transition-draft-intensity: 0.7;
     callback transition-draft-duration-set(seconds: float);

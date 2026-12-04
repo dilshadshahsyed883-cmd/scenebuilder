@@ -89,6 +89,20 @@ def pack(root: Path, destination: Path) -> dict:
     if not root.is_dir() or destination.exists():
         raise TransferError("Source must be a directory; destination ZIP must be new")
     manifest_name, project = _load_project(root)
+    projection = project.pop("transitionSfxRender", None)
+    if projection and project.get("transitionSfxEnabled", True):
+        # Only the render copy has a generated mixer lane. Source project
+        # remains unchanged, and missing optional SFX are silently omitted.
+        available = [item for item in projection["media"]
+                     if (root / Path(item["path"])).is_file()]
+        ids = {item["id"] for item in available}
+        cues = [clip for clip in projection["clips"] if clip["mediaId"] in ids]
+        if cues:
+            timelines = project["timelines"]
+            active = next((t for t in timelines if t["id"] == project.get("activeTimelineId")), timelines[0])
+            project["media"].extend(available)
+            active["tracks"].append(projection["track"])
+            active["clips"].extend(cues)
     media = project.get("media", [])
     if len(media) > 20000:
         raise TransferError("Too many media entries")
@@ -128,7 +142,13 @@ def pack(root: Path, destination: Path) -> dict:
     try:
         with archive_file, zipfile.ZipFile(archive_file, "w", allowZip64=True) as bundle:
             bundle.writestr("bundle.json", json.dumps(control, sort_keys=True))
-            bundle.write(root / manifest_name, "project/" + manifest_name, compress_type=zipfile.ZIP_DEFLATED)
+            if projection is not None:
+                manifest_bytes = json.dumps(project, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                if len(manifest_bytes) > 128 * 1024 * 1024:
+                    raise TransferError("GPU project with transition SFX exceeds 128 MiB")
+                bundle.writestr("project/" + manifest_name, manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
+            else:
+                bundle.write(root / manifest_name, "project/" + manifest_name, compress_type=zipfile.ZIP_DEFLATED)
             for member, source, _, _ in seen.values():
                 bundle.write(source, member, compress_type=zipfile.ZIP_STORED)
     except BaseException:

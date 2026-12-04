@@ -164,6 +164,7 @@ const WRITER_OWNED: &[&str] = &[
     "fonts",
     "timelines",
     "activeTimelineId",
+    "transitionSfxRender",
 ];
 
 /// Rebuilds a project from a document. Returns None only when there is

@@ -11289,6 +11289,7 @@ impl Studio {
             }
         };
         let editor = app.global::<Editor>();
+        editor.set_transition_sfx_enabled(self.project().transition_sfx_enabled());
         let canvas_stars = concat_project::canvas_preset::ACTIVE_PRESETS
             .into_iter()
             .map(|id| format!("canvas:{id}"))

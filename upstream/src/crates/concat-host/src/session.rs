@@ -484,7 +484,7 @@ impl Session {
                 self.settings.name = trimmed.to_owned();
             }
         }
-        (self.path.clone(), self.editor.to_document(&self.settings))
+        (self.path.clone(), self.document())
     }
 
     /// Writes the session's document to its project folder.
@@ -495,18 +495,59 @@ impl Session {
 
     /// The document as it would be saved.
     pub fn document(&self) -> serde_json::Value {
-        self.editor.to_document(&self.settings)
+        let mut document = self.editor.to_document(&self.settings);
+        let project = self.editor.project();
+        if !project.transition_sfx_enabled() { return document; }
+        let path = std::path::Path::new(&self.path);
+        let base = concat_export::flatten::flatten_timeline_in(project, None, Some(path));
+        let video = project.active().video;
+        let cues = concat_export::transition_sfx::cues(&base, video.rate_num, video.rate_den, path);
+        if cues.is_empty() { return document; }
+        // These records are transport-only; the editor reads the authored
+        // project, and the bundle adds the derived audio to its render copy.
+        let mut media = Vec::new();
+        let mut clips = Vec::new();
+        let mut paths = std::collections::BTreeMap::new();
+        for (i, cue) in cues.iter().enumerate() {
+            let id = paths.entry(cue.path.clone()).or_insert_with(|| {
+                let id = format!("__transition_sfx_media_{i}");
+                media.push(serde_json::json!({"id":id,"name":"Transition SFX","path":cue.path,
+                    "kind":"audio","duration":cue.media_duration,"hasAudio":true}));
+                id
+            });
+            clips.push(serde_json::json!({"id":format!("__transition_sfx_cue_{i}"),
+                "trackId":"__transition_sfx_render","mediaId":id,"kind":"audio",
+                "start":cue.start,"duration":cue.duration,"sourceStart":cue.source_start,
+                "speed":1.0,"volume":cue.volume,"fadeIn":cue.fade_in,"fadeOut":cue.fade_out,
+                "preservePitch":true}));
+        }
+        // Avoid collision with any existing authored ID, including imported
+        // project IDs not minted by the editor.
+        let active = project.active();
+        if active.tracks.iter().any(|t| t.id == "__transition_sfx_render") ||
+            active.clips.iter().any(|c| c.id.starts_with("__transition_sfx_cue_")) ||
+            project.media.iter().any(|m| m.id.starts_with("__transition_sfx_media_")) {
+            return document;
+        }
+        document["transitionSfxRender"] = serde_json::json!({"media":media,"clips":clips,
+            "track":{"id":"__transition_sfx_render","visible":true,"muted":false}});
+        document
     }
 
     /// The active timeline flattened for rendering. This is what export and
     /// preview consume: the engine flattens its own session, so the pixels
     /// rendered are the model's, never a copy of it.
     pub fn flattened_clips(&self) -> Vec<concat_export::ExportClip> {
-        concat_export::flatten::flatten_timeline_in(
-            self.editor.project(),
-            None,
-            Some(std::path::Path::new(&self.path)),
-        )
+        let project = self.editor.project();
+        let mut clips = concat_export::flatten::flatten_timeline_in(
+            project, None, Some(std::path::Path::new(&self.path)),
+        );
+        if project.transition_sfx_enabled() {
+            let video = project.active().video;
+            let cues = concat_export::transition_sfx::cues(&clips, video.rate_num, video.rate_den, std::path::Path::new(&self.path));
+            clips.extend(cues);
+        }
+        clips
     }
 }
 
