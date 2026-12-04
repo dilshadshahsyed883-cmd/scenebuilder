@@ -120,7 +120,11 @@ pub(crate) fn validated_recipe(clip:&Clip,generated:&[ClipKey],raw:Option<&Value
     let mut base=clip.clone();base.keys.clear();
     keys_with_geometry(&base,frame,&slots,geometry).is_ok_and(|expected|expected.as_slice()==generated)
 }
-fn smooth(t:f64)->f64{t*t*(3.0-2.0*t)}
+// Zero velocity and acceleration at both ends of the neutral blend.
+fn smooth(t:f64)->f64{t*t*t*(10.0+t*(-15.0+6.0*t))}
+// Monotonic time warp: retain the original first derivative at the moving
+// edge, but arrive at the neutral handoff with zero velocity and acceleration.
+fn settle(t:f64)->f64{t+t*t*t*(1.0-t)*(4.0-3.0*t)}
 fn error(s:&str)->String{s.to_owned()}
 
 // Sample the existing distinctive motion math into a reusable native track.
@@ -170,7 +174,8 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>)->[f6
         let end=channel(local,p,1.0);
         let value=match phase{
             Phase::In|Phase::Out=>{
-                let u=if reverse{1.0-t}else{t};
+                let progress=if phase==Phase::In{settle(t)}else{1.0-settle(1.0-t)};
+                let u=if reverse{1.0-progress}else{progress};
                 let v=channel(local,p,u);
                 let terminal=if phase==Phase::In{if reverse{start}else{end}}else if reverse{end}else{start};
                 let blend=if phase==Phase::In{smooth(t)}else{smooth(1.0-t)};
@@ -268,6 +273,9 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     // Reserve endpoints and interior samples per segment before distributing
     // the remaining native key budget. Every cycle retains coverage.
     let per_segment=(MAX_INTERVALS.saturating_sub(2)/segments.len()).max(1);
+    if per_segment<2&&segments.iter().any(|(phase,_,_,_)|*phase==Phase::Combo){
+        return Err(error("Clip exceeds native seamless-cycle sampling budget"));
+    }
     let mut samples=std::collections::BTreeMap::<usize,[f64;5]>::new();
     let neutral=CHANNELS.map(|p|base.constant(p));
     samples.insert(0,neutral);
@@ -275,7 +283,9 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     for (phase,slot,first,end) in segments{
         let span=end-first;
         let local=template(base,slot.preset_index,(span as f64+1.0)*frame,frame)?;
-        let steps=span.min(per_segment).min(((span as f64*frame*24.0).ceil() as usize).max(2)).max(1);
+        // Preserve every visible frame when the native key budget permits;
+        // do not downsample high-frequency physics to an unrelated 24 Hz grid.
+        let steps=span.min(per_segment).max(1);
         for i in 0..=steps{
             let at=first+(span*i+steps/2)/steps;
             let t=(at-first) as f64/span as f64;
