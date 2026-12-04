@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Derived, transition-owned audio. No authored audio clips or tracks.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 use std::fs::{self, OpenOptions};
@@ -191,12 +191,105 @@ fn profile(path: &Path, sound: Sound) -> Option<Profile> {
     Some(p)
 }
 
-// Bound the existing mix by authored gain (including volume keys). This
-// estimates headroom, not decoded loudness: do not alter authored audio.
-fn authored_gain(clip: &ExportClip) -> f64 {
-    let keys = clip.animation.iter().filter(|k| k.property == "volume");
-    let gain = keys.map(|k| k.value).fold(clip.volume.max(0.0), f64::max);
-    if clip.filter_chain.is_empty() { gain } else { gain.max(1.0) }
+// Bounded, cached short-window analysis of the authored sound near a cue.
+// Reuse the renderer's speed-curve pieces and volume envelopes, and the
+// existing FFmpeg decoder. No whole-recording scan on a GUI edit.
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct AnalysisKey {
+    path: String,
+    stream: Option<u32>,
+    stamp: Stamp,
+    first: u64,
+    frames: u64,
+    chain: String,
+}
+
+static AUTHORED_LEVELS: OnceLock<Mutex<HashMap<AnalysisKey, f64>>> = OnceLock::new();
+const ANALYSIS_RATE: u32 = 16_000;
+const MAX_ANALYSIS_WINDOWS: usize = 16;
+const ANALYSIS_FRAMES: u64 = 12_000; // 750 ms of source audio
+
+fn decoded_rms(key: &AnalysisKey) -> Option<f64> {
+    let cache = AUTHORED_LEVELS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(level) = cache.lock().ok()?.get(key).copied() { return Some(level); }
+    let rate = f64::from(ANALYSIS_RATE);
+    let mut decoder = AudioDecoder::open(Path::new(&key.path), &AudioOptions {
+        start: Some(key.first as f64 / rate),
+        duration: Some(key.frames as f64 / rate),
+        rate: ANALYSIS_RATE, channels: 2, format: SampleFormat::F32,
+        stream: key.stream.map(|s| s as usize),
+        filters: if key.chain.is_empty() { Vec::new() } else { vec![key.chain.clone()] },
+    }).ok()?;
+    let limit = (key.frames * 2) as usize;
+    let mut count = 0usize;
+    let mut energy = 0.0_f64;
+    while count < limit {
+        let Some(chunk) = decoder.next_f32().ok()? else { break; };
+        for sample in chunk.into_iter().take(limit - count) {
+            let sample = f64::from(sample);
+            if !sample.is_finite() { return None; }
+            energy += sample * sample;
+            count += 1;
+        }
+    }
+    if count == 0 { return None; }
+    let rms = (energy / count as f64).sqrt();
+    // Cache only if the file did not change during the read.
+    if fs::metadata(&key.path).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) == Some(key.stamp) {
+        if let Ok(mut values) = cache.lock() {
+            if values.len() >= 1024 { values.clear(); }
+            values.insert(key.clone(), rms);
+        }
+    }
+    Some(rms)
+}
+
+fn occupied_level(clip: &ExportClip, start: f64, stop: f64,
+                  used: &mut HashSet<AnalysisKey>) -> f64 {
+    let left = start.max(clip.start);
+    let right = stop.min(clip.start + clip.duration);
+    if right <= left || clip.duration <= 0.0 { return 0.0; }
+    let mid = (left + right) * 0.5;
+    let local = mid - clip.start;
+    let track = crate::volume_track(clip);
+    let mut gain = track.value_at((local / clip.duration).clamp(0.0, 1.0), clip.volume).max(0.0);
+    if clip.fade_in > 0.0 { gain *= (local / clip.fade_in).clamp(0.0, 1.0); }
+    if clip.fade_out > 0.0 { gain *= ((clip.duration - local) / clip.fade_out).clamp(0.0, 1.0); }
+    if !gain.is_finite() || gain <= 0.0 { return 0.0; }
+
+    let level = (|| -> Option<f64> {
+        let metadata = fs::metadata(&clip.path).ok()?;
+        if !metadata.is_file() { return None; }
+        let stamp = (metadata.len(), metadata.modified().ok()?);
+        let pieces = crate::audio_pieces(clip);
+        let piece = pieces.iter().find(|p| mid >= p.start && mid < p.start + p.duration)?;
+        let rate = f64::from(ANALYSIS_RATE);
+        let source_mid = piece.source_start + (mid - piece.start) * piece.speed;
+        let source_lo = piece.source_start.max(0.0);
+        let source_hi = piece.source_start + piece.duration * piece.speed;
+        if !source_mid.is_finite() || !source_hi.is_finite() || source_hi <= source_lo { return None; }
+        // Snap windows to 250 ms source buckets where possible, staying
+        // within the actual speed piece (including a short trimmed clip).
+        let width = (source_hi - source_lo).min(ANALYSIS_FRAMES as f64 / rate);
+        let first = ((source_mid - width * 0.5) * 4.0).floor() / 4.0;
+        let first = first.clamp(source_lo, (source_hi - width).max(source_lo));
+        let frames = ((width * rate).floor() as u64).min(ANALYSIS_FRAMES);
+        if frames < 80 { return None; }
+        let key = AnalysisKey {
+            path: clip.path.clone(), stream: clip.audio_stream, stamp,
+            first: (first * rate).round() as u64, frames,
+            chain: clip.filter_chain.clone(),
+        };
+        // Limit distinct windows per derivation, whether cached or not,
+        // so the fallback policy does not depend on cache warmth.
+        if !used.contains(&key) && used.len() >= MAX_ANALYSIS_WINDOWS { return None; }
+        used.insert(key.clone());
+        decoded_rms(&key)
+    })();
+    // RMS is not a calibrated LUFS measurement. Translate local source
+    // energy to an occupancy factor, with a conservative gain-only fallback.
+    level.map(|rms| (rms / 0.15).clamp(0.0, 4.0) * gain)
+        .unwrap_or_else(|| if clip.filter_chain.is_empty() { gain } else { gain.max(1.0) })
 }
 
 /// Derive a fresh audio-only render list from the real resolved visual spans.
@@ -210,6 +303,10 @@ pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) 
     let mut spans = Vec::new();
     let _ = resolve_transitions_with_audio(&mut resolved, rate, 0.0, &mut spans);
     let mut paths: HashMap<&'static str, Option<PathBuf>> = HashMap::new();
+    // Stable chronological order keeps the bounded analysis budget and
+    // cue IDs reproducible across preview, export and manifest generation.
+    spans.sort_by(|a,b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)).then(a.id.cmp(&b.id)));
+    let mut used = HashSet::new();
     let mut result = Vec::new();
     for span in spans {
         let start = span.start.max(0.0);
@@ -270,13 +367,13 @@ pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) 
             .unwrap_or(70.0).clamp(0.0,100.0) / 100.0;
         if strength == 0.0 && !matches!(motion, Motion::Soft) { continue; }
         cue.volume *= 0.45 + 0.55 * strength;
-        // Soft effects stay behind narration; estimated occupied headroom
-        // limits this generated cue, never the authored mix. A final mix
-        // limiter remains necessary for unknown/boosted decoded peaks.
-        let occupied: f64 = resolved.iter().filter(|c| !c.muted &&
-            (c.kind == ClipKind::Audio || c.kind == ClipKind::Video && c.has_audio == Some(true)) &&
+        // Measure short authored audio windows where available, including
+        // the clip's selected stream, source offset, volume and fades.
+        // Do not modify the music/voiceover itself.
+        let occupied: f64 = resolved.iter().filter(|c| !c.muted && c.has_audio != Some(false) &&
+            (c.kind == ClipKind::Audio || c.kind == ClipKind::Video) &&
             c.start < cue.start + cue.duration && c.start + c.duration > cue.start)
-            .map(authored_gain).sum();
+            .map(|c| occupied_level(c, cue.start, cue.start + cue.duration, &mut used)).sum();
         cue.volume *= (1.0 / (1.0 + occupied)).clamp(0.15, 1.0);
         cue.fade_in = (duration * 0.12).min(if matches!(motion, Motion::Impact) {0.008} else {0.035});
         cue.fade_out = (duration * 0.24).min(0.10);
