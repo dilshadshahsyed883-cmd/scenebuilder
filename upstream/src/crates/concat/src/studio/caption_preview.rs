@@ -4,7 +4,7 @@ use super::Studio;
 use crate::ui::{App, CaptionPresetPreview, CaptionPreviewCard};
 use concat_core::frame::Frame;
 use concat_export::ExportClip;
-use concat_project::caption_preview::{card_sample, stage_actual, stage_sample};
+use concat_project::caption_preview::{card_sample, stage_actual, stage_sample, NO_CAPTION_PRESET};
 use concat_project::model::{Clip, ClipKind, CustomFont, Project, TextStyle, Track};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -49,6 +49,7 @@ struct RenderedPreview {
     key: String,
     suppressed: HashSet<String>,
     source_window: Option<(usize, f64, f64)>,
+    hidden_tiles: Vec<ExportClip>,
     tiles: Vec<(ExportClip, Arc<Frame>)>,
     message: String,
     sample: bool,
@@ -87,7 +88,9 @@ impl CaptionPreview {
     }
 }
 
-fn one_caption(project: &Project, clip: Clip, font: Option<&std::path::Path>) -> Project {
+fn one_caption(project: &Project, mut clip: Clip, font: Option<&std::path::Path>) -> Project {
+    // Audition retained text even while the saved caption is hidden.
+    clip.extra.remove("captionPresetHidden");
     let mut staged = Project::with_video(project.active().video);
     staged.fonts = project.fonts.clone();
     if let Some(path) = font {
@@ -114,6 +117,9 @@ fn one_caption(project: &Project, clip: Clip, font: Option<&std::path::Path>) ->
 
 impl Studio {
     pub(crate) fn applied_caption_id(&self) -> Option<&str> {
+        if self.project().extra.get("captionPresetDisabled").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Some(NO_CAPTION_PRESET);
+        }
         self.project().extra.get("captionPreset")?
             .get("presetId")?.as_str()
     }
@@ -236,6 +242,27 @@ impl Studio {
         height: u32,
     ) -> Option<Vec<ExportClip>> {
         let id = self.caption_preview.preset.as_deref()?;
+        if id == NO_CAPTION_PRESET {
+            let ids = self.caption_visibility_ids(true);
+            let (shown_w, shown_h) = crate::panes::monitor::MonitorPane::frame_size(self.quality_of(), (width, height));
+            let key = format!("none|{}|{width}|{height}|{shown_w}|{shown_h}|{ids:?}", self.revision);
+            let mut rendered = self.caption_preview.rendered.borrow_mut();
+            if rendered.key != key {
+                let mut hidden_tiles = Vec::new();
+                for id in &ids {
+                    let Some(clip) = self.clip(id) else { continue; };
+                    if concat_project::caption_preview::caption_hidden(clip) { continue; }
+                    let project = one_caption(self.project(), clip.clone(), None);
+                    hidden_tiles.extend(self.host.titles.clips(&project, width, height).into_iter().map(|t| t.clip));
+                    hidden_tiles.extend(self.host.titles.clips_live(&project, shown_w, shown_h).into_iter().map(|t| t.clip));
+                }
+                *rendered = RenderedPreview { key, hidden_tiles,
+                    message: "No captions — preview only".into(), ..Default::default() };
+            }
+            return Some(base.iter().filter(|c| !rendered.hidden_tiles.iter().any(|t|
+                c.path == t.path && c.track == t.track && c.start < t.start + t.duration
+                    && t.start < c.start + c.duration)).cloned().collect());
+        }
         let preset = self.text_presets.iter().find(|p| p.id == id)?;
         let style = self.caption_effective_style(id)?;
         let at = f64::from(self.preview_time());
@@ -308,6 +335,7 @@ impl Studio {
                 key,
                 suppressed,
                 source_window,
+                hidden_tiles: Vec::new(),
                 tiles,
                 message,
                 sample: staged.sample,
@@ -368,7 +396,9 @@ impl Studio {
         ui.set_applied(applied.into());
         ui.set_previewing(self.caption_preview.preset.is_some());
         let rendered = self.caption_preview.rendered.borrow();
-        let status = if self.caption_preview.preset.is_some() {
+        let status = if chosen == NO_CAPTION_PRESET {
+            if self.caption_preview.preset.is_some() { "No captions — preview only" } else { "Captions disabled" }
+        } else if self.caption_preview.preset.is_some() {
             if rendered.message.is_empty() { "Sample preview — project unchanged" }
             else { rendered.message.as_str() }
         } else if !applied.is_empty() {
@@ -453,7 +483,9 @@ impl Studio {
                 style.background.into()
             });
         }
-        ui.set_can_apply_selected(self.selection.iter().any(|id| {
+        ui.set_can_apply_selected(if chosen == NO_CAPTION_PRESET {
+            !self.caption_visibility_ids(false).is_empty()
+        } else { self.selection.iter().any(|id| {
             self.clip(id).is_some_and(|c| {
                 c.kind == ClipKind::Text
                     && !c.extra.contains_key("canvasOwner")
@@ -463,7 +495,7 @@ impl Studio {
                         .is_some_and(|t| t.visible)
                     && !self.locked(&c.track_id)
             })
-        }));
+        }) });
         // A project-level preset is legal with zero generated caption segments.
         ui.set_can_apply_all(!concat_api::caption_presets::is_custom(chosen)||ui.get_can_apply_selected()
             ||self.timeline().clips.iter().any(|c|c.kind==ClipKind::Text&&(c.extra.contains_key("gpuCaptionSource")
@@ -475,8 +507,10 @@ impl Studio {
         // the visible catalogue and its aligned star states, never thumbnails,
         // staged caption style, selection, or project data.
         let show_cards = |model: &ModelRc<CaptionPreviewCard>| {
-            let mut shown = Vec::new();
-            let mut stars = Vec::new();
+            let mut shown = vec![CaptionPreviewCard {
+                id: NO_CAPTION_PRESET.into(), name: "None".into(), thumbnail: Default::default(),
+            }];
+            let mut stars = vec![false];
             for index in 0..model.row_count() {
                 if let Some(card) = model.row_data(index) {
                     let starred = self.prefs.favourites.iter()
@@ -605,7 +639,7 @@ pub(crate) fn install(app: &App) {
         crate::host::Shell::with(|shell, app| {
             {
                 let mut studio = shell.studio.borrow_mut();
-                if !studio
+                if id.as_str() != NO_CAPTION_PRESET && !studio
                     .text_presets
                     .iter()
                     .any(|p| p.id == id.as_str() && concat_api::caption_presets::is_caption(&p.id))
@@ -769,6 +803,7 @@ pub(crate) fn install(app: &App) {
             {
                 let mut studio = shell.studio.borrow_mut();
                 let Some(id) = studio.caption_preview.preset.clone().or_else(|| studio.applied_caption_id().map(str::to_owned)) else { return; };
+                if id == NO_CAPTION_PRESET { return; }
                 let (min, max) = studio.caption_group_range().unwrap_or((3, 7));
                 let value = value.round().clamp(1.0, 20.0) as usize;
                 let range = match which.as_str() { "min" => (value.min(max), max), "max" => (min, value.max(min)), _ => return };
@@ -843,7 +878,7 @@ pub(crate) fn install(app: &App) {
                     studio.flush_commit();
                     let revision = studio.revision;
                     studio.apply_caption_preset(&id, all);
-                    if all && studio.revision != revision && studio.applied_caption_id() == Some(id.as_str()) {
+                    if studio.revision != revision && (id == NO_CAPTION_PRESET || (all && studio.applied_caption_id() == Some(id.as_str()))) {
                         studio.caption_preview.clear();
                     }
                     studio.request_preview();

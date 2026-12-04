@@ -245,7 +245,8 @@ impl Titles {
         for original in &timeline.clips {
             if cancelled() { break; }
             // Do not clone media clips or expand captions outside the preview window.
-            if !matches!(original.kind, ModelClipKind::Text | ModelClipKind::Shape) {
+            if !matches!(original.kind, ModelClipKind::Text | ModelClipKind::Shape)
+                || concat_project::caption_preview::caption_hidden(original) {
                 continue;
             }
             if range.is_some_and(|(start, end)| original.start > end || original.start + original.duration < start) {

@@ -1132,7 +1132,8 @@ def _plan_project(document, timeline, resolve_media):
             raise ValueError(f"GPU clip {ident} has a sub-frame duration")
         end_frame = max(end_frame, end)
         span = FrameSpan(first, end)
-        visible = kind != "audio" and track.get("visible", True)
+        visible = (kind != "audio" and track.get("visible", True)
+                   and not (kind == "text" and clip.get("captionPresetHidden") is True))
         media_id = clip.get("mediaId")
         item = media.get(media_id, {}) if isinstance(media_id, str) else {}
         audible = (kind == "audio" or kind == "video" and item.get("hasAudio"))

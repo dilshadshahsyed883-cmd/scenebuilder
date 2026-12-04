@@ -4629,10 +4629,28 @@ impl Studio {
     /// atomic Undo step; no desktop transcription or sample timeline clips.
     pub(crate) fn reload_custom_caption_presets(&mut self){
         self.text_presets=presets::all(&self.host.dirs);
-        if self.caption_preview.preset.as_ref().is_some_and(|id| !self.text_presets.iter().any(|preset| &preset.id == id)) {
+        if self.caption_preview.preset.as_ref().is_some_and(|id| id != concat_project::caption_preview::NO_CAPTION_PRESET && !self.text_presets.iter().any(|preset| &preset.id == id)) {
             self.caption_preview.clear();
             self.request_preview();
         }
+    }
+
+    // Match existing caption scope, with positively identified cues preferred.
+    // Legacy unmarked subtitle clips require an explicitly selected text lane.
+    pub(crate) fn caption_visibility_ids(&self, all: bool) -> Vec<String> {
+        use concat_project::caption_preview::{caption_target, identified_caption};
+        let selected_lane = self.selection.iter().filter_map(|id| self.clip(id))
+            .find(|c| caption_target(c) && self.scoped_clip(c)
+                && self.scoped_collapsed(c).is_none() && !self.locked(&c.track_id))
+            .map(|c| c.track_id.clone());
+        let selected = self.edit_targets();
+        self.timeline().clips.iter().filter(|c| {
+            caption_target(c) && self.scoped_clip(c) && self.scoped_collapsed(c).is_none()
+                && !self.locked(&c.track_id)
+                && self.timeline().track(&c.track_id).is_some_and(|t| t.visible)
+                && if all { identified_caption(c) || selected_lane.as_deref() == Some(c.track_id.as_str()) }
+                   else { selected.contains(&c.id) }
+        }).map(|c| c.id.clone()).collect()
     }
 
     pub fn apply_caption_preset(&mut self, preset: &str, all: bool) {
@@ -4641,6 +4659,15 @@ impl Studio {
             self.notify("Open the compound and select its caption children to edit their text look.",true);return;
         }
         self.flush_commit();
+        if preset == concat_project::caption_preview::NO_CAPTION_PRESET {
+            let ids = self.caption_visibility_ids(all);
+            if !all && ids.is_empty() {
+                self.notify("Select existing captions before Apply to Selected", true);
+                return;
+            }
+            self.apply(concat_project::caption_preview::visibility_command(ids, true, all));
+            return;
+        }
         let Some(style) = self.caption_effective_style(preset).filter(|_| {
             self.text_presets.iter().any(|p|
                 p.id == preset && concat_api::caption_presets::is_caption(&p.id))
@@ -4666,6 +4693,7 @@ impl Studio {
                     && !clip.extra.contains_key("canvasOwner")
                     && self.timeline().track(&clip.track_id).is_some_and(|t| t.visible)
                     && (clip.extra.contains_key("gpuCaptionSource")
+                        || concat_project::caption_preview::caption_hidden(clip)
                         || clip.extra.contains_key("captionWords")
                         || clip.text.as_ref().is_some_and(|t| !t.karaoke_words.is_empty())
                         || selected_caption_lane.as_deref() == Some(clip.track_id.as_str())))
@@ -4685,6 +4713,10 @@ impl Studio {
             self.notify("Select existing captions before Apply to Selected", true);
             return;
         }
+        let restore_ids: Vec<String> = ids.iter().filter(|id| self.clip(id)
+            .is_some_and(concat_project::caption_preview::caption_hidden)).cloned().collect();
+        let restore = (!restore_ids.is_empty() || (all && self.project().extra.contains_key("captionPresetDisabled")))
+            .then(|| concat_project::caption_preview::visibility_command(restore_ids, false, all));
         if concat_api::caption_presets::is_custom(preset){
             if concat_api::caption_presets::pending_gpu_request(self.project()){
                 self.notify("Finish or clear the pending GPU caption request before applying a custom look",true);return;
@@ -4694,7 +4726,7 @@ impl Studio {
             custom.style=style.clone();custom.style.content.clear();custom.style.karaoke_words.clear();custom.style.karaoke_word=None;
             if let Some((min,max))=self.caption_preview.group_override {custom.word_group=Some(serde_json::json!({"min":min,"max":max}));}
             let regroup=match custom.regroup_command(self.project(),&ids){Ok(v)=>v,Err(e)=>{self.notify(&format!("{:?}",e),true);return;}};
-            let mut commands=Vec::new();
+            let mut commands: Vec<Command> = restore.into_iter().collect();
             for id in ids{
                 let Some(clip)=self.clip(&id) else{continue;};
                 match custom.commands(clip){
@@ -4709,7 +4741,7 @@ impl Studio {
             return;
         }
         let regroup_ids:Vec<String>=if self.caption_preview.group_override.is_some(){ids.iter().filter(|id|self.clip(id).is_some_and(|c|c.extra.contains_key("gpuCaptionSource"))).cloned().collect()}else{Vec::new()};
-        let mut commands = Vec::new();
+        let mut commands: Vec<Command> = restore.into_iter().collect();
         for id in ids {
             let Some(clip) = self.clip(&id) else { continue; };
             let next = match concat_project::caption_preview::style_for_clip(clip, &style, preset) {

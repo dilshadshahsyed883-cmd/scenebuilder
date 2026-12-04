@@ -7,7 +7,7 @@ import { Check, ColourField, HelpButton, Param, ParamFormat } from "../inspector
 import { NumberField } from "../primitives/number-field.slint";
 import { Button, Field } from "../primitives/modal.slint";
 import { IconButton } from "../primitives/panel.slint";
-import { Glyph } from "../icons.slint";
+import { Glyph, Icon } from "../icons.slint";
 
 export struct CaptionPreviewCard { id: string, name: string, thumbnail: image }
 
@@ -69,7 +69,7 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             : CaptionPresetPreview.status;
         color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
     }
-    if !root.library-only && CaptionPresetPreview.chosen != "": VerticalLayout {
+    if !root.library-only && CaptionPresetPreview.chosen != "" && CaptionPresetPreview.chosen != "none": VerticalLayout {
         spacing: 6px;
         HorizontalLayout {
             spacing: 5px;
@@ -146,7 +146,7 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             changed(c) => { CaptionPresetPreview.style-color("background", Fmt.hex-of(c, false)); }
         }
     }
-    if !root.library-only: VerticalLayout {
+    if !root.library-only && CaptionPresetPreview.chosen != "none": VerticalLayout {
         spacing: 5px;
         Rectangle { height: 1px; background: Theme.line; }
         HorizontalLayout {
@@ -215,9 +215,14 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             border-width: CaptionPresetPreview.chosen == card.id ? 2px : 1px;
             border-color: CaptionPresetPreview.chosen == card.id ? Theme.accent : touch.has-hover ? Theme.line-strong : Theme.line;
             background: Theme.sample-ground;
-            Image {
+            if card.id != "none": Image {
                 x: 4px; y: 3px; width: parent.width - 8px; height: parent.height - 39px;
                 source: card.thumbnail; image-fit: contain;
+            }
+            if card.id == "none": Icon {
+                x: (parent.width - self.width) / 2;
+                y: Math.max(0px, (parent.height - 39px - self.height) / 2);
+                glyph: Glyph.close; size: 24px; tint: Theme.fg-muted;
             }
             if CaptionPresetPreview.applied == card.id: Text {
                 x: 6px; y: 6px; width: parent.width - 12px; height: 18px;
@@ -238,8 +243,8 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
                 label: "Preview " + card.name + " without applying";
                 clicked => { CaptionPresetPreview.stage(card.id); }
             }
-            // Separate top-level action: starring never stages or applies a look.
-            IconButton {
+            // None is permanent and cannot be starred.
+            if card.id != "none": IconButton {
                 x: parent.width - self.width - 6px;
                 y: 6px;
                 glyph: Glyph.mask-star;
@@ -278,7 +283,7 @@ export component CaptionPreviewBadge inherits Rectangle {
     background: Theme.scrim; border-radius: Theme.r-xs;
     message := Text {
         x: 6px; y: 5px; width: parent.width - 12px;
-        text: CaptionPresetPreview.sample ? "Sample caption • demo timing • preview only" : "Caption preset preview • not applied";
+        text: CaptionPresetPreview.chosen == "none" ? "No captions • preview only" : CaptionPresetPreview.sample ? "Sample caption • demo timing • preview only" : "Caption preset preview • not applied";
         color: Theme.on-scrim; font-size: Theme.fs-xs; wrap: word-wrap;
     }
 }

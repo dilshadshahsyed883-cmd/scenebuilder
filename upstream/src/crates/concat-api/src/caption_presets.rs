@@ -246,10 +246,17 @@ pub fn builtin_caption_commands_with_options(project:&concat_project::model::Pro
         style.line_height=value.as_f64().filter(|v|v.is_finite()&&(0.5..=3.0).contains(v)).ok_or_else(||invalid("Line spacing must be between 0.5 and 3"))?;
     }
     let range=concat_project::gpu_captions::group_range(options.get("wordGroup").or_else(||project.extra.get("captionPreset").and_then(|v|v.get("wordGroup")))).map_err(fail)?;
+    let restore_ids: Vec<String> = project.active().clips.iter()
+        .filter(|c| editable.contains(c.track_id.as_str()) && concat_project::caption_preview::caption_hidden(c)
+            && concat_project::caption_preview::caption_target(c)).map(|c| c.id.clone()).collect();
     let mut commands=Vec::new();
+    if !restore_ids.is_empty() {
+        commands.push(concat_project::caption_preview::visibility_command(restore_ids, false, true));
+    }
     for clip in &project.active().clips {
         if clip.kind!=ClipKind::Text||!editable.contains(clip.track_id.as_str())||clip.extra.contains_key("canvasOwner")||
             !(clip.extra.contains_key("gpuCaptionSource")||clip.extra.contains_key("captionWords")||
+              concat_project::caption_preview::caption_hidden(clip)||
               clip.text.as_ref().is_some_and(|t|!t.karaoke_words.is_empty())){continue;}
         let next=match concat_project::caption_preview::style_for_clip(clip,&style,preset){
             Ok(next)=>next,

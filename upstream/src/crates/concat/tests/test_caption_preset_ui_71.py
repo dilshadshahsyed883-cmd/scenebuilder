@@ -139,6 +139,18 @@ class CaptionPresetRegression(unittest.TestCase):
         self.assertIn("studio.caption_preview.clear();", PREVIEW)
         self.assertIn("ui.on_scope", PREVIEW)
 
+    def test_none_is_reversible_and_never_a_gpu_preset(self):
+        self.assertIn("NO_CAPTION_PRESET", PREVIEW)
+        self.assertIn('name: "None".into()', PREVIEW)
+        self.assertIn('captionPresetHidden', EDITING)
+        self.assertIn('staged.extra.remove("captionPreset")', EDITING)
+        self.assertIn('staged.extra.remove("gpuCaptionRequest")', EDITING)
+        self.assertIn('clip.extra.remove("captionPresetHidden")', EDITING)
+        self.assertIn('visibility_command(ids, true, all)', STUDIO)
+        self.assertIn('visibility_command(restore_ids, false, all)', STUDIO)
+        self.assertIn('caption_hidden(original)', (ROOT.parent / "concat-host/src/titles.rs").read_text(encoding="utf-8"))
+        self.assertIn('clip.get("captionPresetHidden") is True', (ROOT.parents[3] / "cloud_render/scenebuilder/hybrid/project.py").read_text(encoding="utf-8"))
+
     def test_compact_caption_inspector(self):
         panel = UI.split("export component CaptionPresetPreviewPanel", 1)[1].split("export component CaptionPresetApplyBar", 1)[0]
         for token in ('label: "Line Spacing"', 'label: "Word Spacing"',

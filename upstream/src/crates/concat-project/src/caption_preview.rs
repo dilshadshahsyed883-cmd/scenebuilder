@@ -2,6 +2,38 @@
 //! Non-destructive caption style staging, shared by cards, monitor and explicit Apply.
 use crate::model::{CaptionWord, Clip, ClipKind, TextStyle, Timeline};
 
+/// A gallery sentinel, never a worker preset ID.
+pub const NO_CAPTION_PRESET: &str = "none";
+
+/// Captions hidden by the gallery keep their complete native clip data.
+pub fn caption_hidden(clip: &Clip) -> bool {
+    clip.kind == ClipKind::Text
+        && clip.extra.get("captionPresetHidden").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// Exclude unrelated canvas headlines and registered overlay members.
+pub fn caption_target(clip: &Clip) -> bool {
+    clip.kind == ClipKind::Text
+        && !clip.extra.contains_key("canvasOwner")
+        && clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool) != Some(true)
+}
+
+pub fn identified_caption(clip: &Clip) -> bool {
+    caption_target(clip) && (caption_hidden(clip)
+        || clip.extra.contains_key("gpuCaptionSource")
+        || clip.extra.contains_key("captionWords")
+        || clip.text.as_ref().is_some_and(|s| !s.karaoke_words.is_empty()))
+}
+
+/// The existing native command carries the exact visibility scope, without
+/// turning None into a GPU worker preset or changing clip opacity/keyframes.
+pub fn visibility_command(ids: Vec<String>, hidden: bool, all: bool) -> crate::commands::Command {
+    crate::commands::Command::SetCaptionPresetSettings {
+        settings: serde_json::json!({"version":1,"captionVisibility":if hidden {"hide"} else {"show"},
+            "clipIds":ids,"all":all}),
+    }
+}
+
 /// A pending look, separate from the saved document and undo stack.
 #[derive(Clone, Debug)]
 pub struct StagedCaption {
