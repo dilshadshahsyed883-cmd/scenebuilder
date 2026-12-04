@@ -2166,6 +2166,11 @@ fn partition_compound_transitions(
     }
     Ok((root,scoped))
 }
+fn compound_window_active(spec:&concat_project::compound::CompoundRenderSpec,time:Rational)->bool{
+    let Some(start)=Rational::approximate(spec.origin)else{return false;};
+    let Some(duration)=Rational::approximate(spec.duration).filter(|duration|*duration>Rational::ZERO)else{return false;};
+    time>=start&&time<start+duration
+}
 fn resolve_compound_plan(
     compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],local_time:Rational,frame:Rational,
 )->Result<FramePlan,String>{
@@ -2211,6 +2216,13 @@ fn resolve_compound_plan(
     struct Entry<'a>{track:usize,start:f64,path:&'a [CompoundRenderSpec],leaf:Leaf<'a>}
     fn descend(rows:&[Entry<'_>],depth:usize,time:Rational,local_time:Rational,budget:&mut usize,shutter:(Rational,f64))->Result<Vec<CompoundLayer>,String>{
         if depth>16{return Err("Compound render depth exceeds 16".into());}
+        // A parent owns an independent visible window. Exclude its children
+        // outside that window before grouping, transitions or treatments run.
+        let active_rows:Vec<_>=rows.iter().copied().filter(|row|
+            row.path.get(depth).is_none_or(|parent|compound_window_active(parent,time))
+        ).collect();
+        let rows=active_rows.as_slice();
+        if rows.is_empty(){return Ok(Vec::new());}
         *budget=(*budget).checked_sub(rows.len().max(1)).ok_or("Compound transition planning budget exceeded")?;
         // Build the highest active boundary first. Lower independent cuts
         // become part of both prefix variants, while higher layers retain
@@ -4114,6 +4126,18 @@ mod tests {
 
         let untouched = clip("video", 0, 0.0, 2.0, 0.0);
         assert_eq!(resolve::planned_geometry(&untouched), None);
+    }
+
+    #[test]
+    fn compound_parent_window_gates_children_at_exact_frame_boundaries() {
+        let spec=concat_project::compound::CompoundRenderSpec{
+            id:"g".into(),origin:2.0,duration:3.0,track:0,
+            style:concat_project::compound::CompoundStyle::default(),
+        };
+        assert!(!compound_window_active(&spec,Rational::from_int(1)));
+        assert!(compound_window_active(&spec,Rational::from_int(2)));
+        assert!(compound_window_active(&spec,Rational::from_int(4)));
+        assert!(!compound_window_active(&spec,Rational::from_int(5)));
     }
 
     #[test]
