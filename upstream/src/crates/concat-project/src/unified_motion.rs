@@ -13,6 +13,10 @@ use serde_json::{Value,json};
 pub const ID:&str="motion.unified";
 const CHANNELS:[KeyProperty;5]=[KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity];
 const MAX_INTERVALS:usize=2048/CHANNELS.len()-1;
+const SAMPLES_PER_SECOND:f64=60.0;
+// The supported 30 FPS output cannot display motion in a single frame.
+// Keep this duration policy independent of the editing/preview frame rate.
+const MIN_MOTION_SECONDS:f64=1.0/30.0;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Phase{In,Out,Combo}
@@ -136,7 +140,8 @@ fn template(base:&Clip,index:i32,seconds:f64)->Result<Clip,String>{
     // Keep its resolution independent of timeline FPS and short-clip length.
     local.duration=seconds;
     let frame=seconds/120.0;
-    let strength=(base.duration.min(seconds*2.0)/5.0).clamp(0.20,1.0);
+    let requested_strength=(base.duration.min(seconds*2.0)/5.0).min(1.0);
+    let strength=requested_strength.max(0.1);
     let result=match curve(index).ok_or_else(||error("Unknown animation preset"))?{
         Curve::Basic(p)=>{
             let a=if matches!(p,MotionPreset::FadeIn|MotionPreset::FadeOut){1.0}else{strength};
@@ -155,6 +160,17 @@ fn template(base:&Clip,index:i32,seconds:f64)->Result<Clip,String>{
         }
     };
     local.keys=match result{Ok(keys)=>keys,Err(PresetError::NoChange)=>Vec::new(),Err(e)=>return Err(format!("Motion curve: {e:?}"))};
+    // The primitive's minimum accepted strength is not a minimum speed.
+    // Below it, attenuate spatial displacement proportionally to real time.
+    let attenuation=requested_strength/strength;
+    if attenuation<1.0{
+        for key in &mut local.keys{
+            if key.property!=KeyProperty::Opacity{
+                let neutral=base.constant(key.property);
+                key.value=neutral+(key.value-neutral)*attenuation;
+            }
+        }
+    }
     local.sort_keys();
     Ok(local)
 }
@@ -273,18 +289,35 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>,index
 // Native timing curves can encode these exactly with x controls at 1/3 and
 // 2/3. Shared tangents remove linear-segment velocity breaks without adding
 // overshoot beyond the intentionally sampled extrema.
-fn tangent(samples:&[(usize,[f64;5])],i:usize,n:usize,rest:&std::collections::BTreeSet<usize>)->f64{
-    if rest.contains(&samples[i].0){return 0.0;}
-    let secant=|a:usize,b:usize|(samples[b].1[n]-samples[a].1[n])/(samples[b].0-samples[a].0) as f64;
+type Sample=(f64,[f64;5],bool);
+fn tangent(samples:&[Sample],i:usize,n:usize)->f64{
+    if samples[i].2{return 0.0;}
+    let secant=|a:usize,b:usize|(samples[b].1[n]-samples[a].1[n])/(samples[b].0-samples[a].0);
     if i==0{return secant(0,1);}
     if i+1==samples.len(){return secant(i-1,i);}
     let before=secant(i-1,i);
     let after=secant(i,i+1);
     if before==0.0||after==0.0||before.signum()!=after.signum(){return 0.0;}
-    let h0=(samples[i].0-samples[i-1].0) as f64;
-    let h1=(samples[i+1].0-samples[i].0) as f64;
+    let h0=samples[i].0-samples[i-1].0;
+    let h1=samples[i+1].0-samples[i].0;
     let w0=2.0*h1+h0;let w1=h1+2.0*h0;
     (w0+w1)/(w0/before+w1/after)
+}
+fn push_sample(samples:&mut Vec<Sample>,at:f64,value:[f64;5],rest:bool){
+    if let Some(last)=samples.last_mut().filter(|last|last.0==at){
+        last.1=value;
+        last.2|=rest;
+    }else{
+        samples.push((at,value,rest));
+    }
+}
+// The exposed endpoints of ordinary eased motions are at rest; explicitly
+// impulsive and inertial presets retain their own edge velocity.
+fn eased_edge(index:i32)->bool{
+    matches!(curve(index),Some(Curve::Basic(_)|Curve::Path(_)
+        |Curve::Physics(PhysicsPreset::SpringZoom|PhysicsPreset::Pendulum
+            |PhysicsPreset::GravityBounce|PhysicsPreset::SpringSlide|PhysicsPreset::TumbleSettle)))
+        && !matches!(curve(index),Some(Curve::Path(CanvasMotionPreset::CenterPop|CanvasMotionPreset::SpringSettle)))
 }
 pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
     keys_with_geometry(base,frame,slots,None)
@@ -293,79 +326,76 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     if !matches!(base.kind,ClipKind::Image|ClipKind::Video)||!slots.valid()||!frame.is_finite()||frame<=0.0
         ||!base.duration.is_finite()||base.duration<=0.0||!(ranges::MIN_SCALE..=ranges::MAX_SCALE).contains(&base.scale)
         {return Err(error("Invalid animation target, transform or timing"));}
-    let count=(base.duration/frame-1e-9).ceil();
-    if count<2.0||slots.empty(){return Ok(Vec::new());}
-    if count>u32::MAX as f64{return Err(error("Animation frame budget exceeded"));}
-    let last=count as usize-1;
-    let automatic=((base.duration*0.15).min(1.2)/frame).round().min((1.2/frame).floor()) as usize;
-    let a=if slots.entrance.is_some(){automatic.min(last/2)}else{0};
-    let b=if slots.out.is_some(){automatic.min(last-a)}else{0};
-    let middle=last-a-b;
-    let mut segments:Vec<(Phase,Slot,usize,usize)>=Vec::new();
-    if let Some(s)=slots.entrance.filter(|_|a>0){segments.push((Phase::In,s,0,a));}
-    if let Some(s)=slots.combo.filter(|_|middle>1){
-        let max_cycle=(7.0/frame+1e-9).floor() as usize;
-        if max_cycle<2{return Err(error("Frame interval too large for a Combo cycle"));}
-        let available=(base.duration-(a+b) as f64*frame).max(0.0);
-        let cycles=((available/7.0-1e-9).ceil() as usize).max(middle.div_ceil(max_cycle)).max(1);
-        if cycles.saturating_mul(2)>MAX_INTERVALS{return Err(error("Clip exceeds native seamless-cycle keyframe budget"));}
-        for c in 0..cycles{
-            let first=a+middle*c/cycles;
-            let end=a+middle*(c+1)/cycles;
-            if end>first{segments.push((Phase::Combo,s,first,end));}
-        }
+    let duration=base.duration;
+    if duration<=MIN_MOTION_SECONDS||slots.empty(){return Ok(Vec::new());}
+    // Seconds, not output frame counts, define the motion contract. Tiny
+    // clips borrow time for their selected edges instead of rounding to zero.
+    let both=slots.entrance.is_some()&&slots.out.is_some();
+    let fraction=if slots.combo.is_some(){if both{0.25}else{0.5}}else if both{0.5}else{1.0};
+    let edge=(duration*0.15).clamp(0.12,1.2).min(duration*fraction);
+    let a=if slots.entrance.is_some(){edge}else{0.0};
+    let b=if slots.out.is_some(){edge}else{0.0};
+    let middle_end=(duration-b).max(a);
+    let middle=middle_end-a;
+    let mut segments:Vec<(Phase,Slot,f64,f64)>=Vec::new();
+    if let Some(slot)=slots.entrance{segments.push((Phase::In,slot,0.0,a));}
+    if let Some(slot)=slots.combo.filter(|_|middle>0.0){
+        let cycles=(middle/7.0).ceil().max(1.0);
+        // At least five intervals preserve interior motion in each cycle.
+        if cycles>MAX_INTERVALS as f64/5.0{return Err(error("Clip exceeds native seamless-cycle sampling budget"));}
+        let cycles=cycles as usize;
+        let boundary=|i:usize|if i==0{a}else if i==cycles{middle_end}else{a+middle*i as f64/cycles as f64};
+        for c in 0..cycles{segments.push((Phase::Combo,slot,boundary(c),boundary(c+1)));}
     }
-    if let Some(s)=slots.out.filter(|_|b>0){segments.push((Phase::Out,s,last-b,last));}
+    if let Some(slot)=slots.out{segments.push((Phase::Out,slot,middle_end,duration));}
     if segments.is_empty(){return Ok(Vec::new());}
-    // Reserve endpoints and interior samples per segment before distributing
-    // the remaining native key budget. Every cycle retains coverage.
-    let per_segment=(MAX_INTERVALS.saturating_sub(2)/segments.len()).max(1);
-    if per_segment<2&&segments.iter().any(|(phase,_,_,_)|*phase==Phase::Combo){
-        return Err(error("Clip exceeds native seamless-cycle sampling budget"));
+    // Reserve room for neutral gaps and endpoints. Distribute remaining
+    // samples by each segment's unmet demand, not equally by phase count.
+    let budget=MAX_INTERVALS.saturating_sub(2);
+    let mut steps:Vec<usize>=segments.iter().map(|(phase,_,_,_)|if *phase==Phase::Combo{5}else{2}).collect();
+    let desired:Vec<usize>=segments.iter().zip(&steps).map(|((_,_,first,end),minimum)|
+        (((end-first)*SAMPLES_PER_SECOND).ceil() as usize).max(*minimum).min(budget)).collect();
+    let mut used:usize=steps.iter().sum();
+    if used>budget{return Err(error("Clip exceeds native seamless-cycle sampling budget"));}
+    while used<budget{
+        let next=(0..steps.len()).filter(|&i|steps[i]<desired[i])
+            .max_by(|&i,&j|(desired[i]*steps[j]).cmp(&(desired[j]*steps[i])));
+        let Some(i)=next else{break;};
+        steps[i]+=1;used+=1;
     }
-    let mut samples=std::collections::BTreeMap::<usize,[f64;5]>::new();
-    let mut rest=std::collections::BTreeSet::new();
+    let mut samples=Vec::new();
     let neutral=CHANNELS.map(|p|base.constant(p));
-    samples.insert(0,neutral);
-    samples.insert(last,neutral);
-    for (phase,slot,first,end) in segments{
+    if segments[0].2>0.0{push_sample(&mut samples,0.0,neutral,true);}
+    for ((phase,slot,first,end),steps) in segments.into_iter().zip(steps){
         let span=end-first;
-        let local=template(base,slot.preset_index,span as f64*frame)?;
-        if phase!=Phase::In{rest.insert(first);}
-        if phase!=Phase::Out{rest.insert(end);}
-        // Preserve every visible frame when the native key budget permits;
-        // do not downsample high-frequency physics to an unrelated 24 Hz grid.
-        let steps=span.min(per_segment).max(1);
+        let local=template(base,slot.preset_index,span)?;
         for i in 0..=steps{
-            let at=first+(span*i+steps/2)/steps;
-            let t=(at-first) as f64/span as f64;
-            let value=if (phase!=Phase::Out&&i==steps)||(phase!=Phase::In&&i==0){neutral}
-                else{pose(base,&local,phase,t,geometry,slot.preset_index)};
-            samples.insert(at,value);
+            let t=i as f64/steps as f64;
+            let at=if i==0{first}else if i==steps{end}else{first+span*t};
+            let neutral_edge=(phase!=Phase::Out&&i==steps)||(phase!=Phase::In&&i==0);
+            let value=if neutral_edge{neutral}else{pose(base,&local,phase,t,geometry,slot.preset_index)};
+            let rest=neutral_edge||((i==0||i==steps)&&eased_edge(slot.preset_index));
+            push_sample(&mut samples,at,value,rest);
         }
     }
-    // Inactive middle intervals must not interpolate from an entrance
-    // endpoint into an unrelated exit property.
-    if a>0{samples.insert(a,neutral);}
-    if b>0{samples.insert(last-b,neutral);}
-    let samples:Vec<_>=samples.into_iter().collect();
+    if samples.last().is_some_and(|last|last.0<duration){push_sample(&mut samples,duration,neutral,true);}
     let mut keys=Vec::new();
     for (n,property) in CHANNELS.into_iter().enumerate(){
         // Omit untouched channels rather than claiming unrelated transform keys.
-        if samples.iter().all(|(_,v)|(v[n]-neutral[n]).abs()<1e-10){continue;}
-        let slopes:Vec<_>=(0..samples.len()).map(|i|tangent(&samples,i,n,&rest)).collect();
-        for (i,&(at,value)) in samples.iter().enumerate(){
+        if samples.iter().all(|(_,v,_)|(v[n]-neutral[n]).abs()<1e-10){continue;}
+        let slopes:Vec<_>=(0..samples.len()).map(|i|tangent(&samples,i,n)).collect();
+        for (i,&(at,value,_)) in samples.iter().enumerate(){
             let ease=if i==0{KeyEase::LINEAR}else{
-                let (previous,from)=samples[i-1];
+                let (previous,from,_)=samples[i-1];
                 let delta=value[n]-from[n];
                 if delta==0.0{KeyEase::LINEAR}else{
-                    let h=(at-previous) as f64;
+                    let h=at-previous;
                     let y1=(slopes[i-1]*h/delta/3.0).clamp(0.0,1.0);
                     let y2=(1.0-slopes[i]*h/delta/3.0).clamp(0.0,1.0);
                     KeyEase([1.0/3.0,y1,2.0/3.0,y2])
                 }
             };
-            keys.push(ClipKey{property,at:at as f64*frame/base.duration,value:value[n],ease});
+            keys.push(ClipKey{property,at:at/duration,value:value[n],ease});
         }
     }
     if keys.len()>2048{return Err(error("Native animation key budget exceeded"));}
