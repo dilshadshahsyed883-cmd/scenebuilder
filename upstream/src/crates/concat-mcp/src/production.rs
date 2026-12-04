@@ -202,7 +202,7 @@ pub fn validate_text_operation(op:&Value)->Result<(),ApiError>{
 }
 fn custom_text(c:&Value)->bool{
     c["kind"]=="text" && c.get("canvasOwner").is_none() && c.get("gpuCaptionSource").is_none()
-    && c.get("captionWords").is_none() && c["text"]["karaoke"].as_bool()!=Some(true)
+    && c.get("captionWords").is_none() && c["captionPresetHidden"].as_bool()!=Some(true) && c["text"]["karaoke"].as_bool()!=Some(true)
     && c["text"]["karaokeWords"].as_array().is_none_or(|a|a.is_empty())
 }
 

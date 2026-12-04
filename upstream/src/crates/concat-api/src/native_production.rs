@@ -199,6 +199,7 @@ fn title_style(base:&TextStyle,patch:&Value)->Result<TextStyle,ApiError>{
 
 fn is_title(c:&model::Clip)->bool {
     c.kind==model::ClipKind::Text && !c.extra.contains_key("canvasOwner")
+        && !concat_project::caption_preview::caption_hidden(c)
         && !c.extra.contains_key("gpuCaptionSource") && !c.extra.contains_key("captionWords")
         && c.text.as_ref().is_some_and(|t|!t.karaoke&&t.karaoke_words.is_empty())
 }

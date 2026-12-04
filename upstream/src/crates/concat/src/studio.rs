@@ -5023,6 +5023,7 @@ impl Studio {
 
     fn typography_title(c:&Clip)->bool{
         c.kind==model::ClipKind::Text&&!c.extra.contains_key("canvasOwner")&&!c.extra.contains_key("gpuCaptionSource")&&!c.extra.contains_key("captionWords")
+            &&!concat_project::caption_preview::caption_hidden(c)
             &&c.text.as_ref().is_some_and(|t|!t.karaoke&&t.karaoke_words.is_empty())
     }
     fn typography_members(&self,target:&str)->Vec<&Clip>{

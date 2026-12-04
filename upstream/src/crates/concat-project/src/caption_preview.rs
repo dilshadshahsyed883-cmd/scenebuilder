@@ -17,6 +17,7 @@ pub fn caption_target(clip: &Clip) -> bool {
         && !clip.extra.contains_key("canvasOwner")
         && clip.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool) != Some(true)
         && clip.extra.get("concatTypographyInstance").and_then(serde_json::Value::as_bool) != Some(true)
+        && !clip.extra.contains_key("concatTypographyLink")
 }
 
 pub fn identified_caption(clip: &Clip) -> bool {
