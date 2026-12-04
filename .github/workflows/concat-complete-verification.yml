@@ -27,6 +27,10 @@ jobs:
       group: all
   offline-zip:
     uses: ./.github/workflows/concat-offline-zip-tests.yml
+  web-frontend:
+    uses: ./.github/workflows/concat-web-foundation-ci.yml
+  web-security:
+    uses: ./.github/workflows/concat-web-admin-security-ci.yml
   engine:
     name: Engine (${{ matrix.crate }})
     runs-on: ubuntu-24.04
@@ -72,7 +76,7 @@ jobs:
       - run: python -m pip install PyYAML==6.0.2
       - run: python tools/run_verified_tests.py -- python -m unittest discover -s tools -p test_workflow_tools.py -v
   result:
-    needs: [source, windows, home, offline-zip, engine, workflow-tools]
+    needs: [source, windows, home, offline-zip, web-frontend, web-security, engine, workflow-tools]
     if: always()
     runs-on: ubuntu-24.04
     steps:

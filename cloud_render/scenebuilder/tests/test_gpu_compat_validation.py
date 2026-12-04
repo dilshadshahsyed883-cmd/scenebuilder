@@ -385,6 +385,7 @@ class GpuManifestValidationTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("PIL"), "caption glyph dependency unavailable")
     def test_supported_caption_alignment_is_preserved_and_rendered(self):
         positions = {}
+        coverage = {}
         for align in ("left", "center", "right"):
             with self.subTest(align=align):
                 document = minimal_project()
@@ -398,6 +399,8 @@ class GpuManifestValidationTests(unittest.TestCase):
                 bounds = tile.getchannel("A").getbbox()
                 self.assertIsNotNone(bounds)
                 positions[align] = (bounds[0], bounds[2])
+                coverage[align] = sum(value * count for value, count in
+                                      enumerate(tile.getchannel("A").histogram()))
         left, center, right = (positions[align] for align in ("left", "center", "right"))
         # Native alignment anchors the chosen block edge at the canvas center.
         self.assertGreater(left[0], center[0])
@@ -405,8 +408,12 @@ class GpuManifestValidationTests(unittest.TestCase):
         self.assertAlmostEqual(left[0], 960, delta=15)
         self.assertAlmostEqual((center[0] + center[1]) / 2, 960, delta=15)
         self.assertAlmostEqual(right[1], 960, delta=15)
-        self.assertEqual(left[1] - left[0], center[1] - center[0])
-        self.assertEqual(center[1] - center[0], right[1] - right[0])
+        # Half-pixel anchors can change antialiased bounds by one pixel.
+        # They must preserve the glyph dimensions and total visible coverage.
+        self.assertAlmostEqual(left[1] - left[0], center[1] - center[0], delta=1)
+        self.assertAlmostEqual(center[1] - center[0], right[1] - right[0], delta=1)
+        for align in ("left", "right"):
+            self.assertAlmostEqual(coverage[align] / coverage["center"], 1.0, delta=.01)
         self.assertAlmostEqual(left[0] - center[0], center[0] - right[0], delta=1)
 
     def test_seven_caption_looks_and_karaoke_timing_pass_worker_validation(self):

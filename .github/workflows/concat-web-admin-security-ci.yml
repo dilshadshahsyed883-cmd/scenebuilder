@@ -1,5 +1,6 @@
 name: Concat Web Admin security checks
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -14,7 +15,7 @@ defaults:
 permissions:
   contents: read
 concurrency:
-  group: concat-web-${{ github.workflow }}-${{ github.ref }}
+  group: concat-web-security-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   security:
@@ -26,9 +27,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -e '.[test]'
+        id: dependencies
       - name: Compile application
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python -m compileall -q app
       - name: Negative security acceptance tests
-        run: python -m unittest discover -s tests -p 'test_admin_security.py' -v
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest discover -s tests -p 'test_admin_security.py' -v
       - name: Baseline authentication regression tests
-        run: python -m unittest discover -s tests -p 'test_foundation.py' -v
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest discover -s tests -p 'test_foundation.py' -v

@@ -103,7 +103,7 @@ class StageTests(unittest.TestCase):
     def test_complete_verification_preserves_independent_required_groups(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/concat-complete-verification.yml").read_text())
         jobs = workflow["jobs"]
-        for name in ("source", "windows", "home", "engine", "workflow-tools"):
+        for name in ("source", "windows", "home", "offline-zip", "web-frontend", "web-security", "engine", "workflow-tools"):
             self.assertNotIn("needs", jobs[name])
         self.assertEqual(jobs["source"]["with"], {"orchestrate": False, "resume_from": "full"})
         self.assertFalse(jobs["engine"]["strategy"]["fail-fast"])
@@ -111,6 +111,19 @@ class StageTests(unittest.TestCase):
         self.assertIn("group['result'] != 'success'", jobs["result"]["steps"][0]["run"])
         home = yaml.safe_load((ROOT / ".github/workflows/concat-home-project-management-tests.yml").read_text())
         self.assertNotIn("needs", home["jobs"]["windows-recycle-bin"])
+
+    def test_reusable_web_stages_are_independent_and_keep_separate_concurrency(self):
+        groups = []
+        for path in ("concat-web-foundation-ci.yml", "concat-web-admin-security-ci.yml"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows" / path).read_text())
+            groups.append(workflow["concurrency"]["group"])
+            for job in workflow["jobs"].values():
+                self.assertTrue(any(s.get("id") == "dependencies" for s in job["steps"]))
+                for step in job["steps"]:
+                    if "name" in step:
+                        self.assertIn("!cancelled()", step["if"])
+                        self.assertIn("steps.dependencies.outcome == 'success'", step["if"])
+        self.assertNotEqual(*groups)
 
     def test_workflow_isolates_stages_and_keeps_summary_after_failure(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows" / planner.PLANNED).read_text())

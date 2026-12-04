@@ -3279,6 +3279,31 @@ impl NativeEditor for SavedEditor<'_>{
 #[cfg(test)]
 mod tests{
     #[test]
+    fn every_registered_png_decodes_and_materializes_through_the_native_asset_path() {
+        use super::*;
+        let project = tempfile::tempdir().unwrap();
+        let assets = concat_project::overlay_assets::builtin_catalog().unwrap();
+        let catalogue = overlay_asset_catalogue().unwrap();
+        assert_eq!(assets.len(), 56);
+        assert_eq!(catalogue.as_array().unwrap().len(), assets.len());
+        let mut ids = std::collections::HashSet::new();
+        for asset in assets {
+            assert!(ids.insert(asset.id.clone()), "duplicate {}", asset.id);
+            assert!(!asset.name.trim().is_empty() && !asset.category.trim().is_empty());
+            assert!(!asset.license.trim().is_empty());
+            let bytes = concat_project::overlay_assets::builtin_png(&asset.id).unwrap();
+            assert_eq!(overlay_png_dimensions(bytes).unwrap(), (asset.width, asset.height));
+            let path = concat_project::overlay_assets::materialize(project.path(), &asset.id).unwrap();
+            assert!(path.starts_with(project.path().canonicalize().unwrap().join("overlay-assets")));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(concat_project::overlay_assets::materialize(project.path(), &asset.id).unwrap(), path);
+            let row = catalogue.as_array().unwrap().iter().find(|row| row["id"] == asset.id).unwrap();
+            assert_eq!(row["prepareTool"], "overlay_asset_prepare");
+            assert_eq!(row["placementAction"], "overlay_add");
+        }
+    }
+
+    #[test]
     fn shared_asset_names_keep_legacy_and_content_identity(){
         let old=std::path::Path::new("overlay-assets/custom-hash.png");
         let new=std::path::Path::new("overlay-assets/sports-editorial-gradient--custom-hash.png");
