@@ -106,5 +106,401 @@
     "height": 216,
     "license": "CC0-1.0",
     "origin": "Original procedural artwork"
+  },
+  {
+    "id": "kraft-paper",
+    "name": "Kraft paper",
+    "category": "Paper & Editorial",
+    "width": 1440,
+    "height": 640,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "white-paper-strip",
+    "name": "White paper strip",
+    "category": "Paper & Editorial",
+    "width": 1440,
+    "height": 640,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "notebook-paper",
+    "name": "Notebook paper",
+    "category": "Paper & Editorial",
+    "width": 1440,
+    "height": 640,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "washi-tape",
+    "name": "Washi tape",
+    "category": "Paper & Editorial",
+    "width": 1440,
+    "height": 420,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "black-paper-rip",
+    "name": "Black paper rip",
+    "category": "Paper & Editorial",
+    "width": 1440,
+    "height": 640,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "receipt-paper",
+    "name": "Receipt paper",
+    "category": "Paper & Editorial",
+    "width": 1440,
+    "height": 640,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "curved-arrow",
+    "name": "Curved arrow",
+    "category": "Highlights & Graphics",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "double-arrow",
+    "name": "Double-ended arrow",
+    "category": "Highlights & Graphics",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "dashed-circle",
+    "name": "Dashed circle",
+    "category": "Highlights & Graphics",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "focus-rectangle",
+    "name": "Focus rectangle",
+    "category": "Highlights & Graphics",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "check-mark",
+    "name": "Check mark",
+    "category": "Highlights & Graphics",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "crosshair-target",
+    "name": "Crosshair target",
+    "category": "Highlights & Graphics",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "dry-brush",
+    "name": "Dry brush",
+    "category": "Highlights & Graphics",
+    "width": 1440,
+    "height": 480,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "ink-swipe",
+    "name": "Ink swipe",
+    "category": "Highlights & Graphics",
+    "width": 1440,
+    "height": 480,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "red-paint-streak",
+    "name": "Red paint streak",
+    "category": "Highlights & Graphics",
+    "width": 1440,
+    "height": 480,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "highlighter-strip",
+    "name": "Highlighter strip",
+    "category": "Highlights & Graphics",
+    "width": 1440,
+    "height": 480,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "chalk-underline",
+    "name": "Chalk underline",
+    "category": "Highlights & Graphics",
+    "width": 1440,
+    "height": 480,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "double-underline",
+    "name": "Double underline",
+    "category": "Highlights & Graphics",
+    "width": 1440,
+    "height": 480,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "diagonal-swipe",
+    "name": "Diagonal swipe",
+    "category": "Highlights & Graphics",
+    "width": 1440,
+    "height": 480,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "letterbox-frame",
+    "name": "Cinematic letterbox",
+    "category": "Frames & Borders",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "thin-white-border",
+    "name": "Thin white border",
+    "category": "Frames & Borders",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "viewfinder-frame",
+    "name": "Viewfinder frame",
+    "category": "Frames & Borders",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "instant-photo-frame",
+    "name": "Instant photo frame",
+    "category": "Frames & Borders",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "amber-light-leak",
+    "name": "Amber light leak",
+    "category": "Light & Atmosphere",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "blue-light-leak",
+    "name": "Blue light leak",
+    "category": "Light & Atmosphere",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "prism-flare",
+    "name": "Prism flare",
+    "category": "Light & Atmosphere",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "soft-spotlight",
+    "name": "Soft spotlight",
+    "category": "Light & Atmosphere",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "fine-film-grain",
+    "name": "Fine film grain",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "heavy-film-grain",
+    "name": "Heavy film grain",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "floating-dust",
+    "name": "Floating dust",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "vertical-film-wear",
+    "name": "Vertical film wear",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "grunge-edges",
+    "name": "Grunge edges",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "paper-fibers",
+    "name": "Paper fibers",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "ink-splatter",
+    "name": "Ink splatter",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "distressed-speckles",
+    "name": "Distressed speckles",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "cracked-surface",
+    "name": "Cracked surface",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "smudged-corners",
+    "name": "Smudged corners",
+    "category": "Textures",
+    "width": 1920,
+    "height": 1080,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "starburst-badge",
+    "name": "Starburst badge",
+    "category": "Decorative Shapes",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "speech-bubble",
+    "name": "Speech bubble",
+    "category": "Decorative Shapes",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "comic-burst",
+    "name": "Comic burst",
+    "category": "Decorative Shapes",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "map-pin",
+    "name": "Map pin",
+    "category": "Decorative Shapes",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "sparkle-cluster",
+    "name": "Sparkle cluster",
+    "category": "Decorative Shapes",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "ribbon-banner",
+    "name": "Ribbon banner",
+    "category": "Decorative Shapes",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
+  },
+  {
+    "id": "rating-stars",
+    "name": "Rating stars",
+    "category": "Decorative Shapes",
+    "width": 1280,
+    "height": 720,
+    "license": "CC0-1.0",
+    "origin": "Original procedural artwork"
   }
 ]
