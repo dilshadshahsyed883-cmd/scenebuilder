@@ -32,6 +32,30 @@ use crate::panes::Msg;
 use crate::studio::Studio;
 use crate::ui::{SoundCardData, VoiceCardData};
 
+// Reuse a project sound only when its bytes match, not merely its name
+// and length. Read in bounded chunks even for long imported audio.
+fn same_sound_file(left: &Path, right: &Path) -> std::io::Result<bool> {
+    use std::io::{BufRead, BufReader};
+    let meta = std::fs::symlink_metadata(right)?;
+    if !meta.is_file() || meta.file_type().is_symlink()
+        || std::fs::metadata(left)?.len() != meta.len() {
+        return Ok(false);
+    }
+    let mut a = BufReader::new(std::fs::File::open(left)?);
+    let mut b = BufReader::new(std::fs::File::open(right)?);
+    loop {
+        let x = a.fill_buf()?;
+        let y = b.fill_buf()?;
+        if x.is_empty() || y.is_empty() {
+            return Ok(x.is_empty() && y.is_empty());
+        }
+        let n = x.len().min(y.len());
+        if x[..n] != y[..n] { return Ok(false); }
+        a.consume(n);
+        b.consume(n);
+    }
+}
+
 /// The prefix of a card id on the Mine shelf.
 const MINE: &str = "mine-";
 /// The prefix of a card id on the Concat shelf.
@@ -684,8 +708,8 @@ impl Studio {
 
     /// The bin's id for a library sound in this project: its copy in the
     /// project's `audio` folder, made and imported when it is not there
-    /// yet. A file of that name that is not this sound - another size -
-    /// leaves it alone and the copy takes a numbered name.
+    /// yet. A file of that name that is not this sound is left alone
+    /// and the copy takes a numbered name.
     fn adopt_sound(&mut self, name: &str, path: &Path) -> Result<String, String> {
         let project = self
             .session
@@ -693,9 +717,8 @@ impl Studio {
             .map(|session| PathBuf::from(session.path()))
             .ok_or_else(|| t("sounds.openProjectFirst"))?;
         let folder = project.join("audio");
-        let size = std::fs::metadata(path)
-            .map_err(|error| format!("{}: {error}", path.display()))?
-            .len();
+        std::fs::metadata(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         let stem = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -706,11 +729,32 @@ impl Studio {
             .unwrap_or_default();
         let mut target = folder.join(format!("{stem}{extension}"));
         let mut n = 2;
-        while target.exists()
-            && std::fs::metadata(&target).map(|meta| meta.len()).ok() != Some(size)
-        {
-            target = folder.join(format!("{stem} {n}{extension}"));
-            n += 1;
+        loop {
+            match std::fs::symlink_metadata(&target) {
+                Ok(_) if same_sound_file(path, &target).unwrap_or(false) => break,
+                Ok(_) => {
+                    target = folder.join(format!("{stem} {n}{extension}"));
+                    n += 1;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir_all(&folder)
+                        .map_err(|error| tf("sounds.couldNotCopy", &[&name, &error]))?;
+                    let mut input = std::fs::File::open(path)
+                        .map_err(|error| tf("sounds.couldNotCopy", &[&name, &error]))?;
+                    let mut output = match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+                        Ok(file) => file,
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => return Err(tf("sounds.couldNotCopy", &[&name, &error])),
+                    };
+                    if let Err(error) = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all()) {
+                        drop(output);
+                        let _ = std::fs::remove_file(&target);
+                        return Err(tf("sounds.couldNotCopy", &[&name, &error]));
+                    }
+                    break;
+                }
+                Err(error) => return Err(tf("sounds.couldNotCopy", &[&name, &error])),
+            }
         }
         let target_text = target.to_string_lossy().into_owned();
         if let Some(item) = self
@@ -720,11 +764,6 @@ impl Studio {
             .find(|item| item.path == target_text)
         {
             return Ok(item.id.clone());
-        }
-        if !target.exists() {
-            std::fs::create_dir_all(&folder)
-                .and_then(|()| std::fs::copy(path, &target).map(drop))
-                .map_err(|error| tf("sounds.couldNotCopy", &[&name, &error]))?;
         }
         let summary = concat_host::media::probe(&target_text)?;
         let mut item = summary.to_new_media();
