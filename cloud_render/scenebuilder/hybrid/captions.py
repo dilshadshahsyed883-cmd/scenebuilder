@@ -166,8 +166,13 @@ class CaptionStyle:
     backdrop: CaptionAccent | None = None
     mask: object | None = None
     mask_motion: tuple | None = None
+    # Hashable normalized style for authored text requiring native tracking.
+    # Ordinary SRT, karaoke and zero-tracking titles retain the existing path.
+    native_title: str | None = None
 
     def __post_init__(self):
+        if self.native_title is not None and (self.anchor is None or not isinstance(self.native_title,str)):
+            raise ValueError("Native title rasterization requires a normalized title style and anchor")
         if type(self.background_fit) is not bool:
             raise ValueError("Invalid caption background fit flag")
         if type(self.max_lines) is not int or not 0 <= self.max_lines <= 3 or not isfinite(self.word_spacing) or not 0 <= self.word_spacing <= 16384:
@@ -309,10 +314,44 @@ def _with_accents(texture, style, frame_width, frame_height, words_height):
     return out
 
 
+def _native_title_texture(cue, active, style, frame_width, frame_height):
+    """Render the authored title with the exact shared native glyph layout.
+
+    The frame-sized transparent surface preserves the native alignment anchor
+    and mask coordinate space. The existing CUDA compositor owns motion and
+    blending. A missing/failing painter is an explicit error, never fallback.
+    """
+    import io
+    import json
+    import subprocess
+    from PIL import Image
+
+    if active is not None or cue.words:
+        raise ValueError("Native tracked title does not support timed karaoke")
+    authored=json.loads(style.native_title)
+    authored["content"]=cue.text
+    request=json.dumps({"width":frame_width,"height":frame_height,"style":authored},
+                       allow_nan=False).encode("utf-8")
+    try:
+        result=subprocess.run(["concat-title-raster"],input=request,capture_output=True,
+                              check=True,timeout=30)
+        with Image.open(io.BytesIO(result.stdout)) as image:
+            if image.size!=(frame_width,frame_height):
+                raise ValueError("Native title rasterizer returned incorrect dimensions")
+            texture=image.convert("RGBA")
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise ValueError(f"Native title rasterization failed for cue {cue.number}") from exc
+    if style.opacity != 1:
+        texture.putalpha(texture.getchannel("A").point(lambda value: round(value*style.opacity)))
+    return texture
+
+
 def _glyph_texture(cue: Cue, active: int | None, style: CaptionStyle,
                    frame_width: int, frame_height: int):
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+    if style.native_title is not None:
+        return _native_title_texture(cue,active,style,frame_width,frame_height)
     from .font_layout import FontLayout
     px = style.padding if style.padding_x is None else style.padding_x
     py = style.padding if style.padding_y is None else style.padding_y

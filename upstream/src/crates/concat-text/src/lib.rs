@@ -45,7 +45,8 @@ use unicode_script::{Script, UnicodeScript};
 /// How a title's lines sit within their block, and which point of the block
 /// the clip's position holds still: its left edge, its centre or its right
 /// edge. See the module docs.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Align {
     /// Lines share a left edge, and the block's left edge is the anchor.
     Left,
@@ -59,7 +60,8 @@ pub enum Align {
 /// Everything about a title's look. Mirrors the document's text style field
 /// for field so the host can copy it across; this crate does not depend on
 /// the document.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TitleStyle {
     pub decoration: Option<Accent>,
     pub background_fit: bool,
@@ -112,7 +114,8 @@ pub struct TitleStyle {
 }
 
 /// Native title painter accent, in the document's normalized units.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Accent {
     pub kind:u8, pub color:String, pub width:f64, pub height:f64, pub spacing:f64,
     pub offset_x:f64, pub offset_y:f64, pub opacity:f64, pub feather:f64,
@@ -447,6 +450,11 @@ impl Fonts {
     /// the bundled ones lack.
     pub fn new() -> Fonts {
         Fonts::with_system(true)
+    }
+
+    /// Portable worker rendering must never depend on host-installed fonts.
+    pub fn bundled() -> Fonts {
+        Fonts::with_system(false)
     }
 
     /// The faces titles can use, the machine's own among them or not. The

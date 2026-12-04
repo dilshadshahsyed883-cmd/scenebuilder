@@ -17,7 +17,7 @@ from .viewport import Viewport, parse_viewport
 from .canvas_shapes import Rectangle, RectangleMask, parse_shape, parse_mask
 from .particles import PARTICLE_IDS, ParticleEffect, parse_effect
 from .captions import CaptionAccent, CaptionStyle, Cue, WordTiming
-from .fonts import resolve_font
+from .fonts import resolve_font, CANONICAL, ALIASES, DEFAULT_FAMILY
 from .contract import FrameSpan
 from .filters import FilterSettings
 from .adjust import ADJUST, Adjust, parse_adjust
@@ -959,15 +959,14 @@ def _caption(clip, first, end, index, track_rank):
     style = clip.get("text")
     if not isinstance(style, dict) or not isinstance(style.get("content"), str):
         raise ValueError(f"Invalid caption text on clip {ident}")
-    # The Rust serializer writes every TextStyle field. Accept the native
-    # defaults where they have no visible effect and reject changed styles
-    # that the worker cannot faithfully draw.
-    neutral = {"tracking": 0}
+    # Keep unsupported fields fail-closed. Nonzero authored-title tracking
+    # uses the desktop's shared glyph shaper instead of approximating spacing
+    # with isolated Pillow characters.
     supported = {"content", "fontFamily", "fontSize", "fontWeight", "italic", "color",
                  "opacity", "strokeWidth", "strokeColor", "shadow", "align",
-                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "wordSpacing", "maxLines", "decoration", "backdrop", "backgroundFit"}
-    for name, value in style.items():
-        if name not in supported and (name not in neutral or value != neutral[name]):
+                 "background", "backgroundRadius", "backgroundPaddingX", "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground", "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "wordSpacing", "maxLines", "decoration", "backdrop", "backgroundFit", "tracking"}
+    for name in style:
+        if name not in supported:
             raise ValueError(f"Unsupported caption styling {name} on clip {ident}")
     family = style.get("fontFamily", "Hanken Grotesk")
     try:
@@ -987,6 +986,14 @@ def _caption(clip, first, end, index, track_rank):
     karaoke = style.get("karaoke", False)
     if type(karaoke) is not bool:
         raise ValueError(f"Invalid caption karaoke on clip {ident}")
+    tracking=number(style.get("tracking",0),"text tracking")
+    if not -1 <= tracking <= 1:
+        raise ValueError(f"Unsupported caption styling tracking on clip {ident}")
+    if tracking and (karaoke or style.get("karaokeWords") or clip.get("captionWords")
+                     or "gpuCaptionSource" in clip or "canvasOwner" in clip):
+        raise ValueError(f"Unsupported caption styling tracking on timed or Canvas text {ident}")
+    if tracking and not shutil.which("concat-title-raster"):
+        raise ValueError(f"Unsupported caption styling tracking on clip {ident}: shared title rasterizer is not installed")
     shadow = style.get("shadow", True)
     if type(shadow) is not bool:
         raise ValueError(f"Invalid caption shadow on clip {ident}")
@@ -1107,6 +1114,33 @@ def _caption(clip, first, end, index, track_rank):
         return CaptionAccent(value.get("kind",0), _caption_color(value.get("color","#F6C648"),field,ident),
                              value.get("width",.3),value.get("height",.018),value.get("spacing",.012),
                              value.get("offsetX",0),value.get("offsetY",0),value.get("opacity",.9),value.get("feather",.25))
+    decoration,backdrop=accent("decoration"),accent("backdrop")
+    native_title=None
+    if tracking:
+        def hex_color(rgba):
+            return "#"+bytes(rgba).hex()
+        def native_accent(value):
+            if value is None:
+                return None
+            return {"kind":value.kind,"color":hex_color(value.color),"width":value.width,
+                    "height":value.height,"spacing":value.spacing,"offsetX":value.offset_x,
+                    "offsetY":value.offset_y,"opacity":value.opacity,"feather":value.feather}
+        normalized=family.strip().strip('"').strip("'").strip().casefold()
+        portable_family=CANONICAL.get(normalized,ALIASES.get(normalized,DEFAULT_FAMILY))
+        # Keep normalized authoring units, not rounded Pillow pixel sizes.
+        # The compositor continues to own opacity, placement and animation.
+        native_title=json.dumps({
+            "fontFamily":portable_family,"fontSize":style.get("fontSize",.045),
+            "fontWeight":style.get("fontWeight",600),"italic":style.get("italic",False),
+            "color":hex_color(fill),"align":align,"strokeWidth":style.get("strokeWidth",0),
+            "strokeColor":hex_color(outline),"shadow":shadow,"background":style.get("background",""),
+            "backgroundRadius":radius,"backgroundPaddingX":style.get("backgroundPaddingX",.0315),
+            "backgroundPaddingY":style.get("backgroundPaddingY",.018),
+            "backgroundFit":style.get("backgroundFit",True),"lineHeight":line_height,
+            "tracking":tracking,"wordSpacing":word_spacing,"maxLines":max_lines,
+            "maxWidth":max_width,"maxHeight":max_height,
+            "decoration":native_accent(decoration),"backdrop":native_accent(backdrop),
+        },sort_keys=True,allow_nan=False)
     caption_style = CaptionStyle(font=str(font), font_size=size, fill=fill,
                                  outline=outline, background=background,
                                  highlight=highlight, word_background=word_background,
@@ -1117,8 +1151,8 @@ def _caption(clip, first, end, index, track_rank):
                                  anchor=(anchor_x, anchor_y), shadow=shadow,
                                  opacity=opacity * clip_opacity, track_rank=track_rank,
                                  align=align, line_height=line_height, word_spacing=word_spacing*HEIGHT, max_lines=max_lines, motion=motion,
-                                 decoration=accent("decoration"),backdrop=accent("backdrop"),
-                                 background_fit=style.get("backgroundFit",True),
+                                 decoration=decoration,backdrop=backdrop,
+                                 background_fit=style.get("backgroundFit",True),native_title=native_title,
                                  mask=parse_mask(clip.get("mask")),
                                  mask_motion=(tuple(sorted(_mask_tracks(clip, ident).items())), first, end)
                                      if clip.get("mask") is not None else None)
