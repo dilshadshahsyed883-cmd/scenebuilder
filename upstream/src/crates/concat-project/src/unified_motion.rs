@@ -195,13 +195,27 @@ fn soft_limit(value:f64,limit:f64)->f64{
     let width=limit-knee;
     value.signum()*(knee+width*((magnitude-knee)/width).tanh())
 }
-// Curves that already return to their starting pose must not be traversed
-// twice: doing so doubles their cadence and can erase the central pulse.
-fn natural_return(index:i32)->bool{
+// An oscillator, damped release or multi-leg journey already has its own
+// chronology. Reversing it doubles the cadence and can turn decay into
+// growing oscillation or replay an impact backwards. Only simple directional
+// curves need a forward/reverse traversal for their Combo variant.
+fn single_traversal(index:i32)->bool{
     matches!(curve(index),Some(Curve::Basic(MotionPreset::OpacityPulse)
-        |Curve::Physics(PhysicsPreset::FloatingBob|PhysicsPreset::OrbitMotion)
+        |Curve::Physics(_)
         |Curve::Path(CanvasMotionPreset::BoomerangReturn|CanvasMotionPreset::BreathingLoop
-            |CanvasMotionPreset::FloatingLoop|CanvasMotionPreset::InHoldOut|CanvasMotionPreset::PushPullZoom)))
+            |CanvasMotionPreset::FloatingLoop|CanvasMotionPreset::InHoldOut|CanvasMotionPreset::PushPullZoom
+            |CanvasMotionPreset::CenterPop|CanvasMotionPreset::SpringSettle
+            |CanvasMotionPreset::MagneticDock|CanvasMotionPreset::PinballJourney
+            |CanvasMotionPreset::CornerRelay|CanvasMotionPreset::OrbitIn|CanvasMotionPreset::SpiralZoom
+            |CanvasMotionPreset::FocusJourney|CanvasMotionPreset::StaircaseMotion
+            |CanvasMotionPreset::WaveSurf|CanvasMotionPreset::RailSwitch|CanvasMotionPreset::Alternating)))
+}
+fn preferred_samples(index:i32)->usize{
+    match curve(index){
+        Some(Curve::Physics(_))=>24,
+        Some(Curve::Path(_))=>16,
+        _=>8,
+    }
 }
 fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>,index:i32)->[f64;5]{
     let mut result=[0.0;5];
@@ -228,8 +242,12 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>,index
             Phase::Combo=>{
                 // Smooth forward/reverse traversal, returning to the neutral
                 // pose at both ends. There is no terminal hold or reset jump.
-                let u=if natural_return(index){t}else{0.5-0.5*(std::f64::consts::TAU*t).cos()};
-                let weight=smooth((2.0*t).min(2.0*(1.0-t)));
+                let single=single_traversal(index);
+                let u=if single{t}else{0.5-0.5*(std::f64::consts::TAU*t).cos()};
+                // Preserve the authored interior of a one-way physics/path
+                // curve. Only its edges need to be blended to the baseline.
+                let ramp=if single{0.20}else{0.50};
+                let weight=smooth((t/ramp).min((1.0-t)/ramp).clamp(0.0,1.0));
                 neutral+(channel(local,p,u)-neutral)*weight
             }
         };
@@ -387,12 +405,14 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let middle_end=(duration-b).max(a);
     let middle=middle_end-a;
     let mut segments:Vec<(Phase,Slot,f64,f64)>=Vec::new();
+    let mut combo_span=None;
     if let Some(slot)=slots.entrance{segments.push((Phase::In,slot,0.0,a));}
     if let Some(slot)=slots.combo.filter(|_|middle>0.0){
         let cycles=(middle/7.0).ceil().max(1.0);
         // At least five intervals preserve interior motion in each cycle.
         if cycles>MAX_INTERVALS as f64/5.0{return Err(error("Clip exceeds native seamless-cycle sampling budget"));}
         let cycles=cycles as usize;
+        combo_span=Some(middle/cycles as f64);
         let boundary=|i:usize|if i==0{a}else if i==cycles{middle_end}else{a+middle*i as f64/cycles as f64};
         for c in 0..cycles{segments.push((Phase::Combo,slot,boundary(c),boundary(c+1)));}
     }
@@ -401,25 +421,43 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     // Reserve room for neutral gaps and endpoints. Distribute remaining
     // samples by each segment's unmet demand, not equally by phase count.
     let budget=MAX_INTERVALS.saturating_sub(2);
-    let mut steps:Vec<usize>=segments.iter().map(|(phase,_,_,_)|if *phase==Phase::Combo{5}else{2}).collect();
-    let desired:Vec<usize>=segments.iter().zip(&steps).map(|((_,_,first,end),minimum)|
-        (((end-first)*SAMPLES_PER_SECOND).ceil() as usize).max(*minimum).min(budget)).collect();
-    let mut used:usize=steps.iter().sum();
+    // Allocate once per phase group. Every repeated Combo gets precisely
+    // the same count and primitive duration, even when the budget is tight.
+    let groups:[Phase;3]=[Phase::In,Phase::Combo,Phase::Out];
+    let mut counts=[0usize;3];
+    let mut desired=[0usize;3];
+    let mut steps=[0usize;3];
+    for (phase,slot,first,end) in &segments{
+        let g=groups.iter().position(|p|p==phase).unwrap();
+        let span=if *phase==Phase::Combo{combo_span.unwrap_or(end-first)}else{end-first};
+        counts[g]+=1;
+        steps[g]=if *phase==Phase::Combo{5}else{2};
+        desired[g]=((span*SAMPLES_PER_SECOND).ceil() as usize)
+            .max(preferred_samples(slot.preset_index)).min(budget);
+    }
+    let mut used:usize=(0..3).map(|i|steps[i]*counts[i]).sum();
     if used>budget{return Err(error("Clip exceeds native seamless-cycle sampling budget"));}
     while used<budget{
-        let next=(0..steps.len()).filter(|&i|steps[i]<desired[i])
+        let next=(0..3).filter(|&i|counts[i]>0&&steps[i]<desired[i]&&counts[i]<=budget-used)
             .max_by(|&i,&j|(desired[i]*steps[j]).cmp(&(desired[j]*steps[i])));
         let Some(i)=next else{break;};
-        steps[i]+=1;used+=1;
+        steps[i]+=1;used+=counts[i];
     }
     let mut samples=Vec::new();
     let neutral=CHANNELS.map(|p|base.constant(p));
     if segments[0].2>0.0{push_sample(&mut samples,0.0,neutral,true);}
-    for ((phase,slot,first,end),steps) in segments.into_iter().zip(steps){
+    let combo_template=slots.combo.zip(combo_span).map(|(slot,span)|template(base,slot.preset_index,span)).transpose()?;
+    for (phase,slot,first,end) in segments{
         let span=end-first;
-        let local=template(base,slot.preset_index,span)?;
+        let steps=steps[groups.iter().position(|p|*p==phase).unwrap()];
+        let local=if phase==Phase::Combo{combo_template.clone().ok_or_else(||error("Missing Combo curve"))?}
+            else{template(base,slot.preset_index,span)?};
         for i in 0..=steps{
-            let t=i as f64/steps as f64;
+            // Include the exact midpoint even for an odd budget. The two
+            // halves use the same normalized grid in every repeated cycle.
+            let half=steps/2;
+            let t=if i<=half{0.5*i as f64/half as f64}
+                else{0.5+0.5*(i-half) as f64/(steps-half) as f64};
             let at=if i==0{first}else if i==steps{end}else{first+span*t};
             let neutral_edge=(phase!=Phase::Out&&i==steps)||(phase!=Phase::In&&i==0);
             let value=if neutral_edge{neutral}else{pose(base,&local,phase,t,geometry,slot.preset_index)};
