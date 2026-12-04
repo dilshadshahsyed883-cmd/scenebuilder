@@ -140,6 +140,22 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
     write_parent_geometries(staged.active_mut(),&geometries)?;
     let next=nodes(staged.active())?;
     let window=next.get(id).ok_or_else(||refused("Missing compound window"))?;
+    // Existing leaf-owned boundary cuts cannot silently migrate to a new
+    // parent seam. Until explicit parent-owned cuts exist, retain only cuts
+    // whose endpoint remains on the corresponding visible boundary.
+    for incoming in &staged.active().clips{
+        let Some(cut)=incoming.transition_in.as_ref()else{continue;};
+        let Some(outgoing)=staged.active().clips.iter().filter(|c|
+            c.track_id==incoming.track_id&&c.start<incoming.start-1e-6)
+            .max_by(|a,b|a.start.total_cmp(&b.start))else{continue;};
+        let enters=contains(incoming,id)&&!contains(outgoing,id);
+        let exits=contains(outgoing,id)&&!contains(incoming,id);
+        if (enters&&(incoming.start-window.origin).abs()>1e-6)
+            ||(exits&&(incoming.start-window.origin-window.duration).abs()>1e-6)
+            ||((enters||exits)&&cut.duration>window.duration+1e-6){
+            return Err(refused("Remove the existing boundary transition before changing the compound seam"));
+        }
+    }
     if let Some(style)=styles.get_mut(id){
         if style.has_animation() && (node.origin!=window.origin||node.duration!=window.duration){
             style.animation_clock=Some(style.clock(node.duration).rewindow(node.origin,window.origin)?);
