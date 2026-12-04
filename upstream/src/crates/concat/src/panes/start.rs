@@ -113,6 +113,7 @@ pub const REPOSITORY: &str = "https://github.com/jub0t/Concat";
 /// "shortcuts" is not here: it opens Settings, not a page.
 pub fn link(name: &str) -> Option<String> {
     Some(match name {
+        "concat-server" => "https://concat.scenebuilder.online/auth/login".to_owned(),
         "guides" => format!("{SITE}/guides/"),
         "first-edit" => format!("{SITE}/guides/first-edit/"),
         "report" => format!("{SITE}/guides/report-a-problem/"),
@@ -738,6 +739,10 @@ mod tests {
         assert_eq!(
             link("release-notes").unwrap(),
             format!("{REPOSITORY}/releases/tag/v{}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            link("concat-server").as_deref(),
+            Some("https://concat.scenebuilder.online/auth/login")
         );
         assert_eq!(link("nowhere"), None);
     }

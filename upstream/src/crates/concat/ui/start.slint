@@ -29,9 +29,8 @@ import { SegmentedControl } from "primitives/segmented-control.slint";
 //   with their running time, edit time and frame, hover actions to show
 //   one in its folder, a missing folder shown as missing, and
 //   a search and a sort once there are more than a page of them;
-// - learn and community: the guides, the first edit, the shortcuts, the
-//   repository, the Discord and how to report a problem, as cards that
-//   open in the browser, and the version with its release notes.
+// - learn and community: the Concat Server login, keyboard shortcuts,
+//   and the installed application version.
 //
 // The settings are behind the title strip's gear, as they are in the
 // editor.
@@ -1477,37 +1476,6 @@ component LearnCard inherits Pressable {
     }
 }
 
-// A word that goes somewhere: the version line's release notes.
-component TextLink inherits Pressable {
-    in property <string> text;
-
-    label: root.text;
-    radius: Theme.r-xs;
-    width: link-text.preferred-width + 14px;
-    height: 22px;
-
-    HorizontalLayout {
-        alignment: start;
-        spacing: 3px;
-
-        link-text := Text {
-            text: root.text;
-            color: root.lit ? Theme.fg : Theme.fg-muted;
-            font-size: Theme.fs-sm;
-            vertical-alignment: center;
-        }
-
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                glyph: Glyph.arrow-up-right;
-                size: 11px;
-                tint: root.lit ? Theme.fg : Theme.fg-dim;
-            }
-        }
-    }
-}
-
 // The section headings: a title, and room at the end of its row for what
 // works on the section - the search and the sort.
 component SectionHead inherits HorizontalLayout {
@@ -1620,14 +1588,9 @@ component EmptyProjects inherits Rectangle {
     }
 }
 
-// The line at the foot of the page: which Concat this is, and what changed
-// in it.
+// The installed SceneBuilder version, without an upstream release link.
 component VersionLine inherits HorizontalLayout {
     in property <string> version;
-
-    callback notes();
-
-    spacing: 10px;
 
     VerticalLayout {
         alignment: center;
@@ -1639,21 +1602,6 @@ component VersionLine inherits HorizontalLayout {
         }
     }
 
-    VerticalLayout {
-        alignment: center;
-        Rectangle {
-            width: 3px;
-            height: 3px;
-            border-radius: 1.5px;
-            background: Theme.fg-dim;
-        }
-    }
-
-    TextLink {
-        text: I18n.t1("start.whatsNew", root.version);
-        clicked => { root.notes(); }
-    }
-
     Rectangle { horizontal-stretch: 1; }
 }
 
@@ -1662,32 +1610,16 @@ component VersionLine inherits HorizontalLayout {
 // a list. The phone has no Shortcuts page in its Settings, so it has no
 // card for one.
 global Learn {
-    out property <LearnItem> docs: {
-        name: "guides", glyph: Glyph.book, external: true,
-        title: I18n.t("start.documentation"), note: I18n.t("start.documentationNote"),
-    };
-    out property <LearnItem> guide: {
-        name: "first-edit", glyph: Glyph.circle-play, external: true,
-        title: I18n.t("start.firstEdit"), note: I18n.t("start.firstEditNote"),
+    out property <LearnItem> server: {
+        name: "concat-server", glyph: Glyph.arrow-up-right, external: true,
+        title: "Concat Server", note: "concat.scenebuilder.online",
     };
     out property <LearnItem> keys: {
         name: "shortcuts", glyph: Glyph.keyboard, external: false,
         title: I18n.t("start.keyboardShortcuts"), note: I18n.t("start.keyboardShortcutsNote"),
     };
-    out property <LearnItem> code: {
-        name: "github", glyph: Glyph.github, external: true,
-        title: "GitHub", note: I18n.t("start.githubNote"),
-    };
-    out property <LearnItem> chat: {
-        name: "discord", glyph: Glyph.discord, external: true,
-        title: "Discord", note: I18n.t("start.discordNote"),
-    };
-    out property <LearnItem> report: {
-        name: "report", glyph: Glyph.bug, external: true,
-        title: I18n.t("start.reportProblem"), note: I18n.t("start.reportProblemNote"),
-    };
-    out property <[LearnItem]> desk: [docs, guide, keys, code, chat, report];
-    out property <[LearnItem]> phone: [docs, guide, code, chat, report];
+    out property <[LearnItem]> desk: [server, keys];
+    out property <[LearnItem]> phone: [server];
 }
 
 // The learn cards as a grid of rows, for the wide page under the projects
@@ -1951,7 +1883,6 @@ component WideHome inherits Rectangle {
                     VersionLine {
                         padding-top: 8px;
                         version: root.version;
-                        notes => { root.link("release-notes"); }
                     }
                 }
             }
@@ -2005,7 +1936,6 @@ component WideHome inherits Rectangle {
                         padding-top: 8px;
                         padding-bottom: 4px;
                         version: root.version;
-                        notes => { root.link("release-notes"); }
                     }
                 }
             }
@@ -2226,7 +2156,6 @@ component NarrowHome inherits Rectangle {
 
             VersionLine {
                 version: root.version;
-                notes => { root.link("release-notes"); }
             }
         }
     }
