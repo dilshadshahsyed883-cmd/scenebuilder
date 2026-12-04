@@ -697,7 +697,12 @@ impl Api {
         self.verify_disk_revision(path)?;
         let session=self.session_mut(path)?;
         let checkpoint=session.transaction_checkpoint();
-        let result=stage(session);
+        // The outer MCP server catches tool panics, but only this boundary
+        // owns the checkpoint. Restore it before returning any staged panic.
+        let result=match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||stage(session))){
+            Ok(result)=>result,
+            Err(_)=>Err(ApiError::failed("Native production staging panicked; transaction rolled back")),
+        };
         if result.is_err(){
             session.finish_transaction(checkpoint,false);
             return result;
