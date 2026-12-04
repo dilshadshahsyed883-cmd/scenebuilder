@@ -1902,6 +1902,7 @@ component AnimationFavoriteCards inherits Rectangle {
     in property <[AnimationCardData]> canvas;
     in property <bool> favorites-only: false;
     in property <string> query: "";
+    in property <int> category: 0;
     callback picked(index: int);
     callback starred(index: int);
 
@@ -1929,11 +1930,38 @@ component AnimationFavoriteCards inherits Rectangle {
         return root.query.is-empty
             || name.to-lowercase().replace-all(root.query.to-lowercase(), "") != name.to-lowercase();
     }
+    pure function category-for(index: int) -> int {
+        if Keyframes.animation-phase == 1 {
+            return index == 8 || index == 25 ? 1
+                : index == 0 || index == 3 || index == 6 || index == 13
+                    || (index >= 14 && index <= 16) || index == 33 ? 2
+                : index == 7 || (index >= 9 && index <= 12)
+                    || (index >= 18 && index <= 22) ? 3
+                : index == 2 || index == 4 || index == 23 || index == 30
+                    || index == 32 || index == 36 ? 4
+                : index == 45 || index == 47 ? 5 : 0;
+        }
+        if Keyframes.animation-phase == 2 {
+            return index == 41 ? 1
+                : index == 37 ? 2
+                : index == 17 || (index >= 18 && index <= 21)
+                    || (index >= 38 && index <= 40) ? 3
+                : index == 36 || index == 42 || index == 43 ? 4
+                : index == 30 || index == 32 ? 5 : 0;
+        }
+        return index == 27 || index == 31 || index == 50 ? 1
+            : index == 1 || index == 2 || index == 5 ? 2
+            : index == 26 || index == 44 || index == 48 || index == 49 ? 3
+            : index == 34 || index == 46 || index == 52 || index == 57 ? 4
+            : index == 24 || index == 28 || index == 29 || index == 35
+                || index == 51 || (index >= 53 && index <= 56) || index == 58 ? 5 : 0;
+    }
     pure function eligible(index: int) -> bool {
         return index >= 0 && index < 59
             && (Keyframes.animation-phase == 1 ? Keyframes.animation-in-compatible[index]
                 : Keyframes.animation-phase == 2 ? Keyframes.animation-out-compatible[index]
                 : Keyframes.animation-combo-compatible[index])
+            && (root.category == 0 || root.category-for(index) == root.category)
             && (!root.favorites-only || Keyframes.physics-favourites[index])
             && root.matches(root.name-for(index));
     }
@@ -2282,6 +2310,12 @@ export component MediaPane inherits Rectangle {
     }
     property <int> animation-filter: 0;
     property <string> animation-query: "";
+    property <int> animation-category: 0;
+    property <[string]> animation-categories: Keyframes.animation-phase == 1
+        ? ["All Categories", "Fade & Reveal", "Zoom & Pop", "Slide & Fly-in", "Spring & Bounce", "Orbit & Glide"]
+        : Keyframes.animation-phase == 2
+            ? ["All Categories", "Fade & Dissolve", "Zoom & Pull-away", "Slide & Fly-out", "Spin & Tumble", "Drop & Recoil"]
+            : ["All Categories", "Breathing & Floating", "Pendulum & Swing", "Boomerang & Return", "Orbit & Spiral", "Multi-point Paths"];
     changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 1; }
     property <[AnimationCardData]> animation-basic-cards: [
         {index: 0, name: "Spring Zoom", art: @image-url("../assets/animation-card-0.svg")},
@@ -3446,10 +3480,16 @@ export component MediaPane inherits Rectangle {
                         current: Keyframes.animation-phase == 0 ? 2 : Keyframes.animation-phase - 1;
                         changed(index) => {
                             Keyframes.animation-phase = index == 2 ? 0 : index + 1;
+                            root.animation-category = 0;
                             if index == 2 { Keyframes.inspect(Keyframes.animation-full-index); }
                             if index == 0 { Keyframes.inspect(Keyframes.animation-in-index); }
                             if index == 1 { Keyframes.inspect(Keyframes.animation-out-index); }
                         }
+                    }
+                    Select {
+                        options: root.animation-categories;
+                        current: root.animation-category;
+                        changed(index) => { root.animation-category = index; }
                     }
                     SearchField {
                         text: root.animation-query;
@@ -3462,6 +3502,7 @@ export component MediaPane inherits Rectangle {
                         canvas: root.animation-canvas-cards;
                         query: root.animation-query;
                         favorites-only: root.animation-filter == 1;
+                        category: root.animation-category;
                         picked(index) => { root.pick-motion(index); }
                         starred(index) => { Keyframes.toggle-physics-favourite(index); }
                     }
