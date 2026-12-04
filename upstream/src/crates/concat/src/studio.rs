@@ -4979,7 +4979,7 @@ impl Studio {
 
     // Smart template inspector uses the existing catalogue row model, with
     // group = native layer index, category = override field and description = draft value.
-    pub(crate) fn smart_template_draft(&self,id:&str)->Result<(f32,Vec<CatalogueEntryData>),String>{
+    pub(crate) fn smart_template_draft(&self,id:&str)->Result<(f32,i32,Vec<CatalogueEntryData>),String>{
         let name=id.strip_prefix("custom:").ok_or("Choose a saved template")?;
         let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
         let recipe=lib.templates.get(name).ok_or("Template no longer exists")?;
@@ -5004,7 +5004,7 @@ impl Studio {
             }
         }
         let duration=recipe["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0).ok_or("Invalid saved template duration")?;
-        Ok((duration as f32,rows))
+        Ok((duration as f32,layers.len() as i32,rows))
     }
 
     fn selected_template_instance(&self)->Option<(String,Vec<CatalogueEntryData>)>{
@@ -5495,6 +5495,39 @@ impl Studio {
         if let Ok(assets)=concat_project::overlay_assets::builtin_catalog(){for asset in assets{push(format!("png:{}",asset.id),asset.name,asset.category,1);}}
         for name in self.prefs.overlay_presets.keys(){push(format!("custom:{name}"),name.clone(),"Custom".into(),2);}
         rows
+    }
+
+    fn typography_save_target(&self)->Option<(String,bool)>{
+        if self.session.is_none()||self.compound_edit_scope.is_some(){return None;}
+        let first=self.selection.first().and_then(|id|self.clip(id))?;
+        let group=concat_project::drag_edit::group_of(first);
+        let members=if let Some(group)=group{
+            if self.selection.iter().any(|id|self.clip(id).and_then(concat_project::drag_edit::group_of)!=Some(group)){return None;}
+            self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>()
+        }else{
+            if self.selection.len()!=1{return None;}
+            vec![first]
+        };
+        let title=|c:&Clip|c.kind==model::ClipKind::Text&&!c.extra.contains_key("canvasOwner")&&!c.extra.contains_key("gpuCaptionSource")&&!c.extra.contains_key("captionWords")&&c.text.as_ref().is_some_and(|t|!t.karaoke&&t.karaoke_words.is_empty());
+        if !(1..=24).contains(&members.len())||!members.iter().any(|c|title(c))||members.iter().any(|c|
+            self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
+            ||(!title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))
+        ){return None;}
+        Some((group.unwrap_or(first.id.as_str()).to_owned(),group.is_some()))
+    }
+
+    pub(crate) fn save_typography_preset(&mut self,name:&str){
+        self.flush_commit();
+        let result=(||->Result<(),String>{
+            let (target,grouped)=self.typography_save_target().ok_or("Select editable text or a text composition")?;
+            let recipe=concat_api::native_production::typography_snapshot(self.project(),&target,grouped,&self.host.dirs.config).map_err(|e|e.message)?;
+            let spec=serde_json::json!({"mode":"save","name":name,"confirm":true});
+            concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,Some(recipe)).map_err(|e|e.message)?;
+            let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
+            self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
+            Ok(())
+        })();
+        match result{Ok(())=>self.notify("Typography preset saved",false),Err(error)=>self.notify(&error,true)}
     }
 
     pub(crate) fn overlay_library_edit(&mut self,mode:&str,id:&str,name:&str)->Option<String>{
@@ -11464,6 +11497,7 @@ impl Studio {
         let selected_group=self.selected_overlay_group().filter(|group|!overlays.get_smart_template_mode()||self.timeline().clips.iter().any(|clip|
             clip.kind==model::ClipKind::Text&&concat_project::drag_edit::group_of(clip)==Some(group.as_str())));
         overlays.set_group_id(selected_group.unwrap_or_default().into());
+        overlays.set_can_save_typography(self.typography_save_target().is_some());
         let (instance_group,instance_fields)=self.selected_template_instance().unwrap_or_default();
         let old_fields=overlays.get_instance_fields();
         if overlays.get_instance_group().as_str()!=instance_group.as_str()||old_fields.row_count()!=instance_fields.len()||

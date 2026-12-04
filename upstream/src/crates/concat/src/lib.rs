@@ -921,8 +921,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                                 Err(error)=>studio.notify(&error,true),
                             }
                         });
-                        if let Some((duration,rows))=draft{
+                        if let Some((duration,count,rows))=draft{
                             controls.set_typography_duration(duration);
+                            controls.set_typography_layer_count(count);
                             controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
                         }else{
                             controls.set_selected_custom("".into());
@@ -980,6 +981,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             state.edit_smart_template_instance(group.as_str(),clip.as_str(),"mediaId",&media);
         }
     }));
+    app.global::<OverlayControls>().on_save_typography(on_window!(|state,name:SharedString|{
+        state.save_typography_preset(name.as_str());
+    }));
     app.global::<OverlayControls>().on_library_edit(move |mode:SharedString,id:SharedString,name:SharedString|{
         Shell::with(|shell,app|{
             let controls=app.global::<OverlayControls>();
@@ -1001,8 +1005,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                         controls.set_preset_label(name.into());
                         if controls.get_smart_template_mode(){
                             match studio.smart_template_draft(&updated){
-                                Ok((duration,rows))=>{
+                                Ok((duration,count,rows))=>{
                                     controls.set_typography_duration(duration);
+                                    controls.set_typography_layer_count(count);
                                     controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
                                 },
                                 Err(error)=>{

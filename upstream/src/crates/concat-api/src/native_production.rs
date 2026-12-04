@@ -1155,9 +1155,20 @@ pub fn overlay_operation_schema()->Value{
 /// A portable, editable shape/text snapshot. Refuse project-specific media
 /// and unsupported native properties instead of silently losing them.
 pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Result<Value,ApiError>{
+    snapshot_composition(project,group,true,false,config)
+}
+
+pub fn typography_snapshot(project:&Project,target:&str,grouped:bool,config:&std::path::Path)->Result<Value,ApiError>{
+    snapshot_composition(project,target,grouped,true,config)
+}
+
+fn snapshot_composition(project:&Project,target:&str,grouped:bool,typography:bool,config:&std::path::Path)->Result<Value,ApiError>{
     let t=project.active();
-    let mut members=t.clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).collect::<Vec<_>>();
-    if !(2..=24).contains(&members.len()) {return Err(invalid("Select a native overlay group of 2–24 layers"));}
+    let group=if grouped{target}else{""};
+    let mut members=t.clips.iter().filter(|c|if grouped{concat_project::drag_edit::group_of(c)==Some(group)}else{c.id==target&&concat_project::drag_edit::group_of(c).is_none()}).collect::<Vec<_>>();
+    let minimum=if typography{1}else{2};
+    if !(minimum..=24).contains(&members.len()) {return Err(invalid(if typography{"Select an editable composition within the native layer limit"}else{"Select a native overlay group of 2–24 layers"}));}
+    if typography&&!members.iter().any(|c|is_title(c)){return Err(invalid("Typography requires an authored text layer"));}
     let styles=concat_project::compound::parent_styles(t).map_err(|e|refused(&e.to_string()))?;
     members.sort_by_key(|c|t.tracks.iter().position(|track|track.id==c.track_id).unwrap_or(usize::MAX));
     let hierarchy=concat_project::compound::nodes(t).map_err(|e|refused(&e.to_string()))?;
@@ -1180,7 +1191,7 @@ pub fn overlay_snapshot(project:&Project,group:&str,config:&std::path::Path)->Re
     if !duration.is_finite()||duration<=0.0{return Err(invalid("Invalid overlay group span"));}
     let mut layers=Vec::new();
     for c in members{
-        if c.extra.get("concatOverlayMember").and_then(Value::as_bool)!=Some(true)
+        if (c.extra.get("concatOverlayMember").and_then(Value::as_bool)!=Some(true)&&!(typography&&is_title(c)))
             ||(!matches!(c.kind,ClipKind::Image|ClipKind::Video)&&(
                 c.flip_h||c.flip_v||c.stretch_x!=1.0||c.stretch_y!=1.0
                 ||!c.blend.is_empty()&&c.blend!="normal"||c.crop.is_some()||c.mask.is_some()

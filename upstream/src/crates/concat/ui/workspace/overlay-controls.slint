@@ -46,6 +46,9 @@ export global OverlayControls {
     in-out property <string> custom-name;
     in-out property <string> selected-custom;
     callback library-edit(string,string,string);
+    in property <bool> can-save-typography: false;
+    callback save-typography(string);
+    in property <int> typography-layer-count: 0;
     in-out property <float> move-x: 0;
     in-out property <float> move-y: 0;
     in-out property <float> scale-factor: 1;
@@ -151,6 +154,18 @@ component TypographyTextField inherits Rectangle {
     }
 }
 
+export component SaveTypographyPanel inherits VerticalLayout {
+    spacing: 6px;
+    padding: 8px;
+    Rectangle { height: 1px; background: Theme.line; }
+    preset-name := TypographyTextField { placeholder: "Preset name"; }
+    Button {
+        label: "Save as Typography Preset";
+        enabled: preset-name.text != "";
+        clicked => { OverlayControls.save-typography(preset-name.text); }
+    }
+}
+
 export component TypographyInspector inherits VerticalLayout {
     spacing: 6px;
     Text { text: "Apply scope"; color: Theme.fg-muted; }
@@ -226,7 +241,7 @@ export component TypographyInspector inherits VerticalLayout {
     links := SectionHeader { title: "Linked Templates"; collapsible: true; open: false; }
     if links.open: VerticalLayout {
         spacing: 5px;
-        if OverlayControls.typography-scope == 0: HorizontalLayout {
+        if OverlayControls.typography-scope == 0 && OverlayControls.typography-layer-count > 1: HorizontalLayout {
             spacing: 8px;
             Check { checked: OverlayControls.link-on-insert; toggled(on) => { OverlayControls.link-on-insert = on; } }
             Text { text: "Link on insert"; color: Theme.fg; vertical-alignment: center; }
@@ -262,7 +277,7 @@ export component TypographyApplyBar inherits VerticalLayout {
         enabled: OverlayControls.selected-custom != "" && (OverlayControls.typography-scope != 1 || OverlayControls.group-id != "");
         clicked => {
             if OverlayControls.typography-scope == 0 {
-                OverlayControls.apply-template(OverlayControls.preset,OverlayControls.typography-duration,OverlayControls.link-on-insert);
+                OverlayControls.apply-template(OverlayControls.preset,OverlayControls.typography-duration,OverlayControls.typography-layer-count > 1 && OverlayControls.link-on-insert);
             } else {
                 OverlayControls.apply-typography-style(OverlayControls.preset,OverlayControls.typography-scope,OverlayControls.typography-style-mode,OverlayControls.typography-motion-mode);
             }
