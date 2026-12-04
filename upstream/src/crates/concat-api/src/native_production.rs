@@ -2639,6 +2639,18 @@ pub trait NativeEditor {
             },
             _=>return Err(invalid("Unknown overlay background")),
         }
+        // Reserve an unobstructed compound anchor even when the authored
+        // layers are staggered. The physical child spans remain unchanged.
+        let mut earliest = f64::INFINITY;
+        for layer in &layers {
+            let first = overlay_num(layer,"startFraction",0.0,1.0,0.0)?;
+            let last = overlay_num(layer,"endFraction",0.0,1.0,1.0)?;
+            let at = if first != 0.0 || last != 1.0 {
+                ((start + duration * first) / frame).round() * frame
+            } else { start };
+            earliest = earliest.min(at);
+        }
+        let compound_end = (start + duration).max(((start + duration) / frame).round() * frame);
         let mut ids=Vec::with_capacity(layers.len());
         for layer in &layers{
             let first=overlay_num(layer,"startFraction",0.0,1.0,0.0)?;
@@ -2655,6 +2667,9 @@ pub trait NativeEditor {
                 if b-a<frame-1e-6{return Err(invalid("Staggered overlay layer is shorter than one frame"));}
                 (a,b-a)
             }else{(start,duration)};
+            let anchor_reservation = if (start - earliest).abs() < 1e-6 {
+                (compound_end - start).max(duration)
+            } else { duration };
             let x=overlay_num(layer,"offsetX",-3.0,3.0,0.0)?;
             let y=overlay_num(layer,"offsetY",-3.0,3.0,0.0)?;
             let rotation=overlay_num(layer,"rotation",-180.0,180.0,0.0)?;
@@ -2664,7 +2679,7 @@ pub trait NativeEditor {
                 Some("blur")=>{
                     let _=number(&layer["radius"],1.0,50.0)?;
                     if ids.len()!=0{return Err(invalid("Blur must be the bottommost overlay layer"));}
-                    let track_id=Some(self.native_overlay_track(start,duration,duration)?);
+                    let track_id=Some(self.native_overlay_track(start,duration,anchor_reservation)?);
                     Command::AddLayerClip{track_id,start,duration:Some(duration),effect_id:"concat.gaussian-blur".into(),name:"Overlay Background Blur".into()}
                 },
                 Some("video")=>{
@@ -2689,7 +2704,7 @@ pub trait NativeEditor {
                     }
                     let media_id=media.id.clone();
                     let insertion_duration=media.duration.unwrap_or(duration);
-                    let track_id=self.native_overlay_track(start,duration,insertion_duration)?;
+                    let track_id=self.native_overlay_track(start,duration,insertion_duration.max(anchor_reservation))?;
                     Command::AddClip{media_id,track_id,start,ripple:false}
                 },
                 Some("image")=>{
@@ -2713,7 +2728,7 @@ pub trait NativeEditor {
                         .ok_or_else(||refused("Import the transparent PNG into the project first"))?;
                     let media_id=media.id.clone();
                     // The shared AddClip command initially places stills for five seconds.
-                    let track_id=self.native_overlay_track(start,duration,5.0)?;
+                    let track_id=self.native_overlay_track(start,duration,5.0_f64.max(anchor_reservation))?;
                     Command::AddClip{media_id,track_id,start,ripple:false}
                 },
                 Some("shape")=>{
@@ -2727,7 +2742,7 @@ pub trait NativeEditor {
                         corner_radius:overlay_num(layer,"cornerRadius",0.0,0.5,0.0)?,..Default::default()};
                     let name=layer["name"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=128)
                         .ok_or_else(||invalid("Invalid overlay shape name"))?;
-                    let track_id=Some(self.native_overlay_track(start,duration,duration)?);
+                    let track_id=Some(self.native_overlay_track(start,duration,anchor_reservation)?);
                     Command::AddShapeClip{track_id,above:true,start,duration:Some(duration),style:Some(style),name:name.into()}
                 },
                 Some("text")=>{
@@ -2744,7 +2759,7 @@ pub trait NativeEditor {
                     }
                     if let Some(value)=layer.get("textOpacity"){patch["opacity"]=value.clone();}
                     let style=title_style(&style,&patch)?;
-                    let track_id=Some(self.native_overlay_track(start,duration,duration)?);
+                    let track_id=Some(self.native_overlay_track(start,duration,anchor_reservation)?);
                     Command::AddTextClip{track_id,above:true,start,duration:Some(duration),style:Some(style),offset_y:None}
                 },
                 _=>return Err(invalid("Unsupported overlay layer")),
@@ -2881,6 +2896,19 @@ pub trait NativeEditor {
             let group_id=group.clone().ok_or_else(||refused("Portable compound parent was not formed"))?;
             let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
             self.apply_result(Command::SetCompoundStyle{group_id,style:Some(style),locked_tracks}).map_err(ApiError::failed)?;
+        }
+        // All multi-layer overlay presets enter the timeline as one compact
+        // compound. Keep the authored nested groups and their collapse flags;
+        // only the newly inserted outer composition is collapsed by default.
+        if let Some(group_id) = group.as_ref().filter(|_| ids.len() > 1) {
+            if !ids.iter().all(|id| self.clip(id).is_some_and(|c|
+                concat_project::drag_edit::is_group_collapsed(c, group_id))) {
+                let locked_tracks = self.timeline().tracks.iter()
+                    .filter(|t| !t.visible || self.locked(&t.id)).map(|t| t.id.clone()).collect();
+                self.apply_result(Command::SetNestedClipGroupCollapsed{
+                    group_id: group_id.clone(), locked_tracks, collapsed: true
+                }).map_err(ApiError::failed)?;
+            }
         }
         // Once placement is complete, compact legacy orphan lanes as well.
         // No occupied lane or protected metadata may be removed; this is

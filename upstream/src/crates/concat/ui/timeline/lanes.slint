@@ -1395,7 +1395,7 @@ export component Lanes inherits Rectangle {
             width: parent.width;
             height: track.height;
             background: Math.mod(row, 2) == 0 ? Theme.lane : Theme.lane-alt;
-            visible: self.y + track.height > root.ruler-height && self.y < root.height;
+            visible: track.height > 0px && self.y + track.height > root.ruler-height && self.y < root.height;
 
             Rectangle {
                 x: 0;

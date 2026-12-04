@@ -1808,20 +1808,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             // usually an empty one that clears the selection.
             state.flush_commit();
             let (from_row, to_row) = (state.row_at(from_y), state.row_at(to_y));
-            let caught: Vec<String> = state
-                .timeline()
-                .clips
-                .iter()
-                .filter(|clip| {
-                    let row = state.row_of(&clip.track_id);
-                    row >= from_row
-                        && row <= to_row
-                        && (clip.start + clip.duration) as f32 >= from
-                        && clip.start as f32 <= to
-                        && !state.locked(&clip.track_id)
-                })
-                .map(|clip| clip.id.clone())
-                .collect();
+            let caught = state.band_clip_ids(from, to, from_row, to_row);
             if additive {
                 for id in caught {
                     if !state.selection.contains(&id) {

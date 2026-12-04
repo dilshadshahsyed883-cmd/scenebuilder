@@ -298,13 +298,16 @@ pub fn row_top(heights: &[f32], row: i32) -> f32 {
 /// The row a point down the stack falls in, clamped to the stack.
 pub fn row_at(heights: &[f32], y: f32) -> i32 {
     let mut top = 0.0;
+    let mut last = 0;
     for (row, height) in heights.iter().enumerate() {
+        if *height <= 0.0 { continue; }
+        last = row as i32;
         top += height;
         if y < top {
-            return row as i32;
+            return last;
         }
     }
-    (heights.len() as i32 - 1).max(0)
+    last
 }
 
 /// The row whose top edge is nearest a point down the stack.
@@ -315,6 +318,7 @@ pub fn row_at(heights: &[f32], y: f32) -> i32 {
 pub fn nearest_row(heights: &[f32], y: f32) -> i32 {
     let (mut top, mut best, mut best_distance) = (0.0_f32, 0_i32, f32::MAX);
     for (row, height) in heights.iter().enumerate() {
+        if *height <= 0.0 { continue; }
         let distance = (top - y).abs();
         if distance < best_distance {
             best_distance = distance;
@@ -328,6 +332,18 @@ pub fn nearest_row(heights: &[f32], y: f32) -> i32 {
 #[cfg(test)]
 mod full_width_timeline_tests {
     use super::*;
+
+    #[test]
+    fn collapsed_rows_do_not_receive_pointer_hits_or_nearest_drops() {
+        let heights = [0.0, 40.0, 0.0, 0.0, 60.0, 0.0];
+        assert_eq!(row_at(&heights, -1.0), 1);
+        assert_eq!(row_at(&heights, 39.0), 1);
+        assert_eq!(row_at(&heights, 40.0), 4);
+        assert_eq!(row_at(&heights, 200.0), 4);
+        assert_eq!(nearest_row(&heights, 0.0), 1);
+        assert_eq!(nearest_row(&heights, 39.0), 4);
+        assert_eq!(row_top(&heights, 4), 40.0);
+    }
 
     #[test]
     fn default_timeline_extends_under_inspector_and_resizes() {

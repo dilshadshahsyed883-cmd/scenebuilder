@@ -363,7 +363,7 @@ export component TrackHeaders inherits Rectangle {
             height: track.height;
             // Clipped to the stack rather than allowed to ride over the ruler,
             // which a scrolled row would otherwise do.
-            visible: self.y + track.height > root.ruler-height && self.y < root.height;
+            visible: track.height > 0px && self.y + track.height > root.ruler-height && self.y < root.height;
 
             track: track;
             removable: root.tracks.length > 1;

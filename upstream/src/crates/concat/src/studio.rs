@@ -2792,14 +2792,80 @@ impl Studio {
         }
     }
 
-    /// Every lane's height, top-most first.
+    /// The compounds that can actually be drawn as one clip in this view.
+    /// Use the same anchors for clip publication, row geometry and band selection.
+    fn collapsed_compounds(&self) -> std::collections::HashMap<&str, (&Clip, f64, f64, usize)> {
+        let timeline = self.timeline();
+        let mut compounds=std::collections::HashMap::new();
+        for clip in &timeline.clips {
+            if !self.scoped_clip(clip){continue;}
+            let Some(group)=self.scoped_collapsed(clip) else {continue;};
+            if compounds.contains_key(group){continue;}
+            if let Some(anchor)=concat_project::drag_edit::compound_anchor(timeline,group){
+                if timeline.clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,group))
+                    .all(|c|self.scoped_collapsed(c)==Some(group)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
+                    compounds.insert(group,anchor);
+                }
+            }
+        }
+        compounds
+    }
+
+    /// A physical track stays in the document and in row-index space. Give it
+    /// zero view height only when every clip on it is represented by a collapsed
+    /// compound on another lane. Do not hide empty, unrelated or anchor lanes.
+    fn lane_heights_for_compounds(
+        &self,
+        compounds: &std::collections::HashMap<&str, (&Clip, f64, f64, usize)>,
+    ) -> Vec<f32> {
+        let timeline = self.timeline();
+        let mut occupied = std::collections::HashSet::new();
+        let mut drawn = std::collections::HashSet::new();
+        for clip in &timeline.clips {
+            let track = clip.track_id.as_str();
+            occupied.insert(track);
+            let suppressed = self.scoped_clip(clip)
+                && self.scoped_collapsed(clip)
+                    .and_then(|g| compounds.get(g))
+                    .is_some_and(|(anchor, _, _, _)| anchor.id != clip.id);
+            if !suppressed {
+                drawn.insert(track);
+            }
+        }
+        timeline.tracks.iter().rev().map(|lane| {
+            if occupied.contains(lane.id.as_str()) && !drawn.contains(lane.id.as_str()) {
+                0.0
+            } else {
+                self.lane_height(lane)
+            }
+        }).collect()
+    }
+
+    /// Every physical lane's view height, top-most first (hidden children are
+    /// zero-height). Keeping physical indices preserves group drag offsets.
     pub fn lane_heights(&self) -> Vec<f32> {
-        self.timeline()
-            .tracks
-            .iter()
-            .rev()
-            .map(|lane| self.lane_height(lane))
-            .collect()
+        self.lane_heights_for_compounds(&self.collapsed_compounds())
+    }
+
+    /// Band selection follows the same visible clip rectangles as the lane UI.
+    pub(crate) fn band_clip_ids(&self, from: f32, to: f32, from_row: i32, to_row: i32) -> Vec<String> {
+        let compounds = self.collapsed_compounds();
+        self.timeline().clips.iter().filter(|clip| {
+            if !self.scoped_clip(clip) || self.locked(&clip.track_id) {
+                return false;
+            }
+            let (start, duration) = if let Some((anchor, start, duration, _)) =
+                self.scoped_collapsed(clip).and_then(|g| compounds.get(g))
+            {
+                if anchor.id != clip.id { return false; }
+                (*start, *duration)
+            } else {
+                (clip.start, clip.duration)
+            };
+            let row = self.row_of(&clip.track_id);
+            row >= from_row && row <= to_row
+                && (start + duration) as f32 >= from && start as f32 <= to
+        }).map(|clip| clip.id.clone()).collect()
     }
 
     pub fn row_at(&self, y: f32) -> i32 {
@@ -11237,6 +11303,8 @@ impl Studio {
         );
 
         let timeline = self.timeline();
+        let compounds = self.collapsed_compounds();
+        let heights = self.lane_heights_for_compounds(&compounds);
         let mut top = 0.0;
         sync(
             &models.tracks,
@@ -11244,8 +11312,8 @@ impl Studio {
                 .tracks
                 .iter()
                 .rev()
-                .map(|lane| {
-                    let height = self.lane_height(lane);
+                .zip(heights)
+                .map(|(lane, height)| {
                     let row = TrackData {
                         id: lane.id.as_str().into(),
                         visible: lane.visible,
@@ -11264,18 +11332,6 @@ impl Studio {
         // Only the clips near the view: what the lanes show plus a screen
         // either side; see `TimelinePane::published_span`.
         let span = self.lanes.published_span();
-        let mut compounds=std::collections::HashMap::new();
-        for clip in &timeline.clips {
-            if !self.scoped_clip(clip){continue;}
-            let Some(group)=self.scoped_collapsed(clip) else {continue;};
-            if compounds.contains_key(group){continue;}
-            if let Some(anchor)=concat_project::drag_edit::compound_anchor(timeline,group){
-                if timeline.clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,group))
-                    .all(|c|self.scoped_collapsed(c)==Some(group)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
-                    compounds.insert(group,anchor);
-                }
-            }
-        }
         sync(
             &models.clips,
             timeline
