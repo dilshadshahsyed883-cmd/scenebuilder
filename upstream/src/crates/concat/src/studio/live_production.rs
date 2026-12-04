@@ -490,10 +490,14 @@ impl Studio {
                 let report = &view["productionReport"];
                 let changed = report["changed"].as_u64().unwrap_or(0);
                 let requested = report["requested"].as_u64().unwrap_or(0);
-                if changed == 0 || (require_all && changed != requested) {
+                // Match headless: only explicitly best-effort preset operations
+                // may skip a validated no-op. Native errors still abort the batch.
+                let optional_preset = spec["requireAll"] == false && matches!(operation["action"].as_str(),
+                    Some("bulk_canvas" | "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_adjustment"));
+                if (changed == 0 && !optional_preset) || (require_all && changed != requested) {
                     return Err(refused(&format!("Batch operation {} did not change the required targets", index + 1)));
                 }
-                reports.push(serde_json::json!({"action":operation["action"],"report":report}));
+                reports.push(serde_json::json!({"action":operation["action"],"report":report,"skipped":changed==0}));
             }
             let candidate = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
             if candidate == before { return Err(refused("Batch made no net change")); }
