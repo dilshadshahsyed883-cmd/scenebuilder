@@ -42,9 +42,43 @@ pub fn split_curve(points:&[SpeedPoint],at:f64)->Option<(Vec<SpeedPoint>,Vec<Spe
     Some((left,right,curve.consumed(at)))
 }
 
+/// Source offset at a normalized time, extending the endpoint rate outside
+/// the original clip. Used by trims without stretching the retained ramp.
+pub fn extended_consumed(curve:&SpeedCurve,at:f64)->f64 {
+    if at<0.0 { at*curve.points()[0].1 }
+    else if at>1.0 { curve.consumed(1.0)+(at-1.0)*curve.points().last().unwrap().1 }
+    else { curve.consumed(at) }
+}
+
+/// Restrict a curve to a retained interval, with constant endpoint extension.
+pub fn window_curve(curve:&SpeedCurve,from:f64,to:f64)->Vec<SpeedPoint> {
+    let rate=|at:f64,right:bool| {
+        (if right {curve.points().iter().rev().find(|p|p.0==at).map(|p|p.1)}
+        else {curve.points().iter().find(|p|p.0==at).map(|p|p.1)})
+            .unwrap_or_else(||curve.speed_at(at))
+    };
+    let mut points=vec![SpeedPoint{at:0.0,speed:rate(from,true)}];
+    points.extend(curve.points().iter().filter(|p|p.0>from&&p.0<to)
+        .map(|p|SpeedPoint{at:(p.0-from)/(to-from),speed:p.1}));
+    points.push(SpeedPoint{at:1.0,speed:rate(to,false)});
+    points
+}
+
 #[cfg(test)]
 mod split_tests {
     use super::*;
+    #[test]
+    fn trim_windows_preserve_source_mapping_with_extensions() {
+        let curve=SpeedCurve::new(&[(0.0,0.5),(0.4,3.0),(0.4,1.0),(1.0,2.0)]).unwrap();
+        for (from,to) in [(-0.3,1.0),(0.4,1.0),(0.0,0.7),(0.0,1.4)] {
+            let window=curve_of(&window_curve(&curve,from,to)).unwrap();
+            for step in 0..=100 {
+                let t=step as f64/100.0;
+                let expected=extended_consumed(&curve,from+(to-from)*t)-extended_consumed(&curve,from);
+                assert!(((to-from)*window.consumed(t)-expected).abs()<1e-10);
+            }
+        }
+    }
     #[test]
     fn split_windows_preserve_source_mapping() {
         let points=vec![SpeedPoint{at:0.0,speed:0.5},SpeedPoint{at:0.4,speed:3.0},

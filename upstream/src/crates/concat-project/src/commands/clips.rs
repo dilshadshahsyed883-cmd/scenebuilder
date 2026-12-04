@@ -393,6 +393,16 @@ pub(super) fn apply_with_locks(
             delta,
             ripple,
         } => {
+            if !delta.is_finite() { return Err(CommandError::UnsafeEdit{reason:"Invalid trim delta".into()}); }
+            let curve=match project.active().clip(&clip_id).and_then(|c|c.speed_curve.as_ref()) {
+                Some(points)=>Some(crate::speed::curve_of(points).ok_or_else(||CommandError::UnsafeEdit{reason:"Invalid trim speed curve".into()})?),
+                None=>None,
+            };
+            if let Some(c)=project.active().clip(&clip_id) {
+                if locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)) {
+                    return Err(CommandError::UnsafeEdit{reason:"Trim target is hidden or locked".into()});
+                }
+            }
             // Ripple may shift stationary compound members on only one lane.
             let before = (ripple && project.active().clips.iter().any(|c| crate::drag_edit::group_of(c).is_some())).then(|| project.clone());
             let timeline = project.active_mut();
@@ -422,10 +432,16 @@ pub(super) fn apply_with_locks(
                 TrimEdge::End => {
                     let duration = (clip.duration + delta)
                         .min(ceiling - clip.start)
+                        .min(crate::model::ranges::MAX_TIME-clip.start)
                         .max(MIN_CLIP_DURATION);
                     let old = clip.duration;
                     let applied = assign(&mut clip.duration, duration);
                     if applied {
+                        if let Some(curve)=&curve {
+                            let points=crate::speed::window_curve(curve,0.0,duration/old);
+                            clip.speed=crate::speed::mean_of(&points);
+                            clip.speed_curve=Some(points);
+                        }
                         clip.rewindow_keys(old, 0.0, duration);
                         clip.rewindow_caption(0.0,duration);
                     }
@@ -435,9 +451,11 @@ pub(super) fn apply_with_locks(
                     // Dragging the head moves the in-point too, so the pixels
                     // under the remaining part of the clip do not slide. The
                     // head cannot reach before the source begins.
+                    let initial_rate=curve.as_ref().map(|c|c.points()[0].1).unwrap_or(clip.speed);
                     let shift = delta
                         .min(clip.duration - MIN_CLIP_DURATION)
-                        .max(-clip.source_start / clip.speed);
+                        .max(-clip.source_start / initial_rate)
+                        .max(clip.duration-crate::model::ranges::MAX_TIME);
                     // A magnetic head trim never moves the clip, so the
                     // timeline's own start is no limit to it; a plain one
                     // stops at zero.
@@ -448,13 +466,19 @@ pub(super) fn apply_with_locks(
                     };
                     let moved = start - clip.start;
                     let duration = clip.duration - moved;
-                    let source_start = (clip.source_start + moved * clip.speed).max(0.0);
+                    let consumed=curve.as_ref().map(|c|clip.duration*crate::speed::extended_consumed(c,moved/clip.duration)).unwrap_or(moved*clip.speed);
+                    let source_start = (clip.source_start + consumed).max(0.0);
                     let old = clip.duration;
                     // Bitwise so no assignment is short-circuited away.
                     let applied = assign(&mut clip.start, start)
                         | assign(&mut clip.duration, duration)
                         | assign(&mut clip.source_start, source_start);
                     if applied {
+                        if let Some(curve)=&curve {
+                            let points=crate::speed::window_curve(curve,moved/old,1.0);
+                            clip.speed=crate::speed::mean_of(&points);
+                            clip.speed_curve=Some(points);
+                        }
                         clip.rewindow_keys(old, moved, old);
                         clip.rewindow_caption(moved,old);
                     }
