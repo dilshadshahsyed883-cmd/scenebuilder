@@ -125,13 +125,7 @@ pub(crate) fn prepare_zip_only(app: &App, project: String, destination: PathBuf)
 
     let weak = app.as_weak();
     std::thread::spawn(move || {
-        let mut saw_failure = false;
-        let result = run_script(
-            &Task::OfflineBundle { project, destination, cancel_file: None },
-            None,
-            None,
-            |event| {
-                saw_failure |= event["failed"].as_bool().unwrap_or(false);
+        let result = run_offline_bundle(project, destination, None, |event| {
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     let gpu = app.global::<CloudGpu>();
                     if let Some(progress) = event["progress"].as_i64().filter(|p| *p >= 0) {
@@ -154,7 +148,7 @@ pub(crate) fn prepare_zip_only(app: &App, project: String, destination: PathBuf)
             if let Err(error) = result {
                 gpu.set_zip_error(true);
                 gpu.set_zip_note(error.into());
-            } else if !saw_failure {
+            } else {
                 gpu.set_zip_progress(100);
             }
             gpu.set_zip_busy(false);
@@ -163,16 +157,27 @@ pub(crate) fn prepare_zip_only(app: &App, project: String, destination: PathBuf)
 }
 
 /// Use the identical offline packer without opening a window or the queue.
-pub(crate) fn offline_bundle(project:String,destination:PathBuf,cancel_file:PathBuf,mut publish:impl FnMut(Value))->Result<(),String>{
+pub(crate) fn offline_bundle(project:String,destination:PathBuf,cancel_file:PathBuf,publish:impl FnMut(Value))->Result<(),String>{
+    run_offline_bundle(project, destination, Some(cancel_file), publish)
+}
+
+/// GUI and headless must agree on the terminal success contract. The
+/// helper emits offline_ready only after checksum verification and publication.
+fn run_offline_bundle(project:String,destination:PathBuf,cancel_file:Option<PathBuf>,mut publish:impl FnMut(Value))->Result<(),String>{
     let mut ready=false;
     let mut failure=None;
-    run_script(&Task::OfflineBundle{project,destination,cancel_file:Some(cancel_file)},None,None,|event|{
-        if event["failed"]==true {failure=event["message"].as_str().map(str::to_owned);}
-        if event["phase"]=="offline_ready" || (event["progress"]==100 && event["location"].as_str().is_some_and(|s|!s.is_empty())){ready=true;}
+    run_script(&Task::OfflineBundle{project,destination:destination.clone(),cancel_file},None,None,|event|{
+        if event["failed"]==true {
+            failure=Some(event["message"].as_str().unwrap_or("Offline ZIP preparation failed").to_owned());
+        }
+        if event["phase"]=="offline_ready" && event["progress"]==100
+            && event["location"].as_str().is_some_and(|s|!s.is_empty()) {ready=true;}
         publish(event);
     })?;
     if let Some(error)=failure{return Err(error);}
     if !ready{return Err("Offline packer did not confirm a complete ZIP".into());}
+    let meta=std::fs::metadata(&destination).map_err(|error|error.to_string())?;
+    if !meta.is_file() || meta.len()==0 {return Err("ZIP output missing or empty".into());}
     Ok(())
 }
 
