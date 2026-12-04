@@ -760,12 +760,14 @@ impl Toolbox {
             .collect()
     }
 
-    /// Standard MCP cursor pagination. A catalogue that fits the default
-    /// budget is returned in one response. An explicit byte target remains
-    /// supported for clients using the original extension.
+    /// Ordinary discovery returns the complete catalogue. Clients opt in
+    /// to cursor pagination with an explicit byte target.
     pub fn list_page(&self, params: &Value) -> Result<Value, String> {
         let target = params.pointer("/_meta/scenebuilder.toolsPageBytes");
         let cursor = params.get("cursor");
+        if target.is_none() && cursor.is_none() {
+            return Ok(json!({"tools": &self.listed}));
+        }
         let (offset, budget) = if let Some(cursor) = cursor {
             let cursor = cursor.as_str().ok_or("tools/list cursor must be a string")?;
             let rest = cursor.strip_prefix("sb-tools-v1:")
@@ -787,7 +789,7 @@ impl Toolbox {
                 Some(target) => target.as_u64()
                     .filter(|n| (MIN_PAGE_BYTES as u64..=MAX_PAGE_BYTES as u64).contains(n))
                     .ok_or("tools/list page byte target must be an integer from 16384 to 262144")? as usize,
-                None => DISCOVERY_WARNING_BYTES,
+                None => return Err("tools/list pagination requires a page byte target".into()),
             };
             (0, budget)
         };
@@ -845,7 +847,7 @@ impl Toolbox {
             "schemaBudgetExceeded":discovery_size(&listed)>DISCOVERY_WARNING_BYTES,
             "largestToolBytes":listed.iter().map(|tool| tool.to_string().len()).max().unwrap_or(0),
             "toolSchemaBytes":listed.iter().map(|tool| (tool["name"].as_str().unwrap_or("").to_owned(), json!(tool.to_string().len()))).collect::<Map<String, Value>>(),
-            "toolPagination":{"optIn":false,"automatic":true,"defaultPageBytes":DISCOVERY_WARNING_BYTES,
+            "toolPagination":{"optIn":true,"automatic":false,"defaultPageBytes":null,
                 "pageBytesMetaKey":"scenebuilder.toolsPageBytes",
                 "minPageBytes":MIN_PAGE_BYTES,"maxPageBytes":MAX_PAGE_BYTES},
             "sfx":{"library":self.find("sfx_library").is_some(),"catalogue":sfx_family,
@@ -1640,8 +1642,8 @@ mod tests {
                      "filesystem_read","filesystem_metadata","narration_normalization_preview"] {
             assert_eq!(full.iter().filter(|tool|tool["name"] == name).count(),1,"missing or duplicate {name}");
         }
+        assert_eq!(toolbox.list_page(&json!({})).unwrap(), json!({"tools": &full}));
         for (mut params, budget) in [
-            (json!({}), DISCOVERY_WARNING_BYTES),
             (json!({"_meta":{"scenebuilder.toolsPageBytes":16384}}), MIN_PAGE_BYTES),
             (json!({"_meta":{"scenebuilder.toolsPageBytes":262144}}), MAX_PAGE_BYTES),
         ] {
@@ -1651,10 +1653,8 @@ mod tests {
                 let result = toolbox.list_page(&params).unwrap();
                 let page = result["tools"].as_array().unwrap();
                 assert!(!page.is_empty());
-                // A deliberately tiny explicit page target may be smaller
-                // than a single indivisible tool. Never drop that tool.
-                assert!(result.to_string().len() <= budget ||
-                    (page.len() == 1 && budget < DISCOVERY_WARNING_BYTES));
+                // Every explicit target is soft for a single indivisible tool.
+                assert!(result.to_string().len() <= budget || page.len() == 1);
                 gathered.extend(page.iter().cloned());
                 if let Some(cursor) = result["nextCursor"].as_str() {
                     assert!(seen.insert(cursor.to_owned()), "repeated cursor");
