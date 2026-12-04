@@ -90,6 +90,9 @@ pub(super) fn apply(
             media.has_audio = item.has_audio;
             media.audio_tracks = item.audio_tracks;
             media.color_space = item.color_space;
+            // The replacement has its own provenance and file-level color tags.
+            media.origin = item.origin;
+            media.color_range = None;
             media.placeholder = false;
             let kind = match item.kind {
                 MediaKind::Video => ClipKind::Video,
