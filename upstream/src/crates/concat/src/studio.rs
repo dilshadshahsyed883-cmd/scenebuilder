@@ -6913,6 +6913,16 @@ impl Studio {
         // now lands before the selection moves: a commit flushed after the
         // change would look for it on the newly selected clip and lose it.
         self.flush_commit();
+        let parent_pressed = self.scoped_collapsed(&clip).is_some();
+        // A collapsed rectangle represents the parent, never the anchor's
+        // source trim or transition. Singleton parents obey the same rule.
+        if parent_pressed && (self.spacer_mode || edge >= 0) {
+            self.selection = self.scoped_group_selection(&[id.to_owned()]);
+            self.transition_selected = None;
+            self.clip_cancelled();
+            self.notify("Open compound contents to edit child edges or transitions", true);
+            return;
+        }
         // A press on a transition's seam or handles selects the transition,
         // not the clip it rides into; a drag there still sets its length.
         if !self.spacer_mode && edge == 2
@@ -14902,7 +14912,7 @@ impl Studio {
             self.apply(Command::SetCompoundStyle{group_id,style:Some(Default::default()),locked_tracks});return;
         }
         if self.scoped_collapsed(&clip).is_some()
-            && !matches!(action,"expand-group"|"collapse-parent-group"|"copy"|"duplicate"|"delete"|"ripple-delete"){
+            && !matches!(action,"expand-group"|"collapse-parent-group"|"copy"|"duplicate"|"delete"|"ripple-delete"|"split"){
             self.notify("Open the compound clip before editing its contents",true);return;
         }
         match action {
