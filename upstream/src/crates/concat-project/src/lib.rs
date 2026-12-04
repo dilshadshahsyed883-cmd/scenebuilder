@@ -1508,7 +1508,7 @@ mod tests {
     }
 
     #[test]
-    fn consolidation_refuses_subframe_spans_that_would_lose_a_rendered_frame() {
+    fn consolidation_uses_absolute_frame_edges_and_refuses_invisible_pieces() {
         let (mut editor, media_id, first) = fixture();
         let track = editor.project().active().tracks[0].id.clone();
         let second = lane(&mut editor, &media_id, &track, &[10.0])[0].clone();
@@ -1517,6 +1517,8 @@ mod tests {
             clip.start = start;
             clip.duration = 0.04;
         }
+        assert!(crate::consolidation_clips(editor.project().active(), &[first.clone(), second.clone()]).is_ok());
+        editor.project_mut().active_mut().clip_mut(&first).unwrap().duration=0.001;
         assert!(crate::consolidation_clips(editor.project().active(), &[first, second]).is_err());
     }
 

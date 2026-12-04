@@ -1278,19 +1278,14 @@ pub fn consolidation_clips(
     }) {
         return Err(refuse("Select every clip inside the span to merge."));
     }
-    // Rounding several subframe spans is not always equivalent to rounding
-    // their union. Refuse a span that one ordinary clip could truncate, or
-    // whose pieces overlap after quantisation, instead of losing a frame.
+    // The native planner and GPU worker round absolute clip boundaries,
+    // including when the selection is rebased. Reject only pieces that
+    // actually disappear or overlap on that shared frame grid.
     let fps = timeline.video.rate();
     let frame = |seconds: f64| (seconds * fps).round();
-    let rendered_end = clips
-        .iter()
-        .map(|clip| frame(clip.start) + frame(clip.duration))
-        .fold(0.0, f64::max);
-    if rendered_end != frame(first.start) + frame(end - first.start)
-        || clips
-            .windows(2)
-            .any(|pair| frame(pair[1].start) < frame(pair[0].start) + frame(pair[0].duration))
+    if clips.iter().any(|clip|frame(clip.start+clip.duration)<=frame(clip.start))
+        || clips.windows(2).any(|pair|
+            frame(pair[1].start)<frame(pair[0].start+pair[0].duration))
     {
         return Err(refuse(
             "Align clip boundaries to the timeline frame grid before merging.",
