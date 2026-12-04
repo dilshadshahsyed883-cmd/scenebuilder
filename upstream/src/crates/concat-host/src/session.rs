@@ -487,10 +487,31 @@ impl Session {
         (self.path.clone(), self.document())
     }
 
+    /// Stage a named save without changing the open session until the
+    /// supplied writer confirms success. GUI settings edits still use
+    /// prepare_save; synchronous save callers share this commit boundary.
+    pub fn save_with<T, E>(&mut self, name: Option<&str>,
+        write: impl FnOnce(&str, &serde_json::Value) -> Result<T, E>) -> Result<T, E> {
+        let name = name.map(str::trim).filter(|name| !name.is_empty());
+        let mut document = self.document();
+        if let Some(name) = name {
+            document["name"] = serde_json::json!(name);
+        }
+        let result = write(&self.path, &document)?;
+        if let Some(name) = name {
+            self.settings.name = name.to_owned();
+        }
+        Ok(result)
+    }
+
     /// Writes the session's document to its project folder.
     pub fn save(&mut self, name: Option<&str>) -> Result<(), String> {
-        let (path, document) = self.prepare_save(name);
-        projects::save(&path, &document)
+        self.save_with(name, |path, document| {
+            match projects::save_ordered(path, document, projects::ticket())? {
+                projects::Saved::Written => Ok(()),
+                projects::Saved::Superseded => Err("Save superseded by a newer snapshot".into()),
+            }
+        })
     }
 
     /// The document as it would be saved.
