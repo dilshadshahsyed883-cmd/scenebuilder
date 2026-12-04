@@ -87,7 +87,7 @@ impl CompoundStyle{
     /// All generated keys use the parent's visible local duration.
     pub fn motion_target(&self,duration:f64)->Result<Clip,CommandError>{
         self.validate()?;
-        if !duration.is_finite()||duration<=0.0{return Err(refused("Invalid compound motion duration"));}
+        if !duration.is_finite()||duration<crate::model::ranges::MIN_CLIP_DURATION||duration>crate::model::ranges::MAX_TIME{return Err(refused("Invalid compound motion duration"));}
         let mut clip=Clip::blank("","",crate::model::ClipKind::Image,"Compound",0.0,duration);
         clip.scale=self.scale;clip.offset_x=self.offset_x;clip.offset_y=self.offset_y;
         clip.rotation=self.rotation;clip.stretch_x=self.stretch_x;clip.stretch_y=self.stretch_y;
@@ -413,6 +413,9 @@ fn render_specs_with_styles(t:&Timeline,styles:&BTreeMap<String,CompoundStyle>)-
     for (id,style) in styles{
         let Some(node)=hierarchy.get(id)else{continue;};
         style.validate()?;
+        if node.member_ids.iter().any(|id|t.clip(id).is_none_or(|c|!ranks.contains_key(c.track_id.as_str()))){
+            return Err(refused("Compound render member has no track"));
+        }
         let track=node.member_ids.iter().filter_map(|id|t.clip(id)).filter(|c|c.kind!=crate::model::ClipKind::Audio)
             .filter_map(|c|ranks.get(c.track_id.as_str()).copied()).max();
         if let Some(track)=track{
@@ -559,12 +562,18 @@ fn scoped_targets(scope:&Scope,command:&Command)->bool{
     match command{
         Command::Batch{commands}=>commands.iter().all(|c|scoped_targets(scope,c)),
         Command::DragClips{request}=>drag_in_scope(scope,request),
-        Command::MoveClips{moves}=>!moves.is_empty()&&moves.iter().all(|m|scope.members.contains(&m.clip_id)),
+        Command::MoveClips{moves}=>{
+            let mut seen=HashSet::new();
+            !moves.is_empty()&&moves.iter().all(|m|scope.members.contains(&m.clip_id)&&seen.insert(&m.clip_id))
+        },
         Command::TrimClip{clip_id,..}|Command::ReplaceMediaInSlot{clip_id,..}|Command::ReplaceMediaFromFile{clip_id,..}|Command::ReplaceClipMedia{clip_id,..}|
         Command::UpdateClip{clip_id,..}|Command::SetClipTransform{clip_id,..}|Command::SetClipKey{clip_id,..}|Command::ClearClipKey{clip_id,..}|
         Command::ClearClipKeys{clip_id,..}|Command::SetEffectKey{clip_id,..}|Command::ClearEffectKey{clip_id,..}|Command::ClearEffectKeys{clip_id,..}|
         Command::ApplyGeneratedMotion{clip_id,..}|Command::ClearGeneratedMotion{clip_id,..}|Command::SetClipSpeed{clip_id,..}|Command::SetClipSpeedCurve{clip_id,..}|Command::FrameClip{clip_id,..}=>scope.members.contains(clip_id),
-        Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}=>!clip_ids.is_empty()&&clip_ids.iter().all(|id|scope.members.contains(id)),
+        Command::SplitClips{clip_ids,..}|Command::RemoveClips{clip_ids,..}=>{
+            let mut seen=HashSet::new();
+            !clip_ids.is_empty()&&clip_ids.iter().all(|id|scope.members.contains(id)&&seen.insert(id))
+        },
         _=>true,
     }
 }
@@ -781,7 +790,14 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
     let isolated=requires_isolation(&command);
     if isolated{isolate(&mut staged,&scope);}
     let original_children=staged.clone();
-    let nested_split=matches!(&command,Command::SplitClips{..}|Command::DragClips{request:DragRequest{mode:drag_edit::DragMode::Ripple,..}});
+    fn can_partition(command:&Command)->bool{
+        match command{
+            Command::SplitClips{..}|Command::DragClips{request:DragRequest{mode:drag_edit::DragMode::Ripple,..}}=>true,
+            Command::Batch{commands}=>commands.iter().any(can_partition),
+            _=>false,
+        }
+    }
+    let nested_split=can_partition(&command);
     let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
     if linked{validate_audio_links(staged.active(),None)?;}
     if isolated{
@@ -866,6 +882,15 @@ mod singleton_tests {
         let styles=parent_styles(p.active()).unwrap();
         assert_eq!(styles.len(),3);
         assert_eq!(styles["outer"],style);
+    }
+
+    #[test]
+    fn scoped_split_rejects_duplicate_and_external_targets() {
+        let scope=Scope{members:HashSet::from(["a".to_owned()]),suffix:vec![],collapsed:vec![],start:0.0,end:2.0};
+        for ids in [vec!["a".into(),"a".into()],vec!["a".into(),"b".into()]]{
+            assert!(!scoped_targets(&scope,&Command::SplitClips{clip_ids:ids,time:1.0}));
+        }
+        assert!(scoped_targets(&scope,&Command::SplitClips{clip_ids:vec!["a".into()],time:1.0}));
     }
 
     #[test]
