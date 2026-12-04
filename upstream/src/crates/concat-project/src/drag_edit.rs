@@ -44,7 +44,7 @@ pub fn group_collapsed(clip:&Clip)->bool{visible_compound_group(clip).is_some()}
 /// A compound is a view of existing clips, not a flattened render.
 pub fn compound_anchor<'a>(timeline: &'a crate::model::Timeline, group: &str) -> Option<(&'a Clip,f64,f64,usize)> {
     let members: Vec<_>=timeline.clips.iter().filter(|c|clip_in_group(c,group)).collect();
-    if members.len()<2 {return None;}
+    if members.is_empty() {return None;}
     let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
     let end=members.iter().map(|c|c.start+c.duration).fold(0.0_f64,f64::max);
     let anchor=members.iter().filter(|c|(c.start-start).abs()<EPS)

@@ -5669,8 +5669,6 @@ impl Studio {
         let nodes=concat_project::compound::nodes(self.timeline()).ok()?;
         let node=nodes.get(group)?;
         if node.member_ids.len()!=self.selection.len()||!node.member_ids.iter().all(|id|self.selection.contains(id)){return None;}
-        // A surviving single member is not a valid compound appearance target.
-        if node.member_ids.len()<2{return None;}
         Some(group.to_owned())
     }
 
@@ -6873,7 +6871,7 @@ impl Studio {
         // collapsed parent in this scope. Never select individual children.
         if let Some(group)=previous{
             let members:Vec<String>=self.timeline().clips.iter().filter(|c|concat_project::compound::contains(c,&group)).map(|c|c.id.clone()).collect();
-            if members.len()>=2&&members.iter().all(|id|self.clip(id).is_some_and(|c|self.scoped_collapsed(c)==Some(group.as_str()))){self.selection=members;}
+            if !members.is_empty()&&members.iter().all(|id|self.clip(id).is_some_and(|c|self.scoped_collapsed(c)==Some(group.as_str()))){self.selection=members;}
         }
         if let Some((start,end))=self.compound_view_bounds(){self.lanes.scroll_left=start;self.seek(self.playhead.clamp(start,end));}
     }

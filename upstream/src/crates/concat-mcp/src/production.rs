@@ -495,7 +495,7 @@ fn compact_page(view:&Value,offset:usize,limit:usize)->Result<Value,ApiError>{
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
     let mut hierarchy=grouped.clone();
     for clip in clips{for g in clip["concatClipGroupAncestors"].as_array().into_iter().flatten().filter_map(Value::as_str){hierarchy.entry(g).or_default().push(clip);}}
-    let clip_groups:Vec<_>=hierarchy.iter().filter(|(_,members)|members.len()>=2).skip(offset).take(limit)
+    let clip_groups:Vec<_>=hierarchy.iter().skip(offset).take(limit)
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
             "parentGroupId":members.first().and_then(|c|{let inner=c["concatClipGroupAncestors"].as_array()?;let at=inner.iter().position(|g|g.as_str()==Some(*group))?;inner.get(at+1).or_else(||c.get("concatClipGroup"))}),
             "parentStyle":t["concatCompoundStylesV1"][*group],
@@ -506,7 +506,7 @@ fn compact_page(view:&Value,offset:usize,limit:usize)->Result<Value,ApiError>{
             "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
     let overlay_group_count=overlay_groups.len();
     let overlay_groups:Vec<_>=overlay_groups.into_iter().skip(offset).take(limit).collect();
-    let group_count=hierarchy.values().filter(|members|members.len()>=2).count();
+    let group_count=hierarchy.len();
     let next=offset.saturating_add(limit);
     Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"overlayGroupCount":overlay_group_count,"overlayGroups":overlay_groups,"clipGroups":clip_groups,"clipGroupCount":group_count,"groupOffset":offset,"nextGroupOffset":(next<group_count.max(overlay_group_count)).then_some(next),"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
 }

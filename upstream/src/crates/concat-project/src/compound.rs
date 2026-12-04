@@ -211,7 +211,7 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
     let t=project.active();
     let hierarchy=nodes(t)?;
     let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
-    if node.member_ids.len()<2||node.member_ids.len()>512{return Err(refused("Compound requires 2–512 members"));}
+    if node.member_ids.is_empty()||node.member_ids.len()>512{return Err(refused("Compound requires 1–512 members"));}
     if t.clips.iter().any(|c|c.id==id)||t.tracks.iter().any(|track|track.id==id)||project.media.iter().any(|m|m.id==id)||project.timelines.iter().any(|timeline|timeline.id==id){
         return Err(refused("Compound parent ID collides with another object"));
     }
@@ -238,7 +238,7 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
     if !factor.is_finite()||!(MIN_SPEED..=MAX_SPEED).contains(&factor){return Err(refused("Invalid compound speed factor"));}
     let hierarchy=nodes(project.active())?;
     let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
-    if !(2..=512).contains(&node.member_ids.len()){return Err(refused("Compound requires 2–512 members"));}
+    if !(1..=512).contains(&node.member_ids.len()){return Err(refused("Compound requires 1–512 members"));}
     if factor==1.0{return Ok(Outcome::default());}
     let members:HashSet<_>=node.member_ids.iter().map(String::as_str).collect();
     let mut staged=project.clone();
@@ -350,7 +350,7 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
     for (old,style) in snapshot{
         style.validate()?;
         let Some(id)=groups.get(&old) else{continue;};
-        if !hierarchy.get(id).is_some_and(|node|node.member_ids.len()>=2&&node.member_ids.len()<=512){return Err(refused("Incomplete compound clipboard group"));}
+        if !hierarchy.get(id).is_some_and(|node|!node.member_ids.is_empty()&&node.member_ids.len()<=512){return Err(refused("Incomplete compound clipboard group"));}
         styles.insert(id.clone(),style);
     }
     if styles.len()>512{return Err(refused("Too many compound parent styles"));}
@@ -452,7 +452,6 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     let mut remap=BTreeMap::new();
     for (id,(left,right)) in crossing{
         if left>0&&right>0{
-            if left<2||right<2{return Err(refused("Each split compound must retain at least two members; split its contents instead"));}
             remap.insert(id,mint.next("g"));
         }
     }
@@ -490,7 +489,7 @@ struct Scope{members:HashSet<String>,suffix:Vec<String>,collapsed:Vec<String>,st
 fn detach(project:&mut Project,group:&str,locked:&[String],linked_insert:bool)->Result<Scope,CommandError>{
     let nodes=nodes(project.active())?;
     let node=nodes.get(group).ok_or_else(||refused("Compound no longer exists"))?;
-    if node.member_ids.len()<2||node.member_ids.len()>512{return Err(refused("Compound must contain 2–512 clips"));}
+    if node.member_ids.is_empty()||node.member_ids.len()>512{return Err(refused("Compound must contain 1–512 clips"));}
     let members:HashSet<_>=node.member_ids.iter().cloned().collect();
     let first=project.active().clip(&node.member_ids[0]).ok_or(CommandError::MediaGone)?;
     let first_path=path(first);let at=first_path.iter().position(|g|g==group).ok_or(CommandError::MediaGone)?;
@@ -665,7 +664,7 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String])->Re
         ids.extend(scope.suffix.iter().cloned());collapsed.extend(scope.collapsed.iter().cloned());set_path(c,ids,collapsed);
         touched.insert(c.id.clone());remaining+=1;
     }
-    if remaining<2{return Err(refused("Keep at least two clips in a compound; ungroup first"));}
+    if remaining==0{return Err(refused("Keep at least one clip in a compound; delete the parent to remove it"));}
     if remaining>512{return Err(refused("Compound exceeds 512 clips"));}
     // Geometry is checked by the native edit; enforce no new collisions with
     // external clips even when a legacy operation would silently overlap.
@@ -743,4 +742,36 @@ pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragP
     }
     restore(project,&mut preview.project,&scope,&request.locked_tracks)?;
     Ok(preview)
+}
+
+#[cfg(test)]
+mod singleton_tests {
+    use super::*;
+    use crate::model::ClipKind;
+
+    #[test]
+    fn split_retains_single_member_parents_and_appearance() {
+        let mut p = Project::new();
+        let mut mint = IdMint::default();
+        for (id, start) in [("a", 0.0), ("b", 2.0)] {
+            let mut clip = Clip::blank(id, "T1", ClipKind::Image, "still", start, 2.0);
+            set_path(&mut clip, vec!["g1".into()], vec!["g1".into()]);
+            p.active_mut().clips.push(Arc::new(clip));
+        }
+        mint.adopt_project(&p);
+        let style = CompoundStyle { opacity: 0.5, ..Default::default() };
+        set_parent_style(&mut p, "g1", Some(style.clone()), &[]).unwrap();
+        let before = p.active().clone();
+        let roots = split_roots(&before, &["a".into(), "b".into()], 2.0).unwrap();
+        finish_split(&before, p.active_mut(), &mut mint, &roots, 2.0).unwrap();
+        let hierarchy = nodes(p.active()).unwrap();
+        assert_eq!(hierarchy.len(), 2);
+        assert!(hierarchy.values().all(|n| n.member_ids.len() == 1));
+        let styles = parent_styles(p.active()).unwrap();
+        assert_eq!(styles.len(), 2);
+        for id in hierarchy.keys() {
+            assert_eq!(styles[id].opacity, 0.5);
+            assert!(drag_edit::compound_anchor(p.active(), id).is_some());
+        }
+    }
 }

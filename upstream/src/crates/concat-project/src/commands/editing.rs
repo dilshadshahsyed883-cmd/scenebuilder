@@ -783,6 +783,14 @@ pub(super) fn apply(
                     return Err(refused("Clip group nesting limit is 16"));
                 }
             }
+            if !grouped {
+                let styles = crate::compound::parent_styles(staged.active())?;
+                if staged.active().clips.iter().filter(|c| ids.contains(&c.id))
+                    .filter_map(|c| crate::drag_edit::group_of(c))
+                    .any(|id| styles.contains_key(id)) {
+                    return Err(refused("Clear the compound parent appearance before breaking apart; child settings will be preserved"));
+                }
+            }
             let group = grouped.then(|| mint.next("g"));
             let mut applied = false;
             for clip in &mut staged.active_mut().clips {
@@ -924,8 +932,8 @@ pub(super) fn apply(
                 .iter()
                 .filter(|c| clip_in_group(c, &group_id))
                 .collect::<Vec<_>>();
-            if members.len() < 2 || members.len() > 512 {
-                return Err(refused("Nested compound requires 2 to 512 members"));
+            if members.is_empty() || members.len() > 512 {
+                return Err(refused("Nested compound requires 1 to 512 members"));
             }
             let tracks = members
                 .iter()
