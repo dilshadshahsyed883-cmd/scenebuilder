@@ -577,10 +577,15 @@ function Validate-WorkerProject([string]$manifest,[string]$domain,$headers,$capa
         }
         throw
     }
-    if ($result.ok -ne $true) {
+    if ($result.ok -isnot [bool] -or !$result.ok) {
         $reason=@($result.errors) -join "; "
         if (!$reason) {$reason="Unknown unsupported project feature"}
         throw "GPU project compatibility failed ($(Format-ByteSize $size)): $reason"
+    }
+    if ($result.profile -cne "cuda-hybrid-v1" -or
+        ($result.project_bytes -isnot [int] -and $result.project_bytes -isnot [long]) -or
+        $result.project_bytes -ne $payload.LongLength) {
+        throw "GPU worker did not confirm the complete project manifest and render profile."
     }
     Report "GPU compatibility verified ($(Format-ByteSize $size)) before media upload." 0
 }

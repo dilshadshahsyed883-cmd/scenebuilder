@@ -137,8 +137,8 @@ def concat_stage1_plan(project: Path) -> Path:
             raise ValueError("CUDA Stage 1: missing clip track")
         if kind in ("video", "image") and track.get("visible", True) is False:
             raise ValueError("CUDA Stage 1: hidden visual track unsupported")
-        if kind == "audio" and track.get("muted", False):
-            raise ValueError("CUDA Stage 1: muted narration track unsupported")
+        if kind == "audio" and (track.get("muted", False) or clip.get("muted", False)):
+            raise ValueError("CUDA Stage 1: muted narration unsupported")
         media_item = media_map.get(clip.get("mediaId"))
         if not media_item:
             raise ValueError("CUDA Stage 1: missing media identity")
@@ -153,7 +153,8 @@ def concat_stage1_plan(project: Path) -> Path:
         # Features not represented by simple_timeline_v1 are hard rejected.
         for key in ("keys", "filters", "videoEffects", "speedCurve",
                     "transitionIn", "crop", "cutout", "mask", "stabilize",
-                    "enhanced", "text", "shape", "background", "flipH", "flipV"):
+                    "enhanced", "text", "shape", "background", "flipH", "flipV",
+                    "canvasViewportV1", "transitionOut"):
             if clip.get(key):
                 raise ValueError(f"CUDA Stage 1: unsupported Concat feature {key}")
         for key, default in (("speed", 1), ("scale", 1), ("stretchX", 1),
@@ -486,11 +487,17 @@ class RenderWorker:
             if cancel.is_set():
                 raise CaptionCancelled("Job cancelled before processing; source bundle retained")
             if not reuse_project:
+                archive = directory / "project.zip"
+                accepted = self.status(job)
+                if (archive.is_symlink() or not archive.is_file()
+                        or archive.stat().st_size != accepted.get("size")
+                        or digest_file(archive) != accepted.get("sha256")):
+                    raise ValueError("Retained project ZIP does not match accepted size and SHA256")
                 if extracted.exists():
                     if extracted.is_symlink():
                         raise ValueError("Restored project must not be a symlink")
                     shutil.rmtree(extracted)
-                restore(directory / "project.zip", extracted)
+                restore(archive, extracted)
             # Friendly names are metadata only; retained ZIP/output paths remain job-ID based.
             self._change(job, **read_project_names(extracted, fallback=job))
             mode = self.status(job).get("render_mode", "native")
@@ -765,8 +772,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise WorkerError(400, "GPU project JSON is empty")
             if length > MAX_PROJECT_MANIFEST_BYTES:
                 raise WorkerError(413, f"GPU project JSON is {length} bytes; maximum is {MAX_PROJECT_MANIFEST_BYTES} bytes ({MAX_PROJECT_MANIFEST_BYTES // (1024 * 1024)} MiB)")
+            payload = self.rfile.read(length)
+            if len(payload) != length:
+                raise WorkerError(400, "Incomplete GPU project JSON")
             try:
-                manifest = json.loads(self.rfile.read(length))
+                manifest = json.loads(payload)
             except (ValueError, UnicodeDecodeError, RecursionError):
                 raise WorkerError(400, "Invalid Concat project JSON (syntax, UTF-8 or nesting depth)") from None
             from cloud_render.scenebuilder.hybrid.project import validate_gpu_manifest

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -786,15 +787,24 @@ def verify(output, frames, has_audio):
         raise RuntimeError("Rendered MP4 video verification failed: expected "
                            + json.dumps(expected, sort_keys=True)
                            + "; actual " + json.dumps(actual, sort_keys=True))
-    if abs(float(video["duration"]) - frames/FPS) > 1/FPS:
+    def timing(stream, field):
+        try:
+            value = float(stream.get(field))
+        except (TypeError, ValueError, OverflowError):
+            return math.inf
+        return value if math.isfinite(value) else math.inf
+
+    if abs(timing(video, "duration") - frames/FPS) > 1/FPS:
         raise RuntimeError("Rendered MP4 duration verification failed: expected "
                            + str(frames/FPS) + " seconds; actual "
                            + str(video.get("duration")))
     if has_audio:
         audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), {})
         if (audio.get("codec_name") != "aac"
-                or abs(float(audio["duration"]) - frames/FPS) > 1/FPS
-                or abs(float(audio["start_time"]) - float(video["start_time"])) > 1/FPS):
+                or abs(timing(audio, "duration") - frames/FPS) > 1/FPS
+                or not math.isfinite(timing(audio, "start_time"))
+                or not math.isfinite(timing(video, "start_time"))
+                or abs(timing(audio, "start_time") - timing(video, "start_time")) > 1/FPS):
             raise RuntimeError("Rendered MP4 audio verification failed: "
                                + json.dumps({"codec_name": audio.get("codec_name"),
                                              "start_time": audio.get("start_time"),
