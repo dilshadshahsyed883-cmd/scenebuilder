@@ -787,7 +787,7 @@ pub(super) fn apply(
                 let styles = crate::compound::parent_styles(staged.active())?;
                 if staged.active().clips.iter().filter(|c| ids.contains(&c.id))
                     .filter_map(|c| crate::drag_edit::group_of(c))
-                    .any(|id| styles.contains_key(id)) {
+                    .any(|id| styles.get(id).is_some_and(|style| *style != crate::compound::CompoundStyle::default())) {
                     return Err(refused("Clear the compound parent appearance before breaking apart; child settings will be preserved"));
                 }
             }
@@ -831,6 +831,7 @@ pub(super) fn apply(
                     applied |= old.as_ref() != clip.extra.get(crate::drag_edit::GROUP_KEY);
                 }
             }
+            if !grouped { crate::compound::prune_orphan_styles(staged.active_mut()); }
             Outcome {
                 created_id: None,
                 applied,
@@ -2124,6 +2125,26 @@ mod safety_tests {
         assert!(p.active().clips.iter().all(|c|
             crate::drag_edit::visible_compound_group(c) == Some(group.as_str())));
         assert!(crate::compound::parent_styles(p.active()).unwrap().contains_key(&group));
+    }
+
+    #[test]
+    fn identity_compound_can_break_apart_without_orphan_style() {
+        let mut p = Project::new();
+        for (id, start) in [("c0", 0.0), ("c1", 2.0)] {
+            p.active_mut().clips.push(Arc::new(Clip::blank(id, "T1", ClipKind::Image, "still", start, 2.0)));
+        }
+        let mut mint = IdMint::default();
+        mint.adopt_project(&p);
+        let ids = vec!["c0".into(), "c1".into()];
+        apply(&mut p, &mut mint, Command::SetClipGroupCollapsed {
+            clip_ids: ids.clone(), locked_tracks: vec![], collapsed: true,
+        }).unwrap();
+        assert_eq!(crate::compound::parent_styles(p.active()).unwrap().len(), 1);
+        apply(&mut p, &mut mint, Command::SetClipGroup {
+            clip_ids: ids, locked_tracks: vec![], grouped: false,
+        }).unwrap();
+        assert!(crate::compound::parent_styles(p.active()).unwrap().is_empty());
+        assert!(p.active().clips.iter().all(|c| crate::drag_edit::group_of(c).is_none()));
     }
 
     #[test]
