@@ -228,5 +228,25 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("captions-export-srt", APP)
 
 
+
+    def test_animation_phases_have_distinct_catalogues_and_categories(self):
+        unified = (ROOT.parent / "concat-project/src/unified_motion.rs").read_text(encoding="utf-8")
+        for label in (
+            "Fade & Reveal", "Zoom & Pop", "Slide & Fly-in",
+            "Spring & Bounce", "Orbit & Glide",
+            "Fade & Dissolve", "Zoom & Pull-away", "Slide & Fly-out",
+            "Spin & Tumble", "Drop & Recoil",
+            "Breathing & Floating", "Pendulum & Swing",
+            "Boomerang & Return", "Orbit & Spiral", "Multi-point Paths",
+        ):
+            self.assertIn(label, MEDIA)
+        self.assertIn("root.category-for(index) == root.category", MEDIA)
+        self.assertIn('return "Slide Out Right";', MEDIA)
+        self.assertIn('return "Slide Out Left";', MEDIA)
+        self.assertIn("Phase::In=>matches!", unified)
+        self.assertIn("Phase::Out=>matches!", unified)
+        self.assertIn("Phase::Combo=>matches!", unified)
+        self.assertIn("phase_libraries_are_curated_and_not_the_same_collection", unified)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
