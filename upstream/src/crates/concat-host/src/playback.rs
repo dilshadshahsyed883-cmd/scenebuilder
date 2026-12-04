@@ -1251,11 +1251,14 @@ where
                     }
                     loudest_left = loudest_left.max(left.abs());
                     loudest_right = loudest_right.max(right.abs());
-                    // Hard limit. A mix of boosted clips can exceed full
-                    // scale; wrapping would be far worse than flattening.
-                    frame[0] = T::from_sample(left.clamp(-1.0, 1.0));
+                    // Real-time, zero-lookahead stereo peak protection.
+                    // Scale both channels by the same amount rather than
+                    // clipping each independently. Leave in-range samples
+                    // unchanged and never modify authored clip gain.
+                    let peak = left.abs().max(right.abs()).max(1.0);
+                    frame[0] = T::from_sample((left / peak).clamp(-1.0, 1.0));
                     if channels > 1 {
-                        frame[1] = T::from_sample(right.clamp(-1.0, 1.0));
+                        frame[1] = T::from_sample((right / peak).clamp(-1.0, 1.0));
                     }
                     for extra in frame.iter_mut().skip(2) {
                         *extra = T::from_sample(0.0);

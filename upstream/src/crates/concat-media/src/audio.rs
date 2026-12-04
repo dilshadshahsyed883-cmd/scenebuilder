@@ -438,6 +438,18 @@ pub fn extract_audio_stream(source: &Path, wanted: Option<usize>, destination: &
 ///
 /// Every clip's file must contain an audio stream; see [`mix_graph`].
 pub fn mix_to_file(clips: &[AudioClip], duration: f64, destination: &Path) -> Result<()> {
+    mix_to_file_impl(clips, duration, destination, false)
+}
+
+/// Mixes a whole timeline, including automatic transition cues, with the
+/// same unity-ceiling, stereo-linked lookahead limiter as the CUDA mux.
+/// No automatic makeup gain; authored clip gain and automation are unchanged.
+/// Independent clip extraction retains its existing unmodified mix path.
+pub fn mix_timeline_to_file(clips: &[AudioClip], duration: f64, destination: &Path) -> Result<()> {
+    mix_to_file_impl(clips, duration, destination, true)
+}
+
+fn mix_to_file_impl(clips: &[AudioClip], duration: f64, destination: &Path, protect_peaks: bool) -> Result<()> {
     ffi::init();
     // A bad chain is refused before any file is opened.
     for clip in clips {
@@ -545,8 +557,13 @@ pub fn mix_to_file(clips: &[AudioClip], duration: f64, destination: &Path) -> Re
 
     // The plan's `[out]` lands on the encoder's own format before the sink.
     let graph_spec = mix_graph_from(clips, &leads)?;
+    // The sink counts output samples, so the lookahead is latency
+    // compensated and must not move a transition's onset or shorten a tail.
+    let limiter = if protect_peaks {
+        ",alimiter=limit=1:attack=5:release=50:level=0:latency=1"
+    } else { "" };
     let spec = format!(
-        "{graph_spec};[out]aformat=sample_fmts=fltp:sample_rates={MIX_RATE}:channel_layouts=stereo[sink]"
+        "{graph_spec};[out]aformat=sample_fmts=fltp:sample_rates={MIX_RATE}:channel_layouts=stereo{limiter}[sink]"
     );
     let mut parser = graph
         .input("sink", 0)

@@ -163,7 +163,9 @@ pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) 
             Motion::Glitch => length * 0.75,
             _ => length,
         };
-        let speed = if matches!(motion, Motion::Impact) {1.0}
+        // Very short cues must not be swallowed by the atempo analysis
+        // window. Keep their original rate and trim/fade at sample time.
+        let speed = if matches!(motion, Motion::Impact) || target < 0.15 || natural < 0.15 {1.0}
             else { (natural / target).clamp(0.80, 1.35) };
         let duration = (natural / speed).min(target);
         if duration < 0.02 { continue; }

@@ -272,7 +272,7 @@ def mux_cuda_audio(bitstream, output, sounds, frames, *, backend=None):
                "-f", "f32le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS),
                "-i", "pipe:0", "-map", "0:v:0", "-map", "1:a:0",
                # Dynamic limiting remains in FFmpeg; no hard clipping.
-               "-af", f"alimiter=latency=1,apad,atrim=duration={seconds:.9f}",
+               "-af", f"alimiter=limit=1:attack=5:release=50:level=0:latency=1,apad,atrim=duration={seconds:.9f}",
                "-c:a", "aac", "-b:a", "192k", "-c:v", "copy",
                "-video_track_timescale", "90000", "-movflags", "+faststart",
                "-n", str(output)]
