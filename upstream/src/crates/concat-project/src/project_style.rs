@@ -238,7 +238,7 @@ fn capture_motion(c: &Clip) -> Option<MotionSettings> {
         let extra:crate::canvas_motion::SmartMotionExtra=serde_json::from_value(recipe["extra"].clone()).ok()?;
         if !extra.valid(){return None;}Some(extra)
     }else{None};
-    let controls = if smart || crate::motion_preset::is_canvas_animation(&owner.preset) {
+    let controls = if smart || crate::canvas_motion::CanvasMotionPreset::ALL.into_iter().any(|p| p.id() == owner.preset) {
         let mut controls: crate::canvas_motion::CanvasMotionControls = serde_json::from_value(recipe["controls"].clone()).ok()?;
         if !(if smart{controls.valid_smart()}else{controls.valid()}) { return None; }
         controls.seed = 0;
@@ -451,7 +451,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
                 commands.push(preset.smart_command_with(&base,frame,controls,extra).map_err(|e|format!("Smart Motion: {e:?}"))?);
             }else{
             let mut recipe=crate::motion_wire::recipe(frame,m.controls.clone());
-            let canvas_style=if crate::motion_preset::is_canvas_animation(&m.preset) {
+            let canvas_style=if crate::canvas_motion::CanvasMotionPreset::ALL.into_iter().any(|p| p.id() == m.preset) {
                 let mut controls:crate::canvas_motion::CanvasMotionControls=serde_json::from_value(m.controls.clone()).map_err(|e|e.to_string())?;
                 if !controls.valid(){return Err("Invalid Canvas motion settings".into());}
                 // Seed is newly derived from the destination identity and is
@@ -514,6 +514,30 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn motion_style_capture_uses_catalogue_without_requiring_a_canvas_layout() {
+        use crate::canvas_motion::{CanvasMotionControls, CanvasMotionPreset};
+        for preset in CanvasMotionPreset::ALL {
+            let mut clip = Clip::blank("source", "T1", ClipKind::Image, "image", 0.0, 8.0);
+            let controls = CanvasMotionControls { seed: 42, ..Default::default() };
+            let recipe = crate::motion_wire::recipe(1.0 / 30.0, controls);
+            let keys = crate::motion_wire::regenerate(
+                &serde_json::to_value(&clip).unwrap(), preset.id(), &recipe,
+            ).unwrap();
+            crate::motion_preset::replace_generated_with_recipe(
+                &mut clip, &[], keys, preset.id().into(), None, Some(recipe),
+            ).unwrap();
+            assert!(!crate::motion_preset::has_canvas_preset(&clip));
+            let captured = capture_motion(&clip).unwrap();
+            assert_eq!(captured.preset, preset.id());
+            assert_eq!(captured.controls["seed"], 0);
+            let portable_recipe = crate::motion_wire::recipe(1.0 / 30.0, captured.controls);
+            assert!(crate::motion_wire::regenerate(
+                &serde_json::to_value(&clip).unwrap(), preset.id(), &portable_recipe,
+            ).is_some());
+        }
+    }
+
     #[test]
     fn text_settings_never_contain_source_words() {
         let mut source=TextStyle::default();
