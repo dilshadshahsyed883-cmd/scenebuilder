@@ -467,8 +467,9 @@ pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),Comm
     styles.retain(|id,_|copies.iter().any(|c|contains(c,id))&&hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
     let geometry_snapshot:BTreeMap<String,ClipboardGeometry>=geometries.into_iter().filter_map(|(id,geometry)|{
         let node=hierarchy.get(&id)?;
-        (copies.iter().any(|c|contains(c,&id))&&node.member_ids.iter().all(|child|selected.contains(child)))
-            .then(||(id,ClipboardGeometry{offset:geometry.start-content_origin(t,node)?,duration:geometry.duration}))
+        if !copies.iter().any(|c|contains(c,&id))||!node.member_ids.iter().all(|child|selected.contains(child)){return None;}
+        let origin=content_origin(t,node)?;
+        Some((id,ClipboardGeometry{offset:geometry.start-origin,duration:geometry.duration}))
     }).collect();
     let snapshot=serde_json::json!({"styles":styles,"geometry":geometry_snapshot});
     if let Some(clip)=copies.first_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot);}
