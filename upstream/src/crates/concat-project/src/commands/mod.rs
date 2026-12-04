@@ -652,6 +652,8 @@ pub enum Command {
     SetNestedClipGroupCollapsed { group_id:String, locked_tracks:Vec<String>, collapsed:bool },
     /// Replace or disable the persistent appearance of an existing compound parent.
     SetCompoundStyle { group_id:String, style:Option<crate::compound::CompoundStyle>, #[serde(default)] locked_tracks:Vec<String> },
+    /// Set or clear an independent parent time window without moving child clips.
+    SetCompoundGeometry { group_id:String, geometry:Option<crate::compound::CompoundGeometry>, #[serde(default)] locked_tracks:Vec<String> },
     /// Apply a relative uniform playback-rate factor to an existing compound.
     RetimeCompound { group_id:String, factor:f64, #[serde(default)] locked_tracks:Vec<String> },
     /// Edit children of one compound without affecting the outer timeline.
@@ -1478,6 +1480,10 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
             let mut all=locked_tracks;all.extend_from_slice(locked);
             crate::compound::set_parent_style(project,&group_id,style,&all)
         }
+        Command::SetCompoundGeometry {group_id,geometry,locked_tracks} => {
+            let mut all=locked_tracks;all.extend_from_slice(locked);
+            crate::compound::set_parent_geometry(project,&group_id,geometry,&all)
+        }
         Command::RetimeCompound {group_id,factor,locked_tracks} => {
             let mut all=locked_tracks;all.extend_from_slice(locked);
             crate::compound::retime_parent(project,&group_id,factor,&all)
@@ -1567,6 +1573,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             crate::canvas_preset::apply_with_confirmation(project,mint,config,targets,locked_tracks,true),
         Command::DragClips {request} => crate::drag_edit::apply(project,mint,request),
         Command::SetCompoundStyle {group_id,style,locked_tracks} => crate::compound::set_parent_style(project,&group_id,style,&locked_tracks),
+        Command::SetCompoundGeometry {group_id,geometry,locked_tracks} => crate::compound::set_parent_geometry(project,&group_id,geometry,&locked_tracks),
         Command::RetimeCompound {group_id,factor,locked_tracks} => crate::compound::retime_parent(project,&group_id,factor,&locked_tracks),
         Command::EditCompoundChildren {group_id,locked_tracks,command} => crate::compound::apply(project,mint,&group_id,&locked_tracks,*command),
         Command::ApplyCanvasPreset { config, targets, locked_tracks } => crate::canvas_preset::apply(project, mint, config, targets, locked_tracks),

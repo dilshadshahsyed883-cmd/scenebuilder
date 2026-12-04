@@ -36,6 +36,36 @@ pub struct CompoundNode{
     pub id:String,pub parent_id:Option<String>,pub child_groups:Vec<String>,
     pub direct_clip_ids:Vec<String>,pub member_ids:Vec<String>,pub origin:f64,pub duration:f64,
 }
+pub const PARENT_GEOMETRY_KEY:&str="concatCompoundGeometryV1";
+#[cfg_attr(feature="schema",derive(schemars::JsonSchema))]
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct CompoundGeometry{pub start:f64,pub duration:f64}
+impl CompoundGeometry{
+    pub fn validate(&self)->Result<(),CommandError>{
+        if !self.start.is_finite()||!self.duration.is_finite()||self.start<0.0
+            ||self.duration<crate::model::ranges::MIN_CLIP_DURATION
+            ||self.start+self.duration>crate::model::ranges::MAX_TIME{
+            return Err(refused("Invalid compound parent time window"));
+        }
+        Ok(())
+    }
+}
+pub fn parent_geometries(t:&Timeline)->Result<BTreeMap<String,CompoundGeometry>,CommandError>{
+    let Some(raw)=t.extra.get(PARENT_GEOMETRY_KEY)else{return Ok(BTreeMap::new());};
+    let geometries:BTreeMap<String,CompoundGeometry>=serde_json::from_value(raw.clone()).map_err(|_|refused("Invalid compound parent geometry"))?;
+    if geometries.len()>512{return Err(refused("Too many compound parent geometries"));}
+    for (id,geometry) in &geometries{
+        if id.is_empty()||id.len()>128{return Err(refused("Invalid compound geometry identity"));}
+        geometry.validate()?;
+    }
+    Ok(geometries)
+}
+fn write_parent_geometries(t:&mut Timeline,geometries:&BTreeMap<String,CompoundGeometry>)->Result<(),CommandError>{
+    if geometries.is_empty(){t.extra.remove(PARENT_GEOMETRY_KEY);}
+    else{t.extra.insert(PARENT_GEOMETRY_KEY.into(),serde_json::to_value(geometries).map_err(|_|refused("Cannot serialize compound geometry"))?);}
+    Ok(())
+}
 pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
     let mut nodes=BTreeMap::<String,CompoundNode>::new();
     for c in &t.clips{
@@ -57,7 +87,46 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
         if node.member_ids.len()>512{return Err(refused("Compound exceeds 512 members"));}
         node.member_ids.sort();node.direct_clip_ids.sort();node.child_groups.sort();
     }
+    let geometries=parent_geometries(t)?;
+    for (id,geometry) in geometries{
+        let Some(node)=nodes.get_mut(&id)else{continue;}; // temporary scoped detachment
+        geometry.validate()?;
+        let end=geometry.start+geometry.duration;
+        if !node.member_ids.iter().filter_map(|child|t.clip(child)).any(|clip|
+            clip.start<end-1e-9&&clip.start+clip.duration>geometry.start+1e-9){
+            return Err(refused("Compound parent window does not intersect its contents"));
+        }
+        node.origin=geometry.start;node.duration=geometry.duration;
+    }
     Ok(nodes)
+}
+/// Independent parent geometry is separate from child clip geometry and appearance.
+/// A geometry record trims or shifts the visible parent window without moving children.
+pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<CompoundGeometry>,locked:&[String])->Result<Outcome,CommandError>{
+    let hierarchy=nodes(project.active())?;
+    let node=hierarchy.get(id).ok_or_else(||refused("Compound no longer exists"))?;
+    if node.member_ids.is_empty()||node.member_ids.len()>512{return Err(refused("Compound requires 1–512 members"));}
+    if project.active().clips.iter().filter(|clip|node.member_ids.contains(&clip.id)).any(|clip|
+        locked.contains(&clip.track_id)||!project.active().track(&clip.track_id).is_some_and(|track|
+            track.visible&&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))){
+        return Err(refused("Compound contains a hidden or locked track"));
+    }
+    let mut geometries=parent_geometries(project.active())?;
+    match geometry{
+        Some(value)=>{
+            value.validate()?;
+            if geometries.get(id)==Some(&value){return Ok(Outcome::default());}
+            geometries.insert(id.to_owned(),value);
+        }
+        None=>{if geometries.remove(id).is_none(){return Ok(Outcome::default());}}
+    }
+    if geometries.len()>512{return Err(refused("Too many compound parent geometries"));}
+    let mut staged=project.clone();
+    write_parent_geometries(staged.active_mut(),&geometries)?;
+    nodes(staged.active())?;
+    render_specs(staged.active())?;
+    *project=staged;
+    Ok(Outcome{created_id:None,applied:true})
 }
 /// Explicit parent appearance is separate from ordinary grouping and from
 /// editable child settings. It is opt-in; legacy groups have no render node.
@@ -330,18 +399,22 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
 /// Preserve styles when a complete group is copied with fresh group IDs.
 /// Partial selections remain ordinary grouping-only copies.
 pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
-    if groups.is_empty()||!before.extra.contains_key(PARENT_STYLES_KEY){return Ok(());}
+    if groups.is_empty(){return Ok(());}
     let source_styles=parent_styles(before)?;
+    let source_geometry=parent_geometries(before)?;
     let mut styles=parent_styles(after)?;
+    let mut geometries=parent_geometries(after)?;
     let hierarchy=nodes(before)?;
     for (old,new) in groups{
         if hierarchy.get(old).is_some_and(|node|node.member_ids.iter().all(|id|clips.contains_key(id))){
             if let Some(style)=source_styles.get(old).cloned(){styles.insert(new.clone(),style);}
+            if let Some(geometry)=source_geometry.get(old).copied(){geometries.insert(new.clone(),geometry);}
         }
     }
-    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    if styles.len()>512||geometries.len()>512{return Err(refused("Too many compound parent records"));}
     render_specs_with_styles(after,&styles)?;
-    write_styles(after,&styles)
+    write_styles(after,&styles)?;
+    write_parent_geometries(after,&geometries)
 }
 /// Copying a child from an open parent does not copy that enclosing parent.
 pub fn detach_copy_scope(clip:&mut Clip,group:&str){
@@ -358,18 +431,27 @@ pub const CLIPBOARD_STYLES_KEY:&str="concatCompoundClipboardStylesV1";
 pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),CommandError>{
     let selected:HashSet<_>=copies.iter().map(|c|c.id.clone()).collect();
     let mut styles=parent_styles(t)?;
+    let mut geometries=parent_geometries(t)?;
     let hierarchy=nodes(t)?;
     styles.retain(|id,_|copies.iter().any(|c|contains(c,id))&&hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
-    let snapshot=serde_json::to_value(styles).map_err(|_|refused("Cannot serialize compound clipboard"))?;
+    geometries.retain(|id,_|copies.iter().any(|c|contains(c,id))&&hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
+    let snapshot=serde_json::json!({"styles":styles,"geometry":geometries});
     if let Some(clip)=copies.first_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot);}
     Ok(())
 }
 /// Restore only remapped groups present in the copied snapshots, keeping
 /// destination parent records intact.
 pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
-    let snapshot:BTreeMap<String,CompoundStyle>=serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?;
-    if snapshot.len()>512{return Err(refused("Too many compound clipboard styles"));}
+    let (snapshot,geometry_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,CompoundGeometry>)=
+        if raw.get("styles").is_some()||raw.get("geometry").is_some(){
+            (serde_json::from_value(raw.get("styles").cloned().unwrap_or_default()).map_err(|_|refused("Invalid compound clipboard styles"))?,
+             serde_json::from_value(raw.get("geometry").cloned().unwrap_or_default()).map_err(|_|refused("Invalid compound clipboard geometry"))?)
+        }else{
+            (serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?,BTreeMap::new())
+        };
+    if snapshot.len()>512||geometry_snapshot.len()>512{return Err(refused("Too many compound clipboard records"));}
     let mut styles=parent_styles(t)?;
+    let mut geometries=parent_geometries(t)?;
     let hierarchy=nodes(t)?;
     for (old,style) in snapshot{
         style.validate()?;
@@ -377,9 +459,18 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
         if !hierarchy.get(id).is_some_and(|node|!node.member_ids.is_empty()&&node.member_ids.len()<=512){return Err(refused("Incomplete compound clipboard group"));}
         styles.insert(id.clone(),style);
     }
-    if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    for (old,geometry) in geometry_snapshot{
+        geometry.validate()?;
+        let Some(id)=groups.get(&old)else{continue;};
+        if !hierarchy.contains_key(id){return Err(refused("Incomplete compound clipboard geometry"));}
+        geometries.insert(id.clone(),geometry);
+    }
+    if styles.len()>512||geometries.len()>512{return Err(refused("Too many compound parent records"));}
     render_specs_with_styles(t,&styles)?;
-    write_styles(t,&styles)
+    write_styles(t,&styles)?;
+    write_parent_geometries(t,&geometries)?;
+    nodes(t)?;
+    Ok(())
 }
 /// Remove records whose last member disappeared, only after a committed
 /// outer editor operation. Never prune inside temporary detached scopes.
@@ -388,6 +479,11 @@ pub fn prune_orphan_styles(t:&mut Timeline){
         let count=styles.len();
         styles.retain(|id,_|t.clips.iter().any(|c|contains(c,id)));
         if count!=styles.len(){let _=write_styles(t,&styles);}
+    }
+    if let Ok(mut geometries)=parent_geometries(t){
+        let count=geometries.len();
+        geometries.retain(|id,_|t.clips.iter().any(|c|contains(c,id)));
+        if count!=geometries.len(){let _=write_parent_geometries(t,&geometries);}
     }
 }
 /// Convert absolute timeline seconds into parent-local seconds.
@@ -471,6 +567,7 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
 pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:&HashSet<String>,time:f64)->Result<Option<String>,CommandError>{
     if roots.is_empty(){return Ok(None);}
     let old_nodes=nodes(before)?;
+    let old_geometries=parent_geometries(before)?;
     let mut crossing=BTreeMap::<String,(usize,usize)>::new();
     let mut right_clip=None;
     for c in &after.clips{
@@ -500,6 +597,21 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
         set_path(Arc::make_mut(c),mapped,collapsed);
     }
     let new_nodes=nodes(after)?;
+    let mut geometries=parent_geometries(after)?;
+    for (old,new) in &remap{
+        if let Some(original)=old_geometries.get(old).copied(){
+            let right_start=time.max(original.start);
+            let left_end=time.min(original.start+original.duration);
+            if left_end-original.start<crate::model::ranges::MIN_CLIP_DURATION
+                ||original.start+original.duration-right_start<crate::model::ranges::MIN_CLIP_DURATION{
+                return Err(refused("Compound split creates a sub-minimum parent window"));
+            }
+            geometries.insert(old.clone(),CompoundGeometry{start:original.start,duration:left_end-original.start});
+            geometries.insert(new.clone(),CompoundGeometry{start:right_start,duration:original.start+original.duration-right_start});
+        }
+    }
+    write_parent_geometries(after,&geometries)?;
+    let new_nodes=nodes(after)?;
     let mut styles=parent_styles(after)?;
     for (old,new) in remap{
         let Some(style)=styles.get(&old).cloned()else{continue;};
@@ -516,6 +628,7 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     if styles.len()>512{return Err(refused("Too many compound parent styles"));}
     render_specs_with_styles(after,&styles)?;
     write_styles(after,&styles)?;
+    nodes(after)?;
     Ok(right_clip)
 }
 fn protected(c:&Clip)->bool{
@@ -943,6 +1056,33 @@ mod singleton_tests {
         assert!(parent_styles(staged.active()).unwrap().is_empty());
         restore_detached_styles(&p,&mut staged,&scope).unwrap();
         assert_eq!(parent_styles(staged.active()).unwrap(),parent_styles(p.active()).unwrap());
+    }
+
+    #[test]
+    fn independent_parent_geometry_changes_window_without_moving_children() {
+        let mut p=Project::new();
+        let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
+        set_path(&mut clip,vec!["g".into()],vec!["g".into()]);
+        p.active_mut().clips.push(Arc::new(clip));
+        let before=p.active().clip("a").unwrap().clone();
+        set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:2.0,duration:3.0}),&[]).unwrap();
+        let node=nodes(p.active()).unwrap().remove("g").unwrap();
+        assert_eq!((node.origin,node.duration),(2.0,3.0));
+        assert_eq!(p.active().clip("a").unwrap().start,before.start);
+        assert_eq!(p.active().clip("a").unwrap().duration,before.duration);
+        set_parent_geometry(&mut p,"g",None,&[]).unwrap();
+        let node=nodes(p.active()).unwrap().remove("g").unwrap();
+        assert_eq!((node.origin,node.duration),(0.0,8.0));
+    }
+
+    #[test]
+    fn parent_geometry_rejects_windows_without_content_or_outside_bounds() {
+        let mut p=Project::new();
+        let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        set_path(&mut clip,vec!["g".into()],vec!["g".into()]);
+        p.active_mut().clips.push(Arc::new(clip));
+        assert!(set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:3.0,duration:1.0}),&[]).is_err());
+        assert!(set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:0.0,duration:f64::INFINITY}),&[]).is_err());
     }
 
     #[test]
