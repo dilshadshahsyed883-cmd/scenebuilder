@@ -193,7 +193,14 @@ pub(super) fn apply_with_locks(
                 }
                 Some(id) => id,
                 None => timeline.tracks.iter()
-                    .find(|track| !locked.contains(&track.id) && (!has_visual || !super::editing::audio_lane(timeline, &track.id))
+                    .find(|track| !locked.contains(&track.id)
+                        && (if has_visual {
+                            !super::editing::audio_lane(timeline, &track.id)
+                        } else {
+                            // Match single-sound automatic placement: a
+                            // sequence of sounds must not land on a silent lane.
+                            track.visible && !track.muted
+                        })
                         && timeline.is_free(&track.id, start, total, &[]))
                     .map(|track| track.id.clone())
                     .unwrap_or_else(|| fresh_track(timeline, mint)),
