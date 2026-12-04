@@ -13336,9 +13336,16 @@ impl Studio {
         if self.shelf_stamp.borrow().as_ref() != Some(&stamp) {
             // The looks made from tables are the Adjustments page's, not
             // the Filters page's.
+            // Looks is a single grid; preserve search and Favorites while
+            // ignoring any previous category or group selection.
+            let looks_view = LibraryView {
+                group: -1,
+                category: String::new(),
+                ..self.library[0].clone()
+            };
             let (groups, entries) = shelves(
                 SHELF_KINDS[0],
-                &self.library[0],
+                &looks_view,
                 starred,
                 &self.look_art,
                 &self.card_paths,

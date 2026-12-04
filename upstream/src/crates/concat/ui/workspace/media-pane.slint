@@ -2209,7 +2209,6 @@ export component MediaPane inherits Rectangle {
     property <bool> stickers-open: true;
     property <bool> transitions-open: true;
     property <bool> effects-open: true;
-    property <bool> filters-open: true;
     property <bool> adjustments-open: true;
     /// 0 = Adjustment layer, 1 = LUTs
     property <int> adjustments-category;
@@ -2775,17 +2774,6 @@ export component MediaPane inherits Rectangle {
                             open: root.effects-open;
                             toggled => { root.effects-open = !root.effects-open; }
                         }
-                        if !root.audio-shelf && root.effects-section == 0 && root.filter-section == 0: VerticalLayout {
-                            spacing: 1px;
-                            CategoryRow {
-                                label: "All"; current: Library.view(0).category == "All";
-                                clicked => { Library.category-changed(0, "All"); }
-                            }
-                            for label[index] in root.filter-groups: CategoryRow {
-                                label: label; current: Library.view(0).group == index;
-                                clicked => { Library.group-changed(0, index); }
-                            }
-                        }
                         if !GpuCompatibility.enabled: CategoryHeading {
                             height: 26px;
                             title: I18n.t("mediaPane.audioEffects");
@@ -2809,29 +2797,12 @@ export component MediaPane inherits Rectangle {
                     // Filters are colour looks, the way every video editor's
                     // users understand the word. What a voice or a room does
                     // to the sound is on the Effects page.
-                if root.tab == 5: VerticalLayout {
+                    if root.tab == 5: VerticalLayout {
                         spacing: 1px;
-                        CategoryHeading {
-                            height: 26px;
-                            title: I18n.t("mediaPane.filters");
-                            open: root.filters-open;
-                            toggled => { root.filters-open = !root.filters-open; }
-                        }
-                        if root.filters-open: VerticalLayout {
-                            spacing: 1px;
-                            // All is a browsable view, never an applied filter.
-                            CategoryRow {
-                                height: 24px;
-                                label: "All";
-                                current: Library.view(0).category == "All";
-                                clicked => { Library.category-changed(0, "All"); }
-                            }
-                            for label[index] in root.filter-groups: CategoryRow {
-                                height: 24px;
-                                label: label;
-                                current: Library.view(0).group == index;
-                                clicked => { Library.group-changed(0, index); }
-                            }
+                        CategoryRow {
+                            height: 30px;
+                            label: I18n.t("mediaPane.filters");
+                            current: true;
                         }
                     }
 
