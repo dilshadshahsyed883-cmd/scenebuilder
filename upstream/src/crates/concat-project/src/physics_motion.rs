@@ -276,8 +276,8 @@ impl PhysicsPreset {
                 let fall = 0.32;
                 let gravity = 2.0 * height / (fall * fall);
                 if t < fall {
-                    let left = 1.0 - t / fall;
-                    clip.offset_y - height * left * left
+                    // Free fall starts at rest and reaches impact at g * fall.
+                    clip.offset_y - height + 0.5 * gravity * t * t
                 } else {
                     let mut remaining = t - fall;
                     let restitution = (0.56 * controls.intensity).clamp(0.1, 0.95);

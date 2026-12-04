@@ -96,6 +96,9 @@ fn bezier_axis_slope(p1: f64, p2: f64, t: f64) -> f64 {
 /// disagreed with the export's would disagree invisibly.
 pub fn bezier_y_at_x(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
+    if x == 0.0 || x == 1.0 {
+        return x;
+    }
     let mut t = x;
 
     for _ in 0..8 {
@@ -107,7 +110,11 @@ pub fn bezier_y_at_x(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
         if slope.abs() < 1e-9 {
             break;
         }
-        t -= error / slope;
+        let next = t - error / slope;
+        if !(0.0..=1.0).contains(&next) {
+            break;
+        }
+        t = next;
     }
 
     let (mut lo, mut hi) = (0.0_f64, 1.0_f64);

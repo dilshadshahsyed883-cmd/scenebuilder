@@ -271,23 +271,42 @@ def ease(fraction, curve):
     if not isinstance(curve, (tuple, list)) or len(curve) != 4:
         return fraction
     x1, y1, x2, y2 = (number(point, "keyframe easing") for point in curve)
-    # The native cubic has pinned endpoints. Bisection alone returns a
-    # small nonzero parameter at an exact interior keyframe boundary.
-    if fraction == 0 or fraction == 1:
+    # Match concat_core::animate::Ease::apply and its bounded Newton solve.
+    x1, x2 = min(max(x1, 0), 1), min(max(x2, 0), 1)
+    fraction = min(max(fraction, 0.0), 1.0)
+    if fraction == 0 or fraction == 1 or (abs(x1 - y1) < 1e-6 and abs(x2 - y2) < 1e-6):
         return fraction
 
     def axis(t, p1, p2):
         inv = 1 - t
         return 3 * inv * inv * t * p1 + 3 * inv * t * t * p2 + t * t * t
 
+    t = fraction
+    for _ in range(8):
+        error = axis(t, x1, x2) - fraction
+        if abs(error) < 1e-7:
+            return axis(t, y1, y2)
+        inv = 1 - t
+        slope = 3 * inv * inv * x1 + 6 * inv * t * (x2 - x1) + 3 * t * t * (1 - x2)
+        if abs(slope) < 1e-9:
+            break
+        next_t = t - error / slope
+        if not 0 <= next_t <= 1:
+            break
+        t = next_t
+
     lo, hi = 0.0, 1.0
-    for _ in range(18):
-        t = (lo + hi) / 2
-        if axis(t, min(max(x1, 0), 1), min(max(x2, 0), 1)) < fraction:
-            lo = t
-        else:
+    t = fraction
+    for _ in range(32):
+        at = axis(t, x1, x2)
+        if abs(at - fraction) < 1e-7:
+            break
+        if at > fraction:
             hi = t
-    return axis((lo + hi) / 2, y1, y2)
+        else:
+            lo = t
+        t = (lo + hi) / 2
+    return axis(t, y1, y2)
 
 
 @dataclass(frozen=True)
@@ -363,6 +382,7 @@ class Picture:
     speed_curve: tuple = ()
     compound_timing: tuple[float, float] | None = None
     mask_keys: dict = field(default_factory=dict)
+    key_timing: tuple[float, float] | None = None
 
     def source_offset(self, frames):
         length = self.span.end - self.span.start
@@ -371,8 +391,9 @@ class Picture:
         return length / FPS * speed_consumed(self.speed_curve, frames / length)
 
     def progress(self, index):
-        if self.compound_timing is not None:
-            start, duration = self.compound_timing
+        timing = self.compound_timing if self.compound_timing is not None else self.key_timing
+        if timing is not None:
+            start, duration = timing
             fraction = min(max((index / FPS - start) / duration, 0), 1)
         else:
             fraction = min(max((index - self.span.start) / (self.span.end - self.span.start), 0), 1)
@@ -1191,7 +1212,8 @@ def _plan_project(document, timeline, resolve_media):
                           canvas_companion="canvasOwner" in clip,
                           viewport=parse_viewport(clip["canvasViewportV1"]) if "canvasViewportV1" in clip else None,
                           crop=parse_crop(clip.get("crop"), ident), blend=clip.get("blend", "") or "normal",
-                          speed_curve=speed_points(clip), mask_keys=_mask_tracks(clip, ident))
+                          speed_curve=speed_points(clip), mask_keys=_mask_tracks(clip, ident),
+                          key_timing=(start, duration))
         lanes[clip["trackId"]].append(picture)
         media_durations[ident] = item.get("duration")
         if clip.get("transitionIn"):
