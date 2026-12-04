@@ -36,6 +36,7 @@ import {
 // fraction is what is stored, still.
 export component TextPanel inherits VerticalLayout {
     in property <SelectedClipData> selected;
+    in property <bool> authored-text: false;
     /// The faces this build bundles.
     in property <[string]> families: ["Hanken Grotesk"];
 
@@ -81,6 +82,8 @@ export component TextPanel inherits VerticalLayout {
     property <float> last-h;
     property <float> offset-x;
     property <float> offset-y;
+    property <float> title-scale;
+    property <float> title-rotation;
     property <int> weight-index;
 
     property <[float]> weights: [400, 500, 600, 700];
@@ -106,6 +109,8 @@ export component TextPanel inherits VerticalLayout {
         root.h-mode = root.box-h > 0 ? 0 : 1;
         root.offset-x = root.selected.offset-x;
         root.offset-y = root.selected.offset-y;
+        root.title-scale = root.selected.scale;
+        root.title-rotation = root.selected.rotation;
         root.weight-index = root.selected.font-weight >= 700 ? 3
             : root.selected.font-weight >= 600 ? 2
             : root.selected.font-weight >= 500 ? 1 : 0;
@@ -270,7 +275,7 @@ export component TextPanel inherits VerticalLayout {
     }
 
     if GpuCompatibility.enabled: Section {
-        SectionHeader { title: "Caption Font and Size"; }
+        SectionHeader { title: root.authored-text ? "Font and Size" : "Caption Font and Size"; }
         SectionBody {
             Select {
                 options: ["Hanken Grotesk SemiBold", "Hanken Grotesk Bold", "Inter Black", "Inter Bold", "Montserrat ExtraBold", "Archivo Black", "Anton", "Hanken Grotesk Regular", "Hanken Grotesk Medium", "Inter Regular", "Inter SemiBold", "Montserrat Regular", "Montserrat Bold", "Montserrat Black", "Space Grotesk Regular", "Space Grotesk Medium", "Space Grotesk Bold", "Londrina Solid Regular", "Londrina Solid Black", "Abril Fatface", "Atomic Age", "Bangers", "Bebas Neue", "Black Ops One", "Bungee Hairline", "Caveat Brush", "DM Serif Display", "Emilys Candy", "Frijole", "Germania One", "Hammersmith One", "Kosugi Maru", "Lobster", "Mystery Quest", "Pacifico", "Permanent Marker", "Rubik Scribble", "Secular One", "Shadows Into Light Two", "Staatliches", "Zen Tokyo Zoo", "Google Sans Code", "Pixelify Sans", "Noto Sans Arabic UI", "Noto Sans Bengali", "Noto Sans CJK SC", "Noto Sans Devanagari", "Noto Sans Hebrew", "Noto Sans Thai"];
@@ -329,8 +334,21 @@ export component TextPanel inherits VerticalLayout {
                     root.commit();
                 }
             }
-            Param { label: I18n.t("common.size"); value <=> root.size; minimum: 0.01; maximum: 0.2; step: 0.001;
+            Param { label: I18n.t("common.size"); value <=> root.size; minimum: 0.01; maximum: root.authored-text ? 0.5 : 0.2; step: 0.001;
                 fmt: ParamFormat.height; changed(v) => { root.set(ClipField.font-size, v); root.commit(); } }
+            if root.authored-text: SwitchRow {
+                label: I18n.t("textPanel.italic"); checked: root.selected.italic;
+                toggled(on) => { root.set(ClipField.italic,on ? 1 : 0); root.commit(); }
+            }
+            if root.authored-text: Row {
+                label: I18n.t("textPanel.textAlign"); label-width: root.label-w;
+                SegmentedControl {
+                    options: [I18n.t("common.left"),I18n.t("textPanel.center"),I18n.t("common.right")];
+                    icons: [Glyph.align-left,Glyph.align-center-x,Glyph.align-right];
+                    current: root.selected.align == TextAlignment.right ? 2 : root.selected.align == TextAlignment.center ? 1 : 0;
+                    changed(index) => { root.set(ClipField.align,index); root.commit(); }
+                }
+            }
         }
     }
     // ── typography ───────────────────────────────────────────────────────
@@ -553,13 +571,13 @@ export component TextPanel inherits VerticalLayout {
     // typography drawers stay available in non-GPU mode below.
     if GpuCompatibility.enabled: Section {
         gpu-style := SectionHeader {
-            title: "Caption Appearance";
+            title: root.authored-text ? "Text Appearance" : "Caption Appearance";
             collapsible: true;
             summary: "Color · outline · shadow";
         }
         if gpu-style.open: SectionBody {
             ColourField {
-                label: "Caption Background"; value: root.selected.plate; alpha: true;
+                label: root.authored-text ? "Background" : "Caption Background"; value: root.selected.plate; alpha: true;
                 changed(colour) => { root.set-colour(ClipTextField.background, colour); root.commit(); }
             }
             Param {
@@ -779,7 +797,15 @@ export component TextPanel inherits VerticalLayout {
         }
 
         if position.open: SectionBody {
-        if GpuCompatibility.enabled: Param {
+        if root.authored-text: Param {
+            label: "Scale"; value <=> root.title-scale; minimum: 0.05; maximum: 8; step: 0.01; default-value: 1; unit: "%"; unit-scale: 100;
+            changed(v) => { root.set(ClipField.scale,v); root.commit(); }
+        }
+        if root.authored-text: Param {
+            label: "Rotation"; value <=> root.title-rotation; minimum: -180; maximum: 180; step: 1; default-value: 0; unit: "°";
+            changed(v) => { root.set(ClipField.rotation,v); root.commit(); }
+        }
+        if GpuCompatibility.enabled && !root.authored-text: Param {
             label: I18n.t("common.size");
             value <=> root.size;
             minimum: 0.01;

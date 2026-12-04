@@ -161,7 +161,9 @@ impl State{
                 let group=args["groupId"].as_str().ok_or_else(||invalid("Specify an overlay group ID"))?;
                 let project:concat_project::model::Project=serde_json::from_value(view["project"].clone()).map_err(|e|ApiError::failed(e.to_string()))?;
                 let editable:HashSet<&str>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                for c in project.active().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)){
+                let typography=args["typography"]==true;
+                let grouped=!typography||!project.active().clips.iter().any(|c|c.id==group&&concat_project::drag_edit::group_of(c).is_none());
+                for c in project.active().clips.iter().filter(|c|if grouped{concat_project::drag_edit::group_of(c)==Some(group)}else{c.id==group}){
                     if !editable.contains(c.track_id.as_str()){return Err(refused("Overlay group contains hidden or locked clips"));}
                     if matches!(c.kind,concat_project::model::ClipKind::Image|concat_project::model::ClipKind::Video){
                         let media=project.media_by_id(&c.media_id).ok_or_else(||refused("Overlay media missing"))?;
@@ -169,7 +171,9 @@ impl State{
                         if !api.roots().iter().any(|root|source.starts_with(root)){return Err(refused("Overlay media outside authorized roots"));}
                     }
                 }
-                Some(native_production::overlay_snapshot(&project,group,&config)?)
+                let mut recipe=if typography{native_production::typography_snapshot(&project,group,grouped,&config)?}else{native_production::overlay_snapshot(&project,group,&config)?};
+                if typography&&args["mode"]=="save"{recipe["typographyOnly"]=json!(true);}
+                Some(recipe)
             }else{None};
             return production::overlay_library::edit(&config,&args,recipe);
         }
@@ -240,7 +244,7 @@ impl State{
                 Some("native_commands")=>{production::native_command_targets(&op["commands"])?;
                     op["commands"].as_array().into_iter().flatten().map(|c|c["moves"].as_array().or_else(||c["request"]["moves"].as_array()).or_else(||c["clipIds"].as_array()).map_or_else(||if c["op"]=="insertMedia"{512}else{1},Vec::len)).sum()},
                 Some("overlay_add")=>{production::validate_overlay_operation(op)?;production::overlay_operation_cost(op)},
-                Some("overlay_group")=>{production::validate_overlay_operation(op)?;512},
+                Some("overlay_group")=>{production::validate_overlay_operation(op)?;production::overlay_operation_cost(op)},
                 Some("clip_group")=>512,
                 Some("adjustment_layer_add")=>2,
                 Some("sfx_add")=>2,

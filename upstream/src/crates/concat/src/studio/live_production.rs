@@ -634,17 +634,21 @@ impl Studio {
         }
         if action=="overlay_preset_library"{
             if self.production_transaction{return Err(refused("Edit overlay library outside production batches"));}
-            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"groupId"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown overlay library field"));}
+            if fields.keys().any(|k|!matches!(k.as_str(),"action"|"mode"|"id"|"name"|"groupId"|"typography"|"favorite"|"confirm"|"expectedRevision")){return Err(invalid("Unknown overlay library field"));}
             if spec["confirm"]!=true{return Err(invalid("Confirm overlay library change"));}
             self.flush_commit();
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if spec["expectedRevision"].as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Read and confirm current project revision"));}
             let recipe=if matches!(spec["mode"].as_str(),Some("save"|"update")){
                 let group=spec["groupId"].as_str().ok_or_else(||invalid("Specify an overlay group ID"))?;
-                if self.timeline().clips.iter().filter(|c|concat_project::drag_edit::group_of(c)==Some(group)).any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){
+                let typography=spec["typography"]==true;
+                let grouped=!typography||!self.timeline().clips.iter().any(|c|c.id==group&&concat_project::drag_edit::group_of(c).is_none());
+                if self.timeline().clips.iter().filter(|c|if grouped{concat_project::drag_edit::group_of(c)==Some(group)}else{c.id==group}).any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){
                     return Err(refused("Overlay group contains hidden or locked clips"));
                 }
-                Some(concat_api::native_production::overlay_snapshot(self.project(),group,&self.host.dirs.config)?)
+                let mut recipe=if typography{concat_api::native_production::typography_snapshot(self.project(),group,grouped,&self.host.dirs.config)?}else{concat_api::native_production::overlay_snapshot(self.project(),group,&self.host.dirs.config)?};
+                if typography&&spec["mode"]=="save"{recipe["typographyOnly"]=serde_json::json!(true);}
+                Some(recipe)
             }else{None};
             let result=concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe)?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;

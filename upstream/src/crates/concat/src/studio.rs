@@ -11520,6 +11520,7 @@ impl Studio {
         overlays.set_typography_target(self.typography_save_target().map(|(id,_)|id).unwrap_or_default().into());
         overlays.set_group_id(selected_group.unwrap_or_default().into());
         overlays.set_can_save_typography(self.typography_save_target().is_some());
+        overlays.set_authored_text(!self.selection.is_empty()&&self.selection.iter().all(|id|self.clip(id).is_some_and(Self::typography_title)));
         let (instance_group,instance_fields)=self.selected_template_instance().unwrap_or_default();
         overlays.set_instance_typography(!instance_group.is_empty()&&self.timeline().clips.iter().any(|c|concat_project::compound::contains(c,&instance_group)&&c.extra.get("concatTypographyInstance").and_then(serde_json::Value::as_bool)==Some(true)));
         let old_fields=overlays.get_instance_fields();

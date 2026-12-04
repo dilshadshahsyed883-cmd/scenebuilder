@@ -1723,7 +1723,7 @@ pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,sp
 pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
     recipes.as_object().into_iter().flatten().map(|(name,recipe)|{
         let mut row=json!({"id":format!("custom:{name}"),"name":name,"family":"overlay","category":"Custom",
-            "tool":"batch_edit","action":"overlay_add","editable":true,"duration":recipe["duration"]});
+            "tool":"batch_edit","action":"overlay_add","editable":true,"duration":recipe["duration"],"typographyOnly":recipe["typographyOnly"]==true});
         if settings{
             row["layers"]=recipe["layers"].clone();
             let parameters=recipe["layers"].as_array().into_iter().flatten().enumerate().filter_map(|(index,layer)|{
@@ -1803,7 +1803,7 @@ fn overlay_motion_keys(op:&Value,duration:f64,frame:f64,x:f64,y:f64,scale:f64)->
 pub fn overlay_group_schema()->Value{
     let n=|lo:f64,hi:f64|json!({"type":"number","minimum":lo,"maximum":hi});
     json!({"type":"object","properties":{
-        "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128},
+        "action":{"const":"overlay_group"},"groupId":{"type":"string","minLength":1,"maxLength":128,"description":"Exact native group ID, or standalone authored text clip ID for textStyle, motionStyle, typographyLink and typographySync."},
         "mode":{"enum":["transform","remove","ungroup","parameters"]},
         "parameters":{"type":"array","minItems":1,"maxItems":96,"items":{"type":"object","properties":{"clipId":{"type":"string","minLength":1,"maxLength":128},"field":{"enum":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle","typographyLink","typographySync"]},"value":{"type":"string","minLength":1,"maxLength":2048}},"required":["clipId","field","value"],"additionalProperties":false}},
         "offsetX":n(-1.0,1.0),"offsetY":n(-1.0,1.0),"scaleFactor":n(0.05,8.0),
