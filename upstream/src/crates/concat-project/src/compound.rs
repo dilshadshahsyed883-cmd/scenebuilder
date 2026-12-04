@@ -468,7 +468,7 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
         let Some(root)=ids.iter().rposition(|id|roots.contains(id))else{continue;};
         if c.start<time-1e-6&&c.start+c.duration>time+1e-6{return Err(refused("Compound split would leave a sub-frame child fragment"));}
         let right=c.start>=time-1e-6;
-        if right&&right_clip.is_none(){right_clip=Some(c.id.clone());}
+        if right&&right_clip.as_ref().is_none_or(|id:&String|c.id.as_str()<id.as_str()){right_clip=Some(c.id.clone());}
         for id in &ids[..=root]{
             let counts=crossing.entry(id.clone()).or_default();
             if right{counts.1+=1;}else{counts.0+=1;}
@@ -680,10 +680,14 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nest
         }
     }
     let mut touched=HashSet::new();let mut remaining=0;
+    let mut all_ids=HashSet::new();
+    if after.active().clips.iter().any(|c|!all_ids.insert(c.id.clone())){
+        return Err(refused("Scoped edit produced duplicate clip identities"));
+    }
     for c in &mut after.active_mut().clips{
         if !scope.members.contains(&c.id)&&before.active().clip(&c.id).is_some(){continue;}
-        if !c.start.is_finite()||!c.duration.is_finite()||c.duration<=0.0
-            ||!(c.start+c.duration).is_finite()
+        if !c.start.is_finite()||!c.duration.is_finite()||c.duration<crate::model::ranges::MIN_CLIP_DURATION
+            ||!(c.start+c.duration).is_finite()||c.start+c.duration>crate::model::ranges::MAX_TIME
             ||c.start<scope.start-1e-6||c.start+c.duration>scope.end+1e-6||locked.contains(&c.track_id){
             return Err(refused("Child edit exceeds the compound span or a locked lane"));
         }
@@ -710,6 +714,18 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nest
     let old_styles=parent_styles(before.active())?;
     let new_styles=parent_styles(after.active())?;
     let old_nodes=nodes(before.active())?;
+    // Until parents own independent time windows, changing a styled ancestor's
+    // derived bounds would silently retime its authored animation.
+    for id in &scope.suffix {
+        if old_styles.get(id).is_some_and(|style|!style.keys.is_empty()||style.motion.is_some()
+            ||style.effects.iter().any(|effect|!effect.keys.is_empty())) {
+            let old=old_nodes.get(id).ok_or_else(||refused("Missing original compound"))?;
+            let new=hierarchy.get(id).ok_or_else(||refused("Missing restored compound"))?;
+            if (old.origin-new.origin).abs()>1e-6||(old.duration-new.duration).abs()>1e-6 {
+                return Err(refused("Child edit would change an animated parent's time window"));
+            }
+        }
+    }
     if old_styles.iter().any(|(id,style)| {
         let deleted_inside = !hierarchy.contains_key(id)
             && old_nodes.get(id).is_some_and(|node|node.member_ids.iter().all(|child|scope.members.contains(child)));
@@ -757,7 +773,7 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
     let isolated=requires_isolation(&command);
     if isolated{isolate(&mut staged,&scope);}
     let original_children=staged.clone();
-    let nested_split=matches!(&command,Command::SplitClips{..});
+    let nested_split=matches!(&command,Command::SplitClips{..}|Command::DragClips{request:DragRequest{mode:drag_edit::DragMode::Ripple,..}});
     let mut next=mint.clone();let outcome=commands::apply(&mut staged,&mut next,command)?;
     if linked{validate_audio_links(staged.active(),None)?;}
     if isolated{
@@ -782,7 +798,7 @@ pub fn plan_drag(project:&Project,group:&str,request:&DragRequest)->Result<DragP
         drag_edit::validate_exact_geometry(&staged,&preview.project,&touched)?;
         rejoin(project,&mut preview.project,&scope)?;
     }
-    restore(project,&mut preview.project,&scope,&request.locked_tracks,false)?;
+    restore(project,&mut preview.project,&scope,&request.locked_tracks,isolated)?;
     Ok(preview)
 }
 
@@ -801,6 +817,26 @@ mod singleton_tests {
         let before = p.clone();
         assert!(set_parent_style(&mut p, "g1", Some(CompoundStyle::default()), &[]).is_err());
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn scoped_edit_cannot_shorten_animated_parent_window() {
+        let mut p=Project::new();let mut mint=IdMint::default();
+        for (id,start) in [("a",0.0),("b",2.0)] {
+            let mut c=Clip::blank(id,"T1",ClipKind::Image,"still",start,2.0);
+            set_path(&mut c,vec!["outer".into()],vec!["outer".into()]);
+            p.active_mut().clips.push(Arc::new(c));
+        }
+        mint.adopt_project(&p);
+        // Test the scope guard directly using a staged geometry change.
+        let mut staged=p.clone();
+        let scope=detach(&mut staged,"outer",&[],false).unwrap();
+        staged.active_mut().clips.retain(|c|c.id!="b");
+        let mut styles=parent_styles(p.active()).unwrap();
+        styles.insert("outer".into(),CompoundStyle{motion:Some(serde_json::json!({})),..Default::default()});
+        write_styles(p.active_mut(),&styles).unwrap();
+        write_styles(staged.active_mut(),&styles).unwrap();
+        assert!(restore(&p,&mut staged,&scope,&[],false).is_err());
     }
 
     #[test]
