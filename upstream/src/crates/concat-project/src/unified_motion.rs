@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Adaptive three-slot authoring. Native keys are the only renderer contract.
+//! The old generators are used as motion-curve primitives, never as separate
+//! authoring commands or as sources of background, mask or layout changes.
+#![allow(missing_docs)]
+use crate::{Command,model::{Clip,ClipKind,ClipKey,KeyEase,KeyProperty,ranges}};
+use crate::motion_preset::{self,MotionPreset,PresetError};
+use crate::physics_motion::{PhysicsPreset,PhysicsControls};
+use crate::canvas_motion::{CanvasMotionPreset,CanvasMotionControls};
+use serde::{Deserialize,Serialize};
+use serde_json::{Value,json};
+
+pub const ID:&str="motion.unified";
+const CHANNELS:[KeyProperty;5]=[KeyProperty::Scale,KeyProperty::OffsetX,KeyProperty::OffsetY,KeyProperty::Rotation,KeyProperty::Opacity];
+const MAX_INTERVALS:usize=2048/CHANNELS.len()-1;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Phase{In,Out,Combo}
+impl Phase{
+    pub fn parse(s:&str)->Option<Self>{match s{"in"=>Some(Self::In),"out"=>Some(Self::Out),"combo"=>Some(Self::Combo),_=>None}}
+    pub fn name(self)->&'static str{match self{Self::In=>"in",Self::Out=>"out",Self::Combo=>"combo"}}
+}
+#[derive(Clone,Copy)]
+enum Curve{Basic(MotionPreset),Physics(PhysicsPreset),Path(CanvasMotionPreset)}
+fn curve(i:i32)->Option<Curve>{
+    use MotionPreset::*;
+    Some(match i{
+        0..=5=>Curve::Physics(PhysicsPreset::from_index(i)?),
+        6=>Curve::Basic(PushIn),7=>Curve::Basic(PanRight),8=>Curve::Basic(FadeIn),
+        9..=29=>Curve::Path(CanvasMotionPreset::from_index(i-9)?),
+        30..=36=>Curve::Physics(PhysicsPreset::from_index(i-24)?),
+        37=>Curve::Basic(PushOut),38=>Curve::Basic(PanLeft),39=>Curve::Basic(PanUp),
+        40=>Curve::Basic(PanDown),41=>Curve::Basic(FadeOut),42=>Curve::Basic(RotateLeft),
+        43=>Curve::Basic(RotateRight),44=>Curve::Basic(OpacityPulse),
+        45..=58=>Curve::Path(CanvasMotionPreset::from_index(i-24)?),_=>return None,
+    })
+}
+pub fn preset_id(i:i32)->Option<&'static str>{Some(match curve(i)?{
+    Curve::Basic(p)=>p.id(),Curve::Physics(p)=>p.id(),Curve::Path(p)=>p.id()
+})}
+// Directional and cyclic curves have phase-compatible variants; the two
+// explicit fades remain entrance/exit-only. Stable IDs are shared by variants.
+pub fn compatible(i:i32,phase:Phase)->bool{
+    curve(i).is_some()&&match i{8=>phase==Phase::In,41=>phase==Phase::Out,_=>true}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct Slot{pub preset_index:i32}
+#[derive(Clone,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Slots{
+    #[serde(rename="in",default,skip_serializing_if="Option::is_none")]pub entrance:Option<Slot>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub out:Option<Slot>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub combo:Option<Slot>,
+}
+impl Slots{
+    pub fn get(&self,p:Phase)->Option<Slot>{match p{Phase::In=>self.entrance,Phase::Out=>self.out,Phase::Combo=>self.combo}}
+    pub fn set(&mut self,p:Phase,v:Option<Slot>){match p{Phase::In=>self.entrance=v,Phase::Out=>self.out=v,Phase::Combo=>self.combo=v}}
+    pub fn empty(&self)->bool{self.entrance.is_none()&&self.out.is_none()&&self.combo.is_none()}
+    pub fn valid(&self)->bool{[Phase::In,Phase::Out,Phase::Combo].into_iter().all(|p|self.get(p).is_none_or(|s|compatible(s.preset_index,p)))}
+}
+pub fn saved(clip:&Clip)->Option<Slots>{
+    let owner=motion_preset::generated_ownership(clip)?;
+    if owner.preset!=ID{return None;}
+    serde_json::from_value(owner.recipe?.get("slotSettings")?.clone()).ok()
+}
+pub fn recipe(frame:f64,slots:&Slots)->Value{json!({"version":1,"frameSeconds":frame,"slotSettings":slots})}
+fn smooth(t:f64)->f64{t*t*(3.0-2.0*t)}
+fn error(s:&str)->String{s.to_owned()}
+
+// Sample the existing distinctive motion math into a reusable native track.
+// Curves are authored against a clean copy, using adaptive amplitude only.
+fn template(base:&Clip,index:i32,seconds:f64,frame:f64)->Result<Clip,String>{
+    let mut local=base.clone();
+    local.keys.clear();
+    local.duration=seconds.max(3.0*frame);
+    let strength=(base.duration/5.0).clamp(0.25,1.0);
+    let result=match curve(index).ok_or_else(||error("Unknown animation preset"))?{
+        Curve::Basic(p)=>{
+            let a=if matches!(p,MotionPreset::FadeIn|MotionPreset::FadeOut){1.0}else{strength};
+            p.keys_with(&local,frame,a,1.0,1.0).map(|x|x.0)
+        },
+        Curve::Physics(p)=>p.keys_with(&local,frame,PhysicsControls{strength,..Default::default()}).map(|x|x.0),
+        Curve::Path(p)=>{
+            let controls=CanvasMotionControls{
+                start_scale:1.0+0.08*strength,middle_scale:1.0+0.18*strength,
+                end_scale:1.0+0.08*strength,strength:0.65*strength,
+                focus_hold_seconds:0.0,blur:0.0,
+                seed:base.id.bytes().fold(0u64,|h,b|h.wrapping_mul(31).wrapping_add(u64::from(b))),
+                ..CanvasMotionControls::smart_defaults()
+            };
+            p.smart_keys(&local,frame,controls)
+        }
+    };
+    local.keys=match result{Ok(keys)=>keys,Err(PresetError::NoChange)=>Vec::new(),Err(e)=>return Err(format!("Motion curve: {e:?}"))};
+    local.sort_keys();
+    Ok(local)
+}
+fn channel(clip:&Clip,p:KeyProperty,t:f64)->f64{
+    let end=clip.keys_on(p).last().map_or(0.0,|k|k.at);
+    clip.value_at(p,t*end)
+}
+fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64)->[f64;5]{
+    let mut result=[0.0;5];
+    for (n,p) in CHANNELS.into_iter().enumerate(){
+        let neutral=base.constant(p);
+        let start=channel(local,p,0.0);
+        let end=channel(local,p,1.0);
+        let value=match phase{
+            Phase::In|Phase::Out=>{
+                let reverse=if phase==Phase::In{(start-neutral).abs()<(end-neutral).abs()}
+                    else{(start-neutral).abs()>(end-neutral).abs()};
+                let u=if reverse{1.0-t}else{t};
+                let v=channel(local,p,u);
+                let terminal=if phase==Phase::In{if reverse{start}else{end}}else if reverse{end}else{start};
+                let blend=if phase==Phase::In{smooth(t)}else{smooth(1.0-t)};
+                v+(neutral-terminal)*blend
+            },
+            Phase::Combo=>{
+                // Smooth forward/reverse traversal, returning to the neutral
+                // pose at both ends. There is no terminal hold or reset jump.
+                let u=0.5-0.5*(std::f64::consts::TAU*t).cos();
+                let weight=(std::f64::consts::PI*t).sin().powi(2);
+                neutral+(channel(local,p,u)-neutral)*weight
+            }
+        };
+        result[n]=value;
+    }
+    result[0]=result[0].max(base.scale).min(ranges::MAX_SCALE);
+    // Reserve crop room for continuous position changes without changing
+    // the authored center or the independent Canvas aperture.
+    if phase==Phase::Combo{
+        let travel=(result[1]-base.offset_x).abs().max((result[2]-base.offset_y).abs());
+        result[0]=result[0].max(base.scale*(1.0+2.0*travel)).min(ranges::MAX_SCALE);
+        let room=((result[0]/base.scale.max(ranges::MIN_SCALE)-1.0)/2.0).max(0.0);
+        result[1]=base.offset_x+(result[1]-base.offset_x).clamp(-room,room);
+        result[2]=base.offset_y+(result[2]-base.offset_y).clamp(-room,room);
+    }
+    result[1]=result[1].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
+    result[2]=result[2].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
+    result[3]=result[3].clamp(-360.0,360.0);
+    result[4]=result[4].clamp(0.0,1.0);
+    result
+}
+pub fn keys(base:&Clip,frame:f64,slots:&Slots)->Result<Vec<ClipKey>,String>{
+    if !matches!(base.kind,ClipKind::Image|ClipKind::Video)||!slots.valid()||!frame.is_finite()||frame<=0.0
+        ||!base.duration.is_finite()||base.duration<=0.0{return Err(error("Invalid animation target or timing"));}
+    let count=(base.duration/frame-1e-9).ceil();
+    if count<2.0||slots.empty(){return Ok(Vec::new());}
+    if count>u32::MAX as f64{return Err(error("Animation frame budget exceeded"));}
+    let last=count as usize-1;
+    let automatic=((base.duration*0.15).min(1.2)/frame).round().min((1.2/frame).floor()) as usize;
+    let a=if slots.entrance.is_some(){automatic.min(last/2)}else{0};
+    let b=if slots.out.is_some(){automatic.min(last-a)}else{0};
+    let middle=last-a-b;
+    let mut segments:Vec<(Phase,Slot,usize,usize)>=Vec::new();
+    if let Some(s)=slots.entrance.filter(|_|a>0){segments.push((Phase::In,s,0,a));}
+    if let Some(s)=slots.combo.filter(|_|middle>1){
+        let max_cycle=(7.0/frame).floor() as usize;
+        if max_cycle<2{return Err(error("Frame interval too large for a Combo cycle"));}
+        let cycles=middle.div_ceil(max_cycle);
+        if cycles.saturating_mul(2)>MAX_INTERVALS{return Err(error("Clip exceeds native seamless-cycle keyframe budget"));}
+        for c in 0..cycles{
+            let first=a+middle*c/cycles;
+            let end=a+middle*(c+1)/cycles;
+            if end>first{segments.push((Phase::Combo,s,first,end));}
+        }
+    }
+    if let Some(s)=slots.out.filter(|_|b>0){segments.push((Phase::Out,s,last-b,last));}
+    if segments.is_empty(){return Ok(Vec::new());}
+    // Reserve endpoints and interior samples per segment before distributing
+    // the remaining native key budget. Every cycle retains coverage.
+    let per_segment=(MAX_INTERVALS.saturating_sub(2)/segments.len()).max(1);
+    let mut samples=std::collections::BTreeMap::<usize,[f64;5]>::new();
+    let neutral=CHANNELS.map(|p|base.constant(p));
+    samples.insert(0,neutral);
+    samples.insert(last,neutral);
+    for (phase,slot,first,end) in segments{
+        let span=end-first;
+        let local=template(base,slot.preset_index,(span as f64+1.0)*frame,frame)?;
+        let steps=span.min(per_segment).min(((span as f64*frame*24.0).ceil() as usize).max(2)).max(1);
+        for i in 0..=steps{
+            let at=first+(span*i+steps/2)/steps;
+            let t=(at-first) as f64/span as f64;
+            let value=if (phase!=Phase::Out&&i==steps)||(phase!=Phase::In&&i==0){neutral}
+                else{pose(base,&local,phase,t)};
+            samples.insert(at,value);
+        }
+    }
+    // Inactive middle intervals must not interpolate from an entrance
+    // endpoint into an unrelated exit property.
+    if a>0{samples.insert(a,neutral);}
+    if b>0{samples.insert(last-b,neutral);}
+    let mut keys=Vec::new();
+    for (n,property) in CHANNELS.into_iter().enumerate(){
+        // Omit untouched channels rather than claiming unrelated transform keys.
+        if samples.values().all(|v|(v[n]-neutral[n]).abs()<1e-10){continue;}
+        for (&at,value) in &samples{
+            keys.push(ClipKey{property,at:at as f64*frame/base.duration,value:value[n],ease:KeyEase::LINEAR});
+        }
+    }
+    if keys.len()>2048{return Err(error("Native animation key budget exceeded"));}
+    Ok(keys)
+}
+pub fn command_for_slots(clip:&Clip,frame:f64,slots:&Slots)->Result<Command,String>{
+    if clip.extra.contains_key("canvasOwner")||clip.extra.contains_key("concatOverlayMember"){return Err(error("Generated companion and overlay layers are protected"));}
+    if !slots.valid(){return Err(error("Preset is incompatible with the selected phase"));}
+    let owner=motion_preset::generated_ownership(clip);
+    if !clip.keys.is_empty()&&owner.is_none(){return Err(error("Manual animation keys are protected"));}
+    if owner.as_ref().is_some_and(|o|o.style.is_some()){return Err(error("Clear legacy styled animation before authoring independent motion"));}
+    if slots.empty(){return Ok(Command::ClearGeneratedMotion{clip_id:clip.id.clone(),expected_keys:clip.keys.clone()});}
+    let mut base=clip.clone();base.keys.clear();
+    Ok(Command::ApplyGeneratedMotion{clip_id:clip.id.clone(),expected_keys:clip.keys.clone(),
+        keys:keys(&base,frame,slots)?,preset:ID.into(),canvas_style:None,recipe:Some(recipe(frame,slots))})
+}
+pub fn command(clip:&Clip,frame:f64,phase:Phase,index:Option<i32>)->Result<Option<Command>,String>{
+    let mut slots=saved(clip).unwrap_or_default();
+    if index.is_none()&&slots.get(phase).is_none(){return Ok(None);}
+    slots.set(phase,index.map(|preset_index|Slot{preset_index}));
+    Ok(Some(command_for_slots(clip,frame,&slots)?))
+}
+/// Recompute all active phase timings on trim/split. Ownership is checked
+/// before the caller rewindows anything; manual keys never enter this path.
+pub(crate) fn rebake(clip:&mut Clip,owned:&motion_preset::GeneratedOwnership)->Option<()>{
+    if owned.preset!=ID{return None;}
+    let recipe=owned.recipe.as_ref()?;
+    let frame=recipe["frameSeconds"].as_f64()?;
+    let slots:Slots=serde_json::from_value(recipe["slotSettings"].clone()).ok()?;
+    let mut base=clip.clone();base.keys.clear();
+    clip.keys=keys(&base,frame,&slots).ok()?;
+    clip.sort_keys();
+    Some(())
+}

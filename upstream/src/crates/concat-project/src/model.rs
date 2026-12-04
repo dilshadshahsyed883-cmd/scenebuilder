@@ -2714,7 +2714,10 @@ impl Clip {
             link.sort_keys();
         }
         self.sort_keys();
-        if let Some(saved) = owned_motion { crate::motion_preset::refresh_ownership(self, saved); }
+        if let Some(saved) = owned_motion {
+            let _ = crate::unified_motion::rebake(self, &saved);
+            crate::motion_preset::refresh_ownership(self, saved);
+        }
     }
 
     /// Takes on the keys of `piece`, a clip that sat `offset` seconds

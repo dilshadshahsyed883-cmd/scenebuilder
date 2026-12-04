@@ -119,6 +119,10 @@ struct MotionSettings {
 }
 fn portable_slots(value:&Value)->Option<Value>{
     let input=value.as_object()?;
+    if let Ok(slots)=serde_json::from_value::<crate::unified_motion::Slots>(value.clone()){
+        if !slots.empty()&&slots.valid(){return serde_json::to_value(slots).ok();}
+        return None;
+    }
     if input.is_empty()||input.keys().any(|k|!matches!(k.as_str(),"in"|"out")){return None;}
     let mut slots=serde_json::Map::new();
     for (phase,slot) in input{
@@ -430,7 +434,7 @@ pub fn plan(style: &ProjectStyle, project: &Project, locked: &[String]) -> Resul
         if canvas.is_none(){commands.push(Command::SetClipTransform {clip_id:c.id.clone(),scale:Some(a.scale),
             offset_x:Some(a.x),offset_y:Some(a.y),rotation:Some(a.rotation),
             stretch_x:Some(a.stretch_x),stretch_y:Some(a.stretch_y)});}
-        if let Some(m)=a.motion.as_ref().filter(|_|canvas.is_none()) {
+        if let Some(m)=a.motion.as_ref().filter(|m|canvas.is_none()||m.preset==crate::unified_motion::ID) {
             if !c.kind.is_visual() {return Err("Motion preset requires a picture scope".into());}
             let mut base=(**c).clone();
             base.scale=a.scale;base.offset_x=a.x;base.offset_y=a.y;base.rotation=a.rotation;

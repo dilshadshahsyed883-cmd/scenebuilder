@@ -862,6 +862,41 @@ impl Studio {
         }
     }
 
+    /// New animation authoring shares the saved native command with MCP.
+    pub fn apply_unified_motion(&mut self,phase:i32,index:i32,mode:i32,images:bool,videos:bool,selected_only:bool){
+        use concat_project::unified_motion::{self,Phase};
+        let phase=match phase{0=>Phase::Combo,1=>Phase::In,2=>Phase::Out,_=>return};
+        if !images&&!videos{self.notify("Choose Images or Video Clips first.",true);return;}
+        if !self.gpu_bulk_ready(){return;}
+        let mode=match mode{0 if index<0=>"unified_remove",0=>"unified",2=>"unified_random",3=>"unified_favorites",_=>return};
+        self.flush_commit();
+        if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
+            let choice=if mode=="unified_remove"{None}else if mode=="unified"{Some(index)}else{
+                let pool:Vec<_>=(0..=58).filter(|i|unified_motion::compatible(*i,phase))
+                    .filter(|i|mode!="unified_favorites"||unified_motion::preset_id(*i).is_some_and(|id|self.prefs.physics_motion_favourites.iter().any(|f|f==id))).collect();
+                if pool.is_empty(){self.notify("No compatible favorite animation.",true);return;}
+                Some(pool[fresh_draw()(pool.len())])
+            };
+            let mut raw=serde_json::json!({"mode":"unified","settings":{"phase":phase.name()}});
+            if let Some(choice)=choice{raw["presetIndex"]=serde_json::json!(choice);}
+            self.apply_parent_motion(&raw);return;
+        }
+        let media=self.gpu_picture_media();
+        let ids:Vec<_>=self.timeline().clips.iter().filter(|c|self.bulk_visible_child(c)&&requested_picture(c,images,videos)
+            && !c.extra.contains_key("canvasOwner")&&!c.extra.contains_key("concatOverlayMember")
+            && !self.locked(&c.track_id)&&self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
+            &&media.contains(c.media_id.as_str())&&(!selected_only||self.selection.contains(&c.id)))
+            .map(|c|c.id.clone()).collect();
+        if ids.is_empty(){self.notify("No eligible original picture clips.",true);return;}
+        let mut op=serde_json::json!({"action":"bulk_animation","mode":mode,"clipIds":ids,"settings":{"phase":phase.name()}});
+        if mode=="unified"{op["presetIndex"]=serde_json::json!(index);}
+        let prefs=serde_json::json!({"physicsMotionFavourites":&self.prefs.physics_motion_favourites});
+        match concat_api::native_production::NativeEditor::saved_preset_operation(self,&op,&prefs,Path::new(""),&[]){
+            Ok(_)=>self.notify("Animation action completed for eligible media.",false),
+            Err(e)=>self.notify(&e.message,true),
+        }
+    }
+
     /// The GUI's independent slots use precisely the same command composer
     /// as Live and Headless MCP, retaining native keys and undo history.
     pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool,smart:bool){

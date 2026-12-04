@@ -287,6 +287,7 @@ export global Keyframes {
     callback load-animation(index:int)->AnimationInspectorData;
     callback clear-generated-motion(images: bool, videos: bool, selected-only: bool);
     callback apply-animation-favourites(pool:[bool],images:bool,videos:bool,selected:bool);
+    callback apply-unified-motion(phase:int,index:int,mode:int,images:bool,videos:bool,selected:bool);
     in-out property <AnimationInspectorData> animation-saved;
     in-out property <bool> animation-has-override: false;
     // Compare against the last loaded defaults; loading never marks the panel dirty.
@@ -357,10 +358,10 @@ export global Keyframes {
     // -1 = None; 0..8 = legacy Basic/Physics; 9..29 = original Canvas;
     // 30..44 = Group 06 Basic/Physics; 45..58 = 14 new Canvas trajectories.
     // None is never persisted as a preset ID or included in Favorites.
-    in-out property <int> animation-selected: 0;
+    in-out property <int> animation-selected: -1;
     // Shared library/Inspector phase selection. Keep Full Clip selection independent.
     in-out property <int> animation-phase: 0;
-    in-out property <int> animation-full-index: 0;
+    in-out property <int> animation-full-index: -1;
     in-out property <int> animation-in-index: -1;
     in-out property <int> animation-out-index: -1;
     in-out property <float> animation-in-seconds: 0.6;

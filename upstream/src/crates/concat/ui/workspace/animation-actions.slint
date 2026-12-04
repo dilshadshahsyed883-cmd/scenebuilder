@@ -1,64 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { Theme } from "../theme/theme.slint";
 import { Button } from "../primitives/modal.slint";
 import { Keyframes } from "../timeline/model.slint";
 export component AnimationApplyBar inherits VerticalLayout {
     property <bool> targets: Keyframes.animation-images || Keyframes.animation-videos;
-    function apply(selected:bool,mode:int) {
-        // Applying current values never saves them as defaults.
-        if Keyframes.animation-selected == -1 {
-            Keyframes.clear-generated-motion(Keyframes.animation-images,Keyframes.animation-videos,selected);
-        } else if Keyframes.smart-motion-mode && (Keyframes.animation-favourites-browser || (Keyframes.animation-selected >= 9 && Keyframes.animation-selected < 30) || Keyframes.animation-selected >= 45) {
-            Keyframes.apply-smart-motion(Keyframes.animation-selected >= 45 ? Keyframes.animation-selected - 24 : Keyframes.animation-selected - 9, Keyframes.animation-favourites-browser ? 4 : mode, Keyframes.animation-images, Keyframes.animation-videos, selected, Keyframes.canvas-motion, Keyframes.smart-motion-scales, Keyframes.favourite-pool);
-        } else if Keyframes.animation-favourites-browser {
-            Keyframes.apply-animation-favourites(Keyframes.favourite-pool,Keyframes.animation-images,Keyframes.animation-videos,selected);
-        } else if (Keyframes.animation-selected < 9 || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 45)) {
-            Keyframes.apply-physics-bulk(Keyframes.animation-selected,mode,Keyframes.animation-images,Keyframes.animation-videos,selected,
-                Keyframes.physics-strength,Keyframes.physics-duration,Keyframes.physics-speed,Keyframes.physics-intensity,
-                Keyframes.canvas-motion.auto-fit);
-        } else {
-            Keyframes.apply-canvas-motion((Keyframes.animation-selected >= 45 ? Keyframes.animation-selected - 24 : Keyframes.animation-selected - 9),mode,Keyframes.animation-images,Keyframes.animation-videos,selected,Keyframes.canvas-motion);
-        }
+    function apply(mode:int) {
+        Keyframes.apply-unified-motion(Keyframes.animation-phase,Keyframes.animation-selected,mode,
+            Keyframes.animation-images,Keyframes.animation-videos,Keyframes.animation-scope == 1);
     }
     padding: 8px; spacing: 6px;
-    if Keyframes.animation-phase != 0: VerticalLayout {
-        spacing: 6px;
-        if Keyframes.animation-selected >= 0: Button {
-            label: "Apply IN + OUT";
-            enabled: root.targets;
-            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-in-index, Keyframes.animation-in-seconds, Keyframes.animation-out-index, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, Keyframes.animation-scope == 1, false, Keyframes.smart-motion-mode); }
-        }
-        if Keyframes.animation-selected >= 0: Button {
-            label: "Apply & Play Combined";
-            enabled: root.targets;
-            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-in-index, Keyframes.animation-in-seconds, Keyframes.animation-out-index, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, Keyframes.animation-scope == 1, true, Keyframes.smart-motion-mode); }
-        }
-        if Keyframes.animation-selected == -1: Button {
-            label: "Clear Selected Animation";
-            enabled: root.targets;
-            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-phase == 1 ? -1 : -2, Keyframes.animation-in-seconds, Keyframes.animation-phase == 2 ? -1 : -2, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, true, false, Keyframes.smart-motion-mode); }
-        }
-        if Keyframes.animation-selected == -1: Button {
-            label: "Clear All Eligible Animations";
-            enabled: root.targets;
-            clicked => { Keyframes.apply-motion-pair(Keyframes.animation-phase == 1 ? -1 : -2, Keyframes.animation-in-seconds, Keyframes.animation-phase == 2 ? -1 : -2, Keyframes.animation-out-seconds, Keyframes.animation-images, Keyframes.animation-videos, false, false, Keyframes.smart-motion-mode); }
-        }
-    }
-    if Keyframes.animation-phase == 0: VerticalLayout {
-    spacing: 6px;
-    if Keyframes.animation-favourites-browser && Keyframes.animation-selected >= 0: Text {
-        text: Keyframes.smart-motion-mode ? "Smart Motion uses checked Canvas favorites only." : "Check favorite cards to choose the pool. Each target receives one chosen animation.";
-        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
-    }
-    Button { label: Keyframes.animation-selected == -1 ? "Clear Selected Animation" : "Apply Selected"; enabled: root.targets && (Keyframes.animation-selected == -1 || !Keyframes.animation-favourites-browser || Keyframes.has-favourite-pool); clicked => {root.apply(true,0);} }
-    Button { label: Keyframes.animation-selected == -1 ? "Clear All Eligible Animations" : "Apply All"; enabled: root.targets && (Keyframes.animation-selected == -1 || !Keyframes.animation-favourites-browser || Keyframes.has-favourite-pool); clicked => {root.apply(false,0);} }
-    if !Keyframes.animation-favourites-browser && Keyframes.animation-selected >= 0: Button {
-        label: Keyframes.animation-scope == 1 ? "Random Selected" : "Random Whole Timeline";
-        enabled: root.targets; clicked => {root.apply(Keyframes.animation-scope == 1,2);}
-    }
-    if !Keyframes.animation-favourites-browser && Keyframes.animation-selected >= 0: Button {
-        label: (Keyframes.animation-selected < 9 || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 45)) ? "Favorite Basic / Physics Randomly" : (Keyframes.smart-motion-mode ? "Favorite Smart Motion Randomly" : "Favorite Canvas Motion Randomly");
-        enabled: root.targets; clicked => {root.apply(Keyframes.animation-scope == 1,3);}
-    }
-    }
+    Button { label: Keyframes.animation-selected == -1 ? "Remove Animation" : "Apply Animation"; enabled: root.targets; clicked => { root.apply(0); } }
+    Button { label: "Apply Randomly"; enabled: root.targets; clicked => { root.apply(2); } }
+    Button { label: "Apply Favorites Randomly"; enabled: root.targets; clicked => { root.apply(3); } }
 }

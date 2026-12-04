@@ -399,22 +399,7 @@ pub enum MotionKind {
 /// Favorites retain the six original physics indexes, then three existing basics,
 /// then the Canvas Motion pack. IDs, rather than row numbers, are persisted.
 pub fn animation_favourite_id(index: i32) -> Option<&'static str> {
-    match index {
-        0..=5 => PhysicsPreset::from_index(index).map(PhysicsPreset::id),
-        6 => Some("motion.push-in"), 7 => Some("motion.pan-right"), 8 => Some("motion.fade-in"),
-        9..=29 => CanvasMotionPreset::from_index(index-9).map(CanvasMotionPreset::id),
-        45..=58 => CanvasMotionPreset::from_index(index-24).map(CanvasMotionPreset::id),
-        30..=36 => PhysicsPreset::from_index(index-24).map(PhysicsPreset::id),
-        37 => Some(MotionPreset::PushOut.id()),
-        38 => Some(MotionPreset::PanLeft.id()),
-        39 => Some(MotionPreset::PanUp.id()),
-        40 => Some(MotionPreset::PanDown.id()),
-        41 => Some(MotionPreset::FadeOut.id()),
-        42 => Some(MotionPreset::RotateLeft.id()),
-        43 => Some(MotionPreset::RotateRight.id()),
-        44 => Some(MotionPreset::OpacityPulse.id()),
-        _ => None,
-    }
+    concat_project::unified_motion::preset_id(index)
 }
 /// Translate the global Animations-tab row to its native Canvas Motion index.
 pub fn canvas_preset_index(index: i32) -> Option<i32> {
@@ -660,25 +645,12 @@ pub fn saved_catalogue(family:&str,settings:bool)->Result<Value,ApiError>{
         "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"|"text-decoration"|"text-backdrop"=>return crate::typography::catalogue(family,settings),
         "adjustment"=>return adjustment_catalogue(),
         "animation"=>for i in 0..=58{
-            if let Some(id)=animation_favourite_id(i){
-                let canvas=canvas_preset_index(i).is_some();
-                let mut row=json!({"id":id,"presetIndex":i,"tool":"bulk_animation","mode":"apply","family":if canvas{"canvas-motion"}else if id.starts_with("motion."){"basic"}else{"physics"},"durationUnit":"seconds","durationField":"durationSeconds","legacyDurationUnit":if canvas{"seconds"}else{"clip fraction"},"supportedModes":["apply","in_out"],"slotDurationField":"durationSeconds"});
-                if settings{
-                    let native=concat_project::animation_settings::Settings::default();
-                    let mut controls=if canvas{serde_json::to_value(native.canvas)}else{serde_json::to_value(native.physics)}.map_err(|e|ApiError::failed(e.to_string()))?;
-                    if canvas{controls["corners"]=json!(native.corners);}else{controls["auto_fit"]=json!(native.canvas.auto_fit);}
-                    row["settings"]=controls;
-                }
-                if canvas{
-                    let mut smart=json!({"id":id.replacen("canvas-motion.","smart-motion.",1),"mode":"smart_apply","presetIndex":i,"scaleUnit":"relative to existing content scale","preserves":["background","mask","canvas viewport","base rotation"],"extraControls":{"rotation_degrees":[-45,45],"easing":{"0":"Existing","1":"Ease In","2":"Ease Out","3":"Ease In-Out","4":"Bounce","5":"Elastic","6":"Spring","7":"Custom Bezier"},"bezier":[0.42,0.0,0.58,1.0]}});
-                    if settings{
-                        let mut controls=serde_json::to_value(concat_project::canvas_motion::CanvasMotionControls::smart_defaults()).map_err(|e|ApiError::failed(e.to_string()))?;
-                        if let Some(fields)=controls.as_object_mut(){fields.remove("blur");fields.insert("smart_extra".into(),json!(concat_project::canvas_motion::SmartMotionExtra::default()));}
-                        smart["settings"]=controls;
-                    }
-                    row["smartMotion"]=smart;
-                }
-                rows.push(row);
+            use concat_project::unified_motion::{self,Phase};
+            if let Some(id)=unified_motion::preset_id(i){
+                let phases=[Phase::In,Phase::Out,Phase::Combo].into_iter().filter(|p|unified_motion::compatible(i,*p)).map(Phase::name).collect::<Vec<_>>();
+                rows.push(json!({"id":id,"presetIndex":i,"tool":"bulk_animation","mode":"unified","phases":phases,
+                    "supportedModes":["unified","unified_random","unified_favorites","unified_remove"],
+                    "timing":"automatic","minimumRelativeScale":1.0,"comboMaximumSeconds":7.0}));
             }
         },
         "canvas"=>for n in concat_project::canvas_preset::ACTIVE_PRESETS{
@@ -889,6 +861,10 @@ pub fn project_style_plan(style:&concat_project::project_style::ProjectStyle,pro
     let mut plan=concat_project::project_style::plan(style,project,locked)?;
     let frame=1.0/project.active().video.rate().max(1.0);
     for slot in std::mem::take(&mut plan.slots){
+        if let Ok(slots)=serde_json::from_value::<concat_project::unified_motion::Slots>(slot.settings.clone()){
+            plan.commands.push(concat_project::unified_motion::command_for_slots(&slot.base,frame,&slots)?);
+            continue;
+        }
         let pair:MotionPair=serde_json::from_value(slot.settings.clone()).map_err(|e|e.to_string())?;
         let smart=pair.entrance.iter().chain(pair.exit.iter()).any(|s|s.smart);
         let canvas=pair.entrance.iter().chain(pair.exit.iter()).any(|s|!s.smart&&canvas_preset_index(s.preset_index).is_some());
@@ -970,8 +946,23 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
     let expected=target.keys.clone();
     let mode=raw["mode"].as_str().ok_or_else(||invalid("Missing parent motion mode"))?;
     if !frame.is_finite()||frame<=0.0{return Err(invalid("Invalid parent frame interval"));}
-    if !matches!(mode,"preset"|"smart_preset")&&(raw.get("presetId").is_some()||raw.get("presetIndex").is_some())||mode=="clear"&&raw.get("settings").is_some(){return Err(invalid("Unexpected settings for parent motion mode"));}
-    if mode=="clear"{
+    if !matches!(mode,"preset"|"smart_preset"|"unified")&&(raw.get("presetId").is_some()||raw.get("presetIndex").is_some())||mode=="clear"&&raw.get("settings").is_some(){return Err(invalid("Unexpected settings for parent motion mode"));}
+    if mode=="unified"{
+        use concat_project::unified_motion::{self,Phase};
+        let phase=raw["settings"]["phase"].as_str().and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
+        let index=raw.get("presetIndex").map(|v|v.as_i64().and_then(|n|i32::try_from(n).ok()).ok_or_else(||invalid("Invalid animation index"))).transpose()?;
+        if let Some(command)=unified_motion::command(&target,frame,phase,index).map_err(|e|refused(&e))?{
+            match command{
+                Command::ApplyGeneratedMotion{expected_keys,keys,preset,canvas_style,recipe,..}=>{
+                    concat_project::motion_preset::replace_generated_with_recipe(&mut target,&expected_keys,keys,preset,canvas_style,recipe).map_err(|e|refused(&e.to_string()))?;
+                },
+                Command::ClearGeneratedMotion{expected_keys,..}=>{
+                    concat_project::motion_preset::clear_generated(&mut target,&expected_keys).map_err(|e|refused(&e.to_string()))?;
+                },
+                _=>return Err(refused("Unexpected native animation command")),
+            }
+        }
+    }else if mode=="clear"{
         if concat_project::motion_preset::generated_ownership(&target).is_none(){return Err(refused("No intact generated parent motion; authored keys are protected"));}
         concat_project::motion_preset::clear_generated(&mut target,&expected).map_err(|e|refused(&e.to_string()))?;
     }else{
@@ -1930,6 +1921,46 @@ pub trait NativeEditor {
                 let locked_tracks=self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
                 let targets=ids.iter().filter(|id|self.clip(id).is_some_and(|c|concat_project::canvas_preset::can_clear(self.project(),c,&locked_tracks))).cloned().collect();
                 commands.push(Command::ClearCanvasPresets{targets,locked_tracks});
+            }
+            ("bulk_animation","unified"|"unified_random"|"unified_favorites"|"unified_remove")=>{
+                use concat_project::unified_motion::{self,Phase};
+                if self.timeline().video!=model::VideoSettings::default(){return Err(refused("Native GPU animation requires default format"));}
+                let settings=op["settings"].as_object().filter(|m|m.len()==1).ok_or_else(||invalid("Supply only the animation phase"))?;
+                let phase=settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
+                let fixed=if mode=="unified"{
+                    Some(op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok()).filter(|i|unified_motion::compatible(*i,phase)).ok_or_else(||invalid("Incompatible animation preset"))?)
+                }else{
+                    if op.get("presetIndex").is_some(){return Err(invalid("This action does not take a fixed preset"));}
+                    None
+                };
+                let pool:Vec<_>=(0..=58).filter(|i|unified_motion::compatible(*i,phase))
+                    .filter(|i|mode!="unified_favorites"||unified_motion::preset_id(*i).is_some_and(|id|starred(prefs,"physicsMotionFavourites",id))).collect();
+                if mode!="unified_remove"&&pool.is_empty(){return Err(refused("Star a compatible animation first"));}
+                let frame=1.0/self.timeline().video.rate();
+                let salt=format!("{mode}:{}",stable_project_seed(&before)?);
+                let mut ordered=ids.clone();
+                ordered.sort_by(|a,b|self.clip(a).map_or(0.0,|c|c.start).total_cmp(&self.clip(b).map_or(0.0,|c|c.start)).then_with(||a.cmp(b)));
+                let mut previous=None;
+                for id in &ordered{
+                    let clip=self.clip(id).ok_or_else(||refused("Missing clip"))?;
+                    if mode=="unified_remove"{
+                        if let Some(command)=unified_motion::command(clip,frame,phase,None).map_err(|e|refused(&e))?{commands.push(command);}
+                        continue;
+                    }
+                    // Choose only native-generatable candidates, avoiding
+                    // neighboring repeats where another candidate works.
+                    if let Some(index)=fixed{
+                        if let Some(command)=unified_motion::command(clip,frame,phase,Some(index)).map_err(|e|refused(&e))?{commands.push(command);}
+                        continue;
+                    }
+                    let mut candidates=pool.clone();
+                    while let Some(index)=deterministic_pick(&candidates,&salt,id,previous){
+                        if let Ok(Some(command))=unified_motion::command(clip,frame,phase,Some(index)){
+                            commands.push(command);previous=Some(index);break;
+                        }
+                        candidates.retain(|i|*i!=index);
+                    }
+                }
             }
             ("bulk_animation","remove")=>{
                 if op.get("settings").is_some()||op.get("presetIndex").is_some(){return Err(invalid("Remove does not accept animation settings"));}

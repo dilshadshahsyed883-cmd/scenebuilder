@@ -152,7 +152,7 @@ pub fn replace_generated_with_recipe(
     }
     if clip.keys != expected_keys
         || !clip.kind.is_visual()
-        || keys.is_empty()
+        || (keys.is_empty() && preset != crate::unified_motion::ID)
         || (!clip.keys.is_empty() && generated_ownership(clip).is_none())
         || !keys.iter().all(|k| {
             k.at.is_finite()

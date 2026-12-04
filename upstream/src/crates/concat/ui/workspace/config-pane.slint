@@ -586,102 +586,10 @@ export component ConfigPane inherits Rectangle {
                     padding: 10px;
                     spacing: 8px;
                     MediaTargetControls { }
-                    if Keyframes.animation-phase != 0 && Keyframes.animation-selected >= 0: VerticalLayout {
-                        spacing: 8px;
-                        Text { text: "IN / OUT Settings"; color: Theme.fg; font-size: Theme.fs; font-weight: Theme.weight-title; }
-                        HorizontalLayout { spacing:8px; Check { checked:Keyframes.smart-motion-mode; toggled(on) => { Keyframes.smart-motion-mode=on; } } Text { text:"Independent Smart Motion for Canvas slots"; color:Theme.fg; } }
-                        if Keyframes.smart-motion-mode: Text { text:"Each Canvas slot uses its saved Smart Motion defaults. Configure and save them in Full Clip first."; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
-                        Text { text: "IN: " + root.motion-name(Keyframes.animation-in-index); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
-                        if Keyframes.animation-in-index >= 0: Param { label: "IN duration"; value <=> Keyframes.animation-in-seconds; minimum: 0.1; maximum: 10; step: 0.1; default-value: 0.6; unit: "s"; }
-                        Text { text: "OUT: " + root.motion-name(Keyframes.animation-out-index); color: Theme.fg; font-size: Theme.fs-sm; wrap: word-wrap; }
-                        if Keyframes.animation-out-index >= 0: Param { label: "OUT duration"; value <=> Keyframes.animation-out-seconds; minimum: 0.1; maximum: 10; step: 0.1; default-value: 0.6; unit: "s"; }
-                    }
-                    if Keyframes.animation-selected == -1: Text {
-                        text: "None / No Animation";
+                    Text {
+                        text: root.motion-name(Keyframes.animation-selected);
                         color: Theme.fg; font-size: Theme.fs; font-weight: Theme.weight-title;
-                    }
-                    if Keyframes.animation-phase == 0 && Keyframes.animation-selected >= 0: VerticalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: Keyframes.animation-selected == -1 ? "None / No Animation"
-                            : Keyframes.animation-selected < 9
-                            ? root.animation-basic-names[Keyframes.animation-selected]
-                            : Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 45
-                                ? root.animation-expanded-names[Keyframes.animation-selected - 30]
-                                : root.animation-canvas-names[Keyframes.animation-selected >= 45
-                                    ? Keyframes.animation-selected - 24 : Keyframes.animation-selected - 9];
-                        color: Theme.fg;
-                        font-size: Theme.fs;
-                        font-weight: Theme.weight-title;
-                    }
-                    Text {
-                        text: Keyframes.animation-selected == -1 ? "Clear generated motion only"
-                            : Keyframes.animation-selected < 6 || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 37) ? "Physics"
-                            : Keyframes.animation-selected < 9 || (Keyframes.animation-selected >= 37 && Keyframes.animation-selected < 45) ? "Basic" : "Canvas Motion";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                    }
-
-                    if (Keyframes.animation-selected >= 0 && Keyframes.animation-selected < 9)
-                        || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 45): VerticalLayout {
-                        spacing: 8px;
-                        Param { label: "Strength"; value <=> Keyframes.physics-strength;
-                            minimum: 0.1; maximum: 2; step: 0.1; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Check { checked: Keyframes.canvas-motion.auto-fit;
-                                toggled(on) => { Keyframes.canvas-motion.auto-fit = on; } }
-                            Text { text: "Auto Fit to Clip (default)"; color: Theme.fg; }
-                        }
-                        if !Keyframes.canvas-motion.auto-fit: Param {
-                            label: "Manual Duration (clip fraction)"; value <=> Keyframes.physics-duration;
-                            minimum: 0.1; maximum: 1; step: 0.05; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction;
-                        }
-                        Param { label: "Speed"; value <=> Keyframes.physics-speed;
-                            minimum: 0.25; maximum: 3; step: 0.05; unit: "x"; fmt: ParamFormat.rate; }
-                        if Keyframes.animation-selected < 6 || (Keyframes.animation-selected >= 30 && Keyframes.animation-selected < 37): Param {
-                            label: "Physics Intensity"; value <=> Keyframes.physics-intensity;
-                            minimum: 0.2; maximum: 2; step: 0.1; unit: "%"; unit-scale: 100; fmt: ParamFormat.fraction;
-                        }
-                        Text { text: "Choose targets above. The selected preset remains active while browsing other tabs.";
-                            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-                    }
-                    if (Keyframes.animation-selected >= 9 && Keyframes.animation-selected < 30)
-                        || (Keyframes.animation-selected >= 45 && Keyframes.animation-selected < 59): CanvasMotionPanel {
-                        inspector-mode: true;
-                        preset: Keyframes.animation-selected >= 45 ? Keyframes.animation-selected - 24 : Keyframes.animation-selected - 9;
-                        images: Keyframes.animation-images;
-                        videos: Keyframes.animation-videos;
-                        selected-only: Keyframes.animation-scope == 1;
-                    }
-                    if Keyframes.animation-selected >= 0: HorizontalLayout {
-                        spacing: 8px;
-                        Button {
-                            label: "Save Default";
-                            enabled: Keyframes.animation-dirty;
-                            clicked => { Keyframes.save-current(); }
-                        }
-                        Button {
-                            label: "Reset Default";
-                            enabled: Keyframes.animation-dirty || Keyframes.animation-has-override;
-                            clicked => { Keyframes.reset-current(); }
-                        }
-                    }
-                    if Keyframes.animation-selected >= 0: Text {
-                        text: Keyframes.animation-dirty
-                            ? "Unsaved edits — Save Default to reuse these settings."
-                            : Keyframes.animation-has-override
-                            ? "Saved custom default for this animation."
-                            : "Using original factory defaults.";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
                         wrap: word-wrap;
-                    }
-                    if Keyframes.animation-selected >= 0: Text {
-                        text: "Switching presets discards unsaved edits. Save/Reset never changes applied timeline animations.";
-                        color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
-                    }
-                    Text { text: Keyframes.animation-timing; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                     }
 
                 }

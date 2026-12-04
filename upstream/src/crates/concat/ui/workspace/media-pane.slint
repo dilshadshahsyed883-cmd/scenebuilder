@@ -1829,17 +1829,6 @@ component AnimationCard inherits Rectangle {
         background: Theme.accent-soft;
         Image { x: 8px; y: 16px; width: parent.width - 16px; height: 34px;
             source: root.item.art; image-fit: contain; }
-        Text {
-            x: 5px; y: 3px;
-            text: root.item.family;
-            font-size: Theme.fs-xs;
-            color: Theme.fg-muted;
-        }
-    }
-    if root.pool-selectable: Check {
-        x: parent.width - 28px; y: 28px;
-        checked: Keyframes.favourite-pool[root.item.index];
-        toggled(on) => {Keyframes.favourite-pool[root.item.index]=on;}
     }
     // Selection is keyboard accessible and never applies a clip animation.
     Button {
@@ -1888,6 +1877,7 @@ component AnimationCardGrid inherits Rectangle {
 component AnimationFavoriteCards inherits Rectangle {
     in property <[AnimationCardData]> basic;
     in property <[AnimationCardData]> canvas;
+    in property <bool> favorites-only: false;
     callback picked(index: int);
     callback starred(index: int);
 
@@ -1898,15 +1888,21 @@ component AnimationFavoriteCards inherits Rectangle {
     property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;
     property <int> favorite-count: root.favourite-rank(root.basic.length + root.canvas.length);
 
+    pure function eligible(index: int) -> bool {
+        return index >= 0 && index < 59
+            && (index != 8 || Keyframes.animation-phase == 1)
+            && (index != 41 || Keyframes.animation-phase == 2)
+            && (!root.favorites-only || Keyframes.physics-favourites[index]);
+    }
     pure function count-eight(start: int, before: int) -> int {
-        return (start + 0 < before && Keyframes.physics-favourites[start + 0] ? 1 : 0)
-            + (start + 1 < before && Keyframes.physics-favourites[start + 1] ? 1 : 0)
-            + (start + 2 < before && Keyframes.physics-favourites[start + 2] ? 1 : 0)
-            + (start + 3 < before && Keyframes.physics-favourites[start + 3] ? 1 : 0)
-            + (start + 4 < before && Keyframes.physics-favourites[start + 4] ? 1 : 0)
-            + (start + 5 < before && Keyframes.physics-favourites[start + 5] ? 1 : 0)
-            + (start + 6 < before && Keyframes.physics-favourites[start + 6] ? 1 : 0)
-            + (start + 7 < before && Keyframes.physics-favourites[start + 7] ? 1 : 0);
+        return (start + 0 < before && root.eligible(start + 0) ? 1 : 0)
+            + (start + 1 < before && root.eligible(start + 1) ? 1 : 0)
+            + (start + 2 < before && root.eligible(start + 2) ? 1 : 0)
+            + (start + 3 < before && root.eligible(start + 3) ? 1 : 0)
+            + (start + 4 < before && root.eligible(start + 4) ? 1 : 0)
+            + (start + 5 < before && root.eligible(start + 5) ? 1 : 0)
+            + (start + 6 < before && root.eligible(start + 6) ? 1 : 0)
+            + (start + 7 < before && root.eligible(start + 7) ? 1 : 0);
     }
     pure function favourite-rank(before: int) -> int {
         return root.count-eight(0, before)
@@ -1929,9 +1925,9 @@ component AnimationFavoriteCards inherits Rectangle {
         y: Math.floor(self.compact-index / root.cols) * (root.card-h + root.gap);
         width: root.card-w;
         height: root.card-h;
-        visible: Keyframes.physics-favourites[entry.index];
+        visible: root.eligible(entry.index);
         item: entry;
-        pool-selectable: true;
+        pool-selectable: false;
         current: Keyframes.animation-selected == entry.index;
         picked(id) => { root.picked(id); }
         starred(id) => { root.starred(id); }
@@ -1942,9 +1938,9 @@ component AnimationFavoriteCards inherits Rectangle {
         y: Math.floor(self.compact-index / root.cols) * (root.card-h + root.gap);
         width: root.card-w;
         height: root.card-h;
-        visible: Keyframes.physics-favourites[entry.index];
+        visible: root.eligible(entry.index);
         item: entry;
-        pool-selectable: true;
+        pool-selectable: false;
         current: Keyframes.animation-selected == entry.index;
         picked(id) => { root.picked(id); }
         starred(id) => { root.starred(id); }
@@ -2229,7 +2225,7 @@ export component MediaPane inherits Rectangle {
         Keyframes.inspect(index);
     }
     property <int> animation-filter: 0;
-    changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 2; }
+    changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 1; }
     property <[AnimationCardData]> animation-basic-cards: [
         {index: 0, name: "Spring Zoom", family: "Physics", art: @image-url("../assets/animation-card-0.svg")},
         {index: 1, name: "Pendulum Swing", family: "Physics", art: @image-url("../assets/animation-card-1.svg")},
@@ -3361,18 +3357,17 @@ export component MediaPane inherits Rectangle {
                     spacing: 8px;
                     Text { text: "Animations"; color: Theme.fg; font-size: Theme.fs; }
                     SegmentedControl {
-                        options: ["Full clip", "IN", "OUT"];
-                        current: Keyframes.animation-phase;
+                        options: ["IN", "OUT", "Combo"];
+                        current: Keyframes.animation-phase == 0 ? 2 : Keyframes.animation-phase - 1;
                         changed(index) => {
-                            if Keyframes.animation-phase == 0 { Keyframes.animation-full-index = Keyframes.animation-selected; }
-                            Keyframes.animation-phase = index;
-                            if index == 0 { Keyframes.inspect(Keyframes.animation-full-index); }
-                            if index == 1 { Keyframes.inspect(Keyframes.animation-in-index); }
-                            if index == 2 { Keyframes.inspect(Keyframes.animation-out-index); }
+                            Keyframes.animation-phase = index == 2 ? 0 : index + 1;
+                            if index == 2 { Keyframes.inspect(Keyframes.animation-full-index); }
+                            if index == 0 { Keyframes.inspect(Keyframes.animation-in-index); }
+                            if index == 1 { Keyframes.inspect(Keyframes.animation-out-index); }
                         }
                     }
                     SegmentedControl {
-                        options: ["Basic / Physics", "Canvas", "Favorites"];
+                        options: ["All", "Favorites"];
                         current: root.animation-filter;
                         changed(index) => { root.animation-filter = index; }
                     }
@@ -3380,33 +3375,12 @@ export component MediaPane inherits Rectangle {
                         label: Keyframes.animation-selected == -1 ? "✓ None / No Animation" : "None / No Animation";
                         clicked => { root.pick-motion(-1); }
                     }
-                    if root.animation-filter == 0: VerticalLayout {
-                        spacing: 6px;
-                        Text { text: "Basic / Physics"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-                        AnimationCardGrid {
-                            entries: root.animation-basic-cards;
-                            picked(index) => { root.pick-motion(index); }
-                            starred(index) => { Keyframes.toggle-physics-favourite(index); }
-                        }
-                    }
-                    if root.animation-filter == 1: VerticalLayout {
-                        spacing: 6px;
-                        Text { text: "Canvas Motion"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-                        AnimationCardGrid {
-                            entries: root.animation-canvas-cards;
-                            picked(index) => { root.pick-motion(index); }
-                            starred(index) => { Keyframes.toggle-physics-favourite(index); }
-                        }
-                    }
-                    if root.animation-filter == 2: VerticalLayout {
-                        spacing: 6px;
-                        Text { text: "Starred presets from both families"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-                        AnimationFavoriteCards {
-                            basic: root.animation-basic-cards;
-                            canvas: root.animation-canvas-cards;
-                            picked(index) => { root.pick-motion(index); }
-                            starred(index) => { Keyframes.toggle-physics-favourite(index); }
-                        }
+                    AnimationFavoriteCards {
+                        basic: root.animation-basic-cards;
+                        canvas: root.animation-canvas-cards;
+                        favorites-only: root.animation-filter == 1;
+                        picked(index) => { root.pick-motion(index); }
+                        starred(index) => { Keyframes.toggle-physics-favourite(index); }
                     }
                 }
                 }
