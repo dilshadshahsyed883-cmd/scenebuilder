@@ -751,7 +751,7 @@ fn resolve_transitions_at(
                     incoming,
                     length: d,
                     outgoing_runs,
-                }) = overlap(clips, &cut, frame)
+                }) = overlap(clips, &cut, frame, rate, origin)
                 else {
                     continue;
                 };
@@ -870,7 +870,7 @@ fn resolve_transitions_at(
                     incoming,
                     length: d,
                     ..
-                }) = overlap(clips, &cut, frame)
+                }) = overlap(clips, &cut, frame, rate, origin)
                 else {
                     continue;
                 };
@@ -946,7 +946,7 @@ struct Overlap {
 /// leave the clip after it sharing a lane with the outgoing picture: what
 /// it lacks before its in-point moves to after the cut instead, so the
 /// transition leans later rather than freezing.
-fn overlap(clips: &mut Vec<ExportClip>, cut: &Cut, frame: f64) -> Option<Overlap> {
+fn overlap(clips: &mut Vec<ExportClip>, cut: &Cut, frame: f64, rate: FrameRate, origin: f64) -> Option<Overlap> {
     let a = &clips[cut.outgoing];
     let b = &clips[cut.incoming];
     let length = cut.duration.min(a.duration).min(b.duration);
@@ -975,7 +975,7 @@ fn overlap(clips: &mut Vec<ExportClip>, cut: &Cut, frame: f64) -> Option<Overlap
         extend(a, 0.0, tail);
         a.fade_out = a.fade_out.max(length);
     } else {
-        let hold = last_frame_held(&clips[cut.outgoing], a_end, tail, frame);
+        let hold = last_frame_held(&clips[cut.outgoing], a_end, tail, frame, rate, origin);
         clips.push(hold);
     }
     Some(Overlap {
@@ -1037,9 +1037,9 @@ fn extend(clip: &mut ExportClip, head: f64, tail: f64) {
 }
 
 /// A copy of `clip`'s last frame held from `start` for `length` seconds,
-/// on its lane: silent, unkeyed and unfaded, placed where its keys leave
-/// it at its tail.
-fn last_frame_held(clip: &ExportClip, start: f64, length: f64, frame: f64) -> ExportClip {
+/// on its lane: silent, unkeyed and unfaded, with the pose evaluated
+/// at the actual last visible frame, not the (exclusive) end of the clip.
+fn last_frame_held(clip: &ExportClip, start: f64, length: f64, frame: f64, rate: FrameRate, origin: f64) -> ExportClip {
     let mut hold = clip.clone();
     hold.hold = true;
     hold.start = start;
@@ -1061,29 +1061,40 @@ fn last_frame_held(clip: &ExportClip, start: f64, length: f64, frame: f64) -> Ex
     hold.transition = None;
     hold.video_fade_in = 0.0;
     hold.transition_shapes.clear();
-    // Keys are absolute and a keyed property's constant is the neutral
-    // value, so the tail of each ride becomes the hold's constant.
-    let tails: Vec<(String, f64)> = ["scale", "offsetX", "offsetY", "rotation", "opacity"]
-        .into_iter()
-        .filter_map(|property| {
-            hold.animation
-                .iter()
-                .filter(|key| key.property == property)
-                .max_by(|a, b| a.at.total_cmp(&b.at))
-                .map(|key| (property.to_owned(), key.value))
-        })
-        .collect();
-    hold.animation.clear();
-    for (property, value) in tails {
-        match property.as_str() {
-            "scale" => hold.scale = value,
-            "offsetX" => hold.offset_x = value,
-            "offsetY" => hold.offset_y = value,
-            "rotation" => hold.rotation = value,
-            "opacity" => hold.opacity = value,
-            _ => {}
+    // Match the native planner's frame grid and authored animation clock.
+    // Evaluating the last key instead would jump when that key is at 1.0.
+    let placed = quantise_at(clip.start, rate, origin);
+    let last = placed + (quantise(clip.duration, rate) - rate.frame_duration()).max(Rational::ZERO);
+    let authored_start = clip.start + origin - quantise(origin, rate).as_f64();
+    let at = ((last.as_f64() - authored_start) / clip.duration).clamp(0.0, 1.0);
+    if let Some(animation) = animation_of(&clip.animation) {
+        let transform = animation.transform_at(Transform {
+            scale: clip.scale,
+            offset_x: clip.offset_x,
+            offset_y: clip.offset_y,
+            rotation: clip.rotation,
+            stretch_x: clip.stretch_x,
+            stretch_y: clip.stretch_y,
+        }, at);
+        hold.scale = transform.scale;
+        hold.offset_x = transform.offset_x;
+        hold.offset_y = transform.offset_y;
+        hold.rotation = transform.rotation;
+        hold.opacity = f64::from(animation.opacity_at(clip.opacity as f32, at));
+        if let Some(mask) = hold.mask.as_mut() {
+            let pose = animation.mask.mask_at(mask.engine(), at);
+            mask.x = pose.x;
+            mask.y = pose.y;
+            mask.width = pose.width;
+            mask.height = pose.height;
+            mask.rotation = pose.rotation;
+            mask.roundness = pose.roundness;
+            mask.feather = pose.feather;
+            mask.expansion = pose.expansion;
+            mask.opacity = pose.opacity;
         }
     }
+    hold.animation.clear();
     hold
 }
 
@@ -3841,7 +3852,9 @@ mod tests {
 
         let hold = &clips[2];
         assert!(hold.animation.is_empty(), "the ride stays on the clip");
-        assert_eq!(hold.scale, 2.0, "held where the ride ends");
+        // Last visible frame is 119/120 of the four-second clip.
+        assert!((hold.scale - (1.0 + 119.0/120.0)).abs() < 1e-9,
+            "hold must match the final visible pose, not the exclusive endpoint");
         assert_eq!(clips[1].video_fade_in, 1.0, "falls back to the dissolve");
         assert!(keys_on(&clips[1], "offsetX").is_empty());
         assert!(keys_on(&clips[0], "offsetX").is_empty());
