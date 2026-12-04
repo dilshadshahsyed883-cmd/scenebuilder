@@ -2750,11 +2750,11 @@ export component MediaPane inherits Rectangle {
                         }
                         if root.transitions-open: VerticalLayout {
                             spacing: 1px;
-                            for label[index] in root.transition-groups: CategoryRow {
+                            for label[index] in ["All", "Favorites"]: CategoryRow {
                                 height: 24px;
                                 label: label;
-                                current: Library.view(3).group == index;
-                                clicked => { Library.group-changed(3, index); }
+                                current: Library.view(3).favourites == (index == 1);
+                                clicked => { Library.favourites-changed(3, index == 1); }
                             }
                         }
                     }
@@ -3193,6 +3193,7 @@ export component MediaPane inherits Rectangle {
 
                     ShelfSearch {
                         shelf: 3;
+                        show-favourites: false;
                         placeholder: I18n.t1("common.searchKind", I18n.t("mediaPane.transition"));
                     }
                     // None is a selectable, non-destructive choice, not a catalogue transition.
@@ -3224,7 +3225,7 @@ export component MediaPane inherits Rectangle {
                         auditions: false;
                     }
                     if root.catalogue-transitions.length == 0: Text {
-                        text: Library.view(3).favourites ? "No starred transitions match this view. Turn off Favorites or choose another category." : "No transitions match the current search or category.";
+                        text: Library.view(3).favourites ? "No starred transitions match this view. Choose All or change the search." : "No transitions match the current search.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;

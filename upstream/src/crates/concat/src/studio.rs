@@ -11754,7 +11754,10 @@ impl Studio {
     pub fn library_favourites(&mut self, shelf: i32, on: bool) {
         if let Some(view) = self.library_at(shelf) {
             view.favourites = on;
-            view.query.clear();
+            // The transition sidebar switches views of the same search.
+            if shelf != 3 {
+                view.query.clear();
+            }
         }
     }
 
@@ -13426,9 +13429,16 @@ impl Studio {
             );
             sync(&models.audio_groups, groups);
             sync(&models.catalogue_audio, entries);
+            // Transitions have just All and Favorites; keep the original
+            // package categories for inspector metadata, not browsing filters.
+            let transitions_view = LibraryView {
+                group: -1,
+                category: String::new(),
+                ..self.library[3].clone()
+            };
             let (groups, entries) = shelves(
                 SHELF_KINDS[3],
-                &self.library[3],
+                &transitions_view,
                 starred,
                 &self.look_art,
                 &self.card_paths,
