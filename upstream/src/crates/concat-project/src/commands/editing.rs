@@ -870,10 +870,22 @@ pub(super) fn apply(
                 *mint = next;
                 return Ok(Outcome { created_id: Some(group_id), applied: true });
             }
-            let group_id = first_group.ok_or_else(|| refused("Select a clip group"))?.to_owned();
-            apply(&mut staged, mint, Command::SetNestedClipGroupCollapsed {
-                group_id, locked_tracks, collapsed,
-            })?
+            let mut groups = std::collections::BTreeSet::new();
+            for id in &ids {
+                let group = staged.active().clip(id).and_then(group_of)
+                    .ok_or_else(|| refused("Select a clip group"))?;
+                groups.insert(group.to_owned());
+            }
+            if groups.is_empty() { return Err(refused("Select a clip group")); }
+            let mut next = mint.clone();
+            let mut applied = false;
+            for group_id in groups {
+                applied |= apply(&mut staged, &mut next, Command::SetNestedClipGroupCollapsed {
+                    group_id, locked_tracks: locked_tracks.clone(), collapsed,
+                })?.applied;
+            }
+            *mint = next;
+            Outcome { created_id: None, applied }
         }
         Command::SetNestedClipGroupCollapsed {
             group_id,
