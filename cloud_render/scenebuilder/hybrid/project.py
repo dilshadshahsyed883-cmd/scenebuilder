@@ -23,6 +23,7 @@ from .filters import FilterSettings, CINEMATIC_LUT_IDS
 from .adjust import ADJUST, Adjust, parse_adjust
 from .looks import FILTER_LOOKS
 from .transitions import NATIVE_TRANSITIONS, Transition
+from .transition_sfx import project_transition_audio, local_sfx_available
 
 FPS = 30
 WIDTH, HEIGHT = 1920, 1080
@@ -87,21 +88,7 @@ def _expand_parameterized_motion(document):
 
 def validate_gpu_manifest(document):
     """Run the render planner without reading media from the desktop's paths."""
-    # Validate the same derived mixer inputs that the bundle transport adds,
-    # without mutating the caller's manifest or reading desktop media paths.
-    projection = document.get("transitionSfxRender") if isinstance(document, dict) else None
-    if projection and document.get("transitionSfxEnabled", True):
-        timelines = document["timelines"]
-        index = next((i for i, t in enumerate(timelines)
-                      if t["id"] == document.get("activeTimelineId")), 0)
-        active = timelines[index]
-        active = dict(active, tracks=active["tracks"] + [projection["track"]],
-                      clips=active["clips"] + projection["clips"])
-        timelines = list(timelines)
-        timelines[index] = active
-        document = dict(document, timelines=timelines,
-                        media=document["media"] + projection["media"])
-        document.pop("transitionSfxRender", None)
+    document = project_transition_audio(document)
     document = _expand_parameterized_motion(document)
     timeline = _validated_timeline(document)
     _plan_project(document, timeline, _media_path)
@@ -1195,7 +1182,11 @@ def load_project(root: Path, warn) -> Project:
                      if (root / name).is_file()), None)
     if manifest is None:
         raise ValueError("Missing native Concat project")
-    document = _expand_parameterized_motion(json.loads(manifest.read_text(encoding="utf-8-sig")))
+    document = project_transition_audio(
+        json.loads(manifest.read_text(encoding="utf-8-sig")),
+        available=lambda item: local_sfx_available(root, item),
+    )
+    document = _expand_parameterized_motion(document)
     timeline = _validated_timeline(document)
     return _plan_project(document, timeline, lambda item: safe_media(root, item))
 

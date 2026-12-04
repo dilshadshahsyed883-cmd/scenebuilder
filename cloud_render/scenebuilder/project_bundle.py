@@ -15,8 +15,10 @@ from pathlib import Path
 # Works both as a Python module and when invoked directly as an offline CLI.
 try:
     from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION
+    from cloud_render.scenebuilder.hybrid.transition_sfx import project_transition_audio, local_sfx_available
 except ModuleNotFoundError:
     from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION
+    from hybrid.transition_sfx import project_transition_audio, local_sfx_available
 
 PROJECT_NAMES = ("concat.json", "wolfcut.json")
 SAFE_MEDIA = re.compile(r"media/[a-f0-9]{32}(?:\.[a-z0-9]{1,12})?")
@@ -93,20 +95,8 @@ def pack(root: Path, destination: Path) -> dict:
     if not root.is_dir() or destination.exists():
         raise TransferError("Source must be a directory; destination ZIP must be new")
     manifest_name, project, manifest_bytes = _load_project(root)
-    projection = project.pop("transitionSfxRender", None)
-    if projection and project.get("transitionSfxEnabled", True):
-        # Only the render copy has a generated mixer lane. Source project
-        # remains unchanged, and missing optional SFX are silently omitted.
-        available = [item for item in projection["media"]
-                     if (root / Path(item["path"])).is_file()]
-        ids = {item["id"] for item in available}
-        cues = [clip for clip in projection["clips"] if clip["mediaId"] in ids]
-        if cues:
-            timelines = project["timelines"]
-            active = next((t for t in timelines if t["id"] == project.get("activeTimelineId")), timelines[0])
-            project["media"].extend(available)
-            active["tracks"].append(projection["track"])
-            active["clips"].extend(cues)
+    has_projection = "transitionSfxRender" in project
+    project = project_transition_audio(project, available=lambda item: local_sfx_available(root, item))
     media = project.get("media", [])
     if len(media) > 20000:
         raise TransferError("Too many media entries")
@@ -146,7 +136,7 @@ def pack(root: Path, destination: Path) -> dict:
     try:
         with archive_file, zipfile.ZipFile(archive_file, "w", allowZip64=True) as bundle:
             bundle.writestr("bundle.json", json.dumps(control, sort_keys=True))
-            if projection is not None:
+            if has_projection:
                 manifest_bytes = json.dumps(project, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 if len(manifest_bytes) > MAX_PROJECT_MANIFEST_BYTES:
                     raise TransferError("GPU project with transition SFX exceeds 128 MiB")
