@@ -2130,7 +2130,7 @@ export component MediaPane inherits Rectangle {
         if root.typography-shelf && !root.smart-template-shelf-active {
             root.ordinary-overlay-section = root.overlay-section;
             root.smart-template-shelf-active = true;
-            root.overlay-section = 2;
+            root.overlay-section = 4;
             OverlayControls.selected-custom = "";
             OverlayControls.preset = "";
             OverlayControls.preset-label = "Choose typography";
@@ -3307,6 +3307,11 @@ export component MediaPane inherits Rectangle {
 
                 if root.typography-shelf || (root.tab == 4 && !root.audio-shelf && root.effects-section == 2): VerticalLayout {
                     padding: 8px; spacing: 8px;
+                    if root.typography-shelf: SegmentedControl {
+                        options: ["All", "Favorites"];
+                        current: root.overlay-section == 5 ? 1 : 0;
+                        changed(index) => { root.overlay-section = index == 1 ? 5 : 4; OverlayControls.refresh(); }
+                    }
                     if !root.typography-shelf: SegmentedControl {
                         options: ["Presets", "PNG Assets", "Custom", "Favorites"];
                         current: root.overlay-section;
@@ -3315,7 +3320,7 @@ export component MediaPane inherits Rectangle {
                     SearchField { text <=> OverlayControls.query; placeholder: root.typography-shelf ? "Search typography" : "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
                     OverlayCardGrid {
                         entries: OverlayControls.entries;
-                        favourites-only: root.overlay-section == 3;
+                        favourites-only: root.overlay-section == 3 || root.typography-shelf && root.overlay-section == 5;
                         picked(id,name,kind) => {
                             if kind == 1 {
                                 root.add-shape("overlay-favorite-" + id,name);

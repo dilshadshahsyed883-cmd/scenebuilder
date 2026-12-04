@@ -4987,14 +4987,14 @@ impl Studio {
         for (index,layer) in layers.iter().enumerate(){
             let kind=layer["kind"].as_str().unwrap_or("");
             let fields:&[&str]=match kind{
-                "text"=>&["content","color"],
+                "text"=>&["content","color","background","strokeColor"],
                 "shape"=>&["fill","stroke"],
                 "image"|"video"=>&["mediaId"],
                 _=>&[],
             };
             for &field in fields{
                 let value=if field=="mediaId"{""}else{layer[field].as_str().unwrap_or("")};
-                if field!="mediaId"&&value.is_empty(){continue;}
+                if field=="content"&&value.is_empty(){continue;}
                 let label=if field=="mediaId"{format!("Layer {} · Replace {kind}",index+1)}
                     else if field=="content"{format!("Layer {} · Text",index+1)}
                     else{format!("Layer {} · {} · {field}",index+1,layer["name"].as_str().unwrap_or(kind))};
@@ -5469,7 +5469,11 @@ impl Studio {
         let q=query.trim().to_lowercase();let mut rows=Vec::new();
         let mut push=|id:String,name:String,category:String,kind:i32|{
             let favourite=self.prefs.overlay_favourites.iter().any(|s|s==&id);
-            if !(section==kind||section==3&&favourite){return;}
+            if matches!(section,4|5){
+                if kind!=2 || section==5&&!favourite{return;}
+                let Some(name)=id.strip_prefix("custom:") else{return;};
+                if !self.prefs.overlay_presets.get(name).and_then(|recipe|recipe["layers"].as_array()).is_some_and(|layers|layers.iter().any(|layer|layer["kind"]=="text")){return;}
+            }else if !(section==kind||section==3&&favourite){return;}
             if !q.is_empty()&&![&id,&name,&category].iter().any(|s|s.to_lowercase().contains(&q)){return;}
             rows.push(CatalogueEntryData{id:id.as_str().into(),name:name.into(),category:category.into(),group:kind,
                 description:if kind==1{"Transparent PNG asset".into()}else{"Editable native composition".into()},
