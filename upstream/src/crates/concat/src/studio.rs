@@ -5206,16 +5206,22 @@ impl Studio {
             let mut ops=Vec::new();
             for group in groups{
                 let members=self.typography_members(&group);
+                // Sync follows persisted master/slot identity, not the current
+                // outer compound's membership or layer count.
+                let members=if mode==1{
+                    self.timeline().clips.iter().filter(|c|
+                        concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str())==group
+                        &&c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master)
+                        .map(|c|c.as_ref()).collect::<Vec<_>>()
+                }else{members};
                 if members.is_empty()||members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)||(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))){return Err("Linked target contains protected layers".into());}
                 let slots=if mode==0{
                     Some(Self::typography_layer_slots(&members,layers.ok_or("Master layers missing")?,master,&stable_slots)
                         .ok_or("Master layout is incompatible or has ambiguous layer roles")?)
                 }else{
-                    if mode==1&&layers.is_some_and(|ls|ls.len()!=members.len()){return Err("Master layout changed; relink a compatible composition".into());}
                     None
                 };
                 let mut params=Vec::new();
-                let mut used_slots=std::collections::BTreeSet::new();
                 for (position,c) in members.iter().enumerate(){
                     if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
                     let link=c.extra.get("concatTypographyLink");
@@ -5223,7 +5229,7 @@ impl Studio {
                         let slot=link.filter(|v|v["id"].as_str()==master).and_then(|v|v["slot"].as_u64()).and_then(|i|usize::try_from(i).ok()).ok_or("Linked layer identity changed; relink the composition")?;
                         let visual_index=stable_slots.iter().position(|s|*s==slot).ok_or("Master layer slot missing")?;
                         let layer=layers.and_then(|ls|ls.get(visual_index)).ok_or("Master layer missing")?;
-                        if !used_slots.insert(slot)||match c.kind{model::ClipKind::Text=>layer["kind"]!="text",model::ClipKind::Shape=>layer["kind"]!="shape"||c.shape.as_ref().is_none_or(|shape|layer["shape"].as_str()!=Some(shape.kind.id())),_=>true}{return Err("Master layer identity changed".into());}
+                        if match c.kind{model::ClipKind::Text=>layer["kind"]!="text",model::ClipKind::Shape=>layer["kind"]!="shape"||c.shape.as_ref().is_none_or(|shape|layer["shape"].as_str()!=Some(shape.kind.id())),_=>true}{return Err("Master layer identity changed".into());}
                         visual_index
                     }else{slots.as_ref().map_or(position,|slots|slots[position])};
                     let stable_slot=if mode==2{position}else{*stable_slots.get(index).ok_or("Master layer slot missing")?};
