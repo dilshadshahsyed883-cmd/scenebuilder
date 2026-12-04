@@ -95,6 +95,9 @@ pub enum CaptionsMsg {
 /// need it: where it starts on the timeline and how fast it plays.
 #[derive(Clone, Debug)]
 struct Subject {
+    timeline_id: String,
+    clip: concat_project::model::Clip,
+    media_path: String,
     start: f64,
     speed: f64,
     /// The look chosen when the run began.
@@ -294,6 +297,9 @@ impl CaptionsPane {
                 self.placement = (index.max(0) as usize).min(2);
             }
             CaptionsMsg::SizeChanged(index) => self.size = (index.max(0) as usize).min(2),
+            CaptionsMsg::Begin if self.running || self.groq_running || studio.host.transcriber.is_busy() => {
+                self.message = "Another transcription is running".into();
+            }
             CaptionsMsg::Begin if studio.compound_view_bounds().is_some() => {
                 self.message="Return to the main timeline before creating captions".into();
             }
@@ -315,14 +321,17 @@ impl CaptionsPane {
                 }
             }
             CaptionsMsg::Cancel => {
-                studio.host.transcriber.cancel();
-                self.running = false;
+                if self.running {
+                    self.subject = None;
+                    studio.host.transcriber.cancel();
+                }
                 self.open = false;
             }
             CaptionsMsg::Progress(stage) => self.pace.report(stage),
             CaptionsMsg::Finished(result) => {
                 self.running = false;
                 let subject = self.subject.take();
+                if subject.is_none() { return; }
                 if let (Ok(_), Some(subject)) = (&result, &subject) {
                     self.timings
                         .keep(&subject.model, self.pace.learned(subject.windows));
@@ -333,6 +342,22 @@ impl CaptionsPane {
                             return;
                         };
                         if studio.compound_view_bounds().is_some(){studio.notify("Return to the main timeline and generate captions again.",true);return;}
+                        let source_unchanged = studio.project().active_timeline_id == subject.timeline_id
+                            && studio.clip(&subject.clip.id).is_some_and(|clip| {
+                                clip.media_id == subject.clip.media_id
+                                    && clip.start == subject.clip.start
+                                    && clip.source_start == subject.clip.source_start
+                                    && clip.duration == subject.clip.duration
+                                    && clip.speed == subject.clip.speed
+                                    && clip.audio_stream == subject.clip.audio_stream
+                                    && clip.speed_curve.is_none()
+                                    && studio.project().media_by_id(&clip.media_id).is_some_and(|media| media.path == subject.media_path)
+                            });
+                        if !source_unchanged {
+                            self.message = "Narration changed; generate captions again".into();
+                            studio.notify(&self.message, true);
+                            return;
+                        }
                         let look = subject.look;
                         let base = studio.prefs.title_style.clone();
                         // Never mislabel guessed character-length pacing as
@@ -950,6 +975,10 @@ impl CaptionsPane {
             self.message = t("captions.clipNoLongerTimeline");
             return;
         };
+        if clip.speed_curve.is_some() {
+            self.message = "Variable-speed narration is unsupported for timed captions".into();
+            return;
+        }
         let Some(media) = studio.project().media_by_id(&clip.media_id).cloned() else {
             self.message = t("captions.clipHasNoFile");
             return;
@@ -992,6 +1021,9 @@ impl CaptionsPane {
             (Stage::Working, windows * per_window),
         ]);
         self.subject = Some(Subject {
+            timeline_id: studio.project().active_timeline_id.clone(),
+            clip: clip.clone(),
+            media_path: media.path.clone(),
             start: clip.start,
             speed: clip.speed,
             look: self.look(),
