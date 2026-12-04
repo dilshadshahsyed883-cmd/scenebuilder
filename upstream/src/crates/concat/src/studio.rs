@@ -5562,11 +5562,17 @@ impl Studio {
             let recipe=if matches!(mode,"save"|"update"){
                 if typography{
                     let (target,grouped)=self.typography_save_target().ok_or("Select editable text or a text composition")?;
+                    if mode=="update"{
+                        concat_mcp::production::overlay_library::validate_update_slots(&self.host.dirs.config,self.project(),&target,grouped,true,id).map_err(|e|e.message)?;
+                    }
                     let mut recipe=concat_api::native_production::typography_snapshot(self.project(),&target,grouped,&self.host.dirs.config).map_err(|e|e.message)?;
                     if mode=="save"{recipe["typographyOnly"]=serde_json::json!(true);}
                     Some(recipe)
                 }else{
                     let group=self.selected_overlay_group().ok_or("Select an overlay group")?;
+                    if mode=="update"{
+                        concat_mcp::production::overlay_library::validate_update_slots(&self.host.dirs.config,self.project(),&group,true,false,id).map_err(|e|e.message)?;
+                    }
                     Some(concat_api::native_production::overlay_snapshot(self.project(),&group,&self.host.dirs.config).map_err(|e|e.message)?)
                 }
             }else{None};

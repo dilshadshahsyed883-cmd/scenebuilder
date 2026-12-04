@@ -171,6 +171,9 @@ impl State{
                         if !api.roots().iter().any(|root|source.starts_with(root)){return Err(refused("Overlay media outside authorized roots"));}
                     }
                 }
+                if args["mode"]=="update"{
+                    production::overlay_library::validate_update_slots(&config,&project,group,grouped,typography,args["id"].as_str().unwrap_or(""))?;
+                }
                 let mut recipe=if typography{native_production::typography_snapshot(&project,group,grouped,&config)?}else{native_production::overlay_snapshot(&project,group,&config)?};
                 if typography&&args["mode"]=="save"{recipe["typographyOnly"]=json!(true);}
                 Some(recipe)

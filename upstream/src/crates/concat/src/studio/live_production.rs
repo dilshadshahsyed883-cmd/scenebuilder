@@ -655,6 +655,9 @@ impl Studio {
                 if self.timeline().clips.iter().filter(|c|if grouped{concat_project::drag_edit::group_of(c)==Some(group)}else{c.id==group}).any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){
                     return Err(refused("Overlay group contains hidden or locked clips"));
                 }
+                if spec["mode"]=="update"{
+                    concat_mcp::production::overlay_library::validate_update_slots(&self.host.dirs.config,self.project(),group,grouped,typography,spec["id"].as_str().unwrap_or(""))?;
+                }
                 let mut recipe=if typography{concat_api::native_production::typography_snapshot(self.project(),group,grouped,&self.host.dirs.config)?}else{concat_api::native_production::overlay_snapshot(self.project(),group,&self.host.dirs.config)?};
                 if typography&&spec["mode"]=="save"{recipe["typographyOnly"]=serde_json::json!(true);}
                 Some(recipe)

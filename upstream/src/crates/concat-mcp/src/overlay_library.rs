@@ -64,6 +64,33 @@ fn persist(config:&Path,lib:&Library)->Result<(),ApiError>{
     if result.is_err(){let _=fs::remove_file(&tmp);}result.map_err(fail)
 }
 
+/// Do not overwrite a master with a linked source whose saved slots have
+/// been reordered. Snapshots intentionally follow the current visual stack;
+/// silently assigning old slot numbers to new layers would corrupt sync.
+pub fn validate_update_slots(config:&Path,project:&concat_project::model::Project,target:&str,grouped:bool,typography:bool,id:&str)->Result<(),ApiError>{
+    let key=id.strip_prefix("custom:").ok_or_else(||invalid("Choose an existing custom preset"))?;
+    let lib=load(config)?;
+    let master=lib.templates.get(key).ok_or_else(||invalid("Preset no longer exists"))?;
+    let master_id=master["templateLinkId"].as_str().ok_or_else(||invalid("Missing template identity"))?;
+    let t=project.active();
+    let mut members=t.clips.iter().filter(|c|if grouped{concat_project::drag_edit::group_of(c)==Some(target)}else{c.id==target&&concat_project::drag_edit::group_of(c).is_none()}).collect::<Vec<_>>();
+    let track=|c:&concat_project::model::Clip|t.tracks.iter().position(|tr|tr.id==c.track_id).unwrap_or(usize::MAX);
+    if typography{
+        members.sort_by(|a,b|track(a).cmp(&track(b)).then_with(||a.start.total_cmp(&b.start)).then_with(||a.id.cmp(&b.id)));
+    }else{
+        members.sort_by_key(|c|track(c));
+    }
+    let linked=members.iter().enumerate().filter_map(|(index,c)|c.extra.get("concatTypographyLink")
+        .filter(|v|v["id"].as_str()==Some(master_id)).map(|v|(index,v)));
+    for (index,link) in linked{
+        if master["layers"].as_array().is_none_or(|layers|layers.len()!=members.len())
+            ||link["slot"].as_u64()!=Some(index as u64){
+            return Err(invalid("Linked layer order or count changed; restore the master layout or save a new preset"));
+        }
+    }
+    Ok(())
+}
+
 pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiError>{
     if spec["confirm"]!=true{return Err(invalid("Confirm overlay library change"));}
     fs::create_dir_all(config).map_err(fail)?;
