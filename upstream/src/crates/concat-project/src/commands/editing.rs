@@ -842,8 +842,7 @@ pub(super) fn apply(
             collapsed,
         } => {
             use crate::drag_edit::{
-                collapsed_group_ids, compound_anchor, expand_groups, group_of,
-                set_collapsed_group_ids,
+                expand_groups, group_of,
             };
             if clip_ids.iter().any(|id| staged.active().clip(id).is_none()) {
                 return Err(refused("Compound member missing"));
@@ -871,52 +870,10 @@ pub(super) fn apply(
                 *mint = next;
                 return Ok(Outcome { created_id: Some(group_id), applied: true });
             }
-            let mut groups = std::collections::HashSet::new();
-            let mut tracks = Vec::new();
-            for id in &ids {
-                let clip = staged
-                    .active()
-                    .clip(id)
-                    .ok_or_else(|| refused("Compound member missing"))?;
-                let group =
-                    group_of(clip).ok_or_else(|| refused("Group clips before collapsing"))?;
-                groups.insert(group.to_owned());
-                tracks.push(clip.track_id.clone());
-            }
-            if groups.is_empty() {
-                return Err(refused("Select a clip group"));
-            }
-            scope(&staged, &tracks, &locked_tracks)?;
-            if collapsed
-                && groups
-                    .iter()
-                    .any(|g| compound_anchor(staged.active(), g).is_none())
-            {
-                return Err(refused(
-                    "Compound needs an unobstructed member lane across its span",
-                ));
-            }
-            let ids: std::collections::HashSet<_> = ids.into_iter().collect();
-            let mut applied = false;
-            for clip in &mut staged.active_mut().clips {
-                if ids.contains(&clip.id) {
-                    let clip = Arc::make_mut(clip);
-                    let old = collapsed_group_ids(clip);
-                    let mut next = old.clone();
-                    if let Some(g) = group_of(clip) {
-                        next.retain(|v| v != g);
-                        if collapsed {
-                            next.push(g.to_owned());
-                        }
-                    }
-                    applied |= next != old;
-                    set_collapsed_group_ids(clip, next);
-                }
-            }
-            Outcome {
-                created_id: None,
-                applied,
-            }
+            let group_id = first_group.ok_or_else(|| refused("Select a clip group"))?.to_owned();
+            apply(&mut staged, mint, Command::SetNestedClipGroupCollapsed {
+                group_id, locked_tracks, collapsed,
+            })?
         }
         Command::SetNestedClipGroupCollapsed {
             group_id,
@@ -970,6 +927,11 @@ pub(super) fn apply(
                 }
                 applied |= next != old;
                 set_collapsed_group_ids(c, next);
+            }
+            if collapsed && !crate::compound::parent_styles(staged.active())?.contains_key(&group_id) {
+                applied |= crate::compound::set_parent_style(
+                    &mut staged, &group_id, Some(Default::default()), &locked_tracks,
+                )?.applied;
             }
             Outcome {
                 created_id: None,
