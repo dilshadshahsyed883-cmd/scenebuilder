@@ -30,8 +30,10 @@ pub(super) fn apply_with_locks(
                 if ids.contains_key(&source.id) {
                     return Err(CommandError::UnsafeEdit { reason: "Copy selection contains duplicate clip IDs".into() });
                 }
-                if staged.active().track(&source.track_id).is_none() {
-                    return Err(CommandError::TrackGone);
+                let track = staged.active().track(&source.track_id).ok_or(CommandError::TrackGone)?;
+                if locked.contains(&source.track_id) || !track.visible
+                    || track.extra.get("locked").and_then(serde_json::Value::as_bool)==Some(true) {
+                    return Err(CommandError::UnsafeEdit { reason: "Copy destination is hidden or locked".into() });
                 }
                 if matches!(source.kind, ClipKind::Video | ClipKind::Image | ClipKind::Audio)
                     && staged.media_by_id(&source.media_id).is_none() {
@@ -41,7 +43,10 @@ pub(super) fn apply_with_locks(
                     && super::editing::audio_lane(staged.active(), &source.track_id) {
                     return Err(CommandError::UnsafeEdit { reason: "Cannot place visual media on a narration track".into() });
                 }
-                if source.duration < MIN_CLIP_DURATION || source.speed <= 0.0 {
+                if !source.start.is_finite() || !source.duration.is_finite() || !source.speed.is_finite()
+                    || !source.source_start.is_finite() || source.source_start < 0.0
+                    || source.duration < MIN_CLIP_DURATION || source.speed <= 0.0
+                    || !(source.start+source.duration).is_finite() {
                     return Err(CommandError::UnsafeEdit { reason: "Invalid copied clip timing".into() });
                 }
                 ids.insert(source.id.clone(), next.next("c"));
@@ -484,11 +489,22 @@ pub(super) fn apply_with_locks(
             let mut next=mint.clone();
             let timeline = staged.active_mut();
             let requested: HashSet<_> = clip_ids.iter().cloned().collect();
-            let mut expanded = clip_ids;
+            let mut seen = HashSet::new();
+            let mut expanded: Vec<_> = clip_ids.into_iter().filter(|id|seen.insert(id.clone())).collect();
             for piece in &timeline.clips {
                 if piece.extra.get("canvasOwner").and_then(serde_json::Value::as_str)
                     .is_some_and(|owner|requested.contains(owner)) && !expanded.contains(&piece.id) {
                     expanded.push(piece.id.clone());
+                }
+            }
+            for id in &expanded {
+                if let Some(clip)=timeline.clip(id) {
+                    let offset=time-clip.start;
+                    if offset>MIN_CLIP_DURATION && offset<clip.duration-MIN_CLIP_DURATION
+                        && (locked.contains(&clip.track_id) || !timeline.track(&clip.track_id).is_some_and(|track|
+                            track.visible && track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))) {
+                        return Err(CommandError::UnsafeEdit{reason:"Split affects a hidden or locked lane".into()});
+                    }
                 }
             }
             let mut remap = std::collections::HashMap::new();

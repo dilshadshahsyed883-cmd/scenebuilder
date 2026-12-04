@@ -430,6 +430,9 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
     for c in &t.clips{
         if members.contains(c.id.as_str()){
             if protected(c){return Err(refused("Split linked compound contents explicitly"));}
+            if c.speed_curve.is_some() && time>c.start && time<c.start+c.duration {
+                return Err(refused("Compound split cannot yet preserve a crossing child speed curve; split or adjust the child explicitly"));
+            }
             if !t.track(&c.track_id).is_some_and(|track|track.visible
                 &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
                 return Err(refused("Compound split contains a hidden or locked track"));
@@ -787,6 +790,16 @@ mod singleton_tests {
     fn scoped_move_requires_a_nonempty_selection() {
         let scope = Scope { members: HashSet::new(), suffix: vec![], collapsed: vec![], start: 0.0, end: 2.0 };
         assert!(!scoped_targets(&scope, &Command::MoveClips { moves: vec![] }));
+    }
+
+    #[test]
+    fn compound_split_does_not_discard_crossing_speed_curve() {
+        let mut p=Project::new();
+        let mut clip=Clip::blank("a","T1",ClipKind::Video,"video",0.0,4.0);
+        clip.speed_curve=Some(vec![crate::model::SpeedPoint{at:0.0,speed:0.5},crate::model::SpeedPoint{at:1.0,speed:1.5}]);
+        set_path(&mut clip,vec!["g1".into()],vec!["g1".into()]);
+        p.active_mut().clips.push(Arc::new(clip));
+        assert!(split_roots(p.active(),&["a".into()],2.0).is_err());
     }
 
     #[test]
