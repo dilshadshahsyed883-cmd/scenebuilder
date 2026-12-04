@@ -788,7 +788,6 @@ impl Studio {
             report_targets = targets.clone();
             let mode = spec["mode"].as_str().ok_or_else(|| invalid("Missing mode"))?;
             validate_mode_fields(action, mode, &spec)?;
-            let index = spec["presetIndex"].as_i64().and_then(|n| i32::try_from(n).ok());
             let number = spec["presetNumber"].as_u64().and_then(|n| u32::try_from(n).ok());
             let preset = spec["presetId"].as_str();
             let duration = match spec.get("duration") {
@@ -796,9 +795,6 @@ impl Studio {
                 Some(v) => v.as_f64().ok_or_else(|| invalid("Duration must be a number"))?,
             };
             match action {
-                "bulk_animation" if matches!(mode, "random" | "favorites" | "remove") => {},
-                "bulk_animation" if mode == "apply" && index.is_some_and(|i| matches!(i, 0..=58)) => {},
-                "bulk_animation" if matches!(mode, "canvas_random" | "canvas_favorites") && index.is_none() => {},
                 "bulk_transition" if mode == "remove" => {},
                 "bulk_transition" if matches!(mode, "random" | "favorites") && (0.1..=10.0).contains(&duration) => {},
                 "bulk_transition" if mode == "apply" && preset.is_some_and(|id| !id.is_empty()) && (0.1..=10.0).contains(&duration) => {},
@@ -810,16 +806,6 @@ impl Studio {
                 "bulk_canvas" if mode == "apply" && number.is_some_and(|n| concat_project::canvas_preset::ACTIVE_PRESETS.contains(&n)) => {},
                 _ => return Err(invalid("Unsupported mode or preset")),
             }
-            // Validate all overrides before changing GUI selection or project state.
-            let configured_animation = if let Some(overrides) = spec.get("settings").filter(|_| action == "bulk_animation") {
-                if action != "bulk_animation" || !matches!(mode, "apply" | "random" | "favorites" | "canvas_random") {
-                    return Err(invalid("settings supported for apply, random, favorites or canvas_random"));
-                }
-                let canvas = mode == "canvas_random" || (mode == "apply" && index.and_then(super::bulk_presets::canvas_preset_index).is_some());
-                let defaults = if mode == "apply" { self.animation_settings(index.expect("validated animation index")) }
-                    else { concat_project::animation_settings::Settings::default() };
-                Some(animation_override(defaults, overrides, canvas)?)
-            } else { None };
             let adjustment = if action == "bulk_adjustment" {
                 match mode {
                     "set" | "canvas" => {
@@ -878,34 +864,6 @@ impl Studio {
             let transition_selection = self.transition_selected.take();
             let old_duration = self.transition_draft_duration;
             match (action, mode) {
-                ("bulk_animation", "remove") => self.clear_generated_motion_bulk(true, true, true),
-                ("bulk_animation", "apply") => {
-                    let index = index.expect("validated animation index");
-                    if let Some(canvas_index) = super::bulk_presets::canvas_preset_index(index) {
-                        let settings = configured_animation.clone().unwrap_or_else(|| self.animation_settings(index));
-                        self.apply_canvas_motion_controls(canvas_index, 0, true, true, true, settings.canvas, settings.corners);
-                    } else if let Some(settings) = configured_animation.as_ref() {
-                        self.apply_physics_controls(index, 0, true, true, true, settings.physics, settings.canvas.auto_fit);
-                    } else {
-                        self.apply_bulk_gpu_motion_with_preset(0, index, true, true, true);
-                    }
-                },
-                ("bulk_animation", "canvas_random") => {
-                    let settings = configured_animation.clone().unwrap_or_default();
-                    self.apply_canvas_motion_controls(0, 2, true, true, true, settings.canvas, settings.corners);
-                },
-                ("bulk_animation", "canvas_favorites") => {
-                    let pool = (9..=29).chain(45..=58).collect();
-                    self.apply_animation_favourites(pool, true, true, true);
-                },
-                ("bulk_animation", "random") | ("bulk_animation", "favorites") => {
-                    let favorites = mode == "favorites";
-                    if let Some(settings) = configured_animation.as_ref() {
-                        self.apply_physics_controls(0, if favorites { 3 } else { 2 }, true, true, true, settings.physics, settings.canvas.auto_fit);
-                    } else {
-                        self.apply_bulk_gpu_motion_with_preset(if favorites { 2 } else { 1 }, 0, true, true, true);
-                    }
-                },
                 ("bulk_transition", "remove") => self.clear_transitions_scoped(true, true, true),
                 ("bulk_transition", "apply") => {
                     self.transition_draft_duration = duration;

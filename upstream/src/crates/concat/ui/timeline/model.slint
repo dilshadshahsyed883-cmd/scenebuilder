@@ -267,7 +267,6 @@ export global Keyframes {
     callback clear(field: ClipField);
     /// Apply the inspector's motion preset for this field.
     callback apply-motion-preset(field: ClipField);
-    callback apply-random-motion();
     // The animation library publishes its selection to the opposite inspector.
     // Only the browsing tab controls this state, and a card click never applies keys.
     in-out property <bool> animation-browser: false;
@@ -285,8 +284,6 @@ export global Keyframes {
     in-out property <SmartMotionScales> smart-motion-scales: {start:1.0,peak:1.12,end:1.04,rotation:0,easing:0,x1:0.42,y1:0,x2:0.58,y2:1};
     callback has-animation-default(index:int)->bool;
     callback load-animation(index:int)->AnimationInspectorData;
-    callback clear-generated-motion(images: bool, videos: bool, selected-only: bool);
-    callback apply-animation-favourites(pool:[bool],images:bool,videos:bool,selected:bool);
     callback apply-unified-motion(phase:int,index:int,mode:int,images:bool,videos:bool,selected:bool);
     in-out property <AnimationInspectorData> animation-saved;
     in-out property <bool> animation-has-override: false;
@@ -389,22 +386,7 @@ export global Keyframes {
         blur:0.65,reverse:false,custom-anchors:false,start-x:-0.32,start-y:-0.32,end-x:0,end-y:0,
         easing:1,seed:1,corner-radius:0.04,
     };
-    callback apply-smart-motion(preset: int, mode: int, images: bool, videos: bool, selected-only: bool, settings: CanvasMotionData, scales: SmartMotionScales, pool: [bool]);
-    callback apply-canvas-motion(preset: int, mode: int, images: bool, videos: bool,
-        selected-only: bool, settings: CanvasMotionData);
-    callback apply-physics-motion(preset: int, strength: float, duration: float, speed: float, intensity: float, auto-fit: bool);
-    callback apply-motion-pair(in-index: int, in-seconds: float, out-index: int, out-seconds: float, images: bool, videos: bool, selected-only: bool, play: bool, smart: bool);
     callback toggle-physics-favourite(preset: int);
-    callback apply-random-favourite-motion();
-    // 0 selected preset, 2 randomized physics, 3 randomized starred physics.
-    callback apply-physics-bulk(preset: int, mode: int, images: bool, videos: bool,
-        selected-only: bool, strength: float, duration: float, speed: float, intensity: float, auto-fit: bool);
-    // Stable interface shared with the Animations-tab agent.
-    // mode: 0 apply one preset to all, 1 random, 2 starred random.
-    callback apply-bulk-motion(mode: int, images: bool, video-clips: bool, selected-only: bool);
-    // Explicit preset index into the 9 GPU-compatible native animations.
-    callback apply-bulk-motion-preset(mode: int, preset: int, images: bool,
-        video-clips: bool, selected-only: bool);
     // mode: 0 scale, 1 position X/Y, 2 rotation, 3 combined, 4 fit, 5 fill; native units.
     callback apply-adjustment(page: int, images: bool, videos: bool, selected: bool,
         scale: float, x: float, y: float, rotation: float, opacity: float, flip-h: bool, flip-v: bool);

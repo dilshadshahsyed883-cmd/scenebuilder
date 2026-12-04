@@ -1908,16 +1908,6 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         keys.on_apply_unified_motion(on_lanes!(|state,phase:i32,index:i32,mode:i32,images:bool,videos:bool,selected:bool| {
             state.apply_unified_motion(phase,index,mode,images,videos,selected);
         }));
-        keys.on_apply_motion_pair(on_lanes!(|state, in_index:i32, in_seconds:f32, out_index:i32, out_seconds:f32, images:bool, videos:bool, selected_only:bool, play:bool, smart:bool| {
-            state.apply_motion_pair(in_index,in_seconds,out_index,out_seconds,images,videos,selected_only,play,smart);
-        }));
-        keys.on_clear_generated_motion(on_lanes!(|state,images:bool,videos:bool,selected_only:bool| {
-            state.clear_generated_motion_bulk(images,videos,selected_only);
-        }));
-        keys.on_apply_animation_favourites(on_lanes!(|state,pool:ModelRc<bool>,images:bool,videos:bool,selected:bool| {
-            let indexes=(0..pool.row_count()).filter(|i|pool.row_data(*i)==Some(true)).map(|i|i as i32).collect();
-            state.apply_animation_favourites(indexes,images,videos,selected);
-        }));
         keys.on_toggle(on_lanes!(|state, field: ClipField| {
             state.toggle_key(field);
         }));
@@ -1930,43 +1920,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         keys.on_apply_motion_preset(on_lanes!(|state, field: ClipField| {
             state.apply_motion_preset(field);
         }));
-        keys.on_apply_random_motion(on_lanes!(|state| {
-            state.apply_random_gpu_motion();
-        }));
-        keys.on_apply_physics_motion(on_lanes!(|state, index: i32, strength: f32, duration: f32, speed: f32, intensity: f32, auto_fit:bool| {
-            state.apply_physics_motion(index, strength, duration, speed, intensity, auto_fit);
-        }));
-        keys.on_apply_physics_bulk(on_lanes!(|state, preset: i32, mode: i32,
-            images: bool, videos: bool, selected_only: bool,
-            strength: f32, duration: f32, speed: f32, intensity: f32, auto_fit:bool| {
-            state.apply_physics_bulk(preset, mode, images, videos, selected_only,
-                strength, duration, speed, intensity, auto_fit);
-        }));
-        keys.on_apply_smart_motion(on_lanes!(|state, preset: i32, mode:i32, images: bool, videos: bool,
-            selected_only: bool, settings: CanvasMotionData, scales:crate::ui::SmartMotionScales, pool:ModelRc<bool>| {
-            let indexes=(0..pool.row_count()).filter(|i|pool.row_data(*i)==Some(true)).map(|i|i as i32).collect::<Vec<_>>();
-            state.apply_smart_motion_bulk(preset, mode, images, videos, selected_only, settings, scales, &indexes);
-        }));
-        keys.on_apply_canvas_motion(on_lanes!(|state, preset: i32, mode: i32, images: bool,
-            videos: bool, selected_only: bool, settings: CanvasMotionData| {
-            state.apply_canvas_motion_bulk(preset, mode, images, videos, selected_only, settings);
-        }));
         keys.on_toggle_physics_favourite(on_lanes!(|state, index: i32| {
             state.toggle_physics_favourite(index);
-        }));
-        keys.on_apply_random_favourite_motion(on_lanes!(|state| {
-            state.apply_random_favourite_gpu_motion();
-        }));
-        // Animations tab and inspector call the same owner-scoped backend.
-        keys.on_apply_bulk_motion(on_lanes!(|state, mode: i32, images: bool,
-            video_clips: bool, selected_only: bool| {
-            state.apply_bulk_gpu_motion(mode, images, video_clips, selected_only);
-        }));
-        keys.on_apply_bulk_motion_preset(on_lanes!(|state, mode: i32, preset: i32,
-            images: bool, video_clips: bool, selected_only: bool| {
-            state.apply_bulk_gpu_motion_with_preset(
-                mode, preset, images, video_clips, selected_only,
-            );
         }));
         keys.on_layout_set(on_lanes!(|state, field:ClipField, value:f32| {
             state.layout_set(field,value);
