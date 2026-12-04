@@ -601,7 +601,7 @@ impl Studio {
                 let id=spec["id"].as_str().ok_or_else(||invalid("Missing project style ID"))?;
                 let style=if mode=="style_update"{Some(self.capture_project_style().map_err(ApiError::failed)?)}else{None};
                 let mut report=concat_host::templates::styles::manage(&self.host.dirs.config,mode,id,spec["name"].as_str().unwrap_or(""),style,spec["favorite"].as_bool()).map_err(ApiError::failed)?;
-                report["revision"]=json!(concat_mcp::production::revision(&before));
+                report["revision"]=serde_json::json!(concat_mcp::production::revision(&before));
                 return Ok(Reply::Document(report));
             }
             if matches!(spec["mode"].as_str(),Some("style_save"|"style_apply")){

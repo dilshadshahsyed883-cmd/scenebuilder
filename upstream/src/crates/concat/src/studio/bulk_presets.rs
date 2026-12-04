@@ -865,15 +865,15 @@ impl Studio {
     /// The GUI's independent slots use precisely the same command composer
     /// as Live and Headless MCP, retaining native keys and undo history.
     pub fn apply_motion_pair(&mut self,in_index:i32,in_seconds:f32,out_index:i32,out_seconds:f32,images:bool,videos:bool,selected_only:bool,play:bool,smart:bool){
-        let make_slot=|index:i32,seconds:f32|{
+        let make_slot=|studio:&Self,index:i32,seconds:f32|{
             if index<0{return serde_json::Value::Null;}
             let mut slot=serde_json::json!({"presetIndex":index,"durationSeconds":f64::from(seconds)});
             if smart&&canvas_preset_index(index).is_some(){
-                let saved=self.animation_settings(index);
-                let [start,peak,end]=self.smart_motion_scales(index);
+                let saved=studio.animation_settings(index);
+                let [start,peak,end]=studio.smart_motion_scales(index);
                 let controls=CanvasMotionControls{start_scale:start,middle_scale:peak,end_scale:end,..saved.canvas};
                 let mut raw=serde_json::to_value(controls).unwrap_or_default();
-                if let Some(fields)=raw.as_object_mut(){for key in ["auto_fit","duration_seconds","blur"]{fields.remove(key);}fields.insert("smart_extra".into(),serde_json::json!(self.smart_motion_extra(index)));}
+                if let Some(fields)=raw.as_object_mut(){for key in ["auto_fit","duration_seconds","blur"]{fields.remove(key);}fields.insert("smart_extra".into(),serde_json::json!(studio.smart_motion_extra(index)));}
                 slot["smart"]=serde_json::json!(true);slot["settings"]=raw;
             }
             slot
@@ -881,8 +881,8 @@ impl Studio {
         if selected_only&&!self.production_transaction&&self.selected_parent_id().is_some(){
             if !images&&!videos{return;}
             let mut settings=serde_json::Map::new();
-            if in_index!=-2{settings.insert("in".into(),make_slot(in_index,in_seconds));}
-            if out_index!=-2{settings.insert("out".into(),make_slot(out_index,out_seconds));}
+            if in_index!=-2{settings.insert("in".into(),make_slot(self,in_index,in_seconds));}
+            if out_index!=-2{settings.insert("out".into(),make_slot(self,out_index,out_seconds));}
             self.apply_parent_motion(&serde_json::json!({"mode":"slots","settings":settings}));
             return;
         }
@@ -902,8 +902,8 @@ impl Studio {
             .map(|c|c.id.clone()).collect();
         if ids.is_empty(){self.notify("Select eligible original picture clips.",true);return;}
         let mut settings=serde_json::Map::new();
-        if in_index != -2 { settings.insert("in".into(),make_slot(in_index,in_seconds)); }
-        if out_index != -2 { settings.insert("out".into(),make_slot(out_index,out_seconds)); }
+        if in_index != -2 { settings.insert("in".into(),make_slot(self,in_index,in_seconds)); }
+        if out_index != -2 { settings.insert("out".into(),make_slot(self,out_index,out_seconds)); }
         let op=serde_json::json!({"action":"bulk_animation","mode":"in_out","clipIds":ids,
             "settings":settings});
         let first=self.timeline().clips.iter().filter(|c|ids.contains(&c.id)).map(|c|c.start).min_by(f64::total_cmp);
