@@ -737,10 +737,10 @@ export component ConfigPane inherits Rectangle {
                 VerticalLayout {
                     spacing: 8px;
                     padding: 8px;
-                    if LibraryFocus.page != 1 && LibraryFocus.selected-name != "": VerticalLayout {
+                    if LibraryFocus.page != 1 && LibraryFocus.selected-name != "" && (LibraryFocus.page != 14 || OverlayControls.preset != ""): VerticalLayout {
                         spacing: 3px;
                         Text {
-                            text: LibraryFocus.selected-name;
+                            text: LibraryFocus.page == 14 ? OverlayControls.preset-label : LibraryFocus.selected-name;
                             font-size: Theme.fs-lg;
                             font-weight: Theme.weight-title;
                             color: Theme.fg;

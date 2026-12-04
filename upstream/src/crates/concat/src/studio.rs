@@ -4629,6 +4629,10 @@ impl Studio {
     /// atomic Undo step; no desktop transcription or sample timeline clips.
     pub(crate) fn reload_custom_caption_presets(&mut self){
         self.text_presets=presets::all(&self.host.dirs);
+        if self.caption_preview.preset.as_ref().is_some_and(|id| !self.text_presets.iter().any(|preset| &preset.id == id)) {
+            self.caption_preview.clear();
+            self.request_preview();
+        }
     }
 
     pub fn apply_caption_preset(&mut self, preset: &str, all: bool) {
@@ -11353,6 +11357,13 @@ impl Studio {
         app.global::<crate::ui::TimelineDrag>().set_spacer(self.spacer_mode);
         app.global::<crate::ui::TimelineDrag>().set_group_selected(self.selection.iter().any(|id|self.clip(id).is_some_and(|c|concat_project::drag_edit::group_of(c).is_some())));
         let overlays=app.global::<crate::ui::OverlayControls>();
+        // A live library edit may delete or rename the currently staged preset.
+        if overlays.get_preset().as_str().strip_prefix("custom:").is_some_and(|name| !self.prefs.overlay_presets.contains_key(name)) {
+            overlays.set_selected_custom("".into());
+            overlays.set_preset("".into());
+            overlays.set_preset_label(if overlays.get_smart_template_mode() { "Choose typography".into() } else { "Choose a preset".into() });
+            overlays.set_template_fields(ModelRc::new(VecModel::from(Vec::<CatalogueEntryData>::new())));
+        }
         overlays.set_group_id(self.selected_overlay_group().unwrap_or_default().into());
         let (instance_group,instance_fields)=self.selected_template_instance().unwrap_or_default();
         let old_fields=overlays.get_instance_fields();

@@ -61,7 +61,7 @@ export global OverlayControls {
 export component OverlayInspector inherits VerticalLayout {
     spacing: 6px;
     Text { text: (OverlayControls.smart-template-mode ? "Typography: " : "New overlay: ") + OverlayControls.preset-label; color: Theme.fg; wrap: word-wrap; }
-    if !OverlayControls.smart-template-mode: Button { label: "Toggle Preset Favorite"; clicked => { OverlayControls.library-edit("favorite",OverlayControls.preset,""); } }
+    if !OverlayControls.smart-template-mode: Button { label: "Toggle Preset Favorite"; enabled: OverlayControls.preset != ""; clicked => { OverlayControls.library-edit("favorite",OverlayControls.preset,""); } }
     Text { text: "Select a preset in the library, configure it, then apply at the playhead."; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
     if !OverlayControls.smart-template-mode || OverlayControls.typography-scope == 0: Param { label: "Duration"; value <=> OverlayControls.duration; minimum: 0.1; maximum: 120; step: 0.1; default-value: 5; unit: "s"; }
     if OverlayControls.smart-template-mode: VerticalLayout {
@@ -152,7 +152,7 @@ export component OverlayInspector inherits VerticalLayout {
     SegmentedControl { options: ["None","Left","Right","Up","Down","Zoom In","Zoom Out"]; current: OverlayControls.motion-out; changed(index) => { OverlayControls.motion-out = index; } }
     if OverlayControls.motion-out != 0: Param { label: "OUT duration"; value <=> OverlayControls.motion-out-seconds; minimum: 0.1; maximum: 10; step: 0.05; default-value: 0.35; unit: "s"; }
     if OverlayControls.motion-in != 0 || OverlayControls.motion-out != 0: Param { label: "Motion strength"; value <=> OverlayControls.motion-strength; minimum: 0.05; maximum: 1; step: 0.05; default-value: 0.25; unit: "%"; unit-scale: 100; }
-    Button { label: "Apply Overlay"; clicked => { OverlayControls.apply-preset(OverlayControls.preset, OverlayControls.duration,
+    Button { label: "Apply Overlay"; enabled: OverlayControls.preset != ""; clicked => { OverlayControls.apply-preset(OverlayControls.preset, OverlayControls.duration,
         OverlayControls.background-mode, OverlayControls.background-mode == 4 ? "\{OverlayControls.background-blur-radius}" :
         OverlayControls.background-mode == 5 ? OverlayControls.background-color + "|" + OverlayControls.gradient-end + "|" + "\{OverlayControls.gradient-angle}" : OverlayControls.background-color, OverlayControls.background-opacity, OverlayControls.fade-in, OverlayControls.fade-out,
         OverlayControls.motion-in,OverlayControls.motion-out,OverlayControls.motion-in-seconds,OverlayControls.motion-out-seconds,OverlayControls.motion-strength); } }
