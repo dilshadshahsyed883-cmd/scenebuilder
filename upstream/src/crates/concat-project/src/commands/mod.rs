@@ -1463,12 +1463,15 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
                 // The outer lock wrapper still verifies every protected lane.
                 return apply(project, mint, Command::Batch { commands });
             }
+            let mut staged=project.clone();
+            let mut next_mint=mint.clone();
             let mut outcome = Outcome::default();
             for command in commands {
-                let next = apply_with_track_locks(project, mint, command, locked)?;
+                let next = apply_with_track_locks(&mut staged, &mut next_mint, command, locked)?;
                 outcome.applied |= next.applied;
                 if next.created_id.is_some() { outcome.created_id = next.created_id; }
             }
+            if outcome.applied{*project=staged;*mint=next_mint;}
             Ok(outcome)
         }
         Command::SetCompoundStyle {group_id,style,locked_tracks} => {

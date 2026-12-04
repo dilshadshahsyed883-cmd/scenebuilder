@@ -40,7 +40,7 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
     let mut nodes=BTreeMap::<String,CompoundNode>::new();
     for c in &t.clips{
         let ids=path(c);let mut seen=HashSet::new();
-        if !ids.is_empty() && (!c.start.is_finite() || !c.duration.is_finite() || c.start<0.0 || c.duration<=0.0 || !(c.start+c.duration).is_finite()){return Err(refused("Invalid compound member timing"));}
+        if !ids.is_empty() && (!c.start.is_finite() || !c.duration.is_finite() || c.start<0.0 || c.duration<crate::model::ranges::MIN_CLIP_DURATION || !(c.start+c.duration).is_finite() || c.start+c.duration>crate::model::ranges::MAX_TIME){return Err(refused("Invalid compound member timing"));}
         for (i,id) in ids.iter().enumerate(){
             if ids.len()>17||id.is_empty()||id.len()>128||!seen.insert(id){return Err(refused("Invalid or cyclic compound hierarchy"));}
             let parent=ids.get(i+1).cloned();
@@ -52,7 +52,12 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
             node.member_ids.push(c.id.clone());
             if i==0{node.direct_clip_ids.push(c.id.clone());}else if !node.child_groups.contains(&ids[i-1]){node.child_groups.push(ids[i-1].clone());}
         }
-    }Ok(nodes)
+    }
+    for node in nodes.values_mut(){
+        if node.member_ids.len()>512{return Err(refused("Compound exceeds 512 members"));}
+        node.member_ids.sort();node.direct_clip_ids.sort();node.child_groups.sort();
+    }
+    Ok(nodes)
 }
 /// Explicit parent appearance is separate from ordinary grouping and from
 /// editable child settings. It is opt-in; legacy groups have no render node.
@@ -335,6 +340,7 @@ pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::coll
         }
     }
     if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    render_specs_with_styles(after,&styles)?;
     write_styles(after,&styles)
 }
 /// Copying a child from an open parent does not copy that enclosing parent.
@@ -372,6 +378,7 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
         styles.insert(id.clone(),style);
     }
     if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    render_specs_with_styles(t,&styles)?;
     write_styles(t,&styles)
 }
 /// Remove records whose last member disappeared, only after a committed
@@ -425,7 +432,7 @@ pub fn render_path(c:&Clip,specs:&BTreeMap<String,CompoundRenderSpec>)->Vec<Comp
 }
 /// Detect complete collapsed parents targeted by a timeline split.
 pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,CommandError>{
-    if !time.is_finite() || time < 0.0 { return Err(refused("Invalid compound split time")); }
+    if !time.is_finite() || time < 0.0 || time>crate::model::ranges::MAX_TIME { return Err(refused("Invalid compound split time")); }
     let selected:HashSet<_>=ids.iter().map(String::as_str).collect();
     let hierarchy=nodes(t)?;
     let mut roots=HashSet::new();
@@ -504,6 +511,7 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
         }
     }
     if styles.len()>512{return Err(refused("Too many compound parent styles"));}
+    render_specs_with_styles(after,&styles)?;
     write_styles(after,&styles)?;
     Ok(right_clip)
 }
@@ -833,10 +841,13 @@ mod singleton_tests {
         let scope=detach(&mut staged,"outer",&[],false).unwrap();
         staged.active_mut().clips.retain(|c|c.id!="b");
         let mut styles=parent_styles(p.active()).unwrap();
-        styles.insert("outer".into(),CompoundStyle{motion:Some(serde_json::json!({})),..Default::default()});
+        styles.insert("outer".into(),CompoundStyle{keys:vec![crate::model::ClipKey{
+            property:crate::model::KeyProperty::Opacity,at:0.0,value:0.5,ease:Default::default()
+        }],..Default::default()});
         write_styles(p.active_mut(),&styles).unwrap();
         write_styles(staged.active_mut(),&styles).unwrap();
-        assert!(restore(&p,&mut staged,&scope,&[],false).is_err());
+        let error=restore(&p,&mut staged,&scope,&[],false).unwrap_err();
+        assert!(matches!(error,CommandError::UnsafeEdit{reason} if reason.contains("time window")));
     }
 
     #[test]

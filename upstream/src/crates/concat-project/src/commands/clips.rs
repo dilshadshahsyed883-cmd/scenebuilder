@@ -154,6 +154,8 @@ pub(super) fn apply_with_locks(
                 timeline.nearest_free_start(&track_id, start, clip_length(&media), &[])
             };
             if !valid_span(start,clip_length(&media))||timeline.clips.iter().any(|c|!valid_span(c.start,c.duration)){return Err(invalid_geometry());}
+            crate::drag_edit::validate_group_motion(project,&staged)?;
+            let timeline=staged.active_mut();
             let id = mint.next("c");
             timeline
                 .clips
@@ -546,10 +548,13 @@ pub(super) fn apply_with_locks(
                 for other in timeline.clips_where(|other| {
                     other.id != clip_id && other.track_id == track_id && other.start >= behind
                 }) {
-                    other.start = (other.start + by).max(0.0);
+                    other.start += by;
                 }
             }
             if applied {
+                if project.active().clip(&clip_id).is_some_and(|c|!c.source_start.is_finite()||c.source_start<0.0||c.source_start>crate::model::ranges::MAX_TIME){
+                    *project=before;return Err(invalid_geometry());
+                }
                 let touched=HashSet::from([track_id]);
                 if let Err(error)=crate::drag_edit::collisions(project,Some(&touched))
                     .and_then(|_|crate::drag_edit::validate_group_motion(&before,project)){
@@ -565,12 +570,20 @@ pub(super) fn apply_with_locks(
 
         Command::SplitClips { clip_ids, time } => {
             let roots=crate::compound::split_roots(project.active(),&clip_ids,time)?;
+            if project.active().clips.iter().any(|c|roots.iter().any(|g|crate::compound::contains(c,g))
+                && !editable_lane(project.active(),&c.track_id,locked)){
+                return Err(CommandError::UnsafeEdit{reason:"Compound split touches a locked lane".into()});
+            }
             let mut staged=project.clone();
             let mut next=mint.clone();
             let timeline = staged.active_mut();
             let requested: HashSet<_> = clip_ids.iter().cloned().collect();
             let mut seen = HashSet::new();
             let mut expanded: Vec<_> = clip_ids.into_iter().filter(|id|seen.insert(id.clone())).collect();
+            expanded.sort_by(|a,b| {
+                let start=|id:&str|timeline.clip(id).map(|c|c.start).unwrap_or(f64::INFINITY);
+                start(a).total_cmp(&start(b)).then(a.cmp(b))
+            });
             for piece in &timeline.clips {
                 if piece.extra.get("canvasOwner").and_then(serde_json::Value::as_str)
                     .is_some_and(|owner|requested.contains(owner)) && !expanded.contains(&piece.id) {
@@ -981,8 +994,11 @@ pub(super) fn apply_with_locks(
         }
 
         Command::RemoveClips { clip_ids, ripple } => {
-            // Ripple may shift stationary compound members on only one lane.
-            let before = (ripple && project.active().clips.iter().any(|c| crate::drag_edit::group_of(c).is_some())).then(|| project.clone());
+            let selected:HashSet<_>=clip_ids.iter().map(String::as_str).collect();
+            if project.active().clips.iter().any(|c|selected.contains(c.id.as_str())&&!editable_lane(project.active(),&c.track_id,locked)){
+                return Err(CommandError::UnsafeEdit{reason:"Delete touches a hidden or locked lane".into()});
+            }
+            let before=project.clone();
             let timeline = project.active_mut();
             let doomed: HashSet<&str> = clip_ids.iter().map(String::as_str).collect();
             // The spans going, per track, taken before they are gone: the
@@ -1007,10 +1023,11 @@ pub(super) fn apply_with_locks(
             if ripple && applied {
                 close_gaps(timeline, &removed);
             }
-            if let Some(before) = before {
-                if let Err(error) = crate::drag_edit::validate_group_motion(&before, project) {
-                    *project = before;
-                    return Err(error);
+            if ripple && applied {
+                let touched=removed.iter().map(|(id,_,_)|id.clone()).collect();
+                if let Err(error)=crate::drag_edit::collisions(project,Some(&touched))
+                    .and_then(|_|crate::drag_edit::validate_group_motion(&before,project)){
+                    *project=before;return Err(error);
                 }
             }
             Ok(Outcome {
