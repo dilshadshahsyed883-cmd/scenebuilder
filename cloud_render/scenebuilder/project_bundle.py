@@ -41,13 +41,17 @@ def _load_project(root: Path):
     for filename in PROJECT_NAMES:
         file = root / filename
         if file.is_file():
-            size = file.stat().st_size
+            # Read one bounded snapshot; the manifest may be saved again
+            # while the bundle is being prepared.
+            with file.open("rb") as stream:
+                raw = stream.read(MAX_PROJECT_MANIFEST_BYTES + 1)
+            size = len(raw)
             if not 0 < size <= MAX_PROJECT_MANIFEST_BYTES:
                 raise TransferError(f"Concat project JSON must be 1-{MAX_PROJECT_MANIFEST_BYTES} bytes (got {size})")
-            doc = json.loads(file.read_text(encoding="utf-8-sig"))
+            doc = json.loads(raw.decode("utf-8-sig"))
             if not isinstance(doc, dict) or not isinstance(doc.get("media", []), list):
                 raise TransferError("Invalid Concat project media list")
-            return filename, doc
+            return filename, doc, raw
     raise TransferError("No concat.json or legacy wolfcut.json found")
 
 
@@ -88,7 +92,7 @@ def pack(root: Path, destination: Path) -> dict:
     destination = destination.expanduser().absolute()
     if not root.is_dir() or destination.exists():
         raise TransferError("Source must be a directory; destination ZIP must be new")
-    manifest_name, project = _load_project(root)
+    manifest_name, project, manifest_bytes = _load_project(root)
     projection = project.pop("transitionSfxRender", None)
     if projection and project.get("transitionSfxEnabled", True):
         # Only the render copy has a generated mixer lane. Source project
@@ -144,13 +148,23 @@ def pack(root: Path, destination: Path) -> dict:
             bundle.writestr("bundle.json", json.dumps(control, sort_keys=True))
             if projection is not None:
                 manifest_bytes = json.dumps(project, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                if len(manifest_bytes) > 128 * 1024 * 1024:
+                if len(manifest_bytes) > MAX_PROJECT_MANIFEST_BYTES:
                     raise TransferError("GPU project with transition SFX exceeds 128 MiB")
-                bundle.writestr("project/" + manifest_name, manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
-            else:
-                bundle.write(root / manifest_name, "project/" + manifest_name, compress_type=zipfile.ZIP_DEFLATED)
-            for member, source, _, _ in seen.values():
-                bundle.write(source, member, compress_type=zipfile.ZIP_STORED)
+            bundle.writestr("project/" + manifest_name, manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
+            # Verify the actual archived bytes against the reference, not
+            # just the source file as it looked before writing the ZIP.
+            for member, source, digest, size in seen.values():
+                written = 0
+                checksum = hashlib.sha256()
+                with source.open("rb") as reader, bundle.open(member, "w", force_zip64=True) as writer:
+                    for part in iter(lambda: reader.read(1024 * 1024), b""):
+                        written += len(part)
+                        if written > size:
+                            raise TransferError("Media changed while preparing bundle")
+                        checksum.update(part)
+                        writer.write(part)
+                if written != size or checksum.hexdigest() != digest:
+                    raise TransferError("Media changed while preparing bundle")
     except BaseException:
         destination.unlink(missing_ok=True)
         raise
