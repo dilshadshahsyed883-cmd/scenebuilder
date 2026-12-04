@@ -1180,7 +1180,7 @@ pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],c
         }
         for old in &project.active().clips{
             let new=staged.active().clip(&old.id).ok_or_else(||refused("Hierarchy edit removed a clip"))?;
-            let mut normalized=new.as_ref().clone();
+            let mut normalized=new.clone();
             set_path(&mut normalized,path(old),drag_edit::collapsed_group_ids(old));
             if &normalized!=old.as_ref(){
                 return Err(refused("Hierarchy edit changed protected clip content or timing"));
