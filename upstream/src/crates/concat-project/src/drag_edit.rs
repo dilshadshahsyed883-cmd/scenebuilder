@@ -222,7 +222,9 @@ pub(crate) fn collisions(project: &Project, touched: Option<&HashSet<String>>) -
         if !clip.start.is_finite()
             || clip.start < -EPS
             || !clip.duration.is_finite()
-            || clip.duration <= 0.0
+            || clip.duration < crate::model::ranges::MIN_CLIP_DURATION
+            || !end(clip).is_finite()
+            || end(clip)>crate::model::ranges::MAX_TIME
         {
             return Err(refuse("Invalid drag geometry"));
         }
@@ -366,7 +368,7 @@ fn calculate(
         if !selected.insert(wanted.clip_id.clone()) {
             return Err(refuse("The drag selection contains a duplicate clip"));
         }
-        if !wanted.start.is_finite() || wanted.start < 0.0 {
+        if !wanted.start.is_finite() || wanted.start < 0.0 || wanted.start>crate::model::ranges::MAX_TIME {
             return Err(CommandError::NotANumber);
         }
         let clip: Clip = clip_index.get(wanted.clip_id.as_str()).ok_or(CommandError::MediaGone)?.as_ref().clone();
@@ -380,8 +382,9 @@ fn calculate(
             .iter()
             .position(|t| t.id == wanted.track_id)
             .ok_or(CommandError::TrackGone)?;
-        if locked(&timeline.tracks[from], request) || locked(&timeline.tracks[to], request) {
-            return Err(refuse("Drag touches a locked track"));
+        if locked(&timeline.tracks[from], request) || locked(&timeline.tracks[to], request)
+            || !timeline.tracks[from].visible || !timeline.tracks[to].visible {
+            return Err(refuse("Drag touches a hidden or locked track"));
         }
         if clip.kind != ClipKind::Audio && typed_audio(&timeline.tracks[to]) {
             return Err(refuse(
@@ -593,11 +596,7 @@ fn calculate(
             .map(|c| c.as_ref().clone())
             .collect();
         for clip in &split {
-            if clip.speed_curve.is_some() {
-                return Err(refuse(
-                    "Split a variable-speed destination clip explicitly before ripple insertion",
-                ));
-            }
+            // Native SplitClips now preserves the exact variable-speed source map.
             if destination_start - clip.start <= crate::model::ranges::MIN_CLIP_DURATION
                 || end(clip) - destination_start <= crate::model::ranges::MIN_CLIP_DURATION
             {
@@ -615,15 +614,17 @@ fn calculate(
         )?;
         let mut tails = HashMap::new();
         for original in &split {
-            if let Some(tail) = staged
-                .active()
-                .clips
-                .iter()
-                .find(|c| !before_ids.contains(&c.id) && c.track_id == original.track_id)
-            {
-                tails.insert(original.id.clone(), tail.id.clone());
-                created_ids.push(tail.id.clone());
+            let mut candidates=staged.active().clips.iter().filter(|c|
+                !before_ids.contains(&c.id) && c.track_id==original.track_id
+                && c.media_id==original.media_id && c.kind==original.kind
+                && (c.start-destination_start).abs()<=EPS
+                && (end(c)-end(original)).abs()<=EPS);
+            let tail=candidates.next().ok_or_else(||refuse("Ripple split did not produce the expected tail"))?;
+            if candidates.next().is_some() || tails.values().any(|id|id==&tail.id){
+                return Err(refuse("Ripple split produced ambiguous tail identities"));
             }
+            tails.insert(original.id.clone(),tail.id.clone());
+            created_ids.push(tail.id.clone());
         }
         for clip in &mut staged.active_mut().clips {
             if clip.start >= destination_start - EPS {
@@ -653,6 +654,12 @@ fn calculate(
         }
         clip.track_id = target.track_id.clone();
         clip.start = destination_start + (target.start - requested_start);
+        if request.duplicate {
+            if let Some(original)=clip.extra.get_mut("canvasOriginal").and_then(serde_json::Value::as_object_mut){
+                original.insert("id".into(),serde_json::json!(clip.id));
+                original.insert("trackId".into(),serde_json::json!(clip.track_id));
+            }
+        }
         selected_ids.push(clip.id.clone());
         staged.active_mut().clips.push(Arc::new(clip));
     }
