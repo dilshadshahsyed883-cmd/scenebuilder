@@ -88,6 +88,41 @@ pub struct AudioClip {
 /// four times the accuracy nobody can hear, at twice the length.
 const EASE_STEPS: usize = 12;
 
+/// Slice the same linearized gain envelope used by the native mixer.
+/// Reapplying the original cubic easing on a partial segment changes the
+/// curve; instead, preserve the original interpolation and boundary values.
+pub fn slice_volume_curve(track: &Track, x0: f64, x1: f64) -> Track {
+    use concat_core::animate::{Ease, Key};
+    if track.is_empty() { return Track::default(); }
+    let flat = track.resample(EASE_STEPS);
+    let span = x1 - x0;
+    let mut keys = vec![Key { at: 0.0, value: flat.value_at(x0, 1.0), ease: Ease::LINEAR }];
+    if span > 0.0 {
+        keys.extend(flat.keys().iter().filter(|key| key.at > x0 && key.at < x1)
+            .map(|key| Key { at: (key.at - x0) / span, value: key.value, ease: Ease::LINEAR }));
+        keys.push(Key { at: 1.0, value: flat.value_at(x1, 1.0), ease: Ease::LINEAR });
+    }
+    Track::new(keys)
+}
+
+/// Append fades on the original clip's sample clock to an independently
+/// decoded tempo piece. Restore local timestamps before mixing the piece.
+pub fn piece_fade_chain(chain: &str, offset: f64, duration: f64, fade_in: f64, fade_out: f64) -> String {
+    if fade_in <= 0.0 && fade_out <= 0.0 { return chain.to_owned(); }
+    let samples = |seconds: f64| (seconds.max(0.0) * f64::from(MIX_RATE)).round() as i64;
+    let mut filters = Vec::new();
+    if !chain.is_empty() { filters.push(chain.to_owned()); }
+    filters.push(format!("aresample={MIX_RATE},asettb=1/{MIX_RATE},asetpts=PTS-STARTPTS+{}", samples(offset)));
+    if fade_in > 0.0 {
+        filters.push(format!("afade=t=in:ss=0:ns={}", samples(fade_in).max(1)));
+    }
+    if fade_out > 0.0 {
+        filters.push(format!("afade=t=out:ss={}:ns={}", samples(duration - fade_out), samples(fade_out).max(1)));
+    }
+    filters.push("asetpts=PTS-STARTPTS".to_owned());
+    filters.join(",")
+}
+
 /// None when the track is empty and the scalar gain will do.
 ///
 /// The shape is `Track::value_at` written out: hold the first key's value
