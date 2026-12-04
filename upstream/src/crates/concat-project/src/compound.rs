@@ -427,7 +427,13 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
     if roots.is_empty(){return Ok(roots);}
     let members:HashSet<_>=t.clips.iter().filter(|c|roots.iter().any(|id|contains(c,id))).map(|c|c.id.as_str()).collect();
     for c in &t.clips{
-        if members.contains(c.id.as_str())&&protected(c){return Err(refused("Split linked compound contents explicitly"));}
+        if members.contains(c.id.as_str()){
+            if protected(c){return Err(refused("Split linked compound contents explicitly"));}
+            if !t.track(&c.track_id).is_some_and(|track|track.visible
+                &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
+                return Err(refused("Compound split contains a hidden or locked track"));
+            }
+        }
         if !members.contains(c.id.as_str())&&(c.detached_from.as_ref().is_some_and(|id|members.contains(id.as_str()))||
             ["canvasOwner","gpuCaptionSource"].iter().any(|key|c.extra.get(*key).and_then(serde_json::Value::as_str).is_some_and(|id|members.contains(id)))){
             return Err(refused("Split linked compound contents explicitly"));
@@ -766,6 +772,24 @@ mod singleton_tests {
         let before = p.clone();
         assert!(set_parent_style(&mut p, "g1", Some(CompoundStyle::default()), &[]).is_err());
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn split_rejects_hidden_or_locked_compound_members() {
+        let mut p = Project::new();
+        for (id, start) in [("a", 0.0), ("b", 2.0)] {
+            let mut clip = Clip::blank(id, "T1", ClipKind::Image, "still", start, 2.0);
+            set_path(&mut clip, vec!["g1".into()], vec!["g1".into()]);
+            p.active_mut().clips.push(Arc::new(clip));
+        }
+        let ids = vec!["a".into(), "b".into()];
+        assert!(split_roots(p.active(), &ids, 2.0).is_ok());
+        p.active_mut().tracks.iter_mut().find(|t| t.id == "T1").unwrap().visible = false;
+        assert!(split_roots(p.active(), &ids, 2.0).is_err());
+        let track = p.active_mut().tracks.iter_mut().find(|t| t.id == "T1").unwrap();
+        track.visible = true;
+        track.extra.insert("locked".into(), serde_json::json!(true));
+        assert!(split_roots(p.active(), &ids, 2.0).is_err());
     }
 
     #[test]
