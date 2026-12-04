@@ -1,12 +1,13 @@
 # Colours in the working space: linear light, 1.0 the white of an SDR
-# picture. A cut from one colour to another, and its middle pixel.
+# picture. For uniform inputs, blur has no spatial effect; speed maps
+# progress to p = progress^(1/speed), and the expected pixel is the mix at p.
 
 [[probe]]
 name = "default"
 input = [0.8, 0.5, 0.3, 1]
 to = [0.05, 0.15, 0.4, 1]
 progress = 0.37
-expect = [0.52197, 0.37036, 0.33691, 1]
+expect = [0.52250000, 0.37050000, 0.33700000, 1]
 
 [[probe]]
 name = "minimum"
@@ -14,7 +15,7 @@ at = "min"
 input = [0.8, 0.5, 0.3, 1]
 to = [0.05, 0.15, 0.4, 1]
 progress = 0.37
-expect = [0.52197, 0.37036, 0.33691, 1]
+expect = [0.78594379, 0.49344044, 0.30187416, 1]
 
 [[probe]]
 name = "maximum"
@@ -22,4 +23,4 @@ at = "max"
 input = [0.8, 0.5, 0.3, 1]
 to = [0.05, 0.15, 0.4, 1]
 progress = 0.37
-expect = [0.52197, 0.37036, 0.33691, 1]
+expect = [0.21505950, 0.22702777, 0.37799207, 1]

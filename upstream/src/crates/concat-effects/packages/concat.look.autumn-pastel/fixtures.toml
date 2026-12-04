@@ -1,6 +1,6 @@
-# Analytic uniform-color display-space grading fixture; no measured GPU claim.
+# Analytic uniform-color BT.1886 (gamma 2.4) grading; input/expect are linear light.
 [[probe]]
 name = "uniform color grading"
 input = [0.2,0.4,0.6,1.0]
-expect = [0.3184350413828794, 0.4101204065533482, 0.4286170624332965, 1.0]
+expect = [0.32465896, 0.40937689, 0.41978402, 1.0]
 tolerance = 0.01

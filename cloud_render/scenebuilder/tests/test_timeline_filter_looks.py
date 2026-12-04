@@ -56,8 +56,8 @@ class TimelineFilterLookTests(unittest.TestCase):
                               "exposure", "sharpen"):
                     self.assertIn(f"{item[field]:.6f}", shader)
 
-    def test_existing_filter_categories_are_complete_and_sub_tabs_start_on_all(self):
-        # Only the display categories change: IDs, shader recipes and output stay intact.
+    def test_existing_filter_metadata_is_complete_and_looks_grid_is_flat(self):
+        # Keep package categories for metadata, not GUI subdivisions.
         expected = {
             "Warm & Golden": {"concat.look.crystal-honey", "concat.look.soft-golden", "concat.look.honey-brown"},
             "Cool & Moody": {"concat.look.iced-fog", "concat.look.aquamarine", "concat.look.cold-thriller"},
@@ -80,8 +80,12 @@ class TimelineFilterLookTests(unittest.TestCase):
 
         ui = (ROOT / "upstream/src/crates/concat/ui/workspace/media-pane.slint").read_text()
         controller = (ROOT / "upstream/src/crates/concat/src/studio.rs").read_text()
-        self.assertIn('Library.category-changed(0, "All")', ui)
-        self.assertIn('Library.group-changed(0, index)', ui)
+        self.assertNotIn('Library.category-changed(0, "All")', ui)
+        self.assertNotIn('Library.group-changed(0, index)', ui)
+        self.assertIn('entries: root.catalogue-filters;', ui)
+        self.assertIn('let looks_view = LibraryView {', controller)
+        self.assertIn('group: -1,\n                category: String::new(),\n                ..self.library[0].clone()', controller)
+        self.assertIn('&looks_view,', controller)
         self.assertIn('studio.library[0].category = "All".to_owned()', controller)
         self.assertIn('studio.library[0].group = -1;', controller)
 
