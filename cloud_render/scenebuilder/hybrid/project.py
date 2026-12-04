@@ -587,7 +587,7 @@ def _compound_plan(timeline, track_order):
                 raise ValueError("Invalid compound effect")
             if effect.get("enabled", True) and effect["id"] not in allowed:
                 raise ValueError(f"Unsupported CUDA compound effect {effect['id']}")
-        span = FrameSpan(round(start * FPS), round(end * FPS))
+        span = FrameSpan(floor(start * FPS + .5), floor(end * FPS + .5))
         parent = Picture(ident, "compound", None, span, 0, 1, constants,
                          {name: sorted(points.values()) for name, points in keys.items()},
                          filters_for({"id": ident, "videoEffects": effects}, start, end-start),
@@ -1186,7 +1186,8 @@ def _plan_project(document, timeline, resolve_media):
         track = tracks[clip["trackId"]]
         start = positive_time(clip.get("start"), f"clip start on {ident}")
         duration = positive_time(clip.get("duration"), f"clip duration on {ident}")
-        first, end = round(start * FPS), round((start + duration) * FPS)
+        # Match native half-up frame rounding at both absolute boundaries.
+        first, end = floor(start * FPS + .5), floor((start + duration) * FPS + .5)
         if end <= first:
             raise ValueError(f"GPU clip {ident} has a sub-frame duration")
         end_frame = max(end_frame, end)
@@ -1306,7 +1307,7 @@ def _plan_project(document, timeline, resolve_media):
                 native_cuts.append(replace(cut, compound=compound_cut))
                 continue
             mode = TRANSITIONS[ident]
-            length = round(duration * FPS)
+            length = floor(duration * FPS + .5)
             if not 2 <= length <= span.end - span.start:
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
             transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1])

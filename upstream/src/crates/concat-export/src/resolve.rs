@@ -294,8 +294,10 @@ pub(crate) fn build_timeline(
         // seconds; the engine works in exact rationals, and this is the seam
         // where a value stops being approximate.
         let start = quantise_at(clip.start, rate, request.effect_time_offset);
-        let duration = quantise(clip.duration, rate);
-        if duration.is_zero() {
+        // Round the two absolute edges, not the duration independently.
+        // Adjacent clips then share a frame boundary and match GPU spans.
+        let duration = quantise_at(clip.start + clip.duration, rate, request.effect_time_offset) - start;
+        if duration <= Rational::ZERO {
             continue;
         }
 

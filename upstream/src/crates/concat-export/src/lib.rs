@@ -1064,7 +1064,8 @@ fn last_frame_held(clip: &ExportClip, start: f64, length: f64, frame: f64, rate:
     // Match the native planner's frame grid and authored animation clock.
     // Evaluating the last key instead would jump when that key is at 1.0.
     let placed = quantise_at(clip.start, rate, origin);
-    let last = placed + (quantise(clip.duration, rate) - rate.frame_duration()).max(Rational::ZERO);
+    let end = quantise_at(clip.start + clip.duration, rate, origin);
+    let last = (end - rate.frame_duration()).max(placed);
     let authored_start = clip.start + origin - quantise(origin, rate).as_f64();
     let at = ((last.as_f64() - authored_start) / clip.duration).clamp(0.0, 1.0);
     if let Some(animation) = animation_of(&clip.animation) {
@@ -1249,7 +1250,7 @@ pub fn render_on(
         .iter()
         .map(|clip| clip.start + clip.duration)
         .fold(0.0f64, f64::max);
-    let total_frames = (timeline_end * rate.fps().as_f64()).round() as i64;
+    let total_frames = rate.frame_at(quantise_at(timeline_end, rate, request.effect_time_offset));
     if total_frames <= 0 {
         return Err("the timeline is empty".to_owned());
     }
