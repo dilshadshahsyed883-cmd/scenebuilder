@@ -358,6 +358,12 @@ export component ConfigPane inherits Rectangle {
 
 
     function motion-name(index: int) -> string {
+        if Keyframes.animation-phase == 2 {
+            if index == 18 { return "Slide Out Right"; }
+            if index == 19 { return "Slide Out Left"; }
+            if index == 20 { return "Slide Out Down"; }
+            if index == 21 { return "Slide Out Up"; }
+        }
         return index < 0 ? "None"
             : index < 9 ? root.animation-basic-names[index]
             : index >= 30 && index < 45 ? root.animation-expanded-names[index - 30]
