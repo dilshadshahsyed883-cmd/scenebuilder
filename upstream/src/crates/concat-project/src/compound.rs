@@ -405,10 +405,17 @@ pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::coll
     let mut styles=parent_styles(after)?;
     let mut geometries=parent_geometries(after)?;
     let hierarchy=nodes(before)?;
+    let destination_hierarchy=nodes(after)?;
     for (old,new) in groups{
         if hierarchy.get(old).is_some_and(|node|node.member_ids.iter().all(|id|clips.contains_key(id))){
             if let Some(style)=source_styles.get(old).cloned(){styles.insert(new.clone(),style);}
-            if let Some(geometry)=source_geometry.get(old).copied(){geometries.insert(new.clone(),geometry);}
+            if let (Some(geometry),Some(source),Some(destination))=
+                (source_geometry.get(old),hierarchy.get(old),destination_hierarchy.get(new)){
+                geometries.insert(new.clone(),CompoundGeometry{
+                    start:destination.origin+(geometry.start-source.origin),
+                    duration:geometry.duration,
+                });
+            }
         }
     }
     if styles.len()>512||geometries.len()>512{return Err(refused("Too many compound parent records"));}
@@ -427,22 +434,29 @@ pub fn detach_copy_scope(clip:&mut Clip,group:&str){
 }
 /// Transient clipboard-only metadata. Never persist it on a pasted clip.
 pub const CLIPBOARD_STYLES_KEY:&str="concatCompoundClipboardStylesV1";
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct ClipboardGeometry{offset:f64,duration:f64}
 /// Capture appearance at copy time, even if the source is later edited or deleted.
 pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),CommandError>{
     let selected:HashSet<_>=copies.iter().map(|c|c.id.clone()).collect();
     let mut styles=parent_styles(t)?;
-    let mut geometries=parent_geometries(t)?;
+    let geometries=parent_geometries(t)?;
     let hierarchy=nodes(t)?;
     styles.retain(|id,_|copies.iter().any(|c|contains(c,id))&&hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
-    geometries.retain(|id,_|copies.iter().any(|c|contains(c,id))&&hierarchy.get(id).is_some_and(|node|node.member_ids.iter().all(|id|selected.contains(id))));
-    let snapshot=serde_json::json!({"styles":styles,"geometry":geometries});
+    let geometry_snapshot:BTreeMap<String,ClipboardGeometry>=geometries.into_iter().filter_map(|(id,geometry)|{
+        let node=hierarchy.get(&id)?;
+        (copies.iter().any(|c|contains(c,&id))&&node.member_ids.iter().all(|child|selected.contains(child)))
+            .then_some((id,ClipboardGeometry{offset:geometry.start-node.origin,duration:geometry.duration}))
+    }).collect();
+    let snapshot=serde_json::json!({"styles":styles,"geometry":geometry_snapshot});
     if let Some(clip)=copies.first_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot);}
     Ok(())
 }
 /// Restore only remapped groups present in the copied snapshots, keeping
 /// destination parent records intact.
 pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
-    let (snapshot,geometry_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,CompoundGeometry>)=
+    let (snapshot,geometry_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,ClipboardGeometry>)=
         if raw.get("styles").is_some()||raw.get("geometry").is_some(){
             (serde_json::from_value(raw.get("styles").cloned().unwrap_or_default()).map_err(|_|refused("Invalid compound clipboard styles"))?,
              serde_json::from_value(raw.get("geometry").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard geometry"))?)
@@ -460,10 +474,15 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
         styles.insert(id.clone(),style);
     }
     for (old,geometry) in geometry_snapshot{
-        geometry.validate()?;
+        if !geometry.offset.is_finite()||!geometry.duration.is_finite()
+            ||geometry.duration<crate::model::ranges::MIN_CLIP_DURATION{
+            return Err(refused("Invalid compound clipboard geometry"));
+        }
         let Some(id)=groups.get(&old)else{continue;};
-        if !hierarchy.contains_key(id){return Err(refused("Incomplete compound clipboard geometry"));}
-        geometries.insert(id.clone(),geometry);
+        let node=hierarchy.get(id).ok_or_else(||refused("Incomplete compound clipboard geometry"))?;
+        let value=CompoundGeometry{start:node.origin+geometry.offset,duration:geometry.duration};
+        value.validate()?;
+        geometries.insert(id.clone(),value);
     }
     if styles.len()>512||geometries.len()>512{return Err(refused("Too many compound parent records"));}
     render_specs_with_styles(t,&styles)?;
@@ -1072,6 +1091,24 @@ mod singleton_tests {
         set_parent_geometry(&mut p,"g",None,&[]).unwrap();
         let node=nodes(p.active()).unwrap().remove("g").unwrap();
         assert_eq!((node.origin,node.duration),(0.0,8.0));
+    }
+
+    #[test]
+    fn copied_parent_geometry_keeps_its_local_offset() {
+        let mut before=Project::new();
+        let mut source=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
+        set_path(&mut source,vec!["g".into()],vec!["g".into()]);
+        before.active_mut().clips.push(Arc::new(source));
+        set_parent_geometry(&mut before,"g",Some(CompoundGeometry{start:2.0,duration:3.0}),&[]).unwrap();
+        let mut after=Project::new();
+        let mut copy=Clip::blank("b","T1",ClipKind::Image,"still",10.0,8.0);
+        set_path(&mut copy,vec!["g2".into()],vec!["g2".into()]);
+        after.active_mut().clips.push(Arc::new(copy));
+        copy_parent_styles(&before.active().clone(),after.active_mut(),
+            &std::collections::HashMap::from([("g".into(),"g2".into())]),
+            &std::collections::HashMap::from([("a".into(),"b".into())])).unwrap();
+        let node=nodes(after.active()).unwrap().remove("g2").unwrap();
+        assert_eq!((node.origin,node.duration),(12.0,3.0));
     }
 
     #[test]
