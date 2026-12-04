@@ -120,7 +120,7 @@ pub struct ClipPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay_member: Option<bool>,
     /// Persistent typography link and last synchronized style; JSON null detaches.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_json_value")]
     pub typography_link: Option<serde_json::Value>,
     /// Editable gradient parameters for an overlay image layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,6 +227,11 @@ pub struct ClipPatch {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "Option<Background>"))]
     pub background: Option<Option<Background>>,
+}
+
+/// Preserve a present JSON null as a value; an omitted field uses serde's default.
+fn present_json_value<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 /// `Option<Option<T>>` over JSON: absent → None, null → Some(None).

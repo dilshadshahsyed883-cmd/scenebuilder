@@ -77,6 +77,7 @@ pub(super) fn apply(
 
             // The slot keeps its id, so every clip that references it keeps
             // working; only the identity behind the id changes.
+            let was_video = media.kind == MediaKind::Video;
             media.path = item.path;
             media.name = item.name.clone();
             media.duration = item.duration;
@@ -116,7 +117,10 @@ pub(super) fn apply(
                 for clip in timeline.clips_where(|clip| clip.media_id == media_id) {
                     {
                         clip.source_start = 0.0;
-                        clip.kind = kind;
+                        // An audio-only cut of video remains audio-only on video replacement.
+                        if !(was_video && kind == ClipKind::Video && clip.kind == ClipKind::Audio) {
+                            clip.kind = kind;
+                        }
                         clip.name = item.name.clone();
                         // A stream index named against the old file means
                         // nothing against the new one.

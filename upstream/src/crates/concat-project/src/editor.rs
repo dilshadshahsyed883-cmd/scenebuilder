@@ -536,6 +536,8 @@ impl Editor {
             Some(previous) => {
                 self.redo
                     .push(std::mem::replace(&mut self.project, previous.before));
+                // Undo is a gesture boundary, even when it exposes an older gesture.
+                self.end_gesture();
                 true
             }
             None => false,
