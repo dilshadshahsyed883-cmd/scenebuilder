@@ -429,11 +429,10 @@ pub fn animation_from_index(index: i32) -> Option<MotionKind> {
         _ => None,
     }
 }
-/// Choose compatible families before generating keys or drawing randomly.
-/// A mixed Favorites pool keeps Basic/Physics available on preset clips.
-pub fn animation_allowed(clip: &Clip, preset: MotionKind) -> bool {
-    !matches!(preset, MotionKind::Canvas(_))
-        || !concat_project::motion_preset::has_canvas_preset(clip)
+/// All motion families are independent of Canvas layouts. Generated companion
+/// and overlay layers are not independent animation targets.
+pub fn animation_allowed(clip: &Clip, _preset: MotionKind) -> bool {
+    !clip.extra.contains_key("canvasOwner") && !clip.extra.contains_key("concatOverlayMember")
 }
 
 pub fn motion_id(preset: MotionKind) -> &'static str {
@@ -758,7 +757,7 @@ fn compose_motion_slot(base:&Clip,slot:&MotionSlot,frame:f64,frames:f64,first:f6
         let generated=p.smart_keys_with(&local,frame,controls,extra).map_err(|_|refused("Smart slot cannot generate keys"))?;
         return compose_generated_slot(base,preset,generated,local.duration,frame,frames,first,entrance);
     }
-    if !animation_allowed(base,preset){return Err(refused("Canvas Motion conflicts with an existing Canvas preset"));}
+    if !animation_allowed(base,preset){return Err(refused("Generated companion and overlay layers are protected"));}
     let mut settings=concat_project::animation_settings::Settings::default();
     if let Some(value)=&slot.settings{
         if ["duration","duration_seconds","auto_fit","blur","corners"].iter().any(|key|value.get(*key).is_some()){

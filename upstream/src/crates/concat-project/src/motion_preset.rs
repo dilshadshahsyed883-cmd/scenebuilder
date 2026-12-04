@@ -77,40 +77,10 @@ pub fn generated_ownership(clip: &Clip) -> Option<GeneratedOwnership> {
     saved_ownership(clip).filter(|saved| saved.keys == clip.keys)
 }
 
-/// Canvas layout and Canvas Motion are mutually exclusive; Basic/Physics
-/// still use the clip's ordinary content transform inside a fixed aperture.
-/// Recognize the persisted preset marker as well as the current viewport so
-/// older projects retain the same priority even before a layout is reapplied.
+/// Detect an active Canvas layout for layout-management operations.
 pub fn has_canvas_preset(clip: &Clip) -> bool {
     clip.extra.contains_key("canvasPreset")
         || clip.extra.contains_key(crate::canvas_viewport::KEY)
-}
-
-/// Stable catalogue IDs, not UI row indexes or mutable style, identify family.
-pub fn is_canvas_animation(preset: &str) -> bool {
-    preset.starts_with("canvas-motion.")
-}
-
-/// A manually changed generated Canvas animation must not be silently erased.
-/// Retain the saved record even if its current key signature no longer matches.
-pub fn edited_canvas_animation(clip: &Clip) -> bool {
-    saved_ownership(clip).is_some_and(|saved|
-        is_canvas_animation(&saved.preset) && saved.keys != clip.keys)
-}
-
-/// Remove only recognized Canvas Animation; preserve Basic/Physics and authored
-/// motion. This is called inside the staged Canvas preset transaction.
-pub fn clear_canvas_animation_for_preset(clip: &mut Clip) -> Result<bool, crate::CommandError> {
-    if edited_canvas_animation(clip) {
-        return Err(crate::CommandError::UnsafeEdit {
-            reason: "Canvas Animation has manually edited keyframes; resolve those edits before applying a Canvas Preset.".into(),
-        });
-    }
-    if generated_ownership(clip).is_some_and(|saved| is_canvas_animation(&saved.preset)) {
-        let expected = clip.keys.clone();
-        return clear_generated(clip, &expected);
-    }
-    Ok(false)
 }
 
 /// Rewindowing owned keys is an editorial operation, not manual key authoring.
@@ -148,11 +118,9 @@ pub fn replace_generated_with_recipe(
         ||!crate::unified_motion::validated_recipe(clip,&keys,recipe.as_ref())){
         return Err(crate::CommandError::UnsafeEdit{reason:"Invalid independent animation recipe or key signature".into()});
     }
-    if (is_canvas_animation(&preset) || canvas_style.is_some())
-        && (has_canvas_preset(clip) || clip.extra.contains_key("canvasOwner"))
-    {
+    if clip.extra.contains_key("canvasOwner") || clip.extra.contains_key("concatOverlayMember") {
         return Err(crate::CommandError::UnsafeEdit {
-            reason: "Canvas Animation cannot be applied to media with an active Canvas Preset.".into(),
+            reason: "Generated companion and overlay layers are protected".into(),
         });
     }
     if clip.keys != expected_keys
@@ -756,18 +724,20 @@ mod tests {
     }
 
     #[test]
-    fn canvas_preset_overwrite_round_trips_and_undo_restores_canvas_animation() {
+    fn canvas_preset_preserves_canvas_animation_through_undo_and_reopen() {
         use crate::canvas_preset::Config;
         let mut editor = owned_fixture();
-        editor.apply(generated_command(&editor,"c1",true,0.6,0.1)).unwrap();
+        let mut command=generated_command(&editor,"c1",true,0.6,0.1);
+        if let Command::ApplyGeneratedMotion { canvas_style, .. } = &mut command { *canvas_style=None; }
+        editor.apply(command).unwrap();
         let before=editor.project().active().clip("c1").unwrap().clone();
         editor.apply(Command::ApplyCanvasPreset {
             config: Config::preset(6).unwrap(), targets: vec!["c1".into()], locked_tracks:vec![]
         }).unwrap();
         let after=editor.project().active().clip("c1").unwrap().clone();
         assert!(has_canvas_preset(&after));
-        assert!(after.keys.is_empty());
-        assert!(generated_ownership(&after).is_none());
+        assert_eq!(after.keys,before.keys);
+        assert_eq!(generated_ownership(&after),generated_ownership(&before));
         assert!(editor.undo());
         assert_eq!(editor.project().active().clip("c1").unwrap(),&before);
         assert!(editor.redo());
@@ -775,8 +745,8 @@ mod tests {
         let editor=reopen(&editor);
         let clip=editor.project().active().clip("c1").unwrap();
         assert!(has_canvas_preset(clip));
-        assert!(clip.keys.is_empty());
-        assert!(generated_ownership(clip).is_none());
+        assert_eq!(clip.keys,before.keys);
+        assert_eq!(generated_ownership(clip),generated_ownership(&before));
     }
 
     #[test]

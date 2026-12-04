@@ -1364,7 +1364,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_animation_favorites_filter_by_clip_not_by_entire_pool() {
+    fn all_animation_families_remain_eligible_with_canvas_layout() {
         let mut clip = Clip::blank("c1", "t1", ClipKind::Video, "picture", 0.0, 2.0);
         let pool = [MotionKind::Basic(MotionPreset::PushIn),
             MotionKind::Physics(PhysicsPreset::SpringZoom),
@@ -1374,8 +1374,8 @@ mod tests {
             clip.extra.clear();
             clip.extra.insert(marker.into(), serde_json::json!({}));
             let allowed: Vec<_> = pool.iter().copied().filter(|p| animation_allowed(&clip,*p)).collect();
-            assert_eq!(allowed, pool[..2]);
-            assert!(!animation_allowed(&clip,pool[2]));
+            assert_eq!(allowed, pool);
+            assert!(animation_allowed(&clip,pool[2]));
         }
     }
 
