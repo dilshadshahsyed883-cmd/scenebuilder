@@ -33,7 +33,7 @@ pub fn collapsed_group_ids(clip:&Clip)->Vec<String>{
 pub fn set_collapsed_group_ids(clip:&mut Clip,ids:Vec<String>){
     // Persist in hierarchy order, dropping duplicates and stale identities.
     let ids=group_ancestors(clip).into_iter().chain(group_of(clip))
-        .filter(|g|ids.iter().any(|id|id==g)).map(str::to_owned).collect::<Vec<_>>();
+        .filter(|g|ids.iter().any(|id|id.as_str()==*g)).map(str::to_owned).collect::<Vec<_>>();
     let outer=group_of(clip).is_some_and(|g|ids.iter().any(|id|id==g));
     clip.extra.remove(COLLAPSED_GROUP_KEY);
     if outer{clip.extra.insert(COLLAPSED_GROUP_KEY.into(),serde_json::Value::Bool(true));}
