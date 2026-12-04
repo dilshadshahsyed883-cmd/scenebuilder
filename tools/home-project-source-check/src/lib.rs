@@ -8,3 +8,7 @@ pub mod project_delete;
 
 #[path = "../../../upstream/src/crates/concat-host/src/lock.rs"]
 pub mod lock;
+
+#[cfg(windows)]
+#[path = "../../../upstream/src/crates/concat-host/src/workspace.rs"]
+pub mod workspace;
