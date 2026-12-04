@@ -271,6 +271,10 @@ def ease(fraction, curve):
     if not isinstance(curve, (tuple, list)) or len(curve) != 4:
         return fraction
     x1, y1, x2, y2 = (number(point, "keyframe easing") for point in curve)
+    # The native cubic has pinned endpoints. Bisection alone returns a
+    # small nonzero parameter at an exact interior keyframe boundary.
+    if fraction == 0 or fraction == 1:
+        return fraction
 
     def axis(t, p1, p2):
         inv = 1 - t
