@@ -188,8 +188,15 @@ impl Package {
         Package::from_manifest(Manifest::parse(manifest)?, fixtures, shader, None)
     }
 
-    /// `from_sources` with the manifest already parsed, and the table its
-    /// `[lut]` names read from `folder`, when it has one.
+    pub(crate) fn from_embedded_lut(manifest: &str, shader: &str, cube: &str) -> Result<Package, Error> {
+        let manifest = Manifest::parse(manifest)?;
+        let table = crate::cube::parse(cube).map_err(|message| Error::Invalid {
+            id: manifest.effect.id.clone(), message,
+        })?;
+        Self::from_manifest(manifest, None, Some(shader), Some(Arc::new(table)))
+    }
+
+    /// Compile a manifest and its optional embedded 3D table.
     fn from_manifest(
         manifest: Manifest,
         fixtures: Option<&str>,
@@ -988,6 +995,10 @@ impl Catalogue {
             catalogue
                 .add(package)
                 .unwrap_or_else(|error| panic!("built-in package {folder}: {error}"));
+        }
+        for package in crate::cinematic_luts::packages() {
+            let package = package.unwrap_or_else(|error| panic!("built-in cinematic LUT: {error}"));
+            catalogue.add(package).unwrap_or_else(|error| panic!("built-in cinematic LUT: {error}"));
         }
         catalogue.sort();
         catalogue

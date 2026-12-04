@@ -26,6 +26,7 @@
 
 pub mod catalogue;
 pub mod cube;
+pub mod cinematic_luts;
 pub mod expr;
 pub mod filters;
 pub mod manifest;
