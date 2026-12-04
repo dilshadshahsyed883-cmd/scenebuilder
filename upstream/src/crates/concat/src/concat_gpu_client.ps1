@@ -226,16 +226,16 @@ function Concat-Bundle([string]$dir,[string]$zip,[string]$snapshot="") {
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "No saved Concat project (concat.json)" }
     # Parse and archive the same bounded byte snapshot, even if the GUI
     # atomically replaces its manifest while media are being hashed.
-    $input=[IO.File]::Open($manifest,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    $manifestInput=[IO.File]::Open($manifest,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     try {
-        $manifestSize=$input.Length
+        $manifestSize=$manifestInput.Length
         if ($manifestSize -le 0 -or $manifestSize -gt 128MB) {
             throw "GPU project JSON is $(Format-ByteSize $manifestSize); permitted size is 1 byte to 128 MiB."
         }
-        $reader=[IO.BinaryReader]::new($input)
-        try {$manifestBytes=$reader.ReadBytes([int]$manifestSize+1)} finally {$reader.Dispose()}
+        $reader=[IO.BinaryReader]::new($manifestInput)
+        try {$manifestBytes=$reader.ReadBytes(([int]$manifestSize + 1))} finally {$reader.Dispose()}
         if ($manifestBytes.Length -ne $manifestSize) {throw "Project manifest changed while taking its snapshot."}
-    } finally {$input.Dispose()}
+    } finally {$manifestInput.Dispose()}
     $project=[Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
     if ($null -eq $project.media) { throw "Concat document has no media table" }
     # Project-owned SFX become ordinary mixer inputs in this render-only
