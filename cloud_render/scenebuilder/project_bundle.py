@@ -67,7 +67,10 @@ def requires_compound_renderer(project: dict) -> bool:
     styles = active.get("concatCompoundStylesV1", {})
     if not isinstance(styles, dict):
         raise TransferError("Invalid compound parent styles")
-    return bool(styles)
+    geometries = active.get("concatCompoundGeometryV1", {})
+    if not isinstance(geometries, dict):
+        raise TransferError("Invalid compound parent geometries")
+    return bool(styles or geometries)
 
 
 def requires_mask_renderer(project: dict) -> bool:
