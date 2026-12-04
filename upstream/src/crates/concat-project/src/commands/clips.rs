@@ -218,7 +218,9 @@ pub(super) fn apply_with_locks(
             let total: f64 = items.iter().map(clip_length).sum();
             if !valid_span(start,total){return Err(invalid_geometry());}
             let has_visual = items.iter().any(|item| item.kind != MediaKind::Audio);
-            let timeline = project.active_mut();
+            let mut staged=project.clone();
+            let mut next=mint.clone();
+            let timeline = staged.active_mut();
             let free_range = track_id.is_none();
             let track_id = match track_id {
                 Some(id) if timeline.track(&id).is_none() => return Err(CommandError::TrackGone),
@@ -240,7 +242,7 @@ pub(super) fn apply_with_locks(
                         })
                         && timeline.is_free(&track.id, start, total, &[]))
                     .map(|track| track.id.clone())
-                    .unwrap_or_else(|| fresh_track(timeline, mint)),
+                    .unwrap_or_else(|| fresh_track(timeline, &mut next)),
             };
             let mut at = start;
             let mut first = None;
@@ -252,7 +254,8 @@ pub(super) fn apply_with_locks(
                 } else {
                     timeline.nearest_free_start(&track_id, at, clip_length(media), &[])
                 };
-                let id = mint.next("c");
+                if !valid_span(place,clip_length(media)){return Err(invalid_geometry());}
+                let id = next.next("c");
                 timeline.clips.push(Arc::new(default_clip(
                     id.clone(),
                     track_id.clone(),
@@ -262,6 +265,10 @@ pub(super) fn apply_with_locks(
                 first.get_or_insert(id);
                 at = place + clip_length(media);
             }
+            if timeline.clips.iter().any(|c|!valid_span(c.start,c.duration)){return Err(invalid_geometry());}
+            crate::drag_edit::validate_group_motion(project,&staged)?;
+            *project=staged;
+            *mint=next;
             Ok(Outcome {
                 created_id: first,
                 applied: true,
@@ -1442,4 +1449,24 @@ pub fn consolidation_clips(
         return Err(refuse("Include both sides of a transition in the merge."));
     }
     Ok(clips)
+}
+
+#[cfg(test)]
+mod timeline_guard_tests {
+    use super::*;
+    #[test]
+    fn native_span_rejects_invalid_or_overflowing_positions() {
+        assert!(valid_span(0.0,MIN_CLIP_DURATION));
+        assert!(!valid_span(f64::NAN,1.0));
+        assert!(!valid_span(-1.0,1.0));
+        assert!(!valid_span(crate::model::ranges::MAX_TIME,1.0));
+        assert!(!valid_span(0.0,0.0));
+    }
+    #[test]
+    fn hidden_lane_is_not_editable() {
+        let mut p=Project::new();
+        assert!(editable_lane(p.active(),"T1",&[]));
+        p.active_mut().tracks.iter_mut().find(|t|t.id=="T1").unwrap().visible=false;
+        assert!(!editable_lane(p.active(),"T1",&[]));
+    }
 }
