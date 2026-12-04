@@ -54,15 +54,13 @@ pub fn compound_anchor<'a>(timeline: &'a crate::model::Timeline, group: &str) ->
     // The anchor is a stable member identity, not the parent time window.
     // Prefer a member intersecting the visible window after a parent trim.
     let anchor=members.iter().filter(|c|c.start<end-EPS&&c.start+c.duration>start+EPS)
-        .filter(|c| (c.start-content_start).abs()<EPS
-            || !members.iter().any(|other| (other.start-content_start).abs()<EPS
-                &&other.start<end-EPS&&other.start+other.duration>start+EPS))
         .filter(|c|timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible))
         .filter(|c|!timeline.clips.iter().any(|other|other.track_id==c.track_id&&!clip_in_group(other,group)
             &&other.start<end-EPS&&other.start+other.duration>start+EPS))
         .max_by(|a,b| {
             let rank=|c:&Clip|timeline.tracks.iter().position(|t|t.id==c.track_id).unwrap_or(0);
-            rank(a).cmp(&rank(b)).then_with(||b.id.cmp(&a.id))
+            let original=|c:&Clip|(c.start-content_start).abs()<EPS;
+            original(a).cmp(&original(b)).then_with(||rank(a).cmp(&rank(b))).then_with(||b.id.cmp(&a.id))
         })?;
     Some(((*anchor).as_ref(),start,end-start,members.len()))
 }
