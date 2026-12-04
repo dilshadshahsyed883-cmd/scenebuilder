@@ -10050,13 +10050,20 @@ impl Studio {
             })
             .cloned()
             .collect();
-        if !doomed.is_empty() {
-            self.apply(Command::RemoveClips {
-                clip_ids: doomed,
-                ripple,
-            });
+        if doomed.is_empty() {
+            self.selection.clear();
+            return;
         }
-        self.selection.clear();
+        // Keep the selection when the native transaction rejects deletion.
+        // Clearing it before checking the result makes a failed edit look as
+        // though the selected clips were successfully removed.
+        match self.apply_result(Command::RemoveClips {
+            clip_ids: doomed,
+            ripple,
+        }) {
+            Ok(_) => self.selection.clear(),
+            Err(error) => self.notify(&error, true),
+        }
     }
 
     /// A freeze frame at the playhead on a picture clip.
