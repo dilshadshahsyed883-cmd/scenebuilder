@@ -43,7 +43,7 @@ pub(crate) fn regenerate(value: &Value, preset: &str, recipe: &Value) -> Option<
     } else {
         let p = CanvasMotionPreset::ALL.into_iter().find(|p| p.id() == preset)?;
         let c: CanvasMotionControls = serde_json::from_value(controls).ok()?;
-        p.keys(&clip, frame, c).ok()?
+        p.keys_legacy_recipe(&clip, frame, c).ok()?
     };
     // This is precisely the canonicalization used by replace_generated.
     clip.keys = keys;

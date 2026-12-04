@@ -165,7 +165,14 @@ impl CanvasMotionPreset {
         frame: f64,
         controls: CanvasMotionControls,
     ) -> Result<Vec<ClipKey>, PresetError> {
-        self.keys_impl(clip, frame, controls, None)
+        self.keys_impl(clip, frame, controls, None, false)
+    }
+
+    /// Reproduce the immutable v1 compact recipe, including its original timing.
+    pub(crate) fn keys_legacy_recipe(
+        self, clip: &Clip, frame: f64, controls: CanvasMotionControls,
+    ) -> Result<Vec<ClipKey>, PresetError> {
+        self.keys_impl(clip, frame, controls, None, true)
     }
 
     /// Independent Smart Motion: scale is relative to the existing content
@@ -181,7 +188,7 @@ impl CanvasMotionPreset {
     }
 
     pub fn smart_keys_with(self, clip:&Clip, frame:f64, controls:CanvasMotionControls, extra:SmartMotionExtra)->Result<Vec<ClipKey>,PresetError>{
-        self.keys_impl(clip,frame,controls,Some(extra))
+        self.keys_impl(clip,frame,controls,Some(extra),false)
     }
 
     fn keys_impl(
@@ -190,6 +197,7 @@ impl CanvasMotionPreset {
         frame: f64,
         controls: CanvasMotionControls,
         extra: Option<SmartMotionExtra>,
+        legacy_recipe: bool,
     ) -> Result<Vec<ClipKey>, PresetError> {
         let independent=extra.is_some();
         if extra.is_some_and(|v|!v.valid()){return Err(PresetError::NoChange);}
@@ -229,8 +237,9 @@ impl CanvasMotionPreset {
         if end - delay < 2.0 {
             return Err(PresetError::TooShort);
         }
-        let peak_frame = (delay + (end - delay) * controls.peak_time).round()
-            .clamp(delay, end);
+        let peak_frame = (delay + (end - delay) * controls.peak_time).round();
+        let peak_frame = if legacy_recipe { peak_frame.clamp(delay, end) }
+            else { peak_frame.clamp(delay + 1.0, end - 1.0) };
         let (mut from, mut to) = self.anchors(controls.seed);
         if let Some(value) = controls.start_anchor { from = value; }
         if let Some(value) = controls.end_anchor { to = value; }
@@ -248,14 +257,20 @@ impl CanvasMotionPreset {
             .map(|i| (delay + i as f64 * (end - delay) / steps as f64).round())
             .collect();
         frames.extend([0.0, delay, peak_frame, end, last]);
-        if self == Self::InHoldOut {
+        let in_hold_out = if self == Self::InHoldOut {
             let active = end - delay;
-            let entry = if controls.auto_fit {
+            let mut entry = if controls.auto_fit {
                 (active * 0.25).round().max(1.0)
             } else { (controls.entry_seconds / frame).round().max(1.0) };
-            let exit = if controls.auto_fit {
+            let mut exit = if controls.auto_fit {
                 (active * 0.25).round().max(1.0)
             } else { (controls.exit_seconds / frame).round().max(1.0) };
+            // Fit both phases into the available visible frame interval.
+            // Keep at least one frame for each, preserving their relative duration.
+            if !legacy_recipe && entry + exit > active {
+                entry = (active * (entry / (entry + exit))).round().clamp(1.0, active - 1.0);
+                exit = active - entry;
+            }
             let exit_at = if controls.auto_fit || controls.hold_seconds == 0.0 {
                 (end - exit).max(delay + entry)
             } else {
@@ -263,7 +278,8 @@ impl CanvasMotionPreset {
                     .min(end - exit)
             };
             frames.extend([delay + entry, exit_at, (exit_at + exit).min(end)]);
-        }
+            Some((entry, exit, exit_at))
+        } else { None };
         frames.sort_by(f64::total_cmp);
         frames.dedup();
         let ease = |u: f64| -> f64 {
@@ -458,19 +474,7 @@ impl CanvasMotionPreset {
             };
             let opacity = if self == Self::FadeScale {
                 clip.opacity * ease(u)
-            } else if self == Self::InHoldOut {
-                let active = end - delay;
-                let entry = if controls.auto_fit {
-                    (active * 0.25).round().max(1.0)
-                } else { (controls.entry_seconds / frame).round().max(1.0) };
-                let exit = if controls.auto_fit {
-                    (active * 0.25).round().max(1.0)
-                } else { (controls.exit_seconds / frame).round().max(1.0) };
-                let exit_at = if controls.auto_fit || controls.hold_seconds == 0.0 {
-                    (end - exit).max(delay + entry)
-                } else {
-                    (delay + entry + (controls.hold_seconds / frame).round()).min(end - exit)
-                };
+            } else if let Some((entry, exit, exit_at)) = in_hold_out {
                 clip.opacity * ease((f - delay) / entry)
                     * (1.0 - ease((f - exit_at) / exit))
             } else { clip.opacity };
