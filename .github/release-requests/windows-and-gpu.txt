@@ -1,6 +1,5 @@
 Approved SceneBuilder Windows EXE and matching GPU candidate build.
-Reviewed source: 46d2cb5ecc73d9775fd21b908f024997e3fbb0c3
-2026-12-03
-Combined source verification passed: run 47092792954 (project,slint,syntax,effects,worker).
-Scope: automatic music ducking, universal masks, editable smart templates.
+Requested source: e34b6e66006297da05de9527e7201c699930141c
+2026-12-04
+Scope: latest main, including flattened Filters Looks library.
 Require exact-SHA compatibility gate; candidate only, no production deployment.
