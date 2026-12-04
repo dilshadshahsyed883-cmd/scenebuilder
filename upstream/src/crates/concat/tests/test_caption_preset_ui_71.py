@@ -133,9 +133,29 @@ class CaptionPresetRegression(unittest.TestCase):
         for token in ("CaptionPresetPreview.applied", "CaptionPresetPreview.previewing",
                       "Apply to All Captions", "Apply to Selected Captions",
                       "Select a caption to enable Apply Selected.",
-                      "CaptionPresetPreview.stage(card.id)",
-                      "CaptionPresetPreview.cancel()"):
+                      "CaptionPresetPreview.stage(card.id)"):
             self.assertIn(token, UI)
+        # The inspector no longer exposes dedicated demo/cancel buttons.
+        self.assertIn("studio.caption_preview.clear();", PREVIEW)
+        self.assertIn("ui.on_scope", PREVIEW)
+
+    def test_compact_caption_inspector(self):
+        panel = UI.split("export component CaptionPresetPreviewPanel", 1)[1].split("export component CaptionPresetApplyBar", 1)[0]
+        for token in ('label: "Line Spacing"', 'label: "Word Spacing"',
+                      'label: "Maximum Lines (0 = Auto)"', 'label: "Cancel Preview"',
+                      '"Play Sample Demo"', "CaptionPresetPreview.demo-toggle()",
+                      "CaptionPresetPreview.cancel()"):
+            self.assertNotIn(token, panel)
+        for token in ("property <bool> manage-custom-presets: false",
+                      "if root.manage-custom-presets: VerticalLayout",
+                      "CaptionPresetPreview.group-min", "CaptionPresetPreview.group-max",
+                      'CaptionPresetPreview.group-range("min", v)',
+                      'CaptionPresetPreview.group-range("max", v)',
+                      'CaptionPresetPreview.custom-action("save",',
+                      'CaptionPresetPreview.custom-action("rename",',
+                      'CaptionPresetPreview.custom-action("update",',
+                      'CaptionPresetPreview.custom-action("delete",'):
+            self.assertIn(token, panel)
 
 
 if __name__ == "__main__":

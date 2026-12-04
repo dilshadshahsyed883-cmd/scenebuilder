@@ -3,7 +3,8 @@
 import { Theme } from "../theme/theme.slint";
 import { Fmt } from "../util.slint";
 import { Select } from "../primitives/select.slint";
-import { ColourField, Param, ParamFormat } from "../inspector/controls.slint";
+import { Check, ColourField, HelpButton, Param, ParamFormat } from "../inspector/controls.slint";
+import { NumberField } from "../primitives/number-field.slint";
 import { Button, Field } from "../primitives/modal.slint";
 import { IconButton } from "../primitives/panel.slint";
 import { Glyph } from "../icons.slint";
@@ -57,15 +58,31 @@ export global CaptionPresetPreview {
 export component CaptionPresetPreviewPanel inherits VerticalLayout {
     in property <bool> library-only: false;
     in property <bool> inspector-only: false;
+    property <bool> manage-custom-presets: false;
     spacing: 8px;
-    if !root.library-only: Text {
+    // Routine sample information already appears on the main monitor.
+    if !root.library-only && (CaptionPresetPreview.chosen == "" ||
+        (CaptionPresetPreview.status != "" &&
+         CaptionPresetPreview.status != "Sample caption — demo timing only; project unchanged" &&
+         CaptionPresetPreview.status != "Sample preview — project unchanged")): Text {
         text: CaptionPresetPreview.chosen == "" ? "Select a caption look to preview it. Apply to All works before captions exist."
             : CaptionPresetPreview.status;
         color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
     }
     if !root.library-only && CaptionPresetPreview.chosen != "": VerticalLayout {
         spacing: 6px;
-        Text { text: "Font"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+        HorizontalLayout {
+            spacing: 5px;
+            Text { text: "Font"; color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; }
+            HelpButton {
+                text: (CaptionPresetPreview.custom-selected
+                    ? "Custom look applies to existing captions, replacing their style, position and animation keys."
+                    : "Apply All sets the project preset and requests GPU captions.")
+                    + (!CaptionPresetPreview.can-apply-selected ? " Select a caption to enable Apply Selected." : "")
+                    + " Select the previewed card again or leave the shelf to dismiss its preview.";
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
         Select {
             options: ["Hanken Grotesk SemiBold", "Hanken Grotesk Bold", "Inter Black", "Inter Bold", "Montserrat ExtraBold", "Archivo Black", "Anton", "Hanken Grotesk Regular", "Hanken Grotesk Medium", "Inter Regular", "Inter SemiBold", "Montserrat Regular", "Montserrat Bold", "Montserrat Black", "Space Grotesk Regular", "Space Grotesk Medium", "Space Grotesk Bold", "Londrina Solid Regular", "Londrina Solid Black", "Abril Fatface", "Atomic Age", "Bangers", "Bebas Neue", "Black Ops One", "Bungee Hairline", "Caveat Brush", "DM Serif Display", "Emilys Candy", "Frijole", "Germania One", "Hammersmith One", "Kosugi Maru", "Lobster", "Mystery Quest", "Pacifico", "Permanent Marker", "Rubik Scribble", "Secular One", "Shadows Into Light Two", "Staatliches", "Zen Tokyo Zoo", "Google Sans Code", "Pixelify Sans", "Noto Sans Arabic UI", "Noto Sans Bengali", "Noto Sans CJK SC", "Noto Sans Devanagari", "Noto Sans Hebrew", "Noto Sans Thai"];
             current: CaptionPresetPreview.font-index;
@@ -78,21 +95,46 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             unit: "px"; rail: true;
             changed(v) => { CaptionPresetPreview.style-size(v); }
         }
-        Param {
-            label: "Line Spacing"; value: CaptionPresetPreview.line-spacing;
-            minimum: 0.5; maximum: 3; step: 0.05; default-value: 1.2;
-            fmt: ParamFormat.plain; single-value: true; rail: true;
-            changed(v) => { CaptionPresetPreview.style-line-spacing(v); }
-        }
-        Param { label: "Word Spacing"; value: CaptionPresetPreview.word-spacing-px; minimum: 0; maximum: CaptionPresetPreview.max-word-spacing-px; step: 1; default-value: 0; unit: "px"; fmt: ParamFormat.plain; rail: true; changed(v) => { CaptionPresetPreview.style-word-spacing(v); } }
-        Param { label: "Maximum Lines (0 = Auto)"; value: CaptionPresetPreview.max-lines; minimum: 0; maximum: 3; step: 1; default-value: 0; fmt: ParamFormat.plain; single-value: true; changed(v) => { CaptionPresetPreview.style-max-lines(v); } }
+        Rectangle { height: 1px; background: Theme.line; }
         VerticalLayout {
-            spacing: 3px;
-            Text { text: "Words per Group"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-            Param { label: "Min words"; value: CaptionPresetPreview.group-min; minimum: 1; maximum: CaptionPresetPreview.group-max; step: 1; default-value: 3; fmt: ParamFormat.plain; single-value: true; changed(v) => { CaptionPresetPreview.group-range("min", v); } }
-            Param { label: "Max words"; value: CaptionPresetPreview.group-max; minimum: CaptionPresetPreview.group-min; maximum: 20; step: 1; default-value: 7; fmt: ParamFormat.plain; single-value: true; changed(v) => { CaptionPresetPreview.group-range("max", v); } }
-            Text { text: "Apply regroups eligible generated captions. Apply All with a built-in look saves the range for future generation. Short phrases may contain fewer words."; color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap; }
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 5px;
+                Text { text: "Words per Group"; color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; }
+                HelpButton { text: "Apply regroups eligible generated captions. Apply All with a built-in look saves the range for future generation. Short phrases may contain fewer words."; }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text {
+                        text: "Min words"; color: Theme.fg-muted; font-size: Theme.fs-sm;
+                        TouchArea { double-clicked => { CaptionPresetPreview.group-range("min", 3); } }
+                    }
+                    NumberField {
+                        value: CaptionPresetPreview.group-min;
+                        minimum: 1; maximum: CaptionPresetPreview.group-max; step: 1;
+                        changed(v) => { CaptionPresetPreview.group-range("min", v); }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text {
+                        text: "Max words"; color: Theme.fg-muted; font-size: Theme.fs-sm;
+                        TouchArea { double-clicked => { CaptionPresetPreview.group-range("max", 7); } }
+                    }
+                    NumberField {
+                        value: CaptionPresetPreview.group-max;
+                        minimum: CaptionPresetPreview.group-min; maximum: 20; step: 1;
+                        changed(v) => { CaptionPresetPreview.group-range("max", v); }
+                    }
+                }
+            }
         }
+        Rectangle { height: 1px; background: Theme.line; }
         ColourField {
             label: "Text color";
             value: Fmt.color-of(CaptionPresetPreview.text-hex, #ffffff);
@@ -103,43 +145,49 @@ export component CaptionPresetPreviewPanel inherits VerticalLayout {
             value: Fmt.color-of(CaptionPresetPreview.background-hex, #000000);
             changed(c) => { CaptionPresetPreview.style-color("background", Fmt.hex-of(c, false)); }
         }
-        Text {
-            text: CaptionPresetPreview.custom-selected ? "Custom look applies to existing captions, replacing their style, position and animation keys." : "Apply All sets the project preset and requests GPU captions.";
-            color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap;
-        }
-        if !CaptionPresetPreview.can-apply-selected: Text {
-            text: "Select a caption to enable Apply Selected.";
-            color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap;
-        }
-        if CaptionPresetPreview.sample: Button {
-            label: CaptionPresetPreview.demo-playing ? "Pause Sample Demo" : "Play Sample Demo";
-            clicked => { CaptionPresetPreview.demo-toggle(); }
-        }
-        if CaptionPresetPreview.previewing: Button {
-            label: "Cancel Preview"; clicked => { CaptionPresetPreview.cancel(); }
-        }
     }
     if !root.library-only: VerticalLayout {
         spacing: 5px;
-        Text { text: "Custom Caption Presets"; color: Theme.fg; font-size: Theme.fs-sm; }
-        Field { value: CaptionPresetPreview.custom-name; placeholder: "Preset name";
-            edited(value) => { CaptionPresetPreview.custom-name=value; } }
+        Rectangle { height: 1px; background: Theme.line; }
         HorizontalLayout {
-            spacing: 5px;
-            Button { label: "Save"; enabled: CaptionPresetPreview.can-capture && CaptionPresetPreview.custom-name != "";
-                clicked => { CaptionPresetPreview.custom-action("save",CaptionPresetPreview.custom-name); } }
-            Button { label: "Rename"; enabled: CaptionPresetPreview.custom-selected && CaptionPresetPreview.custom-name != "";
-                clicked => { CaptionPresetPreview.custom-action("rename",CaptionPresetPreview.custom-name); } }
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Check {
+                    checked: root.manage-custom-presets;
+                    toggled(on) => { root.manage-custom-presets = on; }
+                }
+            }
+            Text {
+                text: "Manage Custom Presets"; color: Theme.fg; font-size: Theme.fs-sm;
+                vertical-alignment: center;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.manage-custom-presets = !root.manage-custom-presets; }
+                }
+            }
+            HelpButton { text: "Select a styled caption to save or update its full look. Motion keys are saved with the style."; }
+            Rectangle { horizontal-stretch: 1; }
         }
-        HorizontalLayout {
+        if root.manage-custom-presets: VerticalLayout {
             spacing: 5px;
-            Button { label: "Update"; enabled: CaptionPresetPreview.custom-selected && CaptionPresetPreview.can-capture;
-                clicked => { CaptionPresetPreview.custom-action("update",CaptionPresetPreview.custom-name); } }
-            Button { label: "Delete"; enabled: CaptionPresetPreview.custom-selected;
-                clicked => { CaptionPresetPreview.custom-action("delete",CaptionPresetPreview.custom-name); } }
+            Field { value: CaptionPresetPreview.custom-name; placeholder: "Preset name";
+                edited(value) => { CaptionPresetPreview.custom-name=value; } }
+            HorizontalLayout {
+                spacing: 5px;
+                Button { label: "Save"; enabled: CaptionPresetPreview.can-capture && CaptionPresetPreview.custom-name != "";
+                    clicked => { CaptionPresetPreview.custom-action("save",CaptionPresetPreview.custom-name); } }
+                Button { label: "Rename"; enabled: CaptionPresetPreview.custom-selected && CaptionPresetPreview.custom-name != "";
+                    clicked => { CaptionPresetPreview.custom-action("rename",CaptionPresetPreview.custom-name); } }
+            }
+            HorizontalLayout {
+                spacing: 5px;
+                Button { label: "Update"; enabled: CaptionPresetPreview.custom-selected && CaptionPresetPreview.can-capture;
+                    clicked => { CaptionPresetPreview.custom-action("update",CaptionPresetPreview.custom-name); } }
+                Button { label: "Delete"; enabled: CaptionPresetPreview.custom-selected;
+                    clicked => { CaptionPresetPreview.custom-action("delete",CaptionPresetPreview.custom-name); } }
+            }
         }
-        Text { text: "Select a styled caption to save or update its full look. Motion keys are saved with the style.";
-            color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap; }
     }
     if !root.inspector-only: Button {
         label: CaptionPresetPreview.favourites-only ? "★ Favorites" : "☆ Favorites";
