@@ -439,7 +439,7 @@ pub enum Gesture {
         edge: Edge,
         start: f32,
         duration: f32,
-        source_start: f32,
+        request: Option<Command>,
     },
     /// Dragging a transition's duration handle on the timeline.
     TransitionResize {
@@ -6981,7 +6981,7 @@ impl Studio {
                 edge: if edge == 0 { Edge::Start } else { Edge::End },
                 start: clip.start as f32,
                 duration: clip.duration as f32,
-                source_start: clip.source_start as f32,
+                request: None,
             };
             return;
         }
@@ -7015,7 +7015,8 @@ impl Studio {
 
     /// The pointer moved: the echo follows it.
     pub fn clip_dragged(&mut self, seconds: f32, pixels: f32) {
-        let gesture = std::mem::replace(&mut self.gesture, Gesture::None);
+        let mut gesture = std::mem::replace(&mut self.gesture, Gesture::None);
+        let mut trim_request=None;
         match &gesture {
             Gesture::Move {
                 primary,
@@ -7068,62 +7069,42 @@ impl Studio {
                     }
                 }
             }
-            Gesture::Trim {
-                clip,
-                edge,
-                start,
-                duration,
-                source_start,
-            } => {
-                let (id, edge) = (clip.clone(), *edge);
-                let (start, duration, source_start) = (*start, *duration, *source_start);
-                let threshold = 8.0 * self.lanes.seconds_per_pixel;
-                let speed = self.clip(&id).map_or(1.0, |clip| clip.speed as f32);
-                // A plain trim stops at the neighbours, as the command will;
-                // a magnetic one moves them, so the lane is all its room.
-                let (floor, ceiling) = if self.magnetic() {
-                    (0.0, f32::INFINITY)
-                } else {
-                    self.timeline()
-                        .room_around(&id)
-                        .map_or((0.0, f32::INFINITY), |(before, after)| {
-                            (before as f32, after as f32)
-                        })
-                };
-                if edge == Edge::Start {
-                    // The head cannot pass the tail, and cannot pull material
-                    // out of a file that has none before the in-point.
-                    let wanted = self.snapped(start + seconds, threshold, &id);
-                    let limit = start + duration - MIN_DURATION;
-                    let at = wanted.clamp(
-                        (start - source_start / speed.max(0.01))
-                            .max(floor)
-                            .min(limit),
-                        limit,
-                    );
-                    let delta = at - start;
-                    if let Some(clip) = self.echo_clip_mut(&id) {
-                        clip.start = f64::from(at);
-                        clip.duration = f64::from(duration - delta);
-                        clip.source_start = f64::from(source_start + delta * speed);
-                    }
-                    // Trim follow: the playhead on the new first frame.
-                    if self.prefs.trim_follow {
-                        self.seek(at);
-                    }
-                } else {
-                    let wanted = self.snapped(start + duration + seconds, threshold, &id);
-                    let at = wanted.min(ceiling).max(start + MIN_DURATION);
-                    if let Some(clip) = self.echo_clip_mut(&id) {
-                        clip.duration = f64::from(at - start);
-                    }
-                    // Trim follow: the playhead on the new last frame, one
-                    // frame inside the edge - at the edge itself the clip
-                    // has already ended and the monitor would show what
-                    // comes after it.
-                    if self.prefs.trim_follow {
-                        let frame = 1.0 / self.frame_rate().max(1.0);
-                        self.seek((at - frame).max(start));
+            Gesture::Trim {clip,edge,start,duration,..} => {
+                self.echo=None;
+                self.drag_feedback=Default::default();
+                if seconds.is_finite() {
+                    let threshold=8.0*self.lanes.seconds_per_pixel;
+                    let boundary=if *edge==Edge::Start{*start}else{*start+*duration};
+                    let wanted=self.snapped(boundary+seconds,threshold,clip);
+                    let command=Command::TrimClip{
+                        clip_id:clip.clone(),
+                        edge:if *edge==Edge::Start{TrimEdge::Start}else{TrimEdge::End},
+                        delta:f64::from(wanted-boundary),
+                        ripple:self.magnetic(),
+                    };
+                    // Preview exactly the protected native transaction that
+                    // release will submit, including scoped and ripple edits.
+                    let mut staged=self.project().clone();
+                    let mut mint=concat_project::commands::IdMint::default();
+                    mint.adopt_project(&staged);
+                    match concat_project::commands::apply(&mut staged,&mut mint,self.protect_tracks(command.clone())){
+                        Ok(outcome)=>{
+                            if outcome.applied{
+                                if self.prefs.trim_follow {
+                                    if let Some(c)=staged.active().clip(clip){
+                                        let at=if *edge==Edge::Start{c.start}else{(c.end()-1.0/f64::from(self.frame_rate().max(1.0))).max(c.start)};
+                                        self.seek(at as f32);
+                                    }
+                                }
+                                self.echo=Some(staged);
+                                trim_request=Some(command);
+                            }
+                        }
+                        Err(error)=>{
+                            self.drag_feedback.active=true;
+                            self.drag_feedback.valid=false;
+                            self.drag_feedback.label=error.to_string().into();
+                        }
                     }
                 }
             }
@@ -7156,6 +7137,7 @@ impl Studio {
             | Gesture::StageMask { .. }
             | Gesture::Paint { .. } => {}
         }
+        if let Gesture::Trim{request,..}=&mut gesture{*request=trim_request;}
         self.gesture = gesture;
     }
 
@@ -7179,41 +7161,19 @@ impl Studio {
                 else if let Some(id)=self.drag_click_deselect.take() {let ids=self.scoped_group_selection(&[id]);self.selection.retain(|held|!ids.contains(held));}
                 self.drag_copy=false;self.drag_copy_held=false;self.drag_click_deselect=None;
             }
-            Gesture::Trim {
-                clip,
-                edge,
-                start,
-                duration,
-                ..
-            } => {
-                let after = echo.as_ref().and_then(|e|e.active().clip(&clip)).cloned();
-                self.echo = None;
-                let Some(after) = after else { return };
-                let delta = match edge {
-                    Edge::Start => after.start - f64::from(start),
-                    Edge::End => after.duration - f64::from(duration),
-                };
-                if delta.abs() > 1e-6 {
-                    let id = clip.clone();
-                    self.apply(Command::TrimClip {
-                        clip_id: clip,
-                        edge: match edge {
-                            Edge::Start => TrimEdge::Start,
-                            Edge::End => TrimEdge::End,
-                        },
-                        delta,
-                        // Magnetic: the lane closes behind the edge.
-                        // https://github.com/jub0t/Concat/issues/106
-                        ripple: self.magnetic(),
-                    });
-                    // Trim follow: a magnetic head trim slides the clip back
-                    // into the gap, and the playhead goes with its first
-                    // frame.
-                    if self.prefs.trim_follow && edge == Edge::Start {
-                        if let Some(start) = self.clip(&id).map(|clip| clip.start) {
-                            self.seek(start as f32);
+            Gesture::Trim {clip,edge,request,..} => {
+                self.echo=None;
+                let feedback=std::mem::take(&mut self.drag_feedback);
+                if let Some(command)=request {
+                    match self.apply_result(command){
+                        Ok(_) if self.prefs.trim_follow && edge==Edge::Start=>{
+                            if let Some(start)=self.clip(&clip).map(|c|c.start){self.seek(start as f32);}
                         }
+                        Ok(_)=>{}
+                        Err(error)=>self.notify(&error,true),
                     }
+                } else if feedback.active {
+                    self.notify(feedback.label.as_str(),true);
                 }
             }
             Gesture::TransitionResize {
