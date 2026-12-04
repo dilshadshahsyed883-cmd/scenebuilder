@@ -1132,6 +1132,7 @@ pub fn overlay_operation_schema()->Value{
         "action":{"const":"overlay_add"},"start":num(0.0,14400.0),"duration":num(0.034,14400.0),
         "presetId":{"type":"string","minLength":1,"maxLength":128,"description":"Native overlay ID or custom:<name> from the overlay catalogue; prepare/import portable PNG assets before the batch."},
         "asTemplate":{"type":"boolean","description":"Custom saved scene only; collapse its outer native compound group into one timeline clip."},
+        "expectedTemplateRevision":{"type":"string","minLength":1,"maxLength":64,"description":"Optional saved-template revision guard; reject stale drafts."},
         "templateLinkId":{"type":"string","minLength":1,"maxLength":128},
         "typographyOnly":{"type":"boolean","description":"Library classification for authored typography presets."},
         "typographyInstance":{"type":"boolean","description":"Preserve the authored Typography inspector identity."},
@@ -2455,7 +2456,7 @@ pub trait NativeEditor {
     /// Create editable native overlay children and group them in one production
     /// transaction. A shared opacity envelope is applied to each child.
     fn native_overlay_add(&mut self,op:&Value)->Result<Reply,ApiError>{
-        if op.get("templateOverrides").is_some()||op.get("asTemplate").is_some()||op.get("linkTemplate").is_some(){return Err(invalid("Resolve custom template parameters before native placement"));}
+        if op.get("templateOverrides").is_some()||op.get("asTemplate").is_some()||op.get("linkTemplate").is_some()||op.get("expectedTemplateRevision").is_some(){return Err(invalid("Resolve custom template parameters before native placement"));}
         let hierarchy=portable_overlay_hierarchy(op)?;
         let parent_style=op.get("parentStyle").map(portable_overlay_parent).transpose()?;
         if parent_style.is_some() && !op["layers"].as_array().is_some_and(|layers|layers.len()>=2){

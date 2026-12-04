@@ -4977,7 +4977,7 @@ impl Studio {
 
     // Smart template inspector uses the existing catalogue row model, with
     // group = native layer index, category = override field and description = draft value.
-    pub(crate) fn smart_template_draft(&self,id:&str)->Result<(f32,Vec<CatalogueEntryData>),String>{
+    pub(crate) fn smart_template_draft(&self,id:&str)->Result<(f32,String,Vec<CatalogueEntryData>),String>{
         let name=id.strip_prefix("custom:").ok_or("Choose a saved template")?;
         let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
         let recipe=lib.templates.get(name).ok_or("Template no longer exists")?;
@@ -5002,7 +5002,7 @@ impl Studio {
             }
         }
         let duration=recipe["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0).ok_or("Invalid saved template duration")?;
-        Ok((duration as f32,rows))
+        Ok((duration as f32,concat_mcp::production::revision(recipe),rows))
     }
 
     fn selected_template_instance(&self)->Option<(String,Vec<CatalogueEntryData>)>{
@@ -5238,7 +5238,7 @@ impl Studio {
         Ok(media_id)
     }
 
-    pub(crate) fn apply_editable_scene_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData],linked:bool){
+    pub(crate) fn apply_editable_scene_template(&mut self,id:&str,duration:f32,fields:&[CatalogueEntryData],linked:bool,revision:&str){
         if self.session.is_none(){return;}
         self.flush_commit();
         if self.compound_edit_scope.is_some(){self.notify("Return to the main timeline before inserting templates",true);return;}
@@ -5249,7 +5249,7 @@ impl Studio {
         let overrides=fields.iter().filter(|row|!row.description.is_empty()).map(|row|serde_json::json!({
             "layerIndex":row.group,"field":row.category.as_str(),"value":row.description.as_str()
         })).collect::<Vec<_>>();
-        let mut op=serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration,"asTemplate":true,"linkTemplate":linked});
+        let mut op=serde_json::json!({"action":"overlay_add","presetId":id,"start":start,"duration":duration,"asTemplate":true,"linkTemplate":linked,"expectedTemplateRevision":revision});
         if !overrides.is_empty(){op["templateOverrides"]=serde_json::json!(overrides);}
         let mut resolved=match concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,&[op]){
             Ok(ops)=>ops,Err(e)=>{self.notify(&e.message,true);return;}

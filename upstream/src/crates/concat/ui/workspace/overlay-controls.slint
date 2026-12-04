@@ -29,6 +29,7 @@ export global OverlayControls {
     callback choose-custom(string);
     in-out property <bool> smart-template-mode: false;
     in property <[CatalogueEntryData]> template-fields;
+    in property <string> template-revision;
     callback template-field-edit(int,string);
     callback template-use-media(int);
     callback apply-template(string,float,bool);

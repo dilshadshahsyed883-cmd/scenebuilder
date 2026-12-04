@@ -136,6 +136,9 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
         if op.get("layers").is_some(){return Err(invalid("Supply presetId or layers, not both"));}
         let recipe=lib.templates.get(name(key)?).ok_or_else(||invalid("Custom overlay preset not found"))?;
         super::validate_overlay_operation(recipe)?;
+        if let Some(expected)=op.get("expectedTemplateRevision"){
+            if expected.as_str()!=Some(super::revision(recipe).as_str()){return Err(invalid("Template changed; select its card again before applying"));}
+        }
         let mut layers=recipe["layers"].as_array().ok_or_else(||invalid("Custom overlay preset has no native layers"))?.clone();
         if let Some(overrides)=op.get("templateOverrides"){
             let rows=overrides.as_array().filter(|v|(1..=96).contains(&v.len())).ok_or_else(||invalid("Invalid template overrides"))?;
@@ -162,6 +165,7 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
         let mut resolved=op.clone();
         resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("presetId");
         resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("templateOverrides");
+        resolved.as_object_mut().ok_or_else(||invalid("Invalid overlay operation"))?.remove("expectedTemplateRevision");
         resolved["layers"]=json!(layers);
         if op.get("parentStyle").is_some()||op.get("compoundHierarchy").is_some(){return Err(invalid("Custom overlay hierarchy and appearance come from the saved preset"));}
         if let Some(style)=recipe.get("parentStyle"){resolved["parentStyle"]=style.clone();}

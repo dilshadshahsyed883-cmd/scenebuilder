@@ -921,8 +921,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                                 Err(error)=>studio.notify(&error,true),
                             }
                         });
-                        if let Some((duration,rows))=draft{
+                        if let Some((duration,revision,rows))=draft{
                             controls.set_typography_duration(duration);
+                            controls.set_template_revision(revision.into());
                             controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
                         }else{
                             controls.set_selected_custom("".into());
@@ -969,7 +970,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             if !controls.get_smart_template_mode()||id.as_str().strip_prefix("custom:")!=Some(controls.get_selected_custom().as_str()){return;}
             let model=controls.get_template_fields();
             let rows=(0..model.row_count()).filter_map(|i|model.row_data(i)).collect::<Vec<_>>();
-            shell.studio.borrow_mut().apply_editable_scene_template(id.as_str(),duration,&rows,linked);
+            shell.studio.borrow_mut().apply_editable_scene_template(id.as_str(),duration,&rows,linked,controls.get_template_revision().as_str());
             shell.studio.borrow_mut().refresh_art();
             shell.studio.borrow().publish(&app,&shell.models);
         });
@@ -1008,8 +1009,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                         controls.set_preset_label(name.into());
                         if controls.get_smart_template_mode(){
                             match studio.smart_template_draft(&updated){
-                                Ok((duration,rows))=>{
+                                Ok((duration,revision,rows))=>{
                                     controls.set_typography_duration(duration);
+                                    controls.set_template_revision(revision.into());
                                     controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
                                 },
                                 Err(error)=>{
