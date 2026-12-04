@@ -157,7 +157,8 @@ extern "C" __global__ void apply_filters(
     int width, int height, int radius, float sharpen,
     float brightness, float contrast, float gain, float saturation,
     float temperature, int size,
-    float low_r, float low_g, float low_b, float scale_r, float scale_g, float scale_b
+    float low_r, float low_g, float low_b, float scale_r, float scale_g, float scale_b,
+    float lut_intensity
 ) {
     const int index = blockIdx.x * blockDim.x + threadIdx.x;
     if (index >= width * height) return;
@@ -207,11 +208,24 @@ extern "C" __global__ void apply_filters(
                 lut_value(lut, size, next[0], base[1], next[2], c), fraction[0]);
             const float back_bottom = lerp(lut_value(lut, size, base[0], next[1], next[2], c),
                 lut_value(lut, size, next[0], next[1], next[2], c), fraction[0]);
-            rgb[c] = lerp(lerp(front_top, front_bottom, fraction[1]),
+            const float sampled = lerp(lerp(front_top, front_bottom, fraction[1]),
                           lerp(back_top, back_bottom, fraction[1]), fraction[2]);
+            if (lut_intensity >= 0.0f) {
+                // Match the native display-space LUT: carry out-of-range RGB
+                // through the table, then mix signed BT.1886 light.
+                const float base_rgb = pixel[c];
+                const float treated = sampled + base_rgb - fminf(1.0f, fmaxf(0.0f, base_rgb));
+                const float base_light = copysignf(powf(fabsf(base_rgb), 2.4f), base_rgb);
+                const float treated_light = copysignf(powf(fabsf(treated), 2.4f), treated);
+                const float mixed = fminf(65504.0f, fmaxf(-65504.0f, lerp(base_light, treated_light, lut_intensity)));
+                rgb[c] = copysignf(powf(fabsf(mixed), 1.0f/2.4f), mixed);
+            } else {
+                rgb[c] = sampled;
+            }
         }
     }
-    for (int c = 0; c < 3; ++c) out[4 * index + c] = fminf(1.0f, fmaxf(0.0f, rgb[c]));
+    for (int c = 0; c < 3; ++c) out[4 * index + c] = lut_intensity >= 0.0f
+        ? rgb[c] : fminf(1.0f, fmaxf(0.0f, rgb[c]));
     out[4 * index + 3] = pixel[3];
 }
 """
@@ -223,7 +237,8 @@ def _kernels():
     return module.get_function("horizontal"), module.get_function("apply_filters")
 
 
-def apply(pixels, settings: FilterSettings = FilterSettings(), lut: CudaLut | None = None):
+def apply(pixels, settings: FilterSettings = FilterSettings(), lut: CudaLut | None = None,
+          *, lut_intensity: float | None = None):
     """Apply spatial filtering, then color adjustments and optional LUT.
 
     Sharpen uses unsharp masking with the blur radius (defaults to 1 pixel
@@ -234,6 +249,11 @@ def apply(pixels, settings: FilterSettings = FilterSettings(), lut: CudaLut | No
     cp = cuda()
     if lut is not None and lut.table.device.id != pixels.device.id:
         raise ValueError("LUT is on a different CUDA device than the surface")
+    if lut_intensity is not None:
+        if lut is None or settings != FilterSettings() or not isfinite(lut_intensity) or not 0 <= lut_intensity <= 1:
+            raise ValueError("Cinematic LUT requires a table and intensity in [0, 1]")
+        if lut_intensity == 0:
+            return pixels
     if settings == FilterSettings() and lut is None:
         return pixels
     if settings.gaussian_radius:
@@ -276,7 +296,8 @@ def apply(pixels, settings: FilterSettings = FilterSettings(), lut: CudaLut | No
     table = lut.table if lut is not None else image
     apply_filters(blocks, threads, (image, scratch, out, table, *dimensions,
                                     *map(cp.float32, parameters), cp.int32(size),
-                                    *map(cp.float32, (*low, *scale))))
+                                    *map(cp.float32, (*low, *scale)),
+                                    cp.float32(-1 if lut_intensity is None else lut_intensity)))
     return out
 
 
@@ -358,3 +379,39 @@ def apply_saturation(pixels, amount: float):
     result[..., :3] = cp.clip(luma + (rgb - luma) * factor, -_MAX_ENCODED, _MAX_ENCODED)
     result[..., 3] = pixels[..., 3]
     return result
+
+# The exact same original tables are embedded by the Rust catalogue and
+# copied into the worker image. A whitelist prevents path-based imports.
+CINEMATIC_LUT_IDS = frozenset((
+    "concat.lut-teal-orange",
+    "concat.lut-dark-cinema",
+    "concat.lut-black-gold",
+    "concat.lut-kodak-2383-style",
+    "concat.lut-arctic-blue",
+    "concat.lut-golden-hour",
+    "concat.lut-bleach-bypass",
+    "concat.lut-vintage-film",
+    "concat.lut-soft-cinema",
+    "concat.lut-cyberpunk",
+))
+
+
+@cache
+def _cinematic_table(ident: str, device: int):
+    if ident not in CINEMATIC_LUT_IDS:
+        raise ValueError(f"Unknown built-in LUT: {ident}")
+    folder = Path(__file__).with_name("cinematic_luts")
+    if not folder.is_dir():
+        folder = Path(__file__).resolve().parents[3] / "upstream/src/crates/concat-effects/cinematic-luts"
+    table = CubeLut.load(folder / (ident.removeprefix("concat.lut-") + ".cube"))
+    with cuda().cuda.Device(device):
+        return table.upload()
+
+
+def apply_cinematic_lut(pixels, ident: str, intensity: float):
+    pixels = rgba(pixels)
+    if ident not in CINEMATIC_LUT_IDS or not isfinite(intensity) or not 0 <= intensity <= 100:
+        raise ValueError("Invalid built-in LUT or intensity")
+    if intensity == 0:
+        return pixels
+    return apply(pixels, lut=_cinematic_table(ident, pixels.device.id), lut_intensity=intensity / 100)

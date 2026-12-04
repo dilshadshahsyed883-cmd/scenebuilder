@@ -26,7 +26,17 @@
     "concat.particles-dark-ink",
     "concat.motion-blur",
     "concat.animation-motion-blur",
-    "concat.gaussian-blur"
+    "concat.gaussian-blur",
+    "concat.lut-teal-orange",
+    "concat.lut-dark-cinema",
+    "concat.lut-black-gold",
+    "concat.lut-kodak-2383-style",
+    "concat.lut-arctic-blue",
+    "concat.lut-golden-hour",
+    "concat.lut-bleach-bypass",
+    "concat.lut-vintage-film",
+    "concat.lut-soft-cinema",
+    "concat.lut-cyberpunk"
   ],
   "transitions": [
     "concat.fade-black",
@@ -87,6 +97,16 @@
     "concat.look.honey-brown",
     "concat.look.4k",
     "concat.look.cold-thriller",
-    "concat.look.hdr-look"
+    "concat.look.hdr-look",
+    "concat.lut-teal-orange",
+    "concat.lut-dark-cinema",
+    "concat.lut-black-gold",
+    "concat.lut-kodak-2383-style",
+    "concat.lut-arctic-blue",
+    "concat.lut-golden-hour",
+    "concat.lut-bleach-bypass",
+    "concat.lut-vintage-film",
+    "concat.lut-soft-cinema",
+    "concat.lut-cyberpunk"
   ]
 }

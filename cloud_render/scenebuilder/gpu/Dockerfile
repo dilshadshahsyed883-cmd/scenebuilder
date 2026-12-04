@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=motion-generator /src/target/release/concat-motion-expand /usr/local/bin/concat-motion-expand
 COPY --from=motion-generator /src/target/release/concat-title-raster /usr/local/bin/concat-title-raster
 COPY cloud_render/scenebuilder/hybrid/ /opt/app/cloud_render/scenebuilder/hybrid/
+COPY upstream/src/crates/concat-effects/cinematic-luts/ /opt/app/cloud_render/scenebuilder/hybrid/cinematic_luts/
 COPY upstream/src/crates/concat-text/fonts/HankenGrotesk-SemiBold.ttf /opt/app/cloud_render/scenebuilder/hybrid/HankenGrotesk-SemiBold.ttf
 COPY upstream/src/crates/concat-text/fonts/ /opt/app/cloud_render/scenebuilder/hybrid/fonts/
 # Retry the entire resolver/download invocation: pip's HTTP retry alone

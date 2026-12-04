@@ -25,7 +25,8 @@ from .captions import CaptionRenderer
 from .codec import Nvdec, Nvenc, nv12_from_rgba
 from .compositor import Layer, composite
 from .contract import FrameRate, cuda
-from .filters import FilterSettings, apply as filter_picture, apply_contrast, apply_exposure, apply_saturation
+from .filters import (FilterSettings, apply as filter_picture, apply_contrast,
+                      apply_exposure, apply_saturation, CINEMATIC_LUT_IDS, apply_cinematic_lut)
 from .adjust import Adjust, apply_adjust
 from .project import CONTRAST, EXPOSURE, SATURATION, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, load_project
 from .motion_blur import apply_motion_blur, apply_animation_blur
@@ -290,8 +291,11 @@ def apply_picture_filters(pixels, clip, index, *, placement_index=None, include_
         elif isinstance(settings, GaussianBlur):
             pixels = filter_picture(pixels, FilterSettings(gaussian_radius=settings.radius.at_frame(index)))
         elif isinstance(settings, NativeColorEffect):
-            handler = NATIVE_COLOR_PASSES[settings.id]
-            pixels = handler(pixels, settings.at_frame(index))
+            if settings.id in CINEMATIC_LUT_IDS:
+                pixels = apply_cinematic_lut(pixels, settings.id, settings.at_frame(index))
+            else:
+                handler = NATIVE_COLOR_PASSES[settings.id]
+                pixels = handler(pixels, settings.at_frame(index))
         else:
             pixels = filter_picture(pixels, settings)
     return pixels
@@ -570,6 +574,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                 effect=apply_motion_blur(effect,*settings.at_frame(index))
                             elif isinstance(settings, GaussianBlur):
                                 effect=filter_picture(effect, FilterSettings(gaussian_radius=settings.radius.at_frame(index)))
+                            elif isinstance(settings, NativeColorEffect) and settings.id in CINEMATIC_LUT_IDS:
+                                effect=apply_cinematic_lut(effect, settings.id, settings.at_frame(index))
                             else:
                                 effect=filter_picture(effect,settings)
                         if background[3] == 0:
