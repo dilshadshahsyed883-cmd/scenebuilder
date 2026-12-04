@@ -541,13 +541,15 @@ def _compound_plan(timeline, track_order):
             member_windows.setdefault(ident, []).append((start, end))
             if len(member_windows[ident]) > 512:
                 raise ValueError("Compound exceeds 512 members")
-            node = nodes.setdefault(ident, [parent, start, end, -1])
+            node = nodes.setdefault(ident, [parent, start, end, -1, -1])
             if node[0] != parent:
                 raise ValueError("Compound node has multiple parents")
             node[1] = min(node[1], start)
             node[2] = max(node[2], end)
+            rank = track_order[clip["trackId"]]
+            node[4] = max(node[4], rank)
             if clip["kind"] != "audio":
-                node[3] = max(node[3], track_order[clip["trackId"]])
+                node[3] = max(node[3], rank)
     # Validate the same persisted geometry records as the native model.
     # A geometry-only group gets a neutral render descriptor, not a saved style.
     styles = dict(styles)
@@ -578,7 +580,9 @@ def _compound_plan(timeline, track_order):
             raise ValueError(f"Invalid compound parent style {ident}")
         if ident not in nodes:
             continue
-        _, start, end, rank = nodes[ident]
+        _, start, end, rank, audio_rank = nodes[ident]
+        if rank < 0:
+            rank = audio_rank
         if rank < 0:
             continue
         def checked(key, value):

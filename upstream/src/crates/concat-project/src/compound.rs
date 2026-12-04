@@ -695,7 +695,11 @@ fn render_specs_with_styles(t:&Timeline,styles:&BTreeMap<String,CompoundStyle>)-
             return Err(refused("Compound render member has no track"));
         }
         let track=node.member_ids.iter().filter_map(|id|t.clip(id)).filter(|c|c.kind!=crate::model::ClipKind::Audio)
-            .filter_map(|c|ranks.get(c.track_id.as_str()).copied()).max();
+            .filter_map(|c|ranks.get(c.track_id.as_str()).copied()).max()
+            // Audio-only parents still need a timing descriptor, but never
+            // allocate a picture surface because no visual leaf references it.
+            .or_else(||node.member_ids.iter().filter_map(|id|t.clip(id))
+                .filter_map(|c|ranks.get(c.track_id.as_str()).copied()).max());
         if let Some(track)=track{
             specs.insert(id.clone(),CompoundRenderSpec{id:id.clone(),origin:node.origin,duration:node.duration,track,style:style.clone()});
         }
@@ -1291,6 +1295,19 @@ mod singleton_tests {
         assert!(parent_styles(staged.active()).unwrap().is_empty());
         restore_detached_styles(&p,&mut staged,&scope).unwrap();
         assert_eq!(parent_styles(staged.active()).unwrap(),parent_styles(p.active()).unwrap());
+    }
+
+    #[test]
+    fn audio_only_parent_has_independent_render_clock(){
+        let mut p=Project::new();
+        let mut sound=Clip::blank("sound","T1",crate::model::ClipKind::Audio,"sound",0.0,4.0);
+        set_path(&mut sound,vec!["g".into()],vec!["g".into()]);
+        p.active_mut().clips.push(Arc::new(sound));
+        set_parent_geometry(&mut p,"g",Some(CompoundGeometry{start:1.0,duration:2.0}),&[]).unwrap();
+        let specs=render_specs(p.active()).unwrap();
+        let path=render_path(p.active().clip("sound").unwrap(),&specs);
+        assert_eq!(path.len(),1);
+        assert_eq!((path[0].origin,path[0].duration),(1.0,2.0));
     }
 
     #[test]
