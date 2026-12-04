@@ -798,8 +798,17 @@ pub(super) fn apply_with_locks(
             // Every piece's keys land where they were on the picture; the
             // way out is the last piece's, as the way in is the first's.
             survivor.rewindow_keys(first.duration, 0.0, merged_duration);
+            let unified=crate::unified_motion::saved(&first).is_some();
             for piece in ordered.iter().skip(1) {
-                survivor.absorb_keys(piece, piece.start - first.start);
+                if unified {
+                    // The surviving recipe was already rebaked to the new
+                    // duration. Import effect keys, not a second motion ride.
+                    let mut effects_only=piece.clone();
+                    effects_only.keys.clear();
+                    survivor.absorb_keys(&effects_only, piece.start - first.start);
+                }else{
+                    survivor.absorb_keys(piece, piece.start - first.start);
+                }
             }
             survivor.fade_out = last.fade_out;
             super::audio::reconcile_ducking_merge(project.active(),timeline,&clip_ids,&first.id,locked)?;
@@ -1151,6 +1160,17 @@ pub fn why_not_merge(timeline: &Timeline, clip_ids: &[String]) -> Option<String>
     }
     if clips.iter().any(|clip| clip.kind != clips[0].kind) {
         return Some("Merged clips must be the same kind.".to_owned());
+    }
+    // Independent slots are one recipe per clip. A merge of matching
+    // recipes auto-fits once; incompatible recipes cannot be represented
+    // without silently replacing one of the selected animations.
+    let motion=crate::unified_motion::saved(clips[0]);
+    if clips.iter().any(|clip|crate::unified_motion::saved(clip).is_some())
+        && clips.iter().any(|clip|crate::unified_motion::saved(clip)!=motion
+            || [crate::model::KeyProperty::Scale,crate::model::KeyProperty::OffsetX,
+                crate::model::KeyProperty::OffsetY,crate::model::KeyProperty::Rotation,
+                crate::model::KeyProperty::Opacity].into_iter().any(|p|clip.constant(p)!=clips[0].constant(p))) {
+        return Some("Merged clips must have matching generated animation slots and base transforms.".into());
     }
     // A merge has only one native mask definition. Never discard a later
     // mask or interpolate a newly keyed channel across an unkeyed piece.

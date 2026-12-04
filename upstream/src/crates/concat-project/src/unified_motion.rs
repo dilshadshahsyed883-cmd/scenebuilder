@@ -286,8 +286,19 @@ fn pose(base:&Clip,local:&Clip,phase:Phase,t:f64,geometry:Option<Geometry>,index
         let room_y=(half_y*result[0]-bound_y).max(0.0);
         let tx=tx.clamp(-room_x,room_x);
         let ty=ty.clamp(-room_y,room_y);
-        result[1]=base.offset_x+(tx*rc-ty*rs)/g.aspect;
-        result[2]=base.offset_y+tx*rs+ty*rc;
+        // Project into the public offset range along the displacement ray.
+        // Clamping world X/Y independently after a turn can enlarge a local
+        // axis component and invalidate the coverage calculation above.
+        let move_x=(tx*rc-ty*rs)/g.aspect;
+        let move_y=tx*rs+ty*rc;
+        let allowed=|origin:f64,delta:f64|{
+            if delta>0.0{((ranges::MAX_OFFSET-origin)/delta).clamp(0.0,1.0)}
+            else if delta<0.0{((-ranges::MAX_OFFSET-origin)/delta).clamp(0.0,1.0)}
+            else{1.0}
+        };
+        let fraction=allowed(base.offset_x,move_x).min(allowed(base.offset_y,move_y));
+        result[1]=base.offset_x+move_x*fraction;
+        result[2]=base.offset_y+move_y*fraction;
     }else{
         // Without actual dimensions, zoom/opacity can be applied safely.
         // Suppress unbounded translation and turn until media probing completes.

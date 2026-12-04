@@ -2733,9 +2733,21 @@ impl Clip {
             return;
         }
         for key in &piece.keys {
-            let at = (offset + key.at * piece.duration) / self.duration;
-            self.set_key(key.property, at, key.value, key.ease);
+            let at = ((offset + key.at * piece.duration) / self.duration).clamp(0.0,1.0);
+            // Editorial merge is not a manual key click. Do not apply the
+            // inspector's hit tolerance to dense generated key sequences.
+            if let Some(index)=self.keys.iter().position(|old|old.property==key.property
+                && (old.at-at).abs()<1e-12){
+                if key.at!=0.0 {
+                    self.keys[index]=ClipKey{property:key.property,at,value:key.value,ease:key.ease};
+                }
+                // At a shared seam keep the existing incoming easing;
+                // the next piece's first key has no incoming segment.
+            }else{
+                self.keys.push(ClipKey{property:key.property,at,value:key.value,ease:key.ease});
+            }
         }
+        self.sort_keys();
         for (mine, theirs) in self.filters.iter_mut().zip(piece.filters.iter()).chain(
             self.video_effects
                 .iter_mut()
