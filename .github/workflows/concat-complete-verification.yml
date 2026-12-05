@@ -98,3 +98,4 @@ jobs:
               raise SystemExit('One or more verification groups failed or did not execute')
           PYCODE
 # Full verification trigger: validate latest main after MCP recipe fixture correction.
+# Full verification trigger: validate latest main after export test dependency and identity fixes.
