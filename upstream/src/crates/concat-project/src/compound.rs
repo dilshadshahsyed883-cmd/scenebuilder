@@ -2021,6 +2021,21 @@ mod singleton_tests {
     }
 
     #[test]
+    fn deleting_a_parent_transition_surface_prunes_the_orphaned_record(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        p.active_mut().clips.extend([
+            Arc::new(Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0)),
+            Arc::new(Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0)),
+        ]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,None,"a".into(),"b".into(),Some(transition),&[]).unwrap();
+        p.active_mut().clips.retain(|clip|clip.id!="b");
+        prune_parent_transitions(p.active_mut());
+        assert!(parent_transitions(p.active()).unwrap().is_empty());
+    }
+
+    #[test]
     fn parent_transition_rebinds_when_its_surfaces_are_grouped_and_ungrouped(){
         use crate::model::Transition;
         let mut p=Project::new();
