@@ -1979,8 +1979,11 @@ mod singleton_tests {
         let records=parent_transitions(&after).unwrap();
         assert_eq!(records.len(),1);
         let record=records.get("right").unwrap();
-        assert_eq!(record.scope_id.as_deref(),Some("outer-new"));
-        assert_eq!(record.outgoing_id,"left-new");
+        let hierarchy=nodes(&after).unwrap();
+        let outer=hierarchy.values().find(|node|node.member_ids.contains(&"a-right".to_owned())&&node.member_ids.contains(&"b".to_owned())).unwrap();
+        let left=hierarchy.values().find(|node|node.member_ids.contains(&"a-right".to_owned())&&node.parent_id.as_deref()==Some(outer.id.as_str())).unwrap();
+        assert_eq!(record.scope_id.as_deref(),Some(outer.id.as_str()));
+        assert_eq!(record.outgoing_id,left.id);
         assert_eq!(record.transition,transition);
         assert!(parent_transition_boundary(&after,record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]).is_ok());
     }
