@@ -67,6 +67,11 @@ pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
     if rows.iter().any(|c|matches!(c["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"|"retimeCompound"|"setCompoundGeometry"|"setParentTransition"))) {
         if rows.len()!=1 {return Err(ApiError::invalid("Parent operations must be issued as a separate native command group"));}
         if rows[0]["op"]=="setParentTransition"{
+            if rows[0]["transition"].as_object().is_some_and(|object|
+                object.keys().any(|key|!matches!(key.as_str(),"id"|"duration"|"intensity"|"params"))
+                    ||!object.contains_key("id")||!object.contains_key("duration")){
+                return Err(ApiError::invalid("Parent transition accepts only id, duration, intensity and params"));
+            }
             let transition:Option<concat_project::model::Transition>=serde_json::from_value(rows[0]["transition"].clone()).map_err(|e|ApiError::invalid(e.to_string()))?;
             if let Some(value)=transition{concat_project::compound::validate_parent_transition(&value).map_err(|e|ApiError::invalid(e.to_string()))?;}
             return Ok(vec![]);

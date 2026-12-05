@@ -2247,6 +2247,11 @@ pub trait NativeEditor {
             let scope_id=if raw["scopeId"].is_null(){None}else{Some(raw["scopeId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid parent transition scope"))?.to_owned())};
             let outgoing_id=raw["outgoingId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid outgoing parent surface"))?.to_owned();
             let incoming_id=raw["incomingId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid incoming parent surface"))?.to_owned();
+            if raw["transition"].as_object().is_some_and(|object|
+                object.keys().any(|key|!matches!(key.as_str(),"id"|"duration"|"intensity"|"params"))
+                    ||!object.contains_key("id")||!object.contains_key("duration")){
+                return Err(invalid("Parent transition accepts only id, duration, intensity and params"));
+            }
             let transition:Option<model::Transition>=serde_json::from_value(raw["transition"].clone()).map_err(|e|invalid(&format!("Invalid parent transition: {e}")))?;
             if let Some(value)=&transition{concat_project::compound::validate_parent_transition(value).map_err(|e|invalid(&e.to_string()))?;}
             let before=concat_project::compound::parent_transitions(self.timeline()).map_err(|e|refused(&e.to_string()))?.get(&incoming_id).cloned();
