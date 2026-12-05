@@ -42,6 +42,14 @@ fn curve(i:i32)->Option<Curve>{
 pub fn preset_id(i:i32)->Option<&'static str>{Some(match curve(i)?{
     Curve::Basic(p)=>p.id(),Curve::Physics(p)=>p.id(),Curve::Path(p)=>p.id()
 })}
+fn nominal_seconds(index:i32)->f64{
+    match curve(index){
+        Some(Curve::Physics(_))=>1.6,
+        Some(Curve::Path(_))=>1.4,
+        Some(Curve::Basic(_))=>0.8,
+        None=>0.8,
+    }
+}
 /// Phase-specific library membership. These are intentionally curated rather
 /// than exposing every curve in every slot:
 /// - IN contains arrival, reveal and settle gestures.
@@ -84,12 +92,19 @@ pub fn compatible(i:i32,phase:Phase)->bool{
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Slot{pub preset_index:i32}
-#[derive(Clone,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+fn default_speed()->f64{1.0}
+fn is_default_speed(speed:&f64)->bool{*speed==1.0}
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slots{
     #[serde(rename="in",default,skip_serializing_if="Option::is_none")]pub entrance:Option<Slot>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub out:Option<Slot>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub combo:Option<Slot>,
+    /// One shared playback-rate multiplier for every mathematical motion family.
+    #[serde(default="default_speed",skip_serializing_if="is_default_speed")]pub speed:f64,
+}
+impl Default for Slots{
+    fn default()->Self{Self{entrance:None,out:None,combo:None,speed:1.0}}
 }
 impl Slots{
     pub fn get(&self,p:Phase)->Option<Slot>{match p{Phase::In=>self.entrance,Phase::Out=>self.out,Phase::Combo=>self.combo}}
@@ -107,7 +122,10 @@ impl Slots{
         }
         Ok(())
     }
-    pub fn valid(&self)->bool{[Phase::In,Phase::Out,Phase::Combo].into_iter().all(|p|self.get(p).is_none_or(|s|compatible(s.preset_index,p)))}
+    pub fn valid(&self)->bool{
+        self.speed.is_finite()&&(0.25..=3.0).contains(&self.speed)
+            &&[Phase::In,Phase::Out,Phase::Combo].into_iter().all(|p|self.get(p).is_none_or(|s|compatible(s.preset_index,p)))
+    }
 }
 pub fn saved(clip:&Clip)->Option<Slots>{
     let owner=motion_preset::generated_ownership(clip)?;
@@ -606,8 +624,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let both=slots.entrance.is_some()&&slots.out.is_some();
     let fraction=if slots.combo.is_some(){if both{0.25}else{0.5}}else if both{0.5}else{1.0};
     let edge=|slot:Slot|{
-        let preferred:f64=match curve(slot.preset_index){Some(Curve::Physics(_))=>1.6,Some(Curve::Path(_))=>1.4,_=>0.8};
-        preferred.min(duration*fraction)
+        (nominal_seconds(slot.preset_index)/slots.speed).min(duration*fraction)
     };
     let a=slots.entrance.map_or(0.0,edge);
     let b=slots.out.map_or(0.0,edge);
@@ -617,7 +634,9 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let mut combo_span=None;
     if let Some(slot)=slots.entrance{segments.push((Phase::In,slot,0.0,a));}
     if let Some(slot)=slots.combo.filter(|_|middle>0.0){
-        let cycles=(middle/7.0).ceil().max(1.0);
+        // A faster rate increases the number of complete, seamless journeys.
+        // Slow rates use longer cycles; short clips safely retain at least one.
+        let cycles=(middle*slots.speed/7.0).ceil().max(1.0);
         // At least five intervals preserve interior motion in each cycle.
         if cycles>(MAX_KEYS-1) as f64/5.0{return Err(error("Clip exceeds native seamless-cycle sampling budget"));}
         let cycles=cycles as usize;
@@ -632,10 +651,13 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     // Build each primitive once. Count the union of potentially animated
     // channels rather than charging every preset for all five tracks.
     let aspect=geometry.map_or(1.0,|g|g.aspect);
+    // Build each curve at its family-neutral reference duration. Playback
+    // speed changes only the segment's timeline allocation, never amplitude,
+    // trajectory geometry, spring energy or easing shape.
     let templates=[
-        slots.entrance.map(|slot|template(base,slot.preset_index,a,aspect)).transpose()?,
-        slots.combo.zip(combo_span).map(|(slot,span)|template(base,slot.preset_index,span,aspect)).transpose()?,
-        slots.out.map(|slot|template(base,slot.preset_index,duration-middle_end,aspect)).transpose()?,
+        slots.entrance.map(|slot|template(base,slot.preset_index,nominal_seconds(slot.preset_index),aspect)).transpose()?,
+        slots.combo.map(|slot|template(base,slot.preset_index,7.0,aspect)).transpose()?,
+        slots.out.map(|slot|template(base,slot.preset_index,nominal_seconds(slot.preset_index),aspect)).transpose()?,
     ];
     let mut active=[false;5];
     for (group,phase) in [Phase::In,Phase::Combo,Phase::Out].into_iter().enumerate(){
@@ -891,6 +913,14 @@ pub fn command_with_geometry(clip:&Clip,frame:f64,phase:Phase,index:Option<i32>,
     slots.set(phase,index.map(|preset_index|Slot{preset_index}));
     Ok(Some(command_for_slots_with_geometry(clip,frame,&slots,geometry)?))
 }
+/// Apply a phase preset using the single shared animation-speed control.
+pub fn command_with_geometry_speed(clip:&Clip,frame:f64,phase:Phase,index:i32,geometry:Option<Geometry>,speed:f64)->Result<Command,String>{
+    if !speed.is_finite()||!(0.25..=3.0).contains(&speed){return Err(error("Animation speed must be between 0.25x and 3.0x"));}
+    let mut slots=saved(clip).unwrap_or_default();
+    slots.speed=speed;
+    slots.set(phase,Some(Slot{preset_index:index}));
+    command_for_slots_with_geometry(clip,frame,&slots,geometry)
+}
 /// Recompute all active phase timings on trim/split without touching manual keys.
 pub(crate) fn rebake(clip:&mut Clip,owned:&mut motion_preset::GeneratedOwnership,duration:f64,frame:f64)->Option<()>{
     if owned.preset!=ID{return None;}
@@ -980,6 +1010,40 @@ mod phase_catalogue_tests {
         assert!(continuous.contains(&27)); // Breathing Loop
         assert!(!incoming.contains(&27));
         assert!(!outgoing.contains(&27));
+    }
+
+
+    #[test]
+    fn one_speed_control_changes_timing_across_all_motion_families(){
+        let clip=Clip::blank("speed","T1",ClipKind::Video,"video",0.0,6.0);
+        for index in [8,0,9] { // Basic Fade In, Physics Spring Zoom, Canvas Top-left
+            let make=|speed:f64|{
+                let mut slots=Slots::default();
+                slots.entrance=Some(Slot{preset_index:index});
+                slots.speed=speed;
+                keys_with_geometry(&clip,1.0/30.0,&slots,None).unwrap()
+            };
+            let slow=make(0.5);
+            let normal=make(1.0);
+            let fast=make(2.0);
+            assert_ne!(slow,normal,"preset {index} ignored slower speed");
+            assert_ne!(normal,fast,"preset {index} ignored faster speed");
+        }
+    }
+
+    #[test]
+    fn short_clips_remain_valid_when_animation_timing_exceeds_clip_length(){
+        let clip=Clip::blank("short-speed","T1",ClipKind::Video,"video",0.0,0.5);
+        for index in [8,0,9] {
+            let mut slots=Slots::default();
+            slots.entrance=Some(Slot{preset_index:index});
+            slots.speed=0.25;
+            assert!(!keys_with_geometry(&clip,1.0/30.0,&slots,None).unwrap().is_empty());
+        }
+        let mut combo=Slots::default();
+        combo.combo=Some(Slot{preset_index:27});
+        combo.speed=3.0;
+        assert!(!keys_with_geometry(&clip,1.0/30.0,&combo,None).unwrap().is_empty());
     }
 
     #[test]
