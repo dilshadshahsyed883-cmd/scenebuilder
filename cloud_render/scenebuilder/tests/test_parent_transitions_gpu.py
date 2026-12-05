@@ -154,8 +154,12 @@ class ParentTransitionGpuPlanningTests(unittest.TestCase):
         project = load_fixture(doc, with_sfx=True)
         cue = next(sound for sound in project.sounds
                    if sound.path.name == "whoosh.wav")
+        cut = next(item for item in project.native_cuts if item.parent_owned)
         self.assertEqual(cue.start, 54)
         self.assertAlmostEqual(cue.seconds, .4)
+        self.assertEqual(cue.start, cut.transition.span.start)
+        self.assertEqual(round(cue.seconds * 30),
+                         cut.transition.span.end - cut.transition.span.start)
 
     def test_rejects_duplicate_leaf_and_parent_owned_boundary(self):
         clips = [
