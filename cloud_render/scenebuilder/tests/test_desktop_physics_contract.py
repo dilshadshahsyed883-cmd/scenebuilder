@@ -19,7 +19,7 @@ class PhysicsControlContractTests(unittest.TestCase):
             self.assertNotIn("Keyframes.physics-" + control, ui)
             self.assertIn("in-out property <float> physics-" + control, timeline_ui)
         self.assertIn("pub fn command_with(", physics)
-        self.assertIn("state.apply_unified_motion(phase,index,mode,images,videos,selected)", lib)
+        self.assertIn("state.apply_unified_motion(phase,index,mode,images,videos,selected,speed)", lib)
         self.assertIn("auto-fit: bool", timeline_ui)
         self.assertIn("AnimationApplyBar { }", inspector_ui)
         actions = (ROOT / "upstream/src/crates/concat/ui/workspace/animation-actions.slint").read_text()

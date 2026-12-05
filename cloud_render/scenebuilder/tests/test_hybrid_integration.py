@@ -11,6 +11,7 @@ from pathlib import Path
 from cloud_render.scenebuilder.gpu.worker import DirectReceiver, Handler, RenderWorker
 from cloud_render.scenebuilder.project_bundle import MAX_PROJECT_MANIFEST_BYTES
 from cloud_render.scenebuilder.hybrid.fonts import FACES, ITALIC_FACES, ALIASES
+from cloud_render.scenebuilder.hybrid.contract import COMPOUND_PARENT_TRANSITION_VERSION
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -56,6 +57,7 @@ class CompatibilityTests(unittest.TestCase):
                         "render_modes": ["cuda-stage1", "cuda-hybrid-v1"],
                         "validation_version": 1,
                         "compound_parent_version": 1,
+                        "compound_parent_transition_version": COMPOUND_PARENT_TRANSITION_VERSION,
                         "mask_render_version": 1,
                         "source_sha": os.environ.get("CONCAT_SOURCE_SHA", "unknown"),
                         "render_contract": {"id": "concat-cuda-hybrid-v1", "version": 2},

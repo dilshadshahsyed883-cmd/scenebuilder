@@ -9,7 +9,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cloud_render.scenebuilder.gpu.worker import RenderWorker
-from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION
+from cloud_render.scenebuilder.hybrid.contract import (
+    RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION,
+    COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION,
+    COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION,
+)
 from cloud_render.scenebuilder.project_bundle import TransferError, pack, restore
 
 
@@ -59,7 +63,7 @@ class RenderContractTests(unittest.TestCase):
         pack(self.project, source)
         for name, change in (
             ("wrong-id", lambda c: c.update(render_contract={"id": "wrong", "version": 1})),
-            ("wrong-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": max(RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION) + 1})),
+            ("wrong-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": max(RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION, COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION) + 1})),
             ("boolean-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": True})),
             ("string-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": "1"})),
             ("float-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": 1.0})),
