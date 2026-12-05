@@ -7221,7 +7221,7 @@ impl Studio {
                                         .and_then(|mut nodes|nodes.remove(group))
                                         .map(|node|if *edge==Edge::Start{node.origin}else{(node.origin+node.duration-1.0/f64::from(self.frame_rate().max(1.0))).max(node.origin)})
                                 }else{
-                                    staged.active().clip(clip).map(|c|if *edge==Edge::Start{c.start}else{(c.end()-1.0/f64::from(self.frame_rate().max(1.0))).max(c.start)})
+                                    staged.active().clip(clip).map(|c|if *edge==Edge::Start{c.start}else{(c.start+c.duration-1.0/f64::from(self.frame_rate().max(1.0))).max(c.start)})
                                 };
                                 self.echo=Some(staged);
                                 if self.prefs.trim_follow {

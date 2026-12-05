@@ -819,7 +819,7 @@ impl Studio {
         }
         if selected_only&&(self.has_selected_parent_surface()||self.selected_parent_transition_boundary().is_some()){
             if self.selected_parent_transition_boundary().is_some(){
-                let index=(fresh_draw() as usize)%presets.len();
+                let index=fresh_draw()(presets.len());
                 self.apply_transition_scoped(presets[index],images,videos,true);
             }else{
                 self.notify("Select an incoming parent boundary on the same track.",true);
