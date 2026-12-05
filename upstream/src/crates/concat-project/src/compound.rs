@@ -1206,6 +1206,34 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
         values
     };
     for record in old_transitions.values(){
+        // If the split lands exactly on an authored parent seam, promote
+        // that transition to the boundary between the resulting parent
+        // surfaces. When several enclosing parents split together, promote
+        // to the highest remapped ancestor so both surfaces share one scope.
+        if let Some(scope)=record.scope_id.as_deref(){
+            if remap.contains_key(scope)
+                &&parent_transition_boundary(before,Some(scope),&record.outgoing_id,&record.incoming_id,&[])
+                    .is_ok_and(|boundary|(boundary.seam-time).abs()<=0.5/before.video.rate().max(1.0)){
+                let mut surface=scope.to_owned();
+                while let Some(parent)=old_nodes.get(&surface).and_then(|node|node.parent_id.as_deref()){
+                    if remap.contains_key(parent){surface=parent.to_owned();}else{break;}
+                }
+                if let Some(incoming_id)=remap.get(&surface).cloned(){
+                    let scope_id=old_nodes.get(&surface).and_then(|node|node.parent_id.clone());
+                    if !transitions.contains_key(&incoming_id){
+                        if let Ok(boundary)=parent_transition_boundary(after,scope_id.as_deref(),&surface,&incoming_id,&[]){
+                            if parent_transition_fits(after,&boundary,record.transition.duration)
+                                &&parent_surface(after,&surface).ok().zip(parent_surface(after,&incoming_id).ok())
+                                    .is_some_and(|(a,b)|record.transition.duration<=a.duration.min(b.duration)+1e-6){
+                                transitions.insert(incoming_id.clone(),ParentTransition{scope_id:boundary.scope_id,
+                                    outgoing_id:surface,incoming_id,transition:record.transition.clone()});
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let scopes=match record.scope_id.as_deref(){
             Some(id)=>candidates(id).into_iter().map(Some).collect::<Vec<_>>(),
             None=>vec![None],
