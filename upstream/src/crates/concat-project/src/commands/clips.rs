@@ -30,15 +30,58 @@ fn validate_copy_dependencies(copies:&[Clip])->Result<(),CommandError>{
     let by_id:std::collections::HashMap<&str,&Clip>=copies.iter()
         .map(|clip|(clip.id.as_str(),clip)).collect();
     for clip in copies{
-        let Some(source_id)=clip.detached_from.as_deref()else{continue;};
-        let Some(source)=by_id.get(source_id)else{
-            return Err(CommandError::UnsafeEdit{reason:"Copy detached audio together with its linked video source".into()});
-        };
-        if clip.kind!=ClipKind::Audio||source.kind!=ClipKind::Video||clip.track_id==source.track_id
-            ||clip.start<source.start-1e-6
-            ||clip.start+clip.duration>source.start+source.duration+1e-6
-            ||copy_group_path(clip)!=copy_group_path(source){
-            return Err(CommandError::UnsafeEdit{reason:"Detached audio copy must remain contained by its video in the same compound".into()});
+        if let Some(source_id)=clip.detached_from.as_deref(){
+            let source=by_id.get(source_id).ok_or_else(||CommandError::UnsafeEdit{
+                reason:"Copy detached audio together with its linked video source".into()
+            })?;
+            if clip.kind!=ClipKind::Audio||source.kind!=ClipKind::Video||clip.track_id==source.track_id
+                ||clip.start<source.start-1e-6
+                ||clip.start+clip.duration>source.start+source.duration+1e-6
+                ||copy_group_path(clip)!=copy_group_path(source){
+                return Err(CommandError::UnsafeEdit{reason:"Detached audio copy must remain contained by its video in the same compound".into()});
+            }
+        }
+        if let Some(owner_id)=clip.extra.get("canvasOwner"){
+            let owner_id=owner_id.as_str().filter(|id|!id.is_empty())
+                .ok_or_else(||CommandError::UnsafeEdit{reason:"Invalid Canvas owner identity".into()})?;
+            let owner=by_id.get(owner_id).ok_or_else(||CommandError::UnsafeEdit{
+                reason:"Copy a Canvas companion together with its owner".into()
+            })?;
+            if owner.id==clip.id||owner.extra.contains_key("canvasOwner")
+                ||(owner.start-clip.start).abs()>1e-6||(owner.duration-clip.duration).abs()>1e-6{
+                return Err(CommandError::UnsafeEdit{reason:"Canvas companion must remain aligned with its owner".into()});
+            }
+            if matches!(clip.kind,ClipKind::Video|ClipKind::Image)
+                &&((owner.source_start-clip.source_start).abs()>1e-6
+                    ||(owner.speed-clip.speed).abs()>1e-6||owner.speed_curve!=clip.speed_curve){
+                return Err(CommandError::UnsafeEdit{reason:"Canvas source companion must match its owner".into()});
+            }
+        }
+        if let Some(source_id)=clip.extra.get("gpuCaptionSource"){
+            let source_id=source_id.as_str().filter(|id|!id.is_empty())
+                .ok_or_else(||CommandError::UnsafeEdit{reason:"Invalid caption source identity".into()})?;
+            let source=by_id.get(source_id).ok_or_else(||CommandError::UnsafeEdit{
+                reason:"Copy a linked caption together with its source".into()
+            })?;
+            if clip.start<source.start-1e-6||clip.start+clip.duration>source.start+source.duration+1e-6{
+                return Err(CommandError::UnsafeEdit{reason:"Caption must remain inside its linked source interval".into()});
+            }
+        }
+        if let Some(saved)=clip.extra.get("canvasOriginal"){
+            serde_json::from_value::<Clip>(saved.clone()).map_err(|_|CommandError::UnsafeEdit{
+                reason:"Invalid Canvas restoration snapshot".into()
+            })?;
+        }
+        if clip.extra.contains_key("captionWords")&&clip.text.as_ref().is_none_or(|text|text.karaoke_words.is_empty()){
+            return Err(CommandError::UnsafeEdit{reason:"Caption metadata has no canonical word timings".into()});
+        }
+        if let Some(text)=clip.text.as_ref().filter(|text|!text.karaoke_words.is_empty()){
+            text.validate_caption_words(clip.duration).map_err(|error|CommandError::UnsafeEdit{reason:error})?;
+            if let Some(raw)=clip.extra.get("captionWords"){
+                if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+                    return Err(CommandError::UnsafeEdit{reason:"Caption timing metadata disagrees with canonical words".into()});
+                }
+            }
         }
     }
     Ok(())
