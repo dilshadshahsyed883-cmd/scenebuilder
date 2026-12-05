@@ -77,6 +77,9 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
         if !ids.is_empty() && (!c.start.is_finite() || !c.duration.is_finite() || c.start<0.0 || c.duration<crate::model::ranges::MIN_CLIP_DURATION || !(c.start+c.duration).is_finite() || c.start+c.duration>crate::model::ranges::MAX_TIME){return Err(refused("Invalid compound member timing"));}
         for (i,id) in ids.iter().enumerate(){
             if ids.len()>17||id.is_empty()||id.len()>128||!seen.insert(id){return Err(refused("Invalid or cyclic compound hierarchy"));}
+            if t.clip(id).is_some()||t.track(id).is_some(){
+                return Err(refused("Compound group identity collides with a clip or track"));
+            }
             let parent=ids.get(i+1).cloned();
             let node=nodes.entry(id.clone()).or_insert_with(||CompoundNode{id:id.clone(),parent_id:parent.clone(),child_groups:vec![],direct_clip_ids:vec![],member_ids:vec![],origin:c.start,duration:c.duration});
             if node.parent_id!=parent{return Err(refused("Compound node has multiple parents"));}
@@ -146,7 +149,7 @@ fn write_parent_transitions(t:&mut Timeline,values:&BTreeMap<String,ParentTransi
         .map_err(|_|refused("Cannot serialize compound parent transitions"))?);}
     Ok(())
 }
-fn validate_parent_transition(value:&crate::model::Transition)->Result<(),CommandError>{
+pub fn validate_parent_transition(value:&crate::model::Transition)->Result<(),CommandError>{
     if value.id.is_empty()||value.id.len()>128||!value.duration.is_finite()
         ||value.duration<crate::model::ranges::MIN_TRANSITION
         ||value.duration>crate::model::ranges::MAX_TIME
@@ -195,6 +198,12 @@ pub fn parent_transition_boundary(t:&Timeline,scope_id:Option<&str>,outgoing_id:
     if !seam.is_finite()||(seam-incoming.start).abs()>tolerance{
         return Err(refused("Parent transition surfaces must meet at one boundary"));
     }
+    if let Some(scope)=scope_id{
+        let parent=hierarchy.get(scope).ok_or_else(||refused("Parent transition scope no longer exists"))?;
+        if seam<parent.origin-tolerance||seam>parent.origin+parent.duration+tolerance{
+            return Err(refused("Parent transition boundary is outside its visible parent window"));
+        }
+    }
     for member in outgoing.member_ids.iter().chain(incoming.member_ids.iter()){
         let Some(clip)=t.clip(member)else{continue;};
         if !clip.kind.is_visual(){continue;}
@@ -224,6 +233,20 @@ pub fn boundary_for_clips(t:&Timeline,outgoing_clip:&str,incoming_clip:&str)
         ||(incoming.start-boundary.seam).abs()>frame{return Ok(None);}
     Ok(Some(boundary))
 }
+fn parent_transition_fits(t:&Timeline,boundary:&ParentTransitionBoundary,duration:f64)->bool{
+    let Some(scope)=boundary.scope_id.as_deref()else{return true;};
+    let Ok(hierarchy)=nodes(t)else{return false;};
+    let half=duration/2.0;
+    let tolerance=0.5/t.video.rate().max(1.0);
+    let mut current=Some(scope);
+    while let Some(id)=current{
+        let Some(parent)=hierarchy.get(id)else{return false;};
+        if boundary.seam-half<parent.origin-tolerance
+            ||boundary.seam+half>parent.origin+parent.duration+tolerance{return false;}
+        current=parent.parent_id.as_deref();
+    }
+    true
+}
 pub fn parent_transition_boundaries(t:&Timeline)->Result<Vec<ParentTransitionBoundary>,CommandError>{
     let hierarchy=nodes(t)?;
     let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
@@ -245,8 +268,9 @@ pub fn parent_transition_boundaries(t:&Timeline)->Result<Vec<ParentTransitionBou
         for pair in surfaces.windows(2){
             let (a,b)=(&pair[0],&pair[1]);
             if a.track==b.track&&(a.start+a.duration-b.start).abs()<=tolerance{
-                result.push(ParentTransitionBoundary{scope_id:scope.clone(),outgoing_id:a.id.clone(),
-                    incoming_id:b.id.clone(),seam:a.start+a.duration,track:b.track});
+                let boundary=ParentTransitionBoundary{scope_id:scope.clone(),outgoing_id:a.id.clone(),
+                    incoming_id:b.id.clone(),seam:a.start+a.duration,track:b.track};
+                if parent_transition_fits(t,&boundary,0.0){result.push(boundary);}
             }
         }
     }
@@ -285,6 +309,9 @@ pub fn set_parent_transition(project:&mut Project,scope_id:Option<String>,outgoi
         if transition.duration>outgoing.duration.min(incoming.duration)+1e-6{
             return Err(refused("Parent transition exceeds one of its surfaces"));
         }
+        if !parent_transition_fits(timeline,&boundary,transition.duration){
+            return Err(refused("Parent transition exceeds its visible parent window"));
+        }
         let record=ParentTransition{scope_id:boundary.scope_id.clone(),outgoing_id:outgoing_id.clone(),
             incoming_id:incoming_id.clone(),transition};
         if values.get(&incoming_id)==Some(&record){return Ok(Outcome::default());}
@@ -300,11 +327,30 @@ pub fn set_parent_transition(project:&mut Project,scope_id:Option<String>,outgoi
 }
 pub fn prune_parent_transitions(t:&mut Timeline){
     let Ok(values)=parent_transitions(t)else{return;};
-    let valid:BTreeMap<_,_>=values.into_iter().filter(|(_,record)|{
-        parent_transition_boundary(t,record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]).is_ok()
-            &&parent_surface(t,&record.outgoing_id).ok().zip(parent_surface(t,&record.incoming_id).ok())
-                .is_some_and(|(a,b)|record.transition.duration<=a.duration.min(b.duration)+1e-6)
-    }).collect();
+    let mut valid=BTreeMap::new();
+    for (_,mut record) in values{
+        let (Ok(outgoing),Ok(incoming))=(parent_surface(t,&record.outgoing_id),parent_surface(t,&record.incoming_id))else{continue;};
+        if outgoing.parent_id!=incoming.parent_id
+            ||record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6{continue;}
+        // Grouping and ungrouping changes the owning parent timeline without
+        // changing the boundary's surface identities. Rebind only when both
+        // endpoints now share one actual scope and the complete transition
+        // still fits every visible ancestor window.
+        let actual_scope=outgoing.parent_id.as_deref();
+        let candidates=[record.scope_id.as_deref(),actual_scope];
+        let mut accepted=None;
+        for scope in candidates{
+            let Ok(boundary)=parent_transition_boundary(t,scope,&record.outgoing_id,&record.incoming_id,&[])else{continue;};
+            if parent_transition_fits(t,&boundary,record.transition.duration){
+                accepted=Some(boundary.scope_id);break;
+            }
+        }
+        let Some(scope_id)=accepted else{continue;};
+        record.scope_id=scope_id;
+        if !valid.contains_key(&record.incoming_id){
+            valid.insert(record.incoming_id.clone(),record);
+        }
+    }
     let _=write_parent_transitions(t,&valid);
 }
 
@@ -344,9 +390,9 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
     write_parent_geometries(staged.active_mut(),&geometries)?;
     let next=nodes(staged.active())?;
     let window=next.get(id).ok_or_else(||refused("Missing compound window"))?;
-    // Existing leaf-owned boundary cuts cannot silently migrate to a new
-    // parent seam. Until explicit parent-owned cuts exist, retain only cuts
-    // whose endpoint remains on the corresponding visible boundary.
+    // Existing leaf-owned and parent-owned boundary cuts cannot silently
+    // migrate when a parent window changes. Refuse only if this edit would
+    // invalidate a transition that references this surface or its scope.
     for incoming in &staged.active().clips{
         let Some(cut)=incoming.transition_in.as_ref()else{continue;};
         let Some(outgoing)=staged.active().clips.iter().filter(|c|
@@ -360,6 +406,26 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
             return Err(refused("Remove the existing boundary transition before changing the compound seam"));
         }
     }
+    for record in parent_transitions(staged.active())?.values().filter(|record|{
+        let nested_scope=record.scope_id.as_deref().is_some_and(|scope|{
+            let mut current=Some(scope);
+            while let Some(candidate)=current{
+                if candidate==id{return true;}
+                current=next.get(candidate).and_then(|node|node.parent_id.as_deref());
+            }
+            false
+        });
+        nested_scope||record.outgoing_id==id||record.incoming_id==id
+    }){
+        let boundary=parent_transition_boundary(staged.active(),record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[])?;
+        let outgoing=parent_surface(staged.active(),&record.outgoing_id)?;
+        let incoming=parent_surface(staged.active(),&record.incoming_id)?;
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(staged.active(),&boundary,record.transition.duration){
+            return Err(refused("Remove the existing parent transition before changing this compound boundary"));
+        }
+    }
     if let Some(style)=styles.get_mut(id){
         if style.has_animation() && (node.origin!=window.origin||node.duration!=window.duration){
             style.animation_clock=Some(style.clock(node.duration).rewindow(node.origin,window.origin)?);
@@ -369,6 +435,29 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
     render_specs(staged.active())?;
     *project=staged;
     Ok(Outcome{created_id:None,applied:true})
+}
+/// Validate persisted parent geometry, appearance and transition contracts
+/// using the authoritative hierarchy and transition-boundary helpers.
+pub fn validate_parent_contract(t:&Timeline)->Result<(),CommandError>{
+    let hierarchy=nodes(t)?;
+    render_specs(t)?;
+    for record in parent_transitions(t)?.values(){
+        // Orphan records remain inert until the next successful editor
+        // mutation prunes them; malformed records still fail parsing.
+        let outgoing_exists=hierarchy.contains_key(&record.outgoing_id)||t.clip(&record.outgoing_id).is_some();
+        let incoming_exists=hierarchy.contains_key(&record.incoming_id)||t.clip(&record.incoming_id).is_some();
+        let scope_exists=record.scope_id.as_deref().is_none_or(|scope|hierarchy.contains_key(scope));
+        if !outgoing_exists||!incoming_exists||!scope_exists{continue;}
+        let boundary=parent_transition_boundary(t,record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[])?;
+        let outgoing=parent_surface(t,&record.outgoing_id)?;
+        let incoming=parent_surface(t,&record.incoming_id)?;
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(t,&boundary,record.transition.duration){
+            return Err(refused("Invalid compound parent transition window"));
+        }
+    }
+    Ok(())
 }
 /// Explicit parent appearance is separate from ordinary grouping and from
 /// editable child settings. It is opt-in; legacy groups have no render node.
@@ -563,6 +652,70 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
     write_styles(project.active_mut(),&styles)?;
     Ok(Outcome{created_id:None,applied:true})
 }
+fn validate_detached_audio_clips(audio:&Clip,source:&Clip)->Result<(),CommandError>{
+    if audio.kind!=crate::model::ClipKind::Audio||source.kind!=crate::model::ClipKind::Video
+        ||audio.track_id==source.track_id||path(audio)!=path(source)
+        ||audio.start<source.start-1e-6
+        ||audio.start+audio.duration>source.start+source.duration+1e-6{
+        return Err(refused("Detached audio must remain inside its linked video in the same compound"));
+    }
+    Ok(())
+}
+fn validate_detached_audio_pair(t:&Timeline,audio:&Clip,source_id:&str,members:&HashSet<&str>)->Result<(),CommandError>{
+    let source=t.clip(source_id).filter(|clip|members.contains(clip.id.as_str()))
+        .ok_or_else(||refused("Include the linked video source in the compound"))?;
+    validate_detached_audio_clips(audio,source)
+}
+
+/// Shared dependency closure for clipboard and drag duplication. Every
+/// copied companion must retain its canonical source and timing contract.
+pub(crate) fn validate_copy_dependencies(copies:&[Clip])->Result<(),CommandError>{
+    let by_id:std::collections::HashMap<&str,&Clip>=copies.iter()
+        .map(|clip|(clip.id.as_str(),clip)).collect();
+    for clip in copies{
+        if let Some(source_id)=clip.detached_from.as_deref(){
+            let source=by_id.get(source_id).ok_or_else(||refused("Copy detached audio together with its linked video source"))?;
+            validate_detached_audio_clips(clip,source)?;
+        }
+        if let Some(owner_id)=clip.extra.get("canvasOwner"){
+            let owner_id=owner_id.as_str().filter(|id|!id.is_empty())
+                .ok_or_else(||refused("Invalid Canvas owner identity"))?;
+            let owner=by_id.get(owner_id).ok_or_else(||refused("Copy a Canvas companion together with its owner"))?;
+            if owner.id==clip.id||owner.extra.contains_key("canvasOwner")
+                ||(owner.start-clip.start).abs()>1e-6||(owner.duration-clip.duration).abs()>1e-6{
+                return Err(refused("Canvas companion must remain aligned with its owner"));
+            }
+            if matches!(clip.kind,crate::model::ClipKind::Video|crate::model::ClipKind::Image)
+                &&((owner.source_start-clip.source_start).abs()>1e-6
+                    ||(owner.speed-clip.speed).abs()>1e-6||owner.speed_curve!=clip.speed_curve){
+                return Err(refused("Canvas source companion must match its owner"));
+            }
+        }
+        if let Some(source_id)=clip.extra.get("gpuCaptionSource"){
+            let source_id=source_id.as_str().filter(|id|!id.is_empty())
+                .ok_or_else(||refused("Invalid caption source identity"))?;
+            let source=by_id.get(source_id).ok_or_else(||refused("Copy a linked caption together with its source"))?;
+            if source.id==clip.id||clip.start<source.start-1e-6||clip.start+clip.duration>source.start+source.duration+1e-6{
+                return Err(refused("Caption must remain inside its linked source interval"));
+            }
+        }
+        if let Some(saved)=clip.extra.get("canvasOriginal"){
+            serde_json::from_value::<Clip>(saved.clone()).map_err(|_|refused("Invalid Canvas restoration snapshot"))?;
+        }
+        if clip.extra.contains_key("captionWords")&&clip.text.as_ref().is_none_or(|text|text.karaoke_words.is_empty()){
+            return Err(refused("Caption metadata has no canonical word timings"));
+        }
+        if let Some(text)=clip.text.as_ref().filter(|text|!text.karaoke_words.is_empty()){
+            text.validate_caption_words(clip.duration).map_err(|error|refused(&error))?;
+            if let Some(raw)=clip.extra.get("captionWords"){
+                if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+                    return Err(refused("Caption timing metadata disagrees with canonical words"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
 /// Retiming is relative to the current parent duration. Apply the same
 /// affine time mapping to every child, including nested groups and audio.
 pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->Result<Outcome,CommandError>{
@@ -590,8 +743,8 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             if locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
                 return Err(refused("Compound contains hidden or locked tracks"));
             }
-            if c.detached_from.as_ref().is_some_and(|source|!members.contains(source.as_str())){
-                return Err(refused("Compound retiming requires complete media and audio links"));
+            if let Some(source)=c.detached_from.as_deref(){
+                validate_detached_audio_pair(project.active(),c,source,&members)?;
             }
             if let Some(saved)=c.extra.get("canvasOriginal"){
                 serde_json::from_value::<Clip>(saved.clone()).map_err(|_|refused("Invalid canvas restoration snapshot"))?;
@@ -610,8 +763,12 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
                 }
             }
             if let Some(source)=c.extra.get("gpuCaptionSource"){
-                if !source.as_str().is_some_and(|id|members.contains(id)&&project.active().clip(id).is_some()){
-                    return Err(refused("Include the caption source in the compound before retiming"));
+                let source_id=source.as_str().filter(|id|members.contains(*id)&&*id!=c.id)
+                    .ok_or_else(||refused("Include a distinct caption source in the compound before retiming"))?;
+                let linked=project.active().clip(source_id)
+                    .ok_or_else(||refused("Include the caption source in the compound before retiming"))?;
+                if c.start<linked.start-1e-6||c.start+c.duration>linked.start+linked.duration+1e-6{
+                    return Err(refused("Caption lies outside its linked source interval"));
                 }
             }
             if c.extra.contains_key("captionWords")&&c.text.as_ref().is_none_or(|text|text.karaoke_words.is_empty()){
@@ -705,6 +862,39 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
         }
     }
     write_styles(staged.active_mut(),&styles)?;
+    // Parent-owned cuts inside the retimed subtree follow the same affine
+    // clock. A cut crossing the subtree boundary is preserved only if its
+    // visible surfaces still meet exactly after retiming.
+    let group_inside=|candidate:&str|{
+        let mut current=Some(candidate);
+        while let Some(value)=current{
+            if value==id{return true;}
+            current=hierarchy.get(value).and_then(|parent|parent.parent_id.as_deref());
+        }
+        false
+    };
+    let surface_inside=|surface:&str|{
+        if hierarchy.contains_key(surface){group_inside(surface)}else{members.contains(surface)}
+    };
+    let mut transitions=parent_transitions(staged.active())?;
+    for record in transitions.values_mut(){
+        let internal=record.scope_id.as_deref().is_some_and(|scope|group_inside(scope))
+            &&surface_inside(&record.outgoing_id)&&surface_inside(&record.incoming_id);
+        if internal{
+            record.transition.duration/=factor;
+            validate_parent_transition(&record.transition)?;
+        }
+        let boundary=parent_transition_boundary(staged.active(),record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[])
+            .map_err(|_|refused("Compound retime would invalidate a parent transition boundary"))?;
+        let outgoing=parent_surface(staged.active(),&record.outgoing_id)?;
+        let incoming=parent_surface(staged.active(),&record.incoming_id)?;
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(staged.active(),&boundary,record.transition.duration){
+            return Err(refused("Compound retime would invalidate a parent transition window"));
+        }
+    }
+    write_parent_transitions(staged.active_mut(),&transitions)?;
     // Validate actual lane geometry and native transition seams without
     // requiring rigid displacement (retiming intentionally changes spacing).
     drag_edit::collisions(&staged,Some(&touched))?;
@@ -727,10 +917,33 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
     *project=staged;
     Ok(Outcome{created_id:None,applied:true})
 }
+fn copy_mapped_parent_transitions(before:&Timeline,after:&mut Timeline,
+    groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
+    if groups.is_empty()&&clips.is_empty(){return Ok(());}
+    let source=parent_transitions(before)?;
+    let mut destination=parent_transitions(after)?;
+    let map_surface=|id:&str|groups.get(id).or_else(||clips.get(id)).cloned();
+    for record in source.values(){
+        let (Some(outgoing_id),Some(incoming_id))=(map_surface(&record.outgoing_id),map_surface(&record.incoming_id))else{continue;};
+        let scope_id=match record.scope_id.as_deref(){
+            Some(old)=>{let Some(mapped)=groups.get(old)else{continue;};Some(mapped.clone())}
+            None=>None,
+        };
+        if destination.contains_key(&incoming_id){continue;}
+        let Ok(boundary)=parent_transition_boundary(after,scope_id.as_deref(),&outgoing_id,&incoming_id,&[])else{continue;};
+        let Ok(outgoing)=parent_surface(after,&outgoing_id)else{continue;};
+        let Ok(incoming)=parent_surface(after,&incoming_id)else{continue;};
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(after,&boundary,record.transition.duration){continue;}
+        destination.insert(incoming_id.clone(),ParentTransition{
+            scope_id:boundary.scope_id,outgoing_id,incoming_id,transition:record.transition.clone()
+        });
+    }
+    write_parent_transitions(after,&destination)
+}
 /// Preserve styles when a complete group is copied with fresh group IDs.
 /// Partial selections remain ordinary grouping-only copies.
 pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
-    if groups.is_empty(){return Ok(());}
     let source_styles=parent_styles(before)?;
     let source_geometry=parent_geometries(before)?;
     let mut styles=parent_styles(after)?;
@@ -755,7 +968,8 @@ pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::coll
     write_parent_geometries(after,&geometries)?;
     nodes(after)?;
     render_specs_with_styles(after,&styles)?;
-    write_styles(after,&styles)
+    write_styles(after,&styles)?;
+    copy_mapped_parent_transitions(before,after,groups,clips)
 }
 /// Copying a child from an open parent does not copy that enclosing parent.
 pub fn detach_copy_scope(clip:&mut Clip,group:&str){
@@ -784,21 +998,29 @@ pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),Comm
         let origin=content_origin(t,node)?;
         Some((id,ClipboardGeometry{offset:geometry.start-origin,duration:geometry.duration}))
     }).collect();
-    let snapshot=serde_json::json!({"styles":styles,"geometry":geometry_snapshot});
+    let transitions=parent_transitions(t)?.into_iter().filter(|(_,record)|{
+        let included=|id:&str|hierarchy.get(id).map_or_else(||selected.contains(id),|node|
+            node.member_ids.iter().all(|member|selected.contains(member)));
+        let scope_included=record.scope_id.as_deref().is_none_or(|id|hierarchy.get(id)
+            .is_some_and(|node|node.member_ids.iter().all(|member|selected.contains(member))));
+        included(&record.outgoing_id)&&included(&record.incoming_id)&&scope_included
+    }).collect::<BTreeMap<_,_>>();
+    let snapshot=serde_json::json!({"styles":styles,"geometry":geometry_snapshot,"transitions":transitions});
     if let Some(clip)=copies.first_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot);}
     Ok(())
 }
 /// Restore only remapped groups present in the copied snapshots, keeping
 /// destination parent records intact.
-pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
-    let (snapshot,geometry_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,ClipboardGeometry>)=
-        if raw.get("styles").is_some()||raw.get("geometry").is_some(){
+pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
+    let (snapshot,geometry_snapshot,transition_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,ClipboardGeometry>,BTreeMap<String,ParentTransition>)=
+        if raw.get("styles").is_some()||raw.get("geometry").is_some()||raw.get("transitions").is_some(){
             (serde_json::from_value(raw.get("styles").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard styles"))?,
-             serde_json::from_value(raw.get("geometry").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard geometry"))?)
+             serde_json::from_value(raw.get("geometry").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard geometry"))?,
+             serde_json::from_value(raw.get("transitions").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard transitions"))?)
         }else{
-            (serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?,BTreeMap::new())
+            (serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?,BTreeMap::new(),BTreeMap::new())
         };
-    if snapshot.len()>512||geometry_snapshot.len()>512{return Err(refused("Too many compound clipboard records"));}
+    if snapshot.len()>512||geometry_snapshot.len()>512||transition_snapshot.len()>512{return Err(refused("Too many compound clipboard records"));}
     let mut styles=parent_styles(t)?;
     let mut geometries=parent_geometries(t)?;
     let hierarchy=nodes(t)?;
@@ -824,6 +1046,24 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
     nodes(t)?;
     render_specs_with_styles(t,&styles)?;
     write_styles(t,&styles)?;
+    let mut transitions=parent_transitions(t)?;
+    for record in transition_snapshot.values(){
+        let map_surface=|id:&str|groups.get(id).or_else(||clips.get(id)).cloned();
+        let (Some(outgoing_id),Some(incoming_id))=(map_surface(&record.outgoing_id),map_surface(&record.incoming_id))else{continue;};
+        let scope_id=match record.scope_id.as_deref(){
+            Some(old)=>{let Some(mapped)=groups.get(old)else{continue;};Some(mapped.clone())}
+            None=>None,
+        };
+        if transitions.contains_key(&incoming_id){continue;}
+        let Ok(boundary)=parent_transition_boundary(t,scope_id.as_deref(),&outgoing_id,&incoming_id,&[])else{continue;};
+        let Ok(outgoing)=parent_surface(t,&outgoing_id)else{continue;};
+        let Ok(incoming)=parent_surface(t,&incoming_id)else{continue;};
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(t,&boundary,record.transition.duration){continue;}
+        transitions.insert(incoming_id.clone(),ParentTransition{scope_id:boundary.scope_id,
+            outgoing_id,incoming_id,transition:record.transition.clone()});
+    }
+    write_parent_transitions(t,&transitions)?;
     Ok(())
 }
 /// Remove records whose last member disappeared, only after a committed
@@ -956,19 +1196,27 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
     let members:HashSet<_>=t.clips.iter().filter(|c|roots.iter().any(|id|contains(c,id))).map(|c|c.id.as_str()).collect();
     for c in &t.clips{
         if members.contains(c.id.as_str()){
-            // Audio and generated canvas companions still require aligned
-            // pairs. Captions use the native split's interval-aware remap.
-            for source in [c.detached_from.as_deref(),
-                c.extra.get("canvasOwner").and_then(serde_json::Value::as_str)].into_iter().flatten(){
-                let parent=t.clip(source).filter(|p|members.contains(p.id.as_str()))
-                    .ok_or_else(||refused("Include the linked source before splitting the compound"))?;
+            // Detached audio can be shorter than its source, but both sides
+            // must remain contained in the same compound and be split together.
+            if let Some(source)=c.detached_from.as_deref(){
+                validate_detached_audio_pair(t,c,source,&members)?;
+            }
+            // Generated Canvas companions are parent-owned and must stay exactly aligned.
+            if let Some(owner)=c.extra.get("canvasOwner").and_then(serde_json::Value::as_str){
+                let parent=t.clip(owner).filter(|p|members.contains(p.id.as_str())&&p.id!=c.id&&!p.extra.contains_key("canvasOwner"))
+                    .ok_or_else(||refused("Include a distinct Canvas owner before splitting the compound"))?;
                 if (parent.start-c.start).abs()>1e-6||(parent.duration-c.duration).abs()>1e-6{
-                    return Err(refused("Split nonaligned linked contents explicitly"));
+                    return Err(refused("Split nonaligned Canvas companions explicitly"));
+                }
+                if matches!(c.kind,crate::model::ClipKind::Video|crate::model::ClipKind::Image)
+                    &&((parent.source_start-c.source_start).abs()>1e-6
+                        ||(parent.speed-c.speed).abs()>1e-6||parent.speed_curve!=c.speed_curve){
+                    return Err(refused("Canvas source companion must match its owner before splitting"));
                 }
             }
             if let Some(source)=c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str){
-                let parent=t.clip(source).filter(|p|members.contains(p.id.as_str()))
-                    .ok_or_else(||refused("Include the caption source before splitting the compound"))?;
+                let parent=t.clip(source).filter(|p|members.contains(p.id.as_str())&&p.id!=c.id)
+                    .ok_or_else(||refused("Include a distinct caption source before splitting the compound"))?;
                 if c.start<parent.start-1e-6||c.start+c.duration>parent.start+parent.duration+1e-6{
                     return Err(refused("Caption lies outside its linked source interval"));
                 }
@@ -983,6 +1231,14 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
             }
             if c.extra.contains_key("captionWords")&&c.text.as_ref().is_none_or(|s|s.karaoke_words.is_empty()){
                 return Err(refused("Caption metadata has no canonical word timings"));
+            }
+            if let Some(text)=c.text.as_ref().filter(|s|!s.karaoke_words.is_empty()){
+                text.validate_caption_words(c.duration).map_err(|e|refused(&e))?;
+                if let Some(raw)=c.extra.get("captionWords"){
+                    if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+                        return Err(refused("Caption timing metadata disagrees with canonical words"));
+                    }
+                }
             }
              if !t.track(&c.track_id).is_some_and(|track|track.visible
                 &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
@@ -1002,6 +1258,7 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     if roots.is_empty(){return Ok(None);}
     let old_nodes=nodes(before)?;
     let old_geometries=parent_geometries(before)?;
+    let old_transitions=parent_transitions(before)?;
     let mut crossing=BTreeMap::<String,(usize,usize)>::new();
     let mut right_clip=None;
     for c in &after.clips{
@@ -1046,10 +1303,10 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     write_parent_geometries(after,&geometries)?;
     let new_nodes=nodes(after)?;
     let mut styles=parent_styles(after)?;
-    for (old,new) in remap{
-        let Some(style)=styles.get(&old).cloned()else{continue;};
-        let original=old_nodes.get(&old).ok_or_else(||refused("Missing original compound"))?;
-        for id in [old,new]{
+    for (old,new) in &remap{
+        let Some(style)=styles.get(old).cloned()else{continue;};
+        let original=old_nodes.get(old).ok_or_else(||refused("Missing original compound"))?;
+        for id in [old.clone(),new.clone()]{
             let node=new_nodes.get(&id).ok_or_else(||refused("Missing split compound"))?;
             let mut windowed=style.clone();
             if let Some(clock)=style.animation_clock{
@@ -1067,10 +1324,74 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     render_specs_with_styles(after,&styles)?;
     write_styles(after,&styles)?;
     nodes(after)?;
+    // A split may move one side of an existing parent boundary into a newly
+    // minted right-hand parent. Rebind the transition to the unique remapped
+    // surfaces/scope that still meet at the original seam; never leave a
+    // stale incoming-surface key behind.
+    let mut transitions=BTreeMap::new();
+    let candidates=|id:&str|->Vec<String>{
+        let mut values=vec![id.to_owned()];
+        if let Some(mapped)=remap.get(id){values.push(mapped.clone());}
+        values
+    };
+    for record in old_transitions.values(){
+        // If the split lands exactly on an authored parent seam, promote
+        // that transition to the boundary between the resulting parent
+        // surfaces. When several enclosing parents split together, promote
+        // to the highest remapped ancestor so both surfaces share one scope.
+        if let Some(scope)=record.scope_id.as_deref(){
+            if remap.contains_key(scope)
+                &&parent_transition_boundary(before,Some(scope),&record.outgoing_id,&record.incoming_id,&[])
+                    .is_ok_and(|boundary|(boundary.seam-time).abs()<=0.5/before.video.rate().max(1.0)){
+                let mut surface=scope.to_owned();
+                while let Some(parent)=old_nodes.get(&surface).and_then(|node|node.parent_id.as_deref()){
+                    if remap.contains_key(parent){surface=parent.to_owned();}else{break;}
+                }
+                if let Some(incoming_id)=remap.get(&surface).cloned(){
+                    let scope_id=old_nodes.get(&surface).and_then(|node|node.parent_id.clone());
+                    if !transitions.contains_key(&incoming_id){
+                        if let Ok(boundary)=parent_transition_boundary(after,scope_id.as_deref(),&surface,&incoming_id,&[]){
+                            if parent_transition_fits(after,&boundary,record.transition.duration)
+                                &&parent_surface(after,&surface).ok().zip(parent_surface(after,&incoming_id).ok())
+                                    .is_some_and(|(a,b)|record.transition.duration<=a.duration.min(b.duration)+1e-6){
+                                transitions.insert(incoming_id.clone(),ParentTransition{scope_id:boundary.scope_id,
+                                    outgoing_id:surface,incoming_id,transition:record.transition.clone()});
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let scopes=match record.scope_id.as_deref(){
+            Some(id)=>candidates(id).into_iter().map(Some).collect::<Vec<_>>(),
+            None=>vec![None],
+        };
+        let mut rebound=None;
+        'candidate: for scope in &scopes{
+            for outgoing in candidates(&record.outgoing_id){
+                for incoming in candidates(&record.incoming_id){
+                    if transitions.contains_key(&incoming){continue;}
+                    let Ok(boundary)=parent_transition_boundary(after,scope.as_deref(),&outgoing,&incoming,&[])else{continue;};
+                    let Ok(a)=parent_surface(after,&outgoing)else{continue;};
+                    let Ok(b)=parent_surface(after,&incoming)else{continue;};
+                    if record.transition.duration>a.duration.min(b.duration)+1e-6
+                        ||!parent_transition_fits(after,&boundary,record.transition.duration){continue;}
+                    rebound=Some((boundary.scope_id,outgoing,incoming));
+                    break 'candidate;
+                }
+            }
+        }
+        if let Some((scope_id,outgoing_id,incoming_id))=rebound{
+            transitions.insert(incoming_id.clone(),ParentTransition{scope_id,outgoing_id,incoming_id,
+                transition:record.transition.clone()});
+        }
+    }
+    write_parent_transitions(after,&transitions)?;
     Ok(right_clip)
 }
 fn protected(c:&Clip)->bool{
-    ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))||c.detached_from.is_some()
+    ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords","concatTypographyLink"].iter().any(|k|c.extra.contains_key(*k))||c.detached_from.is_some()
 }
 struct Scope{members:HashSet<String>,suffix:Vec<String>,collapsed:Vec<String>,start:f64,end:f64}
 fn detach(project:&mut Project,group:&str,locked:&[String],linked_insert:bool)->Result<Scope,CommandError>{
@@ -1087,7 +1408,7 @@ fn detach_for_edit(project:&mut Project,group:&str,locked:&[String],linked_inser
     let collapsed=drag_edit::collapsed_group_ids(first).into_iter().filter(|g|suffix.contains(g)).collect::<Vec<_>>();
     for c in project.active().clips.iter().filter(|c|members.contains(&c.id)){
         let safe_link=linked_insert&&c.kind==crate::model::ClipKind::Audio&&c.detached_from.as_ref().is_some_and(|id|members.contains(id))
-            &&["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().all(|k|!c.extra.contains_key(*k));
+            &&["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords","concatTypographyLink"].iter().all(|k|!c.extra.contains_key(*k));
         if (protected(c)&&!safe_link&&!hierarchy_only)||locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
             return Err(refused("Compound contains locked, hidden or linked clips"));
         }
@@ -1578,6 +1899,21 @@ mod singleton_tests {
     }
 
     #[test]
+    fn compound_group_ids_cannot_collide_with_clip_or_track_ids(){
+        let mut clip_collision=Project::new();
+        let mut clip=Clip::blank("g","T1",ClipKind::Image,"still",0.0,2.0);
+        set_path(&mut clip,vec!["g".into()],vec!["g".into()]);
+        clip_collision.active_mut().clips.push(Arc::new(clip));
+        assert!(nodes(clip_collision.active()).is_err());
+
+        let mut track_collision=Project::new();
+        let mut clip=Clip::blank("clip","T1",ClipKind::Image,"still",0.0,2.0);
+        set_path(&mut clip,vec!["T1".into()],vec!["T1".into()]);
+        track_collision.active_mut().clips.push(Arc::new(clip));
+        assert!(nodes(track_collision.active()).is_err());
+    }
+
+    #[test]
     fn independent_parent_geometry_changes_window_without_moving_children() {
         let mut p=Project::new();
         let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
@@ -1691,6 +2027,19 @@ mod singleton_tests {
     }
 
     #[test]
+    fn compound_split_rejects_canvas_companions_with_different_source_timing(){
+        let mut project=Project::new();
+        let mut owner=Clip::blank("owner","T1",ClipKind::Image,"source",0.0,4.0);
+        let mut companion=Clip::blank("piece","T2",ClipKind::Image,"source",0.0,4.0);
+        companion.speed=2.0;
+        companion.extra.insert("canvasOwner".into(),serde_json::json!("owner"));
+        set_path(&mut owner,vec!["g".into()],vec!["g".into()]);
+        set_path(&mut companion,vec!["g".into()],vec!["g".into()]);
+        project.active_mut().clips.extend([Arc::new(owner),Arc::new(companion)]);
+        assert!(split_roots(project.active(),&["owner".into(),"piece".into()],2.0).is_err());
+    }
+
+    #[test]
     fn retime_caption_words_with_complete_source_scope(){
         let mut p=Project::new();
         let mut source=Clip::blank("source","T1",ClipKind::Image,"source",0.0,4.0);
@@ -1713,6 +2062,25 @@ mod singleton_tests {
         assert_eq!((words[1].start_ms,words[1].end_ms),(500,1500));
         assert_eq!(caption.extra["captionWords"],serde_json::to_value(words).unwrap());
         assert_eq!(caption.extra["gpuCaptionSource"],"source");
+    }
+
+    #[test]
+    fn retiming_parent_scales_transitions_owned_by_its_internal_timeline(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
+        set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
+        p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,Some("outer".into()),"left".into(),"right".into(),Some(transition),&[]).unwrap();
+        retime_parent(&mut p,"outer",2.0,&[]).unwrap();
+        let record=parent_transitions(p.active()).unwrap().remove("right").unwrap();
+        assert_eq!(record.transition.duration,0.25);
+        let boundary=parent_transition_boundary(p.active(),record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[]).unwrap();
+        assert!((boundary.seam-1.0).abs()<1e-6);
     }
 
     #[test]
@@ -1749,6 +2117,95 @@ mod singleton_tests {
             &std::collections::HashMap::from([("a".into(),"b".into())])).unwrap();
         let node=nodes(after.active()).unwrap().remove("g2").unwrap();
         assert_eq!((node.origin,node.duration),(12.0,3.0));
+    }
+
+    #[test]
+    fn parent_transitions_survive_complete_duplicate_and_clipboard_remapping(){
+        use crate::model::Transition;
+        let mut before=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
+        set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
+        before.active_mut().clips.extend([Arc::new(a.clone()),Arc::new(b.clone())]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut before,Some("outer".into()),"left".into(),"right".into(),Some(transition.clone()),&[]).unwrap();
+
+        let groups=std::collections::HashMap::from([
+            ("outer".into(),"outer-copy".into()),("left".into(),"left-copy".into()),("right".into(),"right-copy".into())]);
+        let clips=std::collections::HashMap::from([("a".into(),"a-copy".into()),("b".into(),"b-copy".into())]);
+        let mut duplicate=before.clone();
+        let mut ac=a.clone();ac.id="a-copy".into();ac.start=4.0;
+        set_path(&mut ac,vec!["left-copy".into(),"outer-copy".into()],vec!["left-copy".into(),"outer-copy".into()]);
+        let mut bc=b.clone();bc.id="b-copy".into();bc.start=6.0;
+        set_path(&mut bc,vec!["right-copy".into(),"outer-copy".into()],vec!["right-copy".into(),"outer-copy".into()]);
+        duplicate.active_mut().clips.extend([Arc::new(ac),Arc::new(bc)]);
+        copy_parent_styles(before.active(),duplicate.active_mut(),&groups,&clips).unwrap();
+        let copied=parent_transitions(duplicate.active()).unwrap();
+        assert_eq!(copied["right-copy"].scope_id.as_deref(),Some("outer-copy"));
+        assert_eq!(copied["right-copy"].outgoing_id,"left-copy");
+        assert_eq!(copied["right-copy"].transition,transition);
+
+        let mut clipboard=vec![a,b];
+        snapshot_clipboard_styles(before.active(),&mut clipboard).unwrap();
+        let raw=clipboard[0].extra.get(CLIPBOARD_STYLES_KEY).cloned().unwrap();
+        let mut pasted=Project::new();
+        pasted.active_mut().clips.extend(duplicate.active().clips.iter()
+            .filter(|c|c.id=="a-copy"||c.id=="b-copy").cloned());
+        paste_clipboard_styles(pasted.active_mut(),raw,&groups,&clips).unwrap();
+        let restored=parent_transitions(pasted.active()).unwrap();
+        assert_eq!(restored["right-copy"].outgoing_id,"left-copy");
+        assert_eq!(restored["right-copy"].transition,transition);
+    }
+
+    #[test]
+    fn deleting_a_parent_transition_surface_prunes_the_orphaned_record(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        p.active_mut().clips.extend([
+            Arc::new(Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0)),
+            Arc::new(Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0)),
+        ]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,None,"a".into(),"b".into(),Some(transition),&[]).unwrap();
+        p.active_mut().clips.retain(|clip|clip.id!="b");
+        prune_parent_transitions(p.active_mut());
+        assert!(parent_transitions(p.active()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parent_transition_rebinds_when_its_surfaces_are_grouped_and_ungrouped(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        p.active_mut().clips.extend([
+            Arc::new(Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0)),
+            Arc::new(Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0)),
+        ]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,None,"a".into(),"b".into(),Some(transition.clone()),&[]).unwrap();
+        for id in ["a","b"]{set_path(p.active_mut().clip_mut(id).unwrap(),vec!["g".into()],vec!["g".into()]);}
+        prune_parent_transitions(p.active_mut());
+        assert_eq!(parent_transitions(p.active()).unwrap()["b"].scope_id.as_deref(),Some("g"));
+        for id in ["a","b"]{set_path(p.active_mut().clip_mut(id).unwrap(),vec![],vec![]);}
+        prune_parent_transitions(p.active_mut());
+        let record=parent_transitions(p.active()).unwrap().remove("b").unwrap();
+        assert_eq!(record.scope_id,None);
+        assert_eq!(record.transition,transition);
+    }
+
+    #[test]
+    fn parent_geometry_cannot_clip_an_authored_parent_transition_window(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["outer".into()],vec!["outer".into()]);
+        set_path(&mut b,vec!["outer".into()],vec!["outer".into()]);
+        p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,Some("outer".into()),"a".into(),"b".into(),Some(transition),&[]).unwrap();
+        assert!(set_parent_geometry(&mut p,"outer",Some(CompoundGeometry{start:0.0,duration:2.1}),&[]).is_err());
+        assert_eq!(nodes(p.active()).unwrap()["outer"].duration,4.0);
     }
 
     #[test]
@@ -1789,7 +2246,7 @@ mod singleton_tests {
             let mut c=Clip::blank(id,"T1",ClipKind::Image,"layer",start,2.0);
             set_path(&mut c,vec!["outer".into()],vec!["outer".into()]);
             c.extra.insert("gpuCaptionSource".into(),serde_json::json!("source"));
-            c.extra.insert("concatTypographyLink".into(),serde_json::json!({"templateId":"master","instanceId":"instance","layerId":id}));
+            c.extra.insert("concatTypographyLink".into(),serde_json::json!({"id":"master","slot":0,"baseline":{}}));
             p.active_mut().clips.push(Arc::new(c));
         }
         mint.adopt_project(&p);
@@ -1831,6 +2288,64 @@ mod singleton_tests {
         set_path(&mut clip,vec!["g1".into()],vec!["g1".into()]);
         p.active_mut().clips.push(Arc::new(clip));
         assert!(split_roots(p.active(),&["a".into()],2.0).is_ok());
+    }
+
+    #[test]
+    fn splitting_exactly_on_a_parent_transition_promotes_it_to_the_new_parent_seam(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["outer".into()],vec!["outer".into()]);
+        set_path(&mut b,vec!["outer".into()],vec!["outer".into()]);
+        p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,Some("outer".into()),"a".into(),"b".into(),Some(transition.clone()),&[]).unwrap();
+        let before=p.active().clone();
+        let roots=split_roots(&before,&["a".into(),"b".into()],2.0).unwrap();
+        let mut after=before.clone();
+        let mut mint=IdMint::default();mint.adopt_project(&p);
+        finish_split(&before,&mut after,&mut mint,&roots,2.0).unwrap();
+        let records=parent_transitions(&after).unwrap();
+        assert_eq!(records.len(),1);
+        let record=records.values().next().unwrap();
+        assert_eq!(record.scope_id,None);
+        assert_eq!(record.outgoing_id,"outer");
+        assert_ne!(record.incoming_id,"outer");
+        assert_eq!(record.transition,transition);
+        assert!(parent_transition_boundary(&after,None,&record.outgoing_id,&record.incoming_id,&[]).is_ok());
+    }
+
+    #[test]
+    fn splitting_a_parent_rebinds_transition_to_the_right_side_boundary(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
+        set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
+        p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,Some("outer".into()),"left".into(),"right".into(),Some(transition.clone()),&[]).unwrap();
+        let before=p.active().clone();
+        let roots=split_roots(&before,&["a".into(),"b".into()],1.0).unwrap();
+        let mut after=before.clone();
+        after.clip_mut("a").unwrap().duration=1.0;
+        let mut right=before.clip("a").unwrap().clone();
+        right.id="a-right".into();right.start=1.0;right.duration=1.0;
+        after.clips.push(Arc::new(right));
+        let mut mint=IdMint::default();mint.adopt_project(&p);
+        finish_split(&before,&mut after,&mut mint,&roots,1.0).unwrap();
+        let records=parent_transitions(&after).unwrap();
+        assert_eq!(records.len(),1);
+        let record=records.get("right").unwrap();
+        let hierarchy=nodes(&after).unwrap();
+        let outer=hierarchy.values().find(|node|node.member_ids.contains(&"a-right".to_owned())&&node.member_ids.contains(&"b".to_owned())).unwrap();
+        let left=hierarchy.values().find(|node|node.member_ids.contains(&"a-right".to_owned())&&node.parent_id.as_deref()==Some(outer.id.as_str())).unwrap();
+        assert_eq!(record.scope_id.as_deref(),Some(outer.id.as_str()));
+        assert_eq!(record.outgoing_id,left.id);
+        assert_eq!(record.transition,transition);
+        assert!(parent_transition_boundary(&after,record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]).is_ok());
     }
 
     #[test]
@@ -1884,4 +2399,58 @@ mod singleton_tests {
             assert!(drag_edit::compound_anchor(p.active(), id).is_some());
         }
     }
+    
+    #[test]
+    fn retime_preserves_shorter_detached_audio_with_its_video(){
+        let mut project=Project::new();
+        let mut video=Clip::blank("video","T1",ClipKind::Video,"video-media",0.0,4.0);
+        let mut audio=Clip::blank("audio","T2",ClipKind::Audio,"audio-media",0.5,1.5);
+        audio.detached_from=Some("video".into());
+        set_path(&mut video,vec!["g".into()],vec!["g".into()]);
+        set_path(&mut audio,vec!["g".into()],vec!["g".into()]);
+        project.active_mut().clips.extend([Arc::new(video),Arc::new(audio)]);
+        assert!(retime_parent(&mut project,"g",2.0,&[]).unwrap().applied);
+        let video=project.active().clip("video").unwrap();
+        let audio=project.active().clip("audio").unwrap();
+        assert!((video.duration-2.0).abs()<1e-6);
+        assert!((audio.start-0.25).abs()<1e-6);
+        assert!((audio.duration-0.75).abs()<1e-6);
+        assert!((audio.speed-2.0).abs()<1e-6);
+        assert_eq!(audio.detached_from.as_deref(),Some("video"));
+    }
+
+    #[test]
+    fn split_accepts_shorter_detached_audio_when_both_dependencies_are_selected(){
+        let mut project=Project::new();
+        let mut video=Clip::blank("video","T1",ClipKind::Video,"video-media",0.0,4.0);
+        let mut audio=Clip::blank("audio","T2",ClipKind::Audio,"audio-media",0.5,1.5);
+        audio.detached_from=Some("video".into());
+        set_path(&mut video,vec!["g".into()],vec!["g".into()]);
+        set_path(&mut audio,vec!["g".into()],vec!["g".into()]);
+        project.active_mut().clips.extend([Arc::new(video),Arc::new(audio)]);
+        let roots=split_roots(project.active(),&["video".into(),"audio".into()],2.0).unwrap();
+        assert!(roots.contains("g"));
+    }
+
+    #[test]
+    fn generic_compound_child_edits_protect_linked_typography(){
+        let mut project=Project::new();
+        let mut title=Clip::blank("title","T1",ClipKind::Text,"",0.0,2.0);
+        title.extra.insert("concatTypographyLink".into(),serde_json::json!({
+            "id":"master","slot":0,"baseline":{}
+        }));
+        let mut background=Clip::blank("background","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut title,vec!["g".into()],vec!["g".into()]);
+        set_path(&mut background,vec!["g".into()],vec!["g".into()]);
+        project.active_mut().clips.extend([Arc::new(title),Arc::new(background)]);
+        let mut mint=IdMint::default();mint.adopt_project(&project);
+        let before=project.clone();
+        let result=apply(&mut project,&mut mint,"g",&[],Command::SetClipTransform{
+            clip_id:"title".into(),scale:Some(1.2),offset_x:None,offset_y:None,
+            rotation:None,stretch_x:None,stretch_y:None
+        });
+        assert!(result.is_err());
+        assert_eq!(project,before);
+    }
+
 }

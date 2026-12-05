@@ -182,7 +182,10 @@ pub fn document_read_error(document: &Value) -> String {
 fn read_checked(document: &Value) -> Result<Project, String> {
     let document = migrate(document).ok_or("Unsupported or invalid project document")?;
     let compound = document.get("timelines").and_then(Value::as_array)
-        .is_some_and(|ts| ts.iter().any(|t| t.get(crate::compound::PARENT_STYLES_KEY).is_some()));
+        .is_some_and(|ts| ts.iter().any(|t|
+            t.get(crate::compound::PARENT_STYLES_KEY).is_some()
+                ||t.get(crate::compound::PARENT_GEOMETRY_KEY).is_some()
+                ||t.get(crate::compound::PARENT_TRANSITIONS_KEY).is_some()));
     let project: Project = if compound {
         let project = serde_json::from_value(Value::Object(document.clone()))
             .map_err(|e| format!("Invalid compound project: {e}"))?;
@@ -199,14 +202,16 @@ fn read_checked(document: &Value) -> Result<Project, String> {
 // legacy grouping-only documents and unresolved on-disk media paths readable.
 // Malformed appearance values remain on disk; refuse a lossy open.
 fn check_compound_document(document: &Map<String, Value>, project: &Project) -> Result<(), String> {
-    use crate::compound::{nodes, PARENT_STYLES_KEY};
+    use crate::compound::{PARENT_STYLES_KEY, PARENT_GEOMETRY_KEY, PARENT_TRANSITIONS_KEY};
     use crate::drag_edit::{GROUP_ANCESTORS_KEY, GROUP_KEY};
     use crate::model::ClipKind;
 
     let Some(timelines) = document.get("timelines").and_then(Value::as_array) else {
         return Ok(());
     };
-    for raw in timelines.iter().filter(|t| t.get(PARENT_STYLES_KEY).is_some()) {
+    for raw in timelines.iter().filter(|t|
+        t.get(PARENT_STYLES_KEY).is_some()||t.get(PARENT_GEOMETRY_KEY).is_some()
+            ||t.get(PARENT_TRANSITIONS_KEY).is_some()) {
         let Some(id) = raw.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
             return Err("Compound timeline has no ID".into());
         };
@@ -258,16 +263,9 @@ fn check_compound_document(document: &Map<String, Value>, project: &Project) -> 
                 }
             }
         }
-        // Reuse the authoritative hierarchy checks (timing, depth, cycles,
-        // and conflicting parents) rather than creating another graph.
-        if nodes(timeline).is_err() {
-            return Err("Invalid compound hierarchy (timing, cycle, depth or conflicting parents)".into());
-        }
-        // Refuse corrupt styles rather than letting a legacy flattening
-        // fallback silently remove parent appearance. The source stays intact.
-        // The shared render descriptor builder also enforces active depth.
-        // Preserve its specific diagnostic for recovery rather than masking it.
-        crate::compound::render_specs(timeline).map_err(|error| error.to_string())?;
+        // Reuse the authoritative hierarchy and parent-owned transition
+        // validators; never let a tolerant reader discard malformed metadata.
+        crate::compound::validate_parent_contract(timeline).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -463,4 +461,26 @@ pub fn to_document(settings: &DocumentSettings, project: &Project) -> Value {
     let mut document = Value::Object(document);
     crate::motion_wire::compact_document(&mut document);
     document
+}
+
+ 
+#[cfg(test)]
+mod compound_persistence_tests {
+    use super::*;
+    use crate::model::ClipKind;
+
+    #[test]
+    fn geometry_only_compound_documents_are_strictly_validated(){
+        let mut project=Project::new();
+        let mut title=Clip::blank("title","T1",ClipKind::Text,"",0.0,2.0);
+        title.extra.insert(crate::drag_edit::GROUP_KEY.into(),Value::String("g".into()));
+        project.active_mut().clips.push(Arc::new(title));
+        project.active_mut().extra.insert(crate::compound::PARENT_GEOMETRY_KEY.into(),
+            serde_json::json!({"g":{"start":0.0,"duration":2.0}}));
+        let valid=serde_json::to_value(&project).unwrap();
+        assert!(read_checked(&valid).is_ok());
+        let mut invalid=valid;
+        invalid["timelines"][0][crate::compound::PARENT_GEOMETRY_KEY]["g"]["duration"]=Value::from(0.0);
+        assert!(read_checked(&invalid).is_err());
+    }
 }

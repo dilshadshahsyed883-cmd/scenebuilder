@@ -323,6 +323,46 @@ mod headless_production_tests {
     }
 
     #[test]
+    fn headless_compound_parent_timing_uses_revision_bound_native_batch_and_undo(){
+        let tmp=tempfile::tempdir().unwrap();
+        let mut api=Api::with_dirs(AppDirs{config:tmp.path().join("config"),data:tmp.path().join("data")},Arc::new(|_|{}));
+        api.restrict_writes_to(vec![tmp.path().to_path_buf()]);
+        let mut b=Headless::with_api(api);
+        let location=tmp.path().to_string_lossy().into_owned();
+        let path=tmp.path().join("Cut").to_string_lossy().into_owned();
+        b.call(Request::ProjectCreate{location,name:"Cut".into(),video:None}).unwrap();
+        let add=|b:&mut Headless,item:Value|->String{
+            b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,"command":{"op":"addMedia","item":item}})).unwrap()).unwrap()["createdId"].as_str().unwrap().to_owned()
+        };
+        let media=add(&mut b,json!({"path":"/nowhere/still.png","name":"still.png","kind":"image","width":640,"height":360,"hasAudio":false,"audioTracks":[]}));
+        let first=b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,"command":{"op":"addClipAtFirstFree","mediaId":media,"start":0}})).unwrap()).unwrap()["createdId"].as_str().unwrap().to_owned();
+        let second=b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,"command":{"op":"addClipAtFirstFree","mediaId":media,"start":0}})).unwrap()).unwrap()["createdId"].as_str().unwrap().to_owned();
+        b.call(serde_json::from_value(json!({"method":"edit.apply","path":path,"command":{
+            "op":"setClipGroup","clipIds":[first,second],"lockedTracks":[],"grouped":true
+        }})).unwrap()).unwrap();
+        b.call(Request::ProjectSave{path:path.clone(),name:None}).unwrap();
+        let before=b.call(Request::ProjectGet{path:path.clone()}).unwrap();
+        let group=crate::production::active(&before).unwrap()["clips"][0]["concatClipGroup"].as_str().unwrap().to_owned();
+        let mut batch=json!({"path":path,"expectedRevision":crate::production::revision(&before["project"]),
+            "dryRun":true,"requireAll":true,"operations":[
+                {"action":"native_commands","commands":[{"op":"setCompoundGeometry","groupId":group,"geometry":{"start":0.0,"duration":1.0}}]},
+                {"action":"native_commands","commands":[{"op":"retimeCompound","groupId":group,"factor":2.0}]}
+            ]});
+        let dry=crate::production::run("batch_edit",batch.clone(),&mut b).unwrap();
+        assert_eq!(b.call(Request::ProjectGet{path:path.clone()}).unwrap()["project"],before["project"]);
+        batch["dryRun"]=json!(false);
+        batch["expectedCandidateRevision"]=dry["batchReport"]["candidateRevision"].clone();
+        let applied=crate::production::run("batch_edit",batch,&mut b).unwrap();
+        assert_eq!(applied["batchReport"]["singleUndo"],true);
+        let after=b.call(Request::ProjectGet{path:path.clone()}).unwrap();
+        let timeline=crate::production::active(&after).unwrap();
+        let duration=timeline["concatCompoundGeometryV1"][group]["duration"].as_f64().unwrap();
+        assert!((duration-0.5).abs()<1e-6);
+        assert_eq!(b.call(Request::EditUndo{path:path.clone()}).unwrap()["project"],before["project"]);
+        b.call(Request::ProjectClose{path,save:false}).unwrap();
+    }
+
+    #[test]
     fn headless_recipe_batch_dry_run_commit_and_undo() {
         let tmp=tempfile::tempdir().unwrap();
         let mut api=Api::with_dirs(AppDirs{config:tmp.path().join("config"),data:tmp.path().join("data")},Arc::new(|_|{}));

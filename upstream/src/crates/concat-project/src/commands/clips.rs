@@ -20,6 +20,8 @@ fn invalid_geometry()->CommandError {
     CommandError::UnsafeEdit{reason:"Edit exceeds native timeline bounds".into()}
 }
 
+
+
 /// Applies one of this module's commands. Any other is a routing error.
 pub(super) fn apply(
     project: &mut Project,
@@ -74,6 +76,7 @@ pub(super) fn apply_with_locks(
                 }
                 ids.insert(source.id.clone(), next.next("c"));
             }
+            crate::compound::validate_copy_dependencies(&copies)?;
             let mut snapshot: Option<serde_json::Value> = None;
             let mut last = None;
             let mut groups=std::collections::HashMap::<String,String>::new();
@@ -111,7 +114,7 @@ pub(super) fn apply_with_locks(
             // Clipboard clips may have originated on another timeline. Group
             // IDs are project-wide; import only complete copied source groups.
             if let Some(raw)=snapshot{
-                crate::compound::paste_clipboard_styles(staged.active_mut(),raw,&groups)?;
+                crate::compound::paste_clipboard_styles(staged.active_mut(),raw,&groups,&ids)?;
             }else{
                 for source in &project.timelines {
                     if !source.clips.iter().any(|c| ids.contains_key(&c.id)) { continue; }
@@ -1532,5 +1535,18 @@ mod timeline_guard_tests {
         assert!(editable_lane(p.active(),"T1",&[]));
         p.active_mut().tracks.iter_mut().find(|t|t.id=="T1").unwrap().visible=false;
         assert!(!editable_lane(p.active(),"T1",&[]));
+    }
+    #[test]
+    fn copying_detached_audio_requires_its_video_source() {
+        let video=Clip::blank("video","T1",ClipKind::Video,"video-media",0.0,4.0);
+        let mut audio=Clip::blank("audio","T2",ClipKind::Audio,"audio-media",0.5,1.5);
+        audio.detached_from=Some("video".into());
+        assert!(crate::compound::validate_copy_dependencies(&[audio.clone()]).is_err());
+        assert!(crate::compound::validate_copy_dependencies(&[video.clone(),audio.clone()]).is_ok());
+        let mut outside=audio.clone();outside.start=3.5;outside.duration=1.0;
+        assert!(crate::compound::validate_copy_dependencies(&[video.clone(),outside]).is_err());
+        let mut wrong_path=audio.clone();
+        wrong_path.extra.insert(crate::drag_edit::GROUP_KEY.into(),serde_json::json!("other"));
+        assert!(crate::compound::validate_copy_dependencies(&[video,wrong_path]).is_err());
     }
 }

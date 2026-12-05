@@ -320,23 +320,26 @@ impl Editor {
             self.mint = before_mint;
             return Err(error);
         }
-        // Validate the final hierarchy after structural changes, including
-        // scoped paste/duplication and reparenting. Never publish a timeline
-        // the shared desktop/CUDA render contract would refuse.
+        // Prune stale parent IDs after the native mutation succeeds, then
+        // validate every changed parent metadata family before publishing.
+        for timeline in &mut self.project.timelines {
+            if timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY)
+                ||timeline.extra.contains_key(crate::compound::PARENT_GEOMETRY_KEY)
+                ||timeline.extra.contains_key(crate::compound::PARENT_TRANSITIONS_KEY){
+                crate::compound::prune_orphan_styles(std::sync::Arc::make_mut(timeline));
+            }
+        }
         let compound_error = self.project.timelines.iter().filter(|timeline| {
-            timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY)
-                && !before.timelines.iter().find(|old| old.id == timeline.id)
-                    .is_some_and(|old| std::sync::Arc::ptr_eq(old, timeline))
-        }).find_map(|timeline| crate::compound::render_specs(timeline).err());
+            let has_parent_metadata=timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY)
+                ||timeline.extra.contains_key(crate::compound::PARENT_GEOMETRY_KEY)
+                ||timeline.extra.contains_key(crate::compound::PARENT_TRANSITIONS_KEY);
+            has_parent_metadata && !before.timelines.iter().find(|old| old.id == timeline.id)
+                .is_some_and(|old| std::sync::Arc::ptr_eq(old, timeline))
+        }).find_map(|timeline| crate::compound::validate_parent_contract(timeline).err());
         if let Some(error) = compound_error {
             self.project = before;
             self.mint = before_mint;
             return Err(error);
-        }
-        for timeline in &mut self.project.timelines {
-            if timeline.extra.contains_key(crate::compound::PARENT_STYLES_KEY) {
-                crate::compound::prune_orphan_styles(std::sync::Arc::make_mut(timeline));
-            }
         }
         if clean_tracks && before.active().id == self.project.active().id {
             // Prune only lanes vacated by this edit. Preserve intentionally

@@ -38,6 +38,7 @@ fn native_commands_schema() -> Value {
     let clip=json!({"type":"string","minLength":1,"maxLength":128});
     let moves=json!({"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}});
     json!({"type":"array","minItems":1,"maxItems":MAX_NATIVE_COMMANDS,"items":{"oneOf":[
+        {"type":"object","properties":{"op":{"const":"setParentTransition"},"scopeId":{"oneOf":[{"type":"null"},clip]},"outgoingId":clip,"incomingId":clip,"transition":{"oneOf":[{"type":"null"},{"type":"object","properties":{"id":clip,"duration":{"type":"number","minimum":0.1,"maximum":86400},"intensity":{"type":"number","minimum":0,"maximum":1},"params":{"type":"object","maxProperties":64,"additionalProperties":{"type":"number"}}},"required":["id","duration"],"additionalProperties":false}]}}, "required":["op","scopeId","outgoingId","incomingId","transition"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"setCompoundGeometry"},"groupId":clip,"geometry":{"oneOf":[{"type":"null"},{"type":"object","properties":{"start":{"type":"number","minimum":0},"duration":{"type":"number","minimum":0.016666666666666666}},"required":["start","duration"],"additionalProperties":false}]}},"required":["op","groupId","geometry"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"retimeCompound"},"groupId":clip,"factor":{"type":"number","minimum":0.0625,"maximum":16}},"required":["op","groupId","factor"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"applyCompoundMotion"},"groupId":clip,"mode":{"enum":["preset","smart_preset","slots","clear","unified"]},"presetId":clip,"presetIndex":{"type":"integer","minimum":0,"maximum":58},"settings":{"type":"object"}},"required":["op","groupId","mode"],"additionalProperties":false},
@@ -63,8 +64,18 @@ pub fn native_command_targets(commands:&Value)->Result<Vec<String>,ApiError> {
     crate::schema::check(&contract,commands,&contract,"commands")
         .map_err(|_|ApiError::invalid("Invalid or unsupported native command"))?;
     let rows=commands.as_array().ok_or_else(||ApiError::invalid("Expected commands"))?;
-    if rows.iter().any(|c|matches!(c["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"|"retimeCompound"|"setCompoundGeometry"))) {
-        if rows.len()!=1 {return Err(ApiError::invalid("Parent style must be a separate native command group"));}
+    if rows.iter().any(|c|matches!(c["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"|"retimeCompound"|"setCompoundGeometry"|"setParentTransition"))) {
+        if rows.len()!=1 {return Err(ApiError::invalid("Parent operations must be issued as a separate native command group"));}
+        if rows[0]["op"]=="setParentTransition"{
+            if rows[0]["transition"].as_object().is_some_and(|object|
+                object.keys().any(|key|!matches!(key.as_str(),"id"|"duration"|"intensity"|"params"))
+                    ||!object.contains_key("id")||!object.contains_key("duration")){
+                return Err(ApiError::invalid("Parent transition accepts only id, duration, intensity and params"));
+            }
+            let transition:Option<concat_project::model::Transition>=serde_json::from_value(rows[0]["transition"].clone()).map_err(|e|ApiError::invalid(e.to_string()))?;
+            if let Some(value)=transition{concat_project::compound::validate_parent_transition(&value).map_err(|e|ApiError::invalid(e.to_string()))?;}
+            return Ok(vec![]);
+        }
         if rows[0]["op"]=="setCompoundGeometry"{
             let geometry:Option<concat_project::compound::CompoundGeometry>=serde_json::from_value(rows[0]["geometry"].clone()).map_err(|e|ApiError::invalid(e.to_string()))?;
             if let Some(geometry)=geometry{geometry.validate().map_err(|e|ApiError::invalid(e.to_string()))?;}
@@ -506,6 +517,7 @@ fn compact_page(view:&Value,offset:usize,limit:usize)->Result<Value,ApiError>{
             "parentGroupId":members.first().and_then(|c|{let inner=c["concatClipGroupAncestors"].as_array()?;let at=inner.iter().position(|g|g.as_str()==Some(*group))?;inner.get(at+1).or_else(||c.get("concatClipGroup"))}),
             "parentStyle":t["concatCompoundStylesV1"][*group],
             "parentGeometry":t["concatCompoundGeometryV1"][*group],
+            "parentTransitions":t["concatCompoundTransitionsV1"],
             "parentCompositing":!t["concatCompoundStylesV1"][*group].is_null()||!t["concatCompoundGeometryV1"][*group].is_null(),
             "editable":members.iter().all(|c|view["editableTrackIds"].as_array().is_some_and(|ids|ids.contains(&c["trackId"]))),
             "collapsed":members.iter().all(|c|c["concatCollapsedGroups"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(*group)))||c["concatClipGroup"].as_str()==Some(*group)&&c["concatGroupCollapsed"]==true),
@@ -517,7 +529,7 @@ fn compact_page(view:&Value,offset:usize,limit:usize)->Result<Value,ApiError>{
     let overlay_groups:Vec<_>=overlay_groups.into_iter().skip(offset).take(limit).collect();
     let group_count=hierarchy.len();
     let next=offset.saturating_add(limit);
-    Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"overlayGroupCount":overlay_group_count,"overlayGroups":overlay_groups,"clipGroups":clip_groups,"clipGroupCount":group_count,"groupOffset":offset,"nextGroupOffset":(next<group_count.max(overlay_group_count)).then_some(next),"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
+    Ok(json!({"project":view["settings"],"timelineId":t["id"],"duration":clips.iter().map(clip_end).fold(0.0,f64::max),"totalClips":clips.len(),"overlayGroupCount":overlay_group_count,"overlayGroups":overlay_groups,"clipGroups":clip_groups,"clipGroupCount":group_count,"parentTransitions":t["concatCompoundTransitionsV1"],"groupOffset":offset,"nextGroupOffset":(next<group_count.max(overlay_group_count)).then_some(next),"originalKinds":kinds,"generatedCanvasClips":generated,"mediaCount":p["media"].as_array().map_or(0,Vec::len),"canvasPresetCount":canvas,"effects":effects,"transitions":transitions,"generatedMotion":motion,"tracks":tracks,"canUndo":view["canUndo"],"canRedo":view["canRedo"],"captionPreset":p["captionPreset"],"gpuCaptionRequest":p["gpuCaptionRequest"],"hasCBuilderPlanning":p.get("cBuilderPlanning").is_some()}))
 }
 fn select(view:&Value,args:&Value)->Result<Value,ApiError>{
     select_with_scope(view,args,false)
@@ -602,8 +614,7 @@ fn validate(view:&Value)->Result<Value,ApiError>{
     let compound_validation=serde_json::from_value::<concat_project::model::Project>(view["project"].clone())
         .map_err(|e|e.to_string()).and_then(|p|{
             let timeline=p.active();
-            concat_project::compound::nodes(timeline).map_err(|e|e.to_string())?;
-            concat_project::compound::render_specs(timeline).map(|_|()).map_err(|e|e.to_string())
+            concat_project::compound::validate_parent_contract(timeline).map_err(|e|e.to_string())
         });
     let mut lanes:BTreeMap<&str,Vec<&Value>>=BTreeMap::new();for c in clips.iter().filter(|c|original(c)){lanes.entry(c["trackId"].as_str().unwrap_or("")).or_default().push(c);}
     let(mut gaps,mut overlaps)=(Vec::new(),Vec::new());let(mut gap_count,mut overlap_count)=(0,0);
@@ -743,6 +754,40 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
             let ids=native_command_targets(&op["commands"])?;
             let commands=op["commands"].as_array().expect("validated commands");
+            if commands[0]["op"]=="setParentTransition" {
+                if op.get("compoundGroupId").is_some(){return Err(ApiError::invalid("Parent transition cannot use child scope"));}
+                let scope=commands[0]["scopeId"].as_str();
+                if let Some(scope_id)=scope {
+                    if !clips.iter().any(|c|c["concatClipGroup"].as_str()==Some(scope_id)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(scope_id)))) {
+                        return Err(ApiError::invalid("Parent transition scope does not exist"));
+                    }
+                }
+                let surface_parent=|id:&str|->Option<Option<String>>{
+                    if let Some(clip)=clips.iter().find(|c|c["id"].as_str()==Some(id)){
+                        let parent=clip["concatClipGroupAncestors"].as_array().and_then(|a|a.first())
+                            .and_then(Value::as_str).or_else(||clip["concatClipGroup"].as_str()).map(str::to_owned);
+                        return Some(parent);
+                    }
+                    let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"].as_str()==Some(id)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(id)))).collect();
+                    if members.is_empty(){return None;}
+                    let parent=members.iter().find_map(|c|{
+                        let ancestors=c["concatClipGroupAncestors"].as_array()?;
+                        let at=ancestors.iter().position(|g|g.as_str()==Some(id))?;
+                        ancestors.get(at+1).and_then(Value::as_str).or_else(||c["concatClipGroup"].as_str()).map(str::to_owned)
+                    });
+                    Some(parent)
+                };
+                for field in ["outgoingId","incomingId"] {
+                    let id=commands[0][field].as_str().ok_or_else(||ApiError::invalid("Missing parent transition surface"))?;
+                    let members:Vec<_>=clips.iter().filter(|c|c["id"].as_str()==Some(id)||c["concatClipGroup"].as_str()==Some(id)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(id)))).collect();
+                    if members.is_empty()||members.iter().any(|c|c["trackId"].as_str().is_none_or(|t|!editable.contains(t))) {
+                        return Err(ApiError::invalid("Parent transition surface is missing or contains a locked or hidden track"));
+                    }
+                    if surface_parent(id).map(|parent|parent.as_deref())!=Some(scope){return Err(ApiError::invalid("Parent transition surfaces must share the specified parent scope"));}
+                }
+                report.push(json!({"operation":index,"action":op["action"],"requested":1,"selected":1}));
+                operations.push(op.clone());continue;
+            }
             if matches!(commands[0]["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"|"retimeCompound"|"setCompoundGeometry")) {
                 if op.get("compoundGroupId").is_some(){return Err(ApiError::invalid("Parent edit cannot use child scope"));}
                 let group=commands[0]["groupId"].as_str().ok_or_else(||ApiError::invalid("Missing parent ID"))?;
@@ -905,7 +950,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             concat_api::typography::placement(args)?
         },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","groupDiscovery":{"tool":"project_summary","offset":"groupOffset","limit":"groupLimit","next":"nextGroupOffset"},"compoundParentEditing":{"tool":"batch_edit","action":"native_commands","op":"setCompoundStyle","presetOps":["applyCompoundMotion","applyCompoundEffect"],"geometryOp":"setCompoundGeometry","geometry":"{start,duration} in seconds; null resets to child bounds","target":"groupId","style":"Complete CompoundStyle object; null disables, empty object resets to identity","keyframeTime":"normalized parent progress 0..1"},"clipDiscovery":{"tool":"clips_select","compoundScope":"compoundGroupId","kinds":["image","video","both","text","audio","shape","layer","overlay","any"]},"timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"musicDucking":{"tool":"edit_apply","command":{"op":"applyMusicDucking","musicClipIds":["MUSIC_CLIP_ID"],"narrationClipIds":["NARRATION_CLIP_ID"],"duckGain":0.25,"attackSeconds":0.25,"releaseSeconds":0.5},"speechCommand":{"op":"applySpeechDucking","musicClipIds":["MUSIC_CLIP_ID"],"narrationClipIds":["NARRATION_CLIP_ID"],"duckGain":0.25,"attackSeconds":0.25,"releaseSeconds":0.5,"thresholdDb":-38,"minimumSpeechSeconds":0.12},"mode":"clip timing or decoded RMS narration activity","speechBatchSupported":false,"speechAnalysis":"host worker in GUI/live, snapshot-checked commit; headless analyzes on its request thread","output":"editable volume keys","existingVolumeKeys":"manual keys refused; intact owned keys replaceable","clearCommand":{"op":"clearMusicDucking","musicClipIds":["MUSIC_CLIP_ID"]},"dynamic":"refreshes intact owned keys on movement and supported trim/split/merge/retime; fully copied selections remap ownership; music-only copies retain independent baked keys"},"audioExtraction":{"tool":"edit_apply","command":{"op":"extractAudio","clipId":"<video clip id>"},"compoundCommand":{"op":"editCompoundChildren","groupId":"GROUP_ID","lockedTracks":[],"command":{"op":"extractAudio","clipId":"CHILD_ID"}},"independent":true,"physicalAsset":true,"batchSupported":false},"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","editableSceneTemplates":{"discover":{"tool":"preset_catalogue","family":"overlay","includeSettings":true,"parameters":"templateParameters"},"save":{"tool":"overlay_preset_library","mode":"save","source":"groupId","typography":"true for authored text or text composition; groupId may name a standalone text clip"},"apply":{"tool":"batch_edit","action":"overlay_add","presetId":"custom:<name>","overrides":"templateOverrides","asTemplate":true,"linkTemplate":"Optional true; persistent master identity and override-safe initial paint baseline","overrideFields":["layerIndex","field","value"],"media":"same-kind imported mediaId","background":"replace existing background image/video or shape fill by layer index"},"updateInstance":{"tool":"batch_edit","action":"overlay_group","mode":"parameters","groupId":"exact compound group ID or standalone authored text ID for style/link fields","parameters":[{"clipId":"CHILD_ID","field":"content","value":"New text"}],"fields":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle","typographyLink","typographySync"],"typographyLink":"JSON id and slot; null detaches. Native snapshot records last style.","typographySync":"JSON id, slot and style; preserves individually changed fields.","textStyle":"JSON string containing style-only fields; preserves text content and timing","motionStyle":"JSON string with scale, offsetX, offsetY, rotation, opacity and optional normalized keys; text and shapes only, refuses existing motion","media":"imported PNG or video; slot duration retained; gradient layers require overlay_gradient_edit","background":"existing shape paint, text background, media layer or static blur radius; no flattening","scope":"explicit member IDs; native isolated compound editing"},"preserves":"saved recipe, native keys and hierarchy","verification":"source contract only; deployed GPU compatibility separate"},"overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":{"action":"bulk_animation","modes":["unified","unified_random","unified_favorites","unified_remove"],"settings":{"phase":"in|out|combo"},"timing":"automatic","minimumRelativeScale":1.0,"comboMaximumSeconds":7.0},"smartMotion":{"action":"bulk_animation","modes":["smart_apply","smart_random","smart_favorites"],"catalogue":"animation rows with family canvas-motion","relativeScale":"At least 1.0, automatically bounded by native geometry and transform limits","backgroundAndMask":"preserved","legacyStyledMotion":"refused until explicitly cleared","gpuVerified":false},"gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","groupDiscovery":{"tool":"project_summary","offset":"groupOffset","limit":"groupLimit","next":"nextGroupOffset"},"compoundParentEditing":{"tool":"batch_edit","action":"native_commands","op":"setCompoundStyle","presetOps":["applyCompoundMotion","applyCompoundEffect"],"geometryOp":"setCompoundGeometry","geometry":"{start,duration} in seconds; null resets to child bounds","transitionOp":"setParentTransition","transitionFields":["scopeId","outgoingId","incomingId","transition"],"target":"groupId or parent boundary surfaces","style":"Complete CompoundStyle object; null disables, empty object resets to identity","keyframeTime":"normalized parent progress 0..1"},"clipDiscovery":{"tool":"clips_select","compoundScope":"compoundGroupId","kinds":["image","video","both","text","audio","shape","layer","overlay","any"]},"timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"musicDucking":{"tool":"edit_apply","command":{"op":"applyMusicDucking","musicClipIds":["MUSIC_CLIP_ID"],"narrationClipIds":["NARRATION_CLIP_ID"],"duckGain":0.25,"attackSeconds":0.25,"releaseSeconds":0.5},"speechCommand":{"op":"applySpeechDucking","musicClipIds":["MUSIC_CLIP_ID"],"narrationClipIds":["NARRATION_CLIP_ID"],"duckGain":0.25,"attackSeconds":0.25,"releaseSeconds":0.5,"thresholdDb":-38,"minimumSpeechSeconds":0.12},"mode":"clip timing or decoded RMS narration activity","speechBatchSupported":false,"speechAnalysis":"host worker in GUI/live, snapshot-checked commit; headless analyzes on its request thread","output":"editable volume keys","existingVolumeKeys":"manual keys refused; intact owned keys replaceable","clearCommand":{"op":"clearMusicDucking","musicClipIds":["MUSIC_CLIP_ID"]},"dynamic":"refreshes intact owned keys on movement and supported trim/split/merge/retime; fully copied selections remap ownership; music-only copies retain independent baked keys"},"audioExtraction":{"tool":"edit_apply","command":{"op":"extractAudio","clipId":"<video clip id>"},"compoundCommand":{"op":"editCompoundChildren","groupId":"GROUP_ID","lockedTracks":[],"command":{"op":"extractAudio","clipId":"CHILD_ID"}},"independent":true,"physicalAsset":true,"batchSupported":false},"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","editableSceneTemplates":{"discover":{"tool":"preset_catalogue","family":"overlay","includeSettings":true,"parameters":"templateParameters"},"save":{"tool":"overlay_preset_library","mode":"save","source":"groupId","typography":"true for authored text or text composition; groupId may name a standalone text clip"},"apply":{"tool":"batch_edit","action":"overlay_add","presetId":"custom:<name>","overrides":"templateOverrides","asTemplate":true,"linkTemplate":"Optional true; persistent master identity and override-safe initial paint baseline","overrideFields":["layerIndex","field","value"],"media":"same-kind imported mediaId","background":"replace existing background image/video or shape fill by layer index"},"updateInstance":{"tool":"batch_edit","action":"overlay_group","mode":"parameters","groupId":"exact compound group ID or standalone authored text ID for style/link fields","parameters":[{"clipId":"CHILD_ID","field":"content","value":"New text"}],"fields":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle","typographyLink","typographySync"],"typographyLink":"JSON id and slot; null detaches. Native snapshot records last style.","typographySync":"JSON id, slot and style; preserves individually changed fields.","textStyle":"JSON string containing style-only fields; preserves text content and timing","motionStyle":"JSON string with scale, offsetX, offsetY, rotation, opacity and optional normalized keys; text and shapes only, refuses existing motion","media":"imported PNG or video; slot duration retained; gradient layers require overlay_gradient_edit","background":"existing shape paint, text background, media layer or static blur radius; no flattening","scope":"explicit member IDs; native isolated compound editing"},"preserves":"saved recipe, native keys and hierarchy","verification":"source contract only; deployed GPU compatibility separate"},"overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":{"action":"bulk_animation","modes":["unified","unified_random","unified_favorites","unified_remove"],"settings":{"phase":"in|out|combo"},"timing":"automatic","minimumRelativeScale":1.0,"comboMaximumSeconds":7.0},"smartMotion":{"action":"bulk_animation","modes":["smart_apply","smart_random","smart_favorites"],"catalogue":"animation rows with family canvas-motion","relativeScale":"At least 1.0, automatically bounded by native geometry and transform limits","backgroundAndMask":"preserved","legacyStyledMotion":"refused until explicitly cleared","gpuVerified":false},"gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     // Discovery metadata only: the existing native schemas and execution paths remain authoritative.
@@ -914,6 +959,12 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         parent["selection"] = json!({"tool":"project_summary","collection":"clipGroups","id":"groupId","changesGuiSelection":false,"parentField":"parentGroupId","membersField":"clipIds","styleField":"parentStyle","geometryField":"parentGeometry","compositingField":"parentCompositing","editableField":"editable","timeFields":["start","end"]});
         parent["operationEnvelope"] = json!({"action":"native_commands","commands":[{"op":"setCompoundStyle","groupId":"GROUP_ID","style":{"opacity":0.8}}]});
         parent["scopeRule"] = json!("One parent command per native_commands operation; groupId inside command; omit compoundGroupId on operation. Locked or hidden member tracks refuse parent edits.");
+        parent["timing"] = json!({
+            "geometryCommand":{"op":"setCompoundGeometry","fields":{"start":"Absolute timeline seconds","duration":"Visible parent duration"},"semantics":"Independent parent window; trims or shifts the visible parent without rewriting child clip timing. geometry:null restores content-derived bounds."},
+            "retimeCommand":{"op":"retimeCompound","factorRange":[0.0625,16],"semantics":"Relative parent speed. Child starts and durations, media rates, speed curves, fades, caption word timings, nested parent windows and animation clocks follow one affine mapping. Internal parent transitions scale with the retimed subtree; external parent seams must still meet."},
+            "timeFields":["start","end","contentStart","contentEnd"],
+            "dependencyRules":["Detached audio may be shorter but remains inside its linked video and shares its compound path","Caption sources and canonical word timings remain valid","Canvas owners and generated companions stay aligned","Linked typography metadata is preserved and generic child edits cannot detach it"]
+        });
         parent["maxActiveRenderDepth"] = json!(16);
         parent["styleFields"] = json!(["scale","offsetX","offsetY","rotation","stretchX","stretchY","opacity","keys","effects","mask","motion"]);
         parent["reset"] = json!({"identityStyle":{},"disableStyle":null,"ungroups":false,"note":"Both replace the entire parent style; copy existing fields for a partial appearance change."});
@@ -924,7 +975,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         let profile: Value = serde_json::from_str(include_str!("../../../../../cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json")).map_err(|e| ApiError::failed(e.to_string()))?;
         parent["namedFilterIds"] = profile["filters"].clone();
         parent["motion"] = json!({"op":"applyCompoundMotion","modes":["preset","smart_preset","slots","clear","unified"],"catalogueFamily":"animation","presetIndexRange":[0,58],"presetSelector":"Exactly one of presetId or presetIndex in preset or smart_preset mode; unified accepts presetIndex and settings.phase. Omit presetIndex in unified to remove that phase.","slotsExample":{"in":{"presetIndex":8},"combo":{"presetIndex":6},"out":{"presetIndex":41}},"note":"Timing is automatic. Omitted slots remain unchanged; null clears a slot. Clear removes all intact generated motion only. Canvas layout and authored masks are independent."});
-        parent["transitions"] = json!({"parentAuthoringExposed":false,"childTool":"bulk_transition","catalogueFamily":"transition","note":"Use batch_edit bulk_transition with compoundGroupId and eligible child IDs or target filter. Transitions apply only to eligible internal cuts. No parent transition field in CompoundStyle."});
+        parent["transitions"] = json!({"parentAuthoringExposed":true,"operation":{"tool":"batch_edit","action":"native_commands","op":"setParentTransition","fields":{"scopeId":"Parent timeline group ID, or null for root timeline","outgoingId":"Outgoing clip or compound parent surface ID","incomingId":"Incoming clip or compound parent surface ID","transition":"Native Transition object; null removes the parent-owned transition"}},"boundaryRule":"Both visual surfaces must share the specified parent scope and track, meet at one visible parent boundary, and the complete transition window must fit within every ancestor parent window. Parent transitions replace conflicting leaf-owned boundary transitions atomically.","timelineHandles":false,"previewExportComposition":false,"rendering":"Parent transition records are persisted and editable, but atomic parent-surface preview/export composition remains pending.","sfx":"Automatic parent-transition SFX is pending export integration; no separate SFX clip is authored."});
         parent["execution"] = json!({"tool":"batch_edit","dryRun":true,"expectedRevision":"project_summary.revision","candidateRevision":"batchReport.candidateRevision","commitCandidateField":"expectedCandidateRevision","note":"Replay identical operations with dryRun:false and both revisions; required for Live parent edits and all Headless commits. Dry run and local GPU preflight are not render verification."});
         out["compoundChildEditing"] = json!({
             "discover":{"tool":"clips_select","compoundScope":"compoundGroupId","kind":"any","recursive":true,"next":"nextOffset","changesGuiSelection":false},
@@ -940,7 +991,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             "overlayPresets":"Portable overlay presets preserve supported nested hierarchy, collapse state and native parent appearances using preset-local layer indices; no flattening.",
             "captions":"Create or import on main timeline; collapsed narration source is not an implicit target.",
             "audioExtraction":"Use edit_apply with an explicit editCompoundChildren wrapper and extractAudio child ID. Independent physical audio is placed on the main timeline; no dry-run batch or parent appearance change.",
-            "speedReverse":"Parent uniform relative speed is supported with batch_edit native_commands retimeCompound (groupId, factor). Existing child rates and normalized keys are retained proportionally; protected links, collisions and invalid seams are refused. Parent reverse remains unsupported."
+            "speedReverse":"Parent uniform relative speed is supported with batch_edit native_commands retimeCompound (groupId, factor). Existing child rates and normalized keys are retained proportionally; protected links, collisions and invalid seams are refused. Parent reverse remains unsupported.","parentTransitions":"Use batch_edit native_commands setParentTransition with scopeId (null for root), outgoingId, incomingId and a Transition object; transition:null removes it. Parent boundaries are independent of child cuts."
         });
         out["nativeMasks"] = json!({
             "tool":"clip_mask","shapes":["linear","mirror","circle","rectangle","heart","star"],
@@ -1128,6 +1179,43 @@ mod tests{
         ] {assert!(native_command_targets(&bad).is_err());}
         // Ripple is structurally valid; execution requires explicit compound scope.
         assert_eq!(native_command_targets(&json!([{"op":"trimClip","clipId":"a","edge":"end","delta":1,"ripple":true}])).unwrap(),vec!["a".to_owned()]);
+        assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5}}])).is_ok());
+        assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5}},{"op":"setParentTransition","scopeId":null,"outgoingId":"b","incomingId":"c","transition":null}])).is_err());
+        assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5,"unknown":1}}])).is_err());
+        assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.01}}])).is_err());
+    }
+    #[test]
+    fn compound_parent_timing_commands_are_native_and_bounded(){
+        assert!(native_command_targets(&json!([{"op":"setCompoundGeometry","groupId":"g","geometry":{"start":1.0,"duration":2.0}}])).is_ok());
+        assert!(native_command_targets(&json!([{"op":"setCompoundGeometry","groupId":"g","geometry":{"start":1.0,"duration":0.0}}])).is_err());
+        assert!(native_command_targets(&json!([{"op":"setCompoundGeometry","groupId":"g","geometry":null}])).is_ok());
+        assert!(native_command_targets(&json!([{"op":"retimeCompound","groupId":"g","factor":2.0}])).is_ok());
+        assert!(native_command_targets(&json!([{"op":"retimeCompound","groupId":"g","factor":32.0}])).is_err());
+    }
+    #[test]
+    fn parent_transition_recipe_requires_two_editable_surfaces_in_one_scope(){
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[
+            {"id":"a","kind":"video","trackId":"v","start":0,"duration":2},
+            {"id":"b","kind":"video","trackId":"v","start":2,"duration":2}]}]},
+            "editableTrackIds":["v"]});
+        let args=json!({"expectedRevision":revision(&view["project"]),"recipe":{"version":1,"name":"Parent transition","seed":"p","samplePercent":100,"operations":[
+            {"action":"native_commands","commands":[{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5}}]}]}});
+        assert!(plan_recipe(&view,&args).is_ok());
+        let mut invalid=args.clone();
+        invalid["recipe"]["operations"][0]["commands"][0]["incomingId"]=json!("missing");
+        assert!(plan_recipe(&view,&invalid).is_err());
+        invalid=args.clone();
+        invalid["recipe"]["operations"][0]["commands"][0]["scopeId"]=json!("missing-parent");
+        assert!(plan_recipe(&view,&invalid).is_err());
+
+        let nested=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[
+            {"id":"a","kind":"video","trackId":"v","start":0,"duration":2,"concatClipGroup":"outer","concatClipGroupAncestors":["inner","middle"]},
+            {"id":"b","kind":"video","trackId":"v","start":2,"duration":2,"concatClipGroup":"outer","concatClipGroupAncestors":["inner","middle"]}]}]},
+            "editableTrackIds":["v"]});
+        let mut nested_args=args.clone();
+        nested_args["expectedRevision"]=json!(revision(&nested["project"]));
+        nested_args["recipe"]["operations"][0]["commands"][0]["scopeId"]=json!("inner");
+        assert!(plan_recipe(&nested,&nested_args).is_ok());
     }
     #[test]
     fn recipe_plan_is_seeded_scoped_revision_bound_and_read_only() {
