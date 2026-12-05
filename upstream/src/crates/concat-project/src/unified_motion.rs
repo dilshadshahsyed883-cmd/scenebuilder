@@ -1032,6 +1032,19 @@ mod phase_catalogue_tests {
     }
 
     #[test]
+    fn speed_is_persisted_and_legacy_slot_recipes_default_to_normal_rate(){
+        let mut slots=Slots::default();
+        slots.entrance=Some(Slot{preset_index:8});
+        slots.speed=2.0;
+        let saved=serde_json::to_value(&slots).unwrap();
+        assert_eq!(saved["speed"].as_f64(),Some(2.0));
+        let restored:Slots=serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.speed,2.0);
+        let legacy:Slots=serde_json::from_value(json!({"in":{"presetIndex":8}})).unwrap();
+        assert_eq!(legacy.speed,1.0);
+    }
+
+    #[test]
     fn short_clips_remain_valid_when_animation_timing_exceeds_clip_length(){
         let clip=Clip::blank("short-speed","T1",ClipKind::Video,"video",0.0,0.5);
         for index in [8,0,9] {
