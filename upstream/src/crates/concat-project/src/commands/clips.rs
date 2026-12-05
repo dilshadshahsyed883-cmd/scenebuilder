@@ -676,10 +676,25 @@ pub(super) fn apply_with_locks(
             // their snapshot. Preserve the distinction from manually edited layers.
             let generated: HashSet<_>=timeline.clips.iter().filter(|c|
                 crate::canvas_preset::untouched_companion(c)).map(|c|c.id.clone()).collect();
-            for tail in timeline.clips_where(|c|tails.contains(&c.id)){
-                if let Some(source)=tail.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str)
-                    .and_then(|id|remap.get(id)).cloned(){
-                    tail.extra.insert("gpuCaptionSource".into(),serde_json::json!(source));
+            // Captions can occupy a shorter interval than their source.
+            // Reassign every right-side caption, not only minted caption tails.
+            // A crossing caption must be split in the same atomic transaction.
+            let mut caption_updates=Vec::new();
+            for caption in &timeline.clips{
+                let Some(source)=caption.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str)
+                    .and_then(|id|remap.get(id))else{continue;};
+                if caption.start>=time-1e-6{
+                    if !editable_lane(timeline,&caption.track_id,locked){
+                        return Err(CommandError::UnsafeEdit{reason:"Split would remap a caption on a hidden or locked lane".into()});
+                    }
+                    caption_updates.push((caption.id.clone(),source.clone()));
+                }else if caption.start+caption.duration>time+1e-6{
+                    return Err(CommandError::UnsafeEdit{reason:"Split the crossing caption together with its source".into()});
+                }
+            }
+            for (id,source) in caption_updates{
+                if let Some(index)=timeline.clips.iter().position(|c|c.id==id){
+                    timeline.clip_at_mut(index).extra.insert("gpuCaptionSource".into(),serde_json::json!(source));
                 }
             }
             if let Some(right)=crate::compound::finish_split(project.active(),timeline,&mut next,&roots,time)?{
