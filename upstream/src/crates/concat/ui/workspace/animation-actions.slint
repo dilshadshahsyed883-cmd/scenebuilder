@@ -5,7 +5,7 @@ export component AnimationApplyBar inherits VerticalLayout {
     property <bool> targets: Keyframes.animation-images || Keyframes.animation-videos;
     function apply(mode:int) {
         Keyframes.apply-unified-motion(Keyframes.animation-phase,Keyframes.animation-selected,mode,
-            Keyframes.animation-images,Keyframes.animation-videos,Keyframes.animation-scope == 1);
+            Keyframes.animation-images,Keyframes.animation-videos,Keyframes.animation-scope == 1,Keyframes.animation-speed);
     }
     padding: 8px; spacing: 6px;
     Button { label: Keyframes.animation-selected == -1 ? "Remove Animation" : "Apply Animation"; enabled: root.targets; clicked => { root.apply(0); } }
