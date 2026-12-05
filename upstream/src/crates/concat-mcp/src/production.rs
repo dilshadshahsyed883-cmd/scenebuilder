@@ -505,11 +505,14 @@ fn compact_page(view:&Value,offset:usize,limit:usize)->Result<Value,ApiError>{
         .map(|(group,members)|json!({"groupId":group,"clipIds":members.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),
             "parentGroupId":members.first().and_then(|c|{let inner=c["concatClipGroupAncestors"].as_array()?;let at=inner.iter().position(|g|g.as_str()==Some(*group))?;inner.get(at+1).or_else(||c.get("concatClipGroup"))}),
             "parentStyle":t["concatCompoundStylesV1"][*group],
-            "parentCompositing":!t["concatCompoundStylesV1"][*group].is_null(),
+            "parentGeometry":t["concatCompoundGeometryV1"][*group],
+            "parentCompositing":!t["concatCompoundStylesV1"][*group].is_null()||!t["concatCompoundGeometryV1"][*group].is_null(),
             "editable":members.iter().all(|c|view["editableTrackIds"].as_array().is_some_and(|ids|ids.contains(&c["trackId"]))),
             "collapsed":members.iter().all(|c|c["concatCollapsedGroups"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(*group)))||c["concatClipGroup"].as_str()==Some(*group)&&c["concatGroupCollapsed"]==true),
-            "start":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
-            "end":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
+            "start":t["concatCompoundGeometryV1"][*group]["start"].as_f64().unwrap_or_else(||members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min)),
+            "end":t["concatCompoundGeometryV1"][*group]["start"].as_f64().zip(t["concatCompoundGeometryV1"][*group]["duration"].as_f64()).map(|(start,duration)|start+duration).unwrap_or_else(||members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)),
+            "contentStart":members.iter().map(|c|num(c,"start")).fold(f64::MAX,f64::min),
+            "contentEnd":members.iter().map(|c|clip_end(c)).fold(0.0,f64::max)})).collect();
     let overlay_group_count=overlay_groups.len();
     let overlay_groups:Vec<_>=overlay_groups.into_iter().skip(offset).take(limit).collect();
     let group_count=hierarchy.len();
@@ -908,7 +911,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
     // Discovery metadata only: the existing native schemas and execution paths remain authoritative.
     if name == "editing_capabilities" {
         let parent = &mut out["compoundParentEditing"];
-        parent["selection"] = json!({"tool":"project_summary","collection":"clipGroups","id":"groupId","changesGuiSelection":false,"parentField":"parentGroupId","membersField":"clipIds","styleField":"parentStyle","compositingField":"parentCompositing","editableField":"editable","timeFields":["start","end"]});
+        parent["selection"] = json!({"tool":"project_summary","collection":"clipGroups","id":"groupId","changesGuiSelection":false,"parentField":"parentGroupId","membersField":"clipIds","styleField":"parentStyle","geometryField":"parentGeometry","compositingField":"parentCompositing","editableField":"editable","timeFields":["start","end"]});
         parent["operationEnvelope"] = json!({"action":"native_commands","commands":[{"op":"setCompoundStyle","groupId":"GROUP_ID","style":{"opacity":0.8}}]});
         parent["scopeRule"] = json!("One parent command per native_commands operation; groupId inside command; omit compoundGroupId on operation. Locked or hidden member tracks refuse parent edits.");
         parent["maxActiveRenderDepth"] = json!(16);
