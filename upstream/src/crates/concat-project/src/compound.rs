@@ -1205,6 +1205,11 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
                 if (parent.start-c.start).abs()>1e-6||(parent.duration-c.duration).abs()>1e-6{
                     return Err(refused("Split nonaligned Canvas companions explicitly"));
                 }
+                if matches!(c.kind,crate::model::ClipKind::Video|crate::model::ClipKind::Image)
+                    &&((parent.source_start-c.source_start).abs()>1e-6
+                        ||(parent.speed-c.speed).abs()>1e-6||parent.speed_curve!=c.speed_curve){
+                    return Err(refused("Canvas source companion must match its owner before splitting"));
+                }
             }
             if let Some(source)=c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str){
                 let parent=t.clip(source).filter(|p|members.contains(p.id.as_str()))
@@ -2001,6 +2006,19 @@ mod singleton_tests {
         assert_eq!(owner.extra["canvasOriginal"],saved);
         assert_eq!(companion.extra["canvasOwner"],"owner");
         assert!(crate::canvas_preset::untouched_companion(companion));
+    }
+
+    #[test]
+    fn compound_split_rejects_canvas_companions_with_different_source_timing(){
+        let mut project=Project::new();
+        let mut owner=Clip::blank("owner","T1",ClipKind::Image,"source",0.0,4.0);
+        let mut companion=Clip::blank("piece","T2",ClipKind::Image,"source",0.0,4.0);
+        companion.speed=2.0;
+        companion.extra.insert("canvasOwner".into(),serde_json::json!("owner"));
+        set_path(&mut owner,vec!["g".into()],vec!["g".into()]);
+        set_path(&mut companion,vec!["g".into()],vec!["g".into()]);
+        project.active_mut().clips.extend([Arc::new(owner),Arc::new(companion)]);
+        assert!(split_roots(project.active(),&["owner".into(),"piece".into()],2.0).is_err());
     }
 
     #[test]
