@@ -141,7 +141,8 @@ class DesktopUiContractTests(unittest.TestCase):
         project = (ROOT.parent / "concat-project/src/motion_preset.rs").read_text()
         properties = (ROOT.parent / "concat-project/src/commands/properties.rs").read_text()
 
-        self.assertIn('clicked => { root.pick-motion(-1); }', MEDIA)
+        self.assertIn("picked => { root.picked(-1); }", MEDIA)
+        self.assertIn("picked(index) => { root.pick-motion(index); }", MEDIA)
         pick = MEDIA.split("function pick-motion(index: int) {", 1)[1].split("property <int> animation-filter", 1)[0]
         for phase, slot in enumerate(("full", "in", "out")):
             self.assertIn(f"if Keyframes.animation-phase == {phase} {{ Keyframes.animation-{slot}-index = index; }}", pick)
@@ -196,7 +197,7 @@ class DesktopUiContractTests(unittest.TestCase):
             "property <length> card-w: (root.width - (root.cols - 1) * root.gap) / root.cols;",
         ):
             self.assertIn(line, favorites)
-        self.assertIn("Math.ceil(root.favorite-count / root.cols)", favorites)
+        self.assertIn("Math.ceil(root.visible-count / root.cols)", favorites)
         self.assertEqual(favorites.count("Math.mod(self.compact-index, root.cols)"), 2)
         self.assertEqual(favorites.count("Math.floor(self.compact-index / root.cols)"), 2)
         self.assertEqual(favorites.count("visible: root.eligible(entry.index);"), 2)
