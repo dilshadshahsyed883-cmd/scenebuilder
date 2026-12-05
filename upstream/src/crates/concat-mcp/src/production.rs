@@ -1172,6 +1172,22 @@ mod tests{
         assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5,"unknown":1}}])).is_err());
     }
     #[test]
+    fn parent_transition_recipe_requires_two_editable_surfaces_in_one_scope(){
+        let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[
+            {"id":"a","kind":"video","trackId":"v","start":0,"duration":2},
+            {"id":"b","kind":"video","trackId":"v","start":2,"duration":2}]}]},
+            "editableTrackIds":["v"]});
+        let args=json!({"expectedRevision":revision(&view["project"]),"recipe":{"version":1,"name":"Parent transition","seed":"p","samplePercent":100,"operations":[
+            {"action":"native_commands","commands":[{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5}}]}]}});
+        assert!(plan_recipe(&view,&args).is_ok());
+        let mut invalid=args.clone();
+        invalid["recipe"]["operations"][0]["commands"][0]["incomingId"]=json!("missing");
+        assert!(plan_recipe(&view,&invalid).is_err());
+        invalid=args.clone();
+        invalid["recipe"]["operations"][0]["commands"][0]["scopeId"]=json!("missing-parent");
+        assert!(plan_recipe(&view,&invalid).is_err());
+    }
+    #[test]
     fn recipe_plan_is_seeded_scoped_revision_bound_and_read_only() {
         let view=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[
             {"id":"a","kind":"image","trackId":"v","start":0,"duration":2},
