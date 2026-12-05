@@ -760,7 +760,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                 }
                 let surface_parent=|id:&str|->Option<Option<String>>{
                     if let Some(clip)=clips.iter().find(|c|c["id"].as_str()==Some(id)){
-                        let parent=clip["concatClipGroupAncestors"].as_array().and_then(|a|a.last())
+                        let parent=clip["concatClipGroupAncestors"].as_array().and_then(|a|a.first())
                             .and_then(Value::as_str).or_else(||clip["concatClipGroup"].as_str()).map(str::to_owned);
                         return Some(parent);
                     }
