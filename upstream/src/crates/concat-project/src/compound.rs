@@ -104,6 +104,210 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
     }
     Ok(nodes)
 }
+
+/// A transition owned by a boundary in a parent timeline. The incoming
+/// surface is the stable key, so a seam can have at most one transition.
+pub const PARENT_TRANSITIONS_KEY:&str="concatCompoundTransitionsV1";
+#[cfg_attr(feature="schema",derive(schemars::JsonSchema))]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct ParentTransition{
+    pub scope_id:Option<String>,pub outgoing_id:String,pub incoming_id:String,
+    pub transition:crate::model::Transition,
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct ParentSurface{
+    pub id:String,pub parent_id:Option<String>,pub start:f64,pub duration:f64,
+    pub track:usize,pub member_ids:Vec<String>,pub visual:bool,
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct ParentTransitionBoundary{
+    pub scope_id:Option<String>,pub outgoing_id:String,pub incoming_id:String,
+    pub seam:f64,pub track:usize,
+}
+pub fn parent_transitions(t:&Timeline)->Result<BTreeMap<String,ParentTransition>,CommandError>{
+    let Some(raw)=t.extra.get(PARENT_TRANSITIONS_KEY)else{return Ok(BTreeMap::new());};
+    let values:BTreeMap<String,ParentTransition>=serde_json::from_value(raw.clone())
+        .map_err(|_|refused("Invalid compound parent transitions"))?;
+    if values.len()>512{return Err(refused("Too many compound parent transitions"));}
+    for (key,value) in &values{
+        if key.is_empty()||key.len()>128||key!=&value.incoming_id
+            ||value.outgoing_id.is_empty()||value.outgoing_id.len()>128
+            ||value.scope_id.as_ref().is_some_and(|id|id.is_empty()||id.len()>128){
+            return Err(refused("Invalid compound transition identity"));
+        }
+        validate_parent_transition(&value.transition)?;
+    }
+    Ok(values)
+}
+fn write_parent_transitions(t:&mut Timeline,values:&BTreeMap<String,ParentTransition>)->Result<(),CommandError>{
+    if values.is_empty(){t.extra.remove(PARENT_TRANSITIONS_KEY);}
+    else{t.extra.insert(PARENT_TRANSITIONS_KEY.into(),serde_json::to_value(values)
+        .map_err(|_|refused("Cannot serialize compound parent transitions"))?);}
+    Ok(())
+}
+fn validate_parent_transition(value:&crate::model::Transition)->Result<(),CommandError>{
+    if value.id.is_empty()||value.id.len()>128||!value.duration.is_finite()
+        ||value.duration<crate::model::ranges::MIN_TRANSITION
+        ||value.duration>crate::model::ranges::MAX_TIME
+        ||value.intensity.is_some_and(|v|!v.is_finite()||!(0.0..=1.0).contains(&v))
+        ||value.params.len()>64||value.params.values().any(|v|!v.is_finite()){
+        return Err(refused("Invalid parent transition settings"));
+    }
+    Ok(())
+}
+fn parent_surface_with(t:&Timeline,id:&str,hierarchy:&BTreeMap<String,CompoundNode>,
+    ranks:&BTreeMap<&str,usize>)->Result<ParentSurface,CommandError>{
+    if let Some(node)=hierarchy.get(id){
+        let members:Vec<_>=node.member_ids.iter().filter_map(|member|t.clip(member)).collect();
+        let visual=members.iter().any(|clip|clip.kind.is_visual());
+        let track=members.iter().filter(|clip|clip.kind.is_visual())
+            .filter_map(|clip|ranks.get(clip.track_id.as_str()).copied()).max()
+            .or_else(||members.iter().filter_map(|clip|ranks.get(clip.track_id.as_str()).copied()).max())
+            .ok_or_else(||refused("Compound surface has no track"))?;
+        return Ok(ParentSurface{id:id.into(),parent_id:node.parent_id.clone(),
+            start:node.origin,duration:node.duration,track,member_ids:node.member_ids.clone(),visual});
+    }
+    let clip=t.clip(id).ok_or_else(||refused("Parent transition surface no longer exists"))?;
+    let track=*ranks.get(clip.track_id.as_str()).ok_or_else(||refused("Parent transition track no longer exists"))?;
+    Ok(ParentSurface{id:id.into(),parent_id:path(clip).first().cloned(),
+        start:clip.start,duration:clip.duration,track,member_ids:vec![clip.id.clone()],visual:clip.kind.is_visual()})
+}
+pub fn parent_surface(t:&Timeline,id:&str)->Result<ParentSurface,CommandError>{
+    let hierarchy=nodes(t)?;
+    let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
+    parent_surface_with(t,id,&hierarchy,&ranks)
+}
+pub fn parent_transition_boundary(t:&Timeline,scope_id:Option<&str>,outgoing_id:&str,
+    incoming_id:&str,locked:&[String])->Result<ParentTransitionBoundary,CommandError>{
+    if outgoing_id==incoming_id{return Err(refused("A parent transition needs two different surfaces"));}
+    let hierarchy=nodes(t)?;
+    let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
+    let outgoing=parent_surface_with(t,outgoing_id,&hierarchy,&ranks)?;
+    let incoming=parent_surface_with(t,incoming_id,&hierarchy,&ranks)?;
+    if outgoing.parent_id.as_deref()!=scope_id||incoming.parent_id.as_deref()!=scope_id{
+        return Err(refused("Parent transition surfaces must share one timeline scope"));
+    }
+    if !outgoing.visual||!incoming.visual{return Err(refused("Parent transitions require picture surfaces"));}
+    if outgoing.track!=incoming.track{return Err(refused("Parent transition surfaces must occupy the same track"));}
+    let seam=outgoing.start+outgoing.duration;
+    let tolerance=0.5/t.video.rate().max(1.0);
+    if !seam.is_finite()||(seam-incoming.start).abs()>tolerance{
+        return Err(refused("Parent transition surfaces must meet at one boundary"));
+    }
+    for member in outgoing.member_ids.iter().chain(incoming.member_ids.iter()){
+        let Some(clip)=t.clip(member)else{continue;};
+        if !clip.kind.is_visual(){continue;}
+        let track=t.track(&clip.track_id).ok_or_else(||refused("Parent transition track no longer exists"))?;
+        if locked.contains(&clip.track_id)||!track.visible
+            ||track.extra.get("locked").and_then(serde_json::Value::as_bool)==Some(true){
+            return Err(refused("Parent transition contains a hidden or locked track"));
+        }
+    }
+    Ok(ParentTransitionBoundary{scope_id:scope_id.map(str::to_owned),
+        outgoing_id:outgoing_id.into(),incoming_id:incoming_id.into(),seam,track:incoming.track})
+}
+pub fn boundary_for_clips(t:&Timeline,outgoing_clip:&str,incoming_clip:&str)
+    ->Result<Option<ParentTransitionBoundary>,CommandError>{
+    let outgoing=t.clip(outgoing_clip).ok_or_else(||refused("Outgoing clip no longer exists"))?;
+    let incoming=t.clip(incoming_clip).ok_or_else(||refused("Incoming clip no longer exists"))?;
+    let a=path(outgoing);let b=path(incoming);
+    let common=a.iter().rev().zip(b.iter().rev()).take_while(|(x,y)|x==y).count();
+    if common==0&&a.is_empty()&&b.is_empty(){return Ok(None);}
+    let scope=if common==0{None}else{Some(a[a.len()-common].as_str())};
+    let out_surface=if a.len()>common{a[a.len()-common-1].as_str()}else{outgoing.id.as_str()};
+    let in_surface=if b.len()>common{b[b.len()-common-1].as_str()}else{incoming.id.as_str()};
+    let boundary=parent_transition_boundary(t,scope,out_surface,in_surface,&[])?;
+    let frame=0.5/t.video.rate().max(1.0);
+    if (outgoing.start+outgoing.duration-incoming.start).abs()>frame
+        ||(outgoing.start+outgoing.duration-boundary.seam).abs()>frame
+        ||(incoming.start-boundary.seam).abs()>frame{return Ok(None);}
+    Ok(Some(boundary))
+}
+pub fn parent_transition_boundaries(t:&Timeline)->Result<Vec<ParentTransitionBoundary>,CommandError>{
+    let hierarchy=nodes(t)?;
+    let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
+    let mut scopes=std::collections::BTreeSet::<Option<String>>::new();scopes.insert(None);
+    for node in hierarchy.values(){scopes.insert(Some(node.id.clone()));}
+    let tolerance=0.5/t.video.rate().max(1.0);let mut result=Vec::new();
+    for scope in scopes{
+        let mut surfaces=Vec::new();
+        for clip in &t.clips{
+            let surface=parent_surface_with(t,&clip.id,&hierarchy,&ranks)?;
+            if surface.parent_id==scope&&surface.visual{surfaces.push(surface);}
+        }
+        for node in hierarchy.values(){
+            if node.parent_id==scope&&node.member_ids.iter().filter_map(|id|t.clip(id)).any(|c|c.kind.is_visual()){
+                surfaces.push(parent_surface_with(t,&node.id,&hierarchy,&ranks)?);
+            }
+        }
+        surfaces.sort_by(|a,b|a.track.cmp(&b.track).then(a.start.total_cmp(&b.start)).then(a.id.cmp(&b.id)));
+        for pair in surfaces.windows(2){
+            let (a,b)=(&pair[0],&pair[1]);
+            if a.track==b.track&&(a.start+a.duration-b.start).abs()<=tolerance{
+                result.push(ParentTransitionBoundary{scope_id:scope.clone(),outgoing_id:a.id.clone(),
+                    incoming_id:b.id.clone(),seam:a.start+a.duration,track:b.track});
+            }
+        }
+    }
+    result.sort_by(|a,b|a.seam.total_cmp(&b.seam).then(a.track.cmp(&b.track)).then(a.incoming_id.cmp(&b.incoming_id)));
+    Ok(result)
+}
+pub fn parent_transition(t:&Timeline,incoming_id:&str)->Option<ParentTransition>{
+    parent_transitions(t).ok()?.get(incoming_id).cloned()
+}
+fn clear_leaf_boundary_transitions(t:&mut Timeline,boundary:&ParentTransitionBoundary)->Result<(),CommandError>{
+    let candidates:Vec<_>=t.clips.iter().filter(|c|c.kind.is_visual()&&c.transition_in.is_some())
+        .map(|c|c.id.clone()).collect();let mut clear=HashSet::new();
+    for incoming_id in candidates{
+        let Some(incoming)=t.clip(&incoming_id)else{continue;};
+        let previous=t.clips.iter().filter(|other|other.id!=incoming.id&&other.track_id==incoming.track_id
+            &&other.kind.is_visual()&&other.start<incoming.start-1e-6)
+            .max_by(|a,b|a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
+        let Some(previous)=previous else{continue;};
+        if let Some(found)=boundary_for_clips(t,&previous.id,&incoming.id)?{
+            if found.scope_id==boundary.scope_id&&found.outgoing_id==boundary.outgoing_id
+                &&found.incoming_id==boundary.incoming_id{clear.insert(incoming_id);}
+        }
+    }
+    for clip in &mut t.clips{if clear.contains(&clip.id){let clip=Arc::make_mut(clip);
+        clip.transition_in=None;clip.extra.remove("concatRandomTransition");}}
+    Ok(())
+}
+pub fn set_parent_transition(project:&mut Project,scope_id:Option<String>,outgoing_id:String,
+    incoming_id:String,transition:Option<crate::model::Transition>,locked:&[String])
+    ->Result<Outcome,CommandError>{
+    let mut staged=project.clone();let timeline=staged.active_mut();let mut values=parent_transitions(timeline)?;
+    if let Some(transition)=transition{
+        validate_parent_transition(&transition)?;
+        let boundary=parent_transition_boundary(timeline,scope_id.as_deref(),&outgoing_id,&incoming_id,locked)?;
+        let outgoing=parent_surface(timeline,&outgoing_id)?;let incoming=parent_surface(timeline,&incoming_id)?;
+        if transition.duration>outgoing.duration.min(incoming.duration)+1e-6{
+            return Err(refused("Parent transition exceeds one of its surfaces"));
+        }
+        let record=ParentTransition{scope_id:boundary.scope_id.clone(),outgoing_id:outgoing_id.clone(),
+            incoming_id:incoming_id.clone(),transition};
+        if values.get(&incoming_id)==Some(&record){return Ok(Outcome::default());}
+        values.insert(incoming_id.clone(),record);clear_leaf_boundary_transitions(timeline,&boundary)?;
+    }else{
+        if values.get(&incoming_id).is_none_or(|old|old.scope_id!=scope_id||old.outgoing_id!=outgoing_id){
+            return Ok(Outcome::default());
+        }
+        values.remove(&incoming_id);
+    }
+    write_parent_transitions(timeline,&values)?;*project=staged;
+    Ok(Outcome{created_id:None,applied:true})
+}
+pub fn prune_parent_transitions(t:&mut Timeline){
+    let Ok(values)=parent_transitions(t)else{return;};
+    let valid:BTreeMap<_,_>=values.into_iter().filter(|(_,record)|{
+        parent_transition_boundary(t,record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]).is_ok()
+            &&parent_surface(t,&record.outgoing_id).ok().zip(parent_surface(t,&record.incoming_id).ok())
+                .is_some_and(|(a,b)|record.transition.duration<=a.duration.min(b.duration)+1e-6)
+    }).collect();
+    let _=write_parent_transitions(t,&valid);
+}
+
 /// Independent parent geometry is separate from child clip geometry and appearance.
 /// A geometry record trims or shifts the visible parent window without moving children.
 pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<CompoundGeometry>,locked:&[String])->Result<Outcome,CommandError>{
@@ -635,6 +839,7 @@ pub fn prune_orphan_styles(t:&mut Timeline){
         geometries.retain(|id,_|t.clips.iter().any(|c|contains(c,id)));
         if count!=geometries.len(){let _=write_parent_geometries(t,&geometries);}
     }
+    prune_parent_transitions(t);
 }
 /// Convert absolute timeline seconds into parent-local seconds.
 impl CompoundNode{
