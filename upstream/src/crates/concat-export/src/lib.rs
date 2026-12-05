@@ -3960,12 +3960,15 @@ mod tests {
             clip("video",0,2.0,2.0,0.0),
             clip("video",0,4.0,4.0,2.0),
         ];
+        // Give the selected predecessor a real tail handle so this test
+        // distinguishes predecessor selection from the held-frame fallback.
+        clips[1].media_duration = Some(10.0);
         clips[2].transition=spec("cross-fade",1.0);
         resolve_transitions(&mut clips,FrameRate::THIRTY);
         // The most recently starting eligible predecessor is the outgoing
         // branch. Earlier clips ending at the same timestamp must not win
         // merely because they occur first in serialized project order.
-        assert_eq!((clips[1].start,clips[1].duration),(1.5,2.5));
+        assert_eq!((clips[1].start,clips[1].duration),(2.0,2.5));
         assert_eq!((clips[0].start,clips[0].duration),(0.0,4.0));
         assert_eq!((clips[2].start,clips[2].duration),(3.5,4.5));
     }
@@ -4526,9 +4529,14 @@ mod tests {
 
     #[test]
     fn parent_transition_partition_uses_whole_group_surface_identity() {
-        let outgoing_id = concat_render::detached_clip();
-        let incoming_a_id = concat_render::detached_clip();
-        let incoming_b_id = concat_render::detached_clip();
+        // IDs must come from one arena: detached_clip creates a fresh
+        // timeline each time, so its IDs are not distinct within a plan.
+        use concat_core::timeline::{Clip, MediaRef, Track, TrackKind, Timeline};
+        let mut timeline = Timeline::new(8, 8, FrameRate::THIRTY);
+        let track = timeline.add_track(Track::new("test", TrackKind::Video));
+        let outgoing_id = timeline.add_clip(track, Clip::new(MediaRef::new("outgoing"), Rational::ZERO, Rational::ONE)).unwrap();
+        let incoming_a_id = timeline.add_clip(track, Clip::new(MediaRef::new("incoming-a"), Rational::ONE, Rational::ONE)).unwrap();
+        let incoming_b_id = timeline.add_clip(track, Clip::new(MediaRef::new("incoming-b"), Rational::from_int(2), Rational::ONE)).unwrap();
         let frame = Arc::new(Frame::black(8, 8));
         let mut outgoing = PlannedLayer::picture(outgoing_id, Arc::clone(&frame));
         outgoing.track = 0;
