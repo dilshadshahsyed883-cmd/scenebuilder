@@ -903,8 +903,7 @@ impl Studio {
             self.selection = restored;
             self.transition_selected = transition_selection.filter(|id|
                 self.clip(id).is_some_and(|clip|clip.transition_in.is_some())
-                    ||concat_project::compound::parent_transition(self.timeline(),id)
-                        .is_some_and(|record|record.scope_id.as_deref()==self.compound_edit_scope.as_deref()));
+                    ||self.parent_transition_for_surface(id).is_some());
         }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
         let result = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;

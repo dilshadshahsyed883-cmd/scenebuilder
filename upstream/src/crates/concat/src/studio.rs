@@ -6308,14 +6308,25 @@ impl Studio {
         self.notify("New transitions use bundled defaults again", false);
     }
 
+    fn parent_surface_visible_in_scope(&self,surface_id:&str)->bool{
+        if let Ok(mut hierarchy)=concat_project::compound::nodes(self.timeline()){
+            if let Some(node)=hierarchy.remove(surface_id){
+                return !node.member_ids.is_empty()&&node.member_ids.iter().all(|member|
+                    self.clip(member).is_some_and(|clip|self.scoped_collapsed(clip)==Some(surface_id)));
+            }
+        }
+        self.clip(surface_id).is_some_and(|clip|self.scoped_clip(clip)&&self.scoped_collapsed(clip).is_none())
+    }
+
     fn parent_transition_for_surface(&self,incoming_id:&str)->Option<concat_project::compound::ParentTransition>{
         let record=concat_project::compound::parent_transition(self.timeline(),incoming_id)?;
-        if record.scope_id.as_deref()!=self.compound_edit_scope.as_deref(){return None;}
         let boundaries=concat_project::compound::parent_transition_boundaries(self.timeline()).ok()?;
         boundaries.iter().any(|boundary|
             boundary.scope_id==record.scope_id
             &&boundary.outgoing_id==record.outgoing_id
             &&boundary.incoming_id==record.incoming_id
+            &&self.parent_surface_visible_in_scope(&boundary.outgoing_id)
+            &&self.parent_surface_visible_in_scope(&boundary.incoming_id)
         ).then_some(record)
     }
 
@@ -6343,7 +6354,18 @@ impl Studio {
             .or_else(||self.clip(id).map(|clip|clip.duration));
         let maximum=surface_duration(outgoing_id)?.min(surface_duration(incoming_id)?);
         let minimum=self.frame_seconds().max(concat_project::model::ranges::MIN_TRANSITION);
-        (maximum>=minimum).then_some(requested.max(minimum).min(maximum))
+        if maximum<minimum{return None;}
+        let duration=requested.max(minimum).min(maximum);
+        let half=duration/2.0;
+        let tolerance=0.5/f64::from(self.frame_rate().max(1.0));
+        let mut current=scope_id.map(str::to_owned);
+        while let Some(id)=current{
+            let parent=hierarchy.get(&id)?;
+            if boundary.seam-half<parent.origin-tolerance
+                ||boundary.seam+half>parent.origin+parent.duration+tolerance{return None;}
+            current=parent.parent_id.clone();
+        }
+        Some(duration)
     }
 
     fn apply_parent_transition(&mut self,record:concat_project::compound::ParentTransition,
@@ -9916,7 +9938,18 @@ impl Studio {
             }
         }
         victims.sort();victims.dedup();
-        if !victims.is_empty(){self.apply(Command::SplitClips{clip_ids:victims,time:at});}
+        if !victims.is_empty(){
+            let mut command=Command::SplitClips{clip_ids:victims,time:at};
+            if let Some(group)=self.compound_edit_scope.clone(){
+                command=Command::EditCompoundChildren{
+                    group_id:group,
+                    locked_tracks:self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
+                        .map(|track|track.id.clone()).collect(),
+                    command:Box::new(command),
+                };
+            }
+            self.apply(command);
+        }
     }
 
     /// Delete Left / Delete Right, CapCut's Q and W: the selected clips the
@@ -10150,8 +10183,9 @@ impl Studio {
             let Ok(nodes)=concat_project::compound::nodes(self.timeline())else{return;};
             let Some(node)=nodes.get(group)else{return;};
             if at<=node.origin+edge||at>=node.origin+node.duration-edge{return;}
-            if node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){
-                self.notify("A compound member is locked",true);return;
+            if node.member_ids.iter().any(|member|self.clip(member).is_none_or(|c|
+                self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|track|track.visible))){
+                self.notify("A compound member is hidden or locked",true);return;
             }
             node.member_ids.clone()
         }else{
@@ -10159,7 +10193,16 @@ impl Studio {
             vec![id.to_owned()]
         };
         self.flush_commit();
-        self.apply(Command::SplitClips{clip_ids:ids,time:at});
+        let mut command=Command::SplitClips{clip_ids:ids,time:at};
+        if let Some(group)=self.compound_edit_scope.clone(){
+            command=Command::EditCompoundChildren{
+                group_id:group,
+                locked_tracks:self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
+                    .map(|track|track.id.clone()).collect(),
+                command:Box::new(command),
+            };
+        }
+        self.apply(command);
     }
 
     /// Delete: the selection goes, and the hole stays unless the timeline
@@ -11528,11 +11571,12 @@ impl Studio {
                     let collapsed=self.scoped_collapsed(clip);
                     let surface_id=collapsed.unwrap_or(clip.id.as_str());
                     let parent_transition=parent_transitions.get(surface_id).filter(|record|
-                        record.scope_id.as_deref()==self.compound_edit_scope.as_deref()
-                        &&parent_boundaries.iter().any(|boundary|
-                            boundary.scope_id.as_deref()==record.scope_id.as_deref()
+                        parent_boundaries.iter().any(|boundary|
+                            boundary.scope_id==record.scope_id
                             &&boundary.outgoing_id==record.outgoing_id
-                            &&boundary.incoming_id==record.incoming_id));
+                            &&boundary.incoming_id==record.incoming_id
+                            &&self.parent_surface_visible_in_scope(&boundary.outgoing_id)
+                            &&self.parent_surface_visible_in_scope(&boundary.incoming_id)));
                     let transition_duration=if let Some(record)=parent_transition{
                         record.transition.duration as f32
                     }else if collapsed.is_some(){0.0}else{
