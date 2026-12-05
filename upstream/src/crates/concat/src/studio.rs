@@ -6346,7 +6346,7 @@ impl Studio {
             &&boundary.outgoing_id==outgoing_id
             &&boundary.incoming_id==incoming_id
         ){return None;}
-        concat_project::compound::parent_transition_boundary(
+        let boundary=concat_project::compound::parent_transition_boundary(
             self.timeline(),scope_id,outgoing_id,incoming_id,&locked_tracks
         ).ok()?;
         let hierarchy=concat_project::compound::nodes(self.timeline()).ok()?;
