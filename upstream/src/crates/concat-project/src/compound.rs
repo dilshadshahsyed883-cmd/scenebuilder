@@ -2084,6 +2084,32 @@ mod singleton_tests {
     }
 
     #[test]
+    fn splitting_exactly_on_a_parent_transition_promotes_it_to_the_new_parent_seam(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["outer".into()],vec!["outer".into()]);
+        set_path(&mut b,vec!["outer".into()],vec!["outer".into()]);
+        p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,Some("outer".into()),"a".into(),"b".into(),Some(transition.clone()),&[]).unwrap();
+        let before=p.active().clone();
+        let roots=split_roots(&before,&["a".into(),"b".into()],2.0).unwrap();
+        let mut after=before.clone();
+        let mut mint=IdMint::default();mint.adopt_project(&p);
+        finish_split(&before,&mut after,&mut mint,&roots,2.0).unwrap();
+        let records=parent_transitions(&after).unwrap();
+        assert_eq!(records.len(),1);
+        let record=records.values().next().unwrap();
+        assert_eq!(record.scope_id,None);
+        assert_eq!(record.outgoing_id,"outer");
+        assert_ne!(record.incoming_id,"outer");
+        assert_eq!(record.transition,transition);
+        assert!(parent_transition_boundary(&after,None,&record.outgoing_id,&record.incoming_id,&[]).is_ok());
+    }
+
+    #[test]
     fn splitting_a_parent_rebinds_transition_to_the_right_side_boundary(){
         use crate::model::Transition;
         let mut p=Project::new();
