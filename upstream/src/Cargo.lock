@@ -1241,6 +1241,7 @@ dependencies = [
  "concat-vision",
  "log",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
