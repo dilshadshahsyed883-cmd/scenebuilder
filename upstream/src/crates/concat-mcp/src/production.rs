@@ -783,7 +783,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                     if members.is_empty()||members.iter().any(|c|c["trackId"].as_str().is_none_or(|t|!editable.contains(t))) {
                         return Err(ApiError::invalid("Parent transition surface is missing or contains a locked or hidden track"));
                     }
-                    if surface_parent(id).map(|parent|parent.as_deref())!=Some(scope){return Err(ApiError::invalid("Parent transition surfaces must share the specified parent scope"));}
+                    if surface_parent(id)!=Some(scope.map(str::to_owned)){return Err(ApiError::invalid("Parent transition surfaces must share the specified parent scope"));}
                 }
                 report.push(json!({"operation":index,"action":op["action"],"requested":1,"selected":1}));
                 operations.push(op.clone());continue;
