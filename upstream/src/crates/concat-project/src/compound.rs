@@ -1800,6 +1800,45 @@ mod singleton_tests {
     }
 
     #[test]
+    fn parent_transitions_survive_complete_duplicate_and_clipboard_remapping(){
+        use crate::model::Transition;
+        let mut before=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
+        set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
+        before.active_mut().clips.extend([Arc::new(a.clone()),Arc::new(b.clone())]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut before,Some("outer".into()),"left".into(),"right".into(),Some(transition.clone()),&[]).unwrap();
+
+        let groups=std::collections::HashMap::from([
+            ("outer".into(),"outer-copy".into()),("left".into(),"left-copy".into()),("right".into(),"right-copy".into())]);
+        let clips=std::collections::HashMap::from([("a".into(),"a-copy".into()),("b".into(),"b-copy".into())]);
+        let mut duplicate=before.clone();
+        let mut ac=a.clone();ac.id="a-copy".into();ac.start=4.0;
+        set_path(&mut ac,vec!["left-copy".into(),"outer-copy".into()],vec!["left-copy".into(),"outer-copy".into()]);
+        let mut bc=b.clone();bc.id="b-copy".into();bc.start=6.0;
+        set_path(&mut bc,vec!["right-copy".into(),"outer-copy".into()],vec!["right-copy".into(),"outer-copy".into()]);
+        duplicate.active_mut().clips.extend([Arc::new(ac),Arc::new(bc)]);
+        copy_parent_styles(before.active(),duplicate.active_mut(),&groups,&clips).unwrap();
+        let copied=parent_transitions(duplicate.active()).unwrap();
+        assert_eq!(copied["right-copy"].scope_id.as_deref(),Some("outer-copy"));
+        assert_eq!(copied["right-copy"].outgoing_id,"left-copy");
+        assert_eq!(copied["right-copy"].transition,transition);
+
+        let mut clipboard=vec![a,b];
+        snapshot_clipboard_styles(before.active(),&mut clipboard).unwrap();
+        let raw=clipboard[0].extra.get(CLIPBOARD_STYLES_KEY).cloned().unwrap();
+        let mut pasted=Project::new();
+        pasted.active_mut().clips.extend(duplicate.active().clips.iter()
+            .filter(|c|c.id=="a-copy"||c.id=="b-copy").cloned());
+        paste_clipboard_styles(pasted.active_mut(),raw,&groups,&clips).unwrap();
+        let restored=parent_transitions(pasted.active()).unwrap();
+        assert_eq!(restored["right-copy"].outgoing_id,"left-copy");
+        assert_eq!(restored["right-copy"].transition,transition);
+    }
+
+    #[test]
     fn parent_geometry_rejects_windows_without_content_or_outside_bounds() {
         let mut p=Project::new();
         let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
