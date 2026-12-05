@@ -107,6 +107,22 @@ class ParentTransitionGpuPlanningTests(unittest.TestCase):
         cut, = [item for item in project.native_cuts if item.parent_owned]
         self.assertEqual((cut.outgoing.id, cut.incoming.id), ("outgoing", "in"))
 
+    def test_clip_to_clip_inside_parent_uses_canonical_scope(self):
+        doc = document_for(
+            [clip("out", 0, 2, group="parent"), clip("in", 2, 2, group="parent")],
+            {"outgoingId": "out", "incomingId": "in"}, scope_id="parent")
+        project = load_fixture(doc)
+        cut, = [item for item in project.native_cuts if item.parent_owned]
+        self.assertEqual(cut.scope_path, ("parent",))
+        self.assertIn("parent", project.compound_parents)
+
+    def test_rejects_root_scope_for_clips_still_inside_parent(self):
+        doc = document_for(
+            [clip("out", 0, 2, group="parent"), clip("in", 2, 2, group="parent")],
+            {"outgoingId": "out", "incomingId": "in"})
+        with self.assertRaisesRegex(ValueError, "scope"):
+            validate_gpu_manifest(doc)
+
     def test_compound_to_compound(self):
         doc = document_for(
             [clip("out-leaf", 0, 2, group="outgoing"),

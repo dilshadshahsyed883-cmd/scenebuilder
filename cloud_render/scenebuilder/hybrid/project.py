@@ -734,8 +734,7 @@ def _compound_plan(timeline, track_order, transition_groups=(), *, details=False
     return (parents, active_paths, surface_paths) if details else (parents, active_paths)
 
 
-def _plan_parent_transitions(timeline, track_order, lanes, compound_parents,
-                             compound_paths, compound_surface_paths, records):
+def _plan_parent_transitions(timeline, track_order, lanes, compound_parents, records):
     if not records:
         return ()
     raw_clips = {clip["id"]: clip for clip in timeline["clips"]}
@@ -752,8 +751,14 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents,
         return (*ancestors, *((clip["concatClipGroup"],) if "concatClipGroup" in clip else ()))
 
     members_by_group = {}
+    group_parents = {}
     for member in raw_clips.values():
-        for group_id in group_ids(member):
+        ids = group_ids(member)
+        for index, group_id in enumerate(ids):
+            parent_id = ids[index + 1] if index + 1 < len(ids) else None
+            if group_id in group_parents and group_parents[group_id] != parent_id:
+                raise ValueError("Compound node has multiple parents")
+            group_parents[group_id] = parent_id
             members_by_group.setdefault(group_id, []).append(member)
 
     def surface(ident):
@@ -786,8 +791,14 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents,
         return picture, track_order[raw["trackId"]], start, duration, False
 
     def parent_path(ident, is_group):
-        return (compound_surface_paths[ident][:-1] if is_group
-                else compound_paths.get(ident, ()))
+        if is_group:
+            lineage = []
+            current = group_parents.get(ident)
+            while current is not None:
+                lineage.append(current)
+                current = group_parents.get(current)
+            return tuple(reversed(lineage))
+        return tuple(reversed(group_ids(raw_clips[ident])))
 
     cuts = []
     for record in records:
@@ -1615,8 +1626,7 @@ def _plan_project(document, timeline, resolve_media):
     for ident, spec in pending.items():
         raise ValueError(f"GPU transition {spec.get('id')} lacks an adjacent clip on {ident}")
     parent_cuts = _plan_parent_transitions(
-        timeline, track_order, sorted_lanes, compound_parents, compound_paths,
-        compound_surface_paths, parent_transition_records)
+        timeline, track_order, sorted_lanes, compound_parents, parent_transition_records)
     for parent_cut in parent_cuts:
         if any(not cut.parent_owned
                and cut.outgoing.id == parent_cut.outgoing.id
