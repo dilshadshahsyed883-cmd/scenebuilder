@@ -749,6 +749,39 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
         }
     }
     write_styles(staged.active_mut(),&styles)?;
+    // Parent-owned cuts inside the retimed subtree follow the same affine
+    // clock. A cut crossing the subtree boundary is preserved only if its
+    // visible surfaces still meet exactly after retiming.
+    let group_inside=|candidate:&str|{
+        let mut current=Some(candidate);
+        while let Some(value)=current{
+            if value==id{return true;}
+            current=hierarchy.get(value).and_then(|parent|parent.parent_id.as_deref());
+        }
+        false
+    };
+    let surface_inside=|surface:&str|{
+        if hierarchy.contains_key(surface){group_inside(surface)}else{members.contains(surface)}
+    };
+    let mut transitions=parent_transitions(staged.active())?;
+    for record in transitions.values_mut(){
+        let internal=record.scope_id.as_deref().is_some_and(group_inside)
+            &&surface_inside(&record.outgoing_id)&&surface_inside(&record.incoming_id);
+        if internal{
+            record.transition.duration/=factor;
+            validate_parent_transition(&record.transition)?;
+        }
+        let boundary=parent_transition_boundary(staged.active(),record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[])
+            .map_err(|_|refused("Compound retime would invalidate a parent transition boundary"))?;
+        let outgoing=parent_surface(staged.active(),&record.outgoing_id)?;
+        let incoming=parent_surface(staged.active(),&record.incoming_id)?;
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(staged.active(),&boundary,record.transition.duration){
+            return Err(refused("Compound retime would invalidate a parent transition window"));
+        }
+    }
+    write_parent_transitions(staged.active_mut(),&transitions)?;
     // Validate actual lane geometry and native transition seams without
     // requiring rigid displacement (retiming intentionally changes spacing).
     drag_edit::collisions(&staged,Some(&touched))?;
