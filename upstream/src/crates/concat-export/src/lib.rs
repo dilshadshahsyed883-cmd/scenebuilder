@@ -2130,7 +2130,7 @@ fn render_picture(
                 time.as_f64(),
             );
             compositor = recovered(losses, hdr)?;
-            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
+            let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&surface_ids,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
             composed = composite_treated(
                 &mut EffectClock {
                     inner: &mut compositor,
