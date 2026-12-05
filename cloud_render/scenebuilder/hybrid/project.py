@@ -1366,6 +1366,27 @@ def _plan_project(document, timeline, resolve_media):
                          "wipe-right": "concat.linear-wipe"}.get(ident, ident)
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
+            old_path = compound_paths.get(previous.id, ())
+            new_path = compound_paths.get(incoming.id, ())
+            common = 0
+            for a, b in zip(old_path, new_path):
+                if a != b:
+                    break
+                common += 1
+            seam = span.start / FPS
+            valid = True
+            for parent in old_path[common:]:
+                start, length = compound_parents[parent][1].compound_timing
+                valid &= abs(start + length - seam) <= .5 / FPS + 1e-9
+                duration = min(duration, length)
+            for parent in new_path[common:]:
+                start, length = compound_parents[parent][1].compound_timing
+                valid &= abs(start - seam) <= .5 / FPS + 1e-9
+                duration = min(duration, length)
+            if not valid or duration <= 0:
+                # The leaf cut is orphaned by an independent parent window,
+                # matching native cut and derived SFX admission.
+                continue
             intensity = (None if "intensity" not in spec else
                          number(spec["intensity"], f"GPU transition intensity on {incoming.id}"))
             if intensity is not None and not 0 <= intensity <= 1:

@@ -680,15 +680,25 @@ fn resolve_transitions_with_audio(
                 && other.track == clip.track
                 && (other.start + other.duration - clip.start).abs() < frame / 2.0
         });
-        match outgoing {
-            Some(outgoing) if outgoing != incoming => cuts.push(Cut {
-                incoming,
-                outgoing,
-                kind: transition.kind.clone(),
-                duration: transition.duration.max(0.0),
-                params: transition.params.clone(),
-            }),
-            _ => {}
+        if let Some(outgoing)=outgoing.filter(|i|*i!=incoming){
+            let previous=&clips[outgoing];
+            let common=previous.compound_path.iter().zip(&clip.compound_path)
+                .take_while(|(a,b)|a.id==b.id).count();
+            let seam=clip.start+origin;
+            let mut duration=transition.duration.max(0.0);
+            let mut valid=true;
+            for parent in &previous.compound_path[common..]{
+                valid &= (parent.origin+parent.duration-seam).abs()<frame/2.0;
+                duration=duration.min(parent.duration);
+            }
+            for parent in &clip.compound_path[common..]{
+                valid &= (parent.origin-seam).abs()<frame/2.0;
+                duration=duration.min(parent.duration);
+            }
+            if valid && duration>0.0{
+                cuts.push(Cut{incoming,outgoing,kind:transition.kind.clone(),
+                    duration,params:transition.params.clone()});
+            }
         }
     }
 
