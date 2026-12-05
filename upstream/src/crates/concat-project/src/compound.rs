@@ -751,15 +751,21 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
     let members:HashSet<_>=t.clips.iter().filter(|c|roots.iter().any(|id|contains(c,id))).map(|c|c.id.as_str()).collect();
     for c in &t.clips{
         if members.contains(c.id.as_str()){
-            // The native split can remap aligned, complete dependency pairs.
-            // Nonaligned cues need a separate speech-aware partition operation.
+            // Audio and generated canvas companions still require aligned
+            // pairs. Captions use the native split's interval-aware remap.
             for source in [c.detached_from.as_deref(),
-                c.extra.get("canvasOwner").and_then(serde_json::Value::as_str),
-                c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str)].into_iter().flatten(){
+                c.extra.get("canvasOwner").and_then(serde_json::Value::as_str)].into_iter().flatten(){
                 let parent=t.clip(source).filter(|p|members.contains(p.id.as_str()))
                     .ok_or_else(||refused("Include the linked source before splitting the compound"))?;
                 if (parent.start-c.start).abs()>1e-6||(parent.duration-c.duration).abs()>1e-6{
                     return Err(refused("Split nonaligned linked contents explicitly"));
+                }
+            }
+            if let Some(source)=c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str){
+                let parent=t.clip(source).filter(|p|members.contains(p.id.as_str()))
+                    .ok_or_else(||refused("Include the caption source before splitting the compound"))?;
+                if c.start<parent.start-1e-6||c.start+c.duration>parent.start+parent.duration+1e-6{
+                    return Err(refused("Caption lies outside its linked source interval"));
                 }
             }
             for key in ["canvasOwner","gpuCaptionSource"]{
@@ -1567,6 +1573,8 @@ mod singleton_tests {
         assert!(split_roots(p.active(),&["a".into(),"b".into()],2.0).is_ok());
         assert!(split_roots(p.active(),&["a".into()],2.0).is_err());
         p.active_mut().clip_mut("b").unwrap().duration=3.0;
+        assert!(split_roots(p.active(),&["a".into(),"b".into()],2.0).is_ok());
+        p.active_mut().clip_mut("b").unwrap().duration=5.0;
         assert!(split_roots(p.active(),&["a".into(),"b".into()],2.0).is_err());
     }
 
