@@ -42,6 +42,8 @@ fn curve(i:i32)->Option<Curve>{
 pub fn preset_id(i:i32)->Option<&'static str>{Some(match curve(i)?{
     Curve::Basic(p)=>p.id(),Curve::Physics(p)=>p.id(),Curve::Path(p)=>p.id()
 })}
+const COMBO_CYCLE_SECONDS:f64=7.0;
+type MotionSegment=(Phase,Slot,f64,f64);
 fn nominal_seconds(index:i32)->f64{
     match curve(index){
         Some(Curve::Physics(_))=>1.6,
@@ -49,6 +51,39 @@ fn nominal_seconds(index:i32)->f64{
         Some(Curve::Basic(_))=>0.8,
         None=>0.8,
     }
+}
+/// Schedule each phase at its authored duration. IN is anchored to the clip
+/// start, OUT to the clip end, and COMBO occupies only the unclaimed middle.
+/// If the edges overlap, they remain independent and are composed by raw_at;
+/// the clip boundary truncates either gesture without changing its speed.
+fn schedule_segments(duration:f64,slots:&Slots)->Result<(Vec<MotionSegment>,f64,f64),String>{
+    let in_duration=slots.entrance.map_or(0.0,|slot|nominal_seconds(slot.preset_index)/slots.speed);
+    let out_duration=slots.out.map_or(0.0,|slot|nominal_seconds(slot.preset_index)/slots.speed);
+    let in_end=if slots.entrance.is_some(){in_duration.min(duration)}else{0.0};
+    let out_start=if slots.out.is_some(){(duration-out_duration).max(0.0)}else{duration};
+    let gap=(out_start-in_end).max(0.0);
+    let mut segments:Vec<MotionSegment>=Vec::new();
+    if let Some(slot)=slots.entrance{
+        if in_end>0.0{segments.push((Phase::In,slot,0.0,in_end));}
+    }
+    if let Some(slot)=slots.combo.filter(|_|gap>MIN_MOTION_SECONDS){
+        let cycle_seconds=COMBO_CYCLE_SECONDS/slots.speed;
+        let cycles=(gap/cycle_seconds).ceil();
+        if cycles>((MAX_KEYS-1)/5) as f64{
+            return Err(error("Clip exceeds native seamless-cycle sampling budget"));
+        }
+        let mut first=in_end;
+        while first<out_start-1e-9{
+            let end=(first+cycle_seconds).min(out_start);
+            if end<=first{break;}
+            segments.push((Phase::Combo,slot,first,end));
+            first=end;
+        }
+    }
+    if let Some(slot)=slots.out{
+        if out_start<duration{segments.push((Phase::Out,slot,out_start,duration));}
+    }
+    Ok((segments,in_end,out_start))
 }
 /// Phase-specific library membership. These are intentionally curated rather
 /// than exposing every curve in every slot:
@@ -619,32 +654,13 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         };
         &normalized
     }else{base};
-    // Seconds, not output frame counts, define the motion contract. Tiny
-    // clips borrow time for their selected edges instead of rounding to zero.
-    let both=slots.entrance.is_some()&&slots.out.is_some();
-    let fraction=if slots.combo.is_some(){if both{0.25}else{0.5}}else if both{0.5}else{1.0};
-    let edge=|slot:Slot|{
-        (nominal_seconds(slot.preset_index)/slots.speed).min(duration*fraction)
-    };
-    let a=slots.entrance.map_or(0.0,edge);
-    let b=slots.out.map_or(0.0,edge);
-    let middle_end=(duration-b).max(a);
-    let middle=middle_end-a;
-    let mut segments:Vec<(Phase,Slot,f64,f64)>=Vec::new();
-    let mut combo_span=None;
-    if let Some(slot)=slots.entrance{segments.push((Phase::In,slot,0.0,a));}
-    if let Some(slot)=slots.combo.filter(|_|middle>0.0){
-        // A faster rate increases the number of complete, seamless journeys.
-        // Slow rates use longer cycles; short clips safely retain at least one.
-        let cycles=(middle*slots.speed/7.0).ceil().max(1.0);
-        // At least five intervals preserve interior motion in each cycle.
-        if cycles>(MAX_KEYS-1) as f64/5.0{return Err(error("Clip exceeds native seamless-cycle sampling budget"));}
-        let cycles=cycles as usize;
-        combo_span=Some(middle/cycles as f64);
-        let boundary=|i:usize|if i==0{a}else if i==cycles{middle_end}else{a+middle*i as f64/cycles as f64};
-        for c in 0..cycles{segments.push((Phase::Combo,slot,boundary(c),boundary(c+1)));}
-    }
-    if let Some(slot)=slots.out{segments.push((Phase::Out,slot,middle_end,duration));}
+    // Keep each edge at its real playback duration. If IN and OUT overlap,
+    // both continue at the selected speed; COMBO is omitted because it has no
+    // unclaimed middle interval. A partial final COMBO traversal is cut at the
+    // OUT boundary instead of being stretched to fill the remaining time.
+    let (segments,in_end,out_start)=schedule_segments(duration,slots)?;
+    let middle=(out_start-in_end).max(0.0);
+    let has_combo=segments.iter().any(|segment|segment.0==Phase::Combo);
     if segments.is_empty(){return Ok(Vec::new());}
     // Reserve room for neutral gaps and endpoints. Distribute remaining
     // samples by each segment's unmet demand, not equally by phase count.
@@ -686,7 +702,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let mut steps=[0usize;3];
     for (phase,slot,first,end) in &segments{
         let g=groups.iter().position(|p|p==phase).unwrap();
-        let span=if *phase==Phase::Combo{combo_span.unwrap_or(end-first)}else{end-first};
+        let span=end-first;
         counts[g]+=1;
         steps[g]=if *phase==Phase::Combo{5}else{2};
         desired[g]=((span*SAMPLES_PER_SECOND).ceil() as usize)
@@ -703,10 +719,37 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let neutral=CHANNELS.map(|p|base.constant(p));
     let group=|phase:Phase|groups.iter().position(|p|*p==phase).unwrap();
     let raw_at=|at:f64|{
-        if let Some((phase,slot,first,end))=segments.iter().find(|(_,_,first,end)|at>=*first&&at<=*end){
-            pose(base,templates[group(*phase)].as_ref().expect("phase template"),*phase,
-                ((at-first)/(end-first)).clamp(0.0,1.0),geometry,slot.preset_index)
-        }else{neutral}
+        let mut combined=neutral;
+        let mut scale_log=neutral[0].max(ranges::MIN_SCALE).ln();
+        let mut opacity_factor=1.0;
+        let mut active=false;
+        // Half-open segments prevent a repeated COMBO seam from being applied
+        // twice. At the clip's final boundary, include the final segment.
+        for (phase,slot,first,_) in segments.iter().filter(|segment|{
+            at>=segment.2&&(at<segment.3||(at==duration&&at==segment.3))
+        }){
+            let progress=match *phase{
+                Phase::In|Phase::Out=>(at-*first)*slots.speed/nominal_seconds(slot.preset_index),
+                Phase::Combo=>(at-*first)*slots.speed/COMBO_CYCLE_SECONDS,
+            }.clamp(0.0,1.0);
+            let value=pose(base,templates[group(*phase)].as_ref().expect("phase template"),
+                *phase,progress,geometry,slot.preset_index);
+            // Overlapping IN/OUT gestures compose as independent transforms:
+            // scale multiplies in log space, position/rotation offsets add,
+            // and opacity fades multiply. A single active phase is unchanged.
+            scale_log+=value[0].max(ranges::MIN_SCALE).ln()-neutral[0].max(ranges::MIN_SCALE).ln();
+            for n in 1..4{combined[n]+=value[n]-neutral[n];}
+            if neutral[4]>1e-10{opacity_factor*=value[4]/neutral[4];}
+            active=true;
+        }
+        if active{
+            combined[0]=scale_log.exp().clamp(ranges::MIN_SCALE,ranges::MAX_SCALE);
+            combined[1]=combined[1].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
+            combined[2]=combined[2].clamp(-ranges::MAX_OFFSET,ranges::MAX_OFFSET);
+            combined[3]=combined[3].clamp(-360.0,360.0);
+            combined[4]=(neutral[4]*opacity_factor).clamp(0.0,1.0);
+        }
+        combined
     };
     // Quintic handoffs span both phases. No mandatory neutral stop is inserted
     // between an entrance and an already moving Combo, or before its exit.
@@ -743,17 +786,30 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         let count=steps[group(phase)];
         for i in 0..=count{
             let at=if i==count{end}else{first+(end-first)*i as f64/count as f64};
+            let epsilon=duration*1e-10;
+            let complete=match phase{
+                Phase::In|Phase::Out=>(end-first)+epsilon>=nominal_seconds(slot.preset_index)/slots.speed,
+                Phase::Combo=>(end-first)+epsilon>=COMBO_CYCLE_SECONDS/slots.speed,
+            };
             let rest=(at==0.0&&phase==Phase::In&&eased_edge(slot.preset_index))
-                ||(at==end&&phase==Phase::In&&(end==duration||slots.combo.is_none()&&middle>0.0))
-                ||(at==first&&phase==Phase::Out&&slots.combo.is_none()&&(middle>0.0||first==0.0));
+                ||(at==end&&phase==Phase::In&&complete&&!has_combo
+                    &&end<=out_start+epsilon&&(end==duration||middle>0.0))
+                ||(at==first&&phase==Phase::Out&&!has_combo&&first>=in_end-epsilon
+                    &&(middle>0.0||(first==0.0&&slots.entrance.is_none())));
             knots.push((at,rest));
         }
         if let Some((preset,controls))=templates[group(phase)].as_ref().and_then(|t|t.physics){
             for t in preset.impacts(controls){
                 if (phase==Phase::Combo&&t>0.8)||(phase==Phase::In&&t>0.82)||(phase==Phase::Out&&t<0.18){continue;}
-                let at=first+(end-first)*t;
-                if !bridges.iter().any(|&(a,b)|at>=a&&at<=b){impact_times.push(at);}
-                knots.push((at,false));
+                let traversal_seconds=match phase{
+                    Phase::In|Phase::Out=>nominal_seconds(slot.preset_index)/slots.speed,
+                    Phase::Combo=>COMBO_CYCLE_SECONDS/slots.speed,
+                };
+                let at=first+traversal_seconds*t;
+                if at<=end+duration*1e-10{
+                    if !bridges.iter().any(|&(a,b)|at>=a&&at<=b){impact_times.push(at.min(end));}
+                    knots.push((at.min(end),false));
+                }
             }
         }
     }
@@ -827,8 +883,11 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     let mut seam_times:Vec<f64>=segments.windows(2)
         .filter(|p|p[0].0==Phase::Combo&&p[1].0==Phase::Combo)
         .map(|p|p[0].3).collect();
-    if segments.first().is_some_and(|p|p.0==Phase::Combo){seam_times.push(0.0);}
-    if segments.last().is_some_and(|p|p.0==Phase::Combo){seam_times.push(duration);}
+    if segments.first().is_some_and(|p|p.0==Phase::Combo){seam_times.push(segments[0].2);}
+    if let Some((Phase::Combo,_,first,end))=segments.last(){
+        let progress=(end-first)*slots.speed/COMBO_CYCLE_SECONDS;
+        if (progress-1.0).abs()<1e-8{seam_times.push(*end);}
+    }
     let seams:Vec<usize>=seam_times.iter()
         .filter_map(|at|samples.iter().position(|s|s.0==*at)).collect();
     if seams.len()>1{
