@@ -313,7 +313,7 @@ pub fn translate_parent_windows_for_drag(
     for (group_id,geometry) in geometries.iter_mut(){
         let Some(node)=hierarchy.get(group_id)else{continue;};
         if node.member_ids.is_empty()||!node.member_ids.iter().all(|id|moved_ids.contains(id)){continue;}
-        let mut displacement=None;
+        let mut displacement:Option<f64>=None;
         let mut uniform=true;
         for member_id in &node.member_ids{
             let (Some(old),Some(new))=(before.clip(member_id),after.clip(member_id))else{
@@ -1682,7 +1682,7 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nest
             let mut ids=path(&restored);ids.extend(scope.suffix.iter().cloned());
             let mut collapsed=drag_edit::collapsed_group_ids(&restored);collapsed.extend(scope.collapsed.iter().cloned());
             set_path(&mut restored,ids,collapsed);
-            old.as_ref()==&restored
+            old==&restored
         });
         let outside_parent_window=c.start<scope.start-1e-6||c.start+c.duration>scope.end+1e-6;
         if !c.start.is_finite()||!c.duration.is_finite()||c.duration<crate::model::ranges::MIN_CLIP_DURATION
