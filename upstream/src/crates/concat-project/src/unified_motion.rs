@@ -672,7 +672,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     // trajectory geometry, spring energy or easing shape.
     let templates=[
         slots.entrance.map(|slot|template(base,slot.preset_index,nominal_seconds(slot.preset_index),aspect)).transpose()?,
-        slots.combo.map(|slot|template(base,slot.preset_index,7.0,aspect)).transpose()?,
+        slots.combo.map(|slot|template(base,slot.preset_index,COMBO_CYCLE_SECONDS,aspect)).transpose()?,
         slots.out.map(|slot|template(base,slot.preset_index,nominal_seconds(slot.preset_index),aspect)).transpose()?,
     ];
     let mut active=[false;5];
@@ -791,7 +791,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
                 Phase::In|Phase::Out=>(end-first)+epsilon>=nominal_seconds(slot.preset_index)/slots.speed,
                 Phase::Combo=>(end-first)+epsilon>=COMBO_CYCLE_SECONDS/slots.speed,
             };
-            let rest=(at==0.0&&phase==Phase::In&&eased_edge(slot.preset_index))
+            let rest=(at==0.0&&phase==Phase::In&&out_start>epsilon&&eased_edge(slot.preset_index))
                 ||(at==end&&phase==Phase::In&&complete&&!has_combo
                     &&end<=out_start+epsilon&&(end==duration||middle>0.0))
                 ||(at==first&&phase==Phase::Out&&!has_combo&&first>=in_end-epsilon
@@ -1176,6 +1176,20 @@ mod phase_catalogue_tests {
         assert_eq!(restored.speed,2.0);
         let legacy:Slots=serde_json::from_value(json!({"in":{"presetIndex":8}})).unwrap();
         assert_eq!(legacy.speed,1.0);
+    }
+
+    #[test]
+    fn composed_phase_keys_stay_inside_clip_when_edges_overlap(){
+        let clip=Clip::blank("overlap","T1",ClipKind::Video,"video",0.0,4.0);
+        let slots=Slots{
+            entrance:Some(Slot{preset_index:8}),
+            out:Some(Slot{preset_index:41}),
+            combo:Some(Slot{preset_index:27}),
+            speed:0.25,
+        };
+        let keys=keys_with_geometry(&clip,1.0/30.0,&slots,None).unwrap();
+        assert!(!keys.is_empty());
+        assert!(keys.iter().all(|key|key.at>=0.0&&key.at<=1.0));
     }
 
     #[test]
