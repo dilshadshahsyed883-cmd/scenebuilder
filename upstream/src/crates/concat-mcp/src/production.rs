@@ -1189,6 +1189,15 @@ mod tests{
         invalid=args.clone();
         invalid["recipe"]["operations"][0]["commands"][0]["scopeId"]=json!("missing-parent");
         assert!(plan_recipe(&view,&invalid).is_err());
+
+        let nested=json!({"project":{"activeTimelineId":"t","timelines":[{"id":"t","clips":[
+            {"id":"a","kind":"video","trackId":"v","start":0,"duration":2,"concatClipGroup":"outer","concatClipGroupAncestors":["inner","middle"]},
+            {"id":"b","kind":"video","trackId":"v","start":2,"duration":2,"concatClipGroup":"outer","concatClipGroupAncestors":["inner","middle"]}]}]},
+            "editableTrackIds":["v"]});
+        let mut nested_args=args.clone();
+        nested_args["expectedRevision"]=json!(revision(&nested["project"]));
+        nested_args["recipe"]["operations"][0]["commands"][0]["scopeId"]=json!("inner");
+        assert!(plan_recipe(&nested,&nested_args).is_ok());
     }
     #[test]
     fn recipe_plan_is_seeded_scoped_revision_bound_and_read_only() {
