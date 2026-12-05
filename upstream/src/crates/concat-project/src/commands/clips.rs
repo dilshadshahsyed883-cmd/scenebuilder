@@ -664,12 +664,28 @@ pub(super) fn apply_with_locks(
             }
             let tails: HashSet<_> = remap.values().cloned().collect();
             for tail in timeline.clips_where(|c|tails.contains(&c.id)) {
-                if let Some(parent) = tail.detached_from.as_ref().and_then(|id| remap.get(id)) {
-                    tail.detached_from = Some(parent.clone());
-                }
-                if let Some(owner) = tail.extra.get("canvasOwner").and_then(serde_json::Value::as_str)
+                 if let Some(owner) = tail.extra.get("canvasOwner").and_then(serde_json::Value::as_str)
                     .and_then(|id|remap.get(id)).cloned() {
                     tail.extra.insert("canvasOwner".into(),serde_json::json!(owner));
+                }
+            }
+            // Detached audio may be shorter than its video. Preserve the
+            // source relationship on both sides, including unsplit right pieces.
+            let mut audio_updates=Vec::new();
+            for audio in &timeline.clips{
+                let Some(source)=audio.detached_from.as_ref().and_then(|id|remap.get(id))else{continue;};
+                if audio.start>=time-1e-6{
+                    if !editable_lane(timeline,&audio.track_id,locked){
+                        return Err(CommandError::UnsafeEdit{reason:"Split would remap detached audio on a hidden or locked lane".into()});
+                    }
+                    audio_updates.push((audio.id.clone(),source.clone()));
+                }else if audio.start+audio.duration>time+1e-6{
+                    return Err(CommandError::UnsafeEdit{reason:"Split crossing detached audio together with its source".into()});
+                }
+            }
+            for (id,source) in audio_updates{
+                if let Some(index)=timeline.clips.iter().position(|c|c.id==id){
+                    timeline.clip_at_mut(index).detached_from=Some(source);
                 }
             }
             // Track generated companions before hierarchy remapping changes
