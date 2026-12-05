@@ -765,7 +765,7 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
     };
     let mut transitions=parent_transitions(staged.active())?;
     for record in transitions.values_mut(){
-        let internal=record.scope_id.as_deref().is_some_and(group_inside)
+        let internal=record.scope_id.as_deref().is_some_and(|scope|group_inside(scope))
             &&surface_inside(&record.outgoing_id)&&surface_inside(&record.incoming_id);
         if internal{
             record.transition.duration/=factor;
