@@ -2223,6 +2223,20 @@ pub trait NativeEditor {
             return Err(invalid("Unknown native command group field"));
         }
         let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
+        if raw_commands.iter().any(|c|c["op"]=="setCompoundGeometry"){
+            if raw_commands.len()!=1||spec.get("compoundGroupId").is_some(){return Err(invalid("Use one parent geometry command without child scope"));}
+            let raw=&raw_commands[0];
+            if !raw.as_object().is_some_and(|o|o.len()==3&&o.contains_key("geometry")){return Err(invalid("Expected groupId and geometry"));}
+            let group_id=raw["groupId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid compound parent ID"))?.to_owned();
+            let geometry:Option<concat_project::compound::CompoundGeometry>=serde_json::from_value(raw["geometry"].clone()).map_err(|e|invalid(&e.to_string()))?;
+            if let Some(value)=geometry{value.validate().map_err(|e|invalid(&e.to_string()))?;}
+            let before=concat_project::compound::parent_geometries(self.timeline()).map_err(|e|refused(&e.to_string()))?.get(&group_id).copied();
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            self.apply_result(Command::SetCompoundGeometry{group_id:group_id.clone(),geometry,locked_tracks}).map_err(ApiError::failed)?;
+            let after=concat_project::compound::nodes(self.timeline()).map_err(|e|refused(&e.to_string()))?.remove(&group_id).ok_or_else(||refused("Compound parent disappeared"))?;
+            let changed=usize::from(before!=geometry);
+            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":changed,"unchanged":1-changed,"groupId":group_id,"start":after.origin,"duration":after.duration,"geometry":geometry}})));
+        }
         if raw_commands.iter().any(|c|c["op"]=="retimeCompound"){
             if raw_commands.len()!=1||spec.get("compoundGroupId").is_some(){return Err(invalid("Use one parent retime command without child scope"));}
             let raw=&raw_commands[0];
