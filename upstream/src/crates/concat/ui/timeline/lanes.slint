@@ -222,7 +222,7 @@ component Clip inherits Rectangle {
         || root.right-handle-hover || root.right-handle-drag
         || root.left-handle-hover || root.left-handle-drag;
 
-    property <int> edge-at: root.item.compound ? -1 : (root.has-transition && touch.mouse-x < root.edge-grab) ? -1
+    property <int> edge-at: (root.has-transition && touch.mouse-x < root.edge-grab) ? -1
         : touch.mouse-x < root.edge-grab ? 0
         : touch.mouse-x > root.width - root.edge-grab ? 1
         : -1;
@@ -564,7 +564,7 @@ component Clip inherits Rectangle {
                 // The split tool cuts where the press lands and starts no
                 // gesture: nothing is selected or moved by it.
                 if (root.tool == TimelineTool.split) {
-                    if (!root.item.compound) { root.split-at(self.mouse-x); }
+                    root.split-at(self.mouse-x);
                     return;
                 }
                 self.origin-x = self.absolute-position.x + self.mouse-x;

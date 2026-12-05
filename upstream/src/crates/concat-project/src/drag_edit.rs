@@ -40,7 +40,11 @@ pub fn set_collapsed_group_ids(clip:&mut Clip,ids:Vec<String>){
     if ids.is_empty(){clip.extra.remove(COLLAPSED_GROUPS_KEY);}else{clip.extra.insert(COLLAPSED_GROUPS_KEY.into(),serde_json::json!(ids));}
 }
 pub fn visible_compound_group(clip:&Clip)->Option<&str>{
-    group_of(clip).filter(|g|is_group_collapsed(clip,g)).or_else(||group_ancestors(clip).into_iter().rev().find(|g|is_group_collapsed(clip,g)))
+    // At the outer timeline the outermost collapsed ancestor owns the visible
+    // surface. Inside an opened parent, visible_child selects the nearest
+    // collapsed descendant instead.
+    group_ancestors(clip).into_iter().chain(group_of(clip))
+        .find(|group|is_group_collapsed(clip,group))
 }
 pub fn group_collapsed(clip:&Clip)->bool{visible_compound_group(clip).is_some()}
 /// A compound is a view of existing clips, not a flattened render.
@@ -92,8 +96,13 @@ pub fn remap_clip_groups(clip: &mut Clip, groups: &mut HashMap<String,String>, m
 }
 pub fn expand_groups(timeline: &crate::model::Timeline, ids: &[String]) -> Vec<String> {
     let selected: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    let groups: HashSet<&str> = timeline.clips.iter().filter(|c| selected.contains(c.id.as_str())).filter_map(|c| group_of(c)).collect();
-    timeline.clips.iter().filter(|c| selected.contains(c.id.as_str()) || group_of(c).is_some_and(|g| groups.contains(g))).map(|c| c.id.clone()).collect()
+    let groups: HashSet<&str> = timeline.clips.iter()
+        .filter(|clip|selected.contains(clip.id.as_str()))
+        .filter_map(|clip|visible_compound_group(clip).or_else(||group_of(clip)))
+        .collect();
+    timeline.clips.iter()
+        .filter(|clip|selected.contains(clip.id.as_str())||groups.iter().any(|group|clip_in_group(clip,group)))
+        .map(|clip|clip.id.clone()).collect()
 }
 /// All surviving members of a persistent group must receive the same displacement.
 pub fn validate_group_motion(before: &Project, after: &Project) -> Result<(), CommandError> {
@@ -678,6 +687,14 @@ fn calculate(
     if request.duplicate {
         crate::compound::copy_parent_styles(timeline, staged.active_mut(), &copied_groups, &remap)?;
         crate::commands::audio::reconcile_ducking_copies(staged.active_mut(), &remap, &request.locked_tracks)?;
+    } else {
+        // A collapsed parent moves by moving all of its existing members.
+        // Include ripple-shifted clips as well as the directly dragged clips.
+        let moved_ids:HashSet<String>=timeline.clips.iter().filter_map(|before|{
+            let after=staged.active().clip(&before.id)?;
+            ((after.start-before.start).abs()>1e-6).then(||before.id.clone())
+        }).collect();
+        crate::compound::translate_parent_windows_for_drag(timeline,staged.active_mut(),&moved_ids)?;
     }
     let mut touched = destination_tracks.clone();
     if !request.duplicate {
@@ -1290,4 +1307,51 @@ mod seam_tests {
             assert_eq!(staged, p);
         }
     }
+    #[test]
+    fn nested_collapsed_selection_uses_the_outermost_visible_parent() {
+        let mut p=project();
+        for row in &mut p.active_mut().clips {
+            let clip=Arc::make_mut(row);
+            match clip.id.as_str() {
+                "a"|"b"=>{
+                    clip.extra.insert(GROUP_KEY.into(),serde_json::json!("inner"));
+                    set_group_ancestors(clip,vec!["outer".into()]);
+                    set_collapsed_group_ids(clip,vec!["outer".into(),"inner".into()]);
+                }
+                "c"=>{
+                    clip.extra.insert(GROUP_KEY.into(),serde_json::json!("outer"));
+                    set_collapsed_group_ids(clip,vec!["outer".into()]);
+                }
+                _=>{}
+            }
+        }
+        assert_eq!(visible_compound_group(p.active().clip("a").unwrap()),Some("outer"));
+        assert_eq!(expand_groups(p.active(),&["a".into()]),vec!["a","b","c"]);
+    }
+
+    #[test]
+    fn dragging_a_complete_parent_moves_its_independent_window() {
+        let mut p=project();
+        for row in &mut p.active_mut().clips {
+            let clip=Arc::make_mut(row);
+            if matches!(clip.id.as_str(),"a"|"b") {
+                clip.extra.insert(GROUP_KEY.into(),serde_json::json!("parent"));
+                set_collapsed_group_ids(clip,vec!["parent".into()]);
+            }
+        }
+        crate::compound::set_parent_geometry(
+            &mut p,"parent",
+            Some(crate::compound::CompoundGeometry{start:0.0,duration:4.0}),
+            &[],
+        ).unwrap();
+        let drag=request(vec![target("a",8.0,"T1"),target("b",10.0,"T1")],DragMode::Free);
+        let preview=plan(&p,&drag).unwrap();
+        let node=crate::compound::nodes(preview.project.active()).unwrap()
+            .remove("parent").unwrap();
+        assert_eq!(node.origin,8.0);
+        assert_eq!(node.duration,4.0);
+        assert_eq!(preview.project.active().clip("a").unwrap().start,8.0);
+        assert_eq!(preview.project.active().clip("b").unwrap().start,10.0);
+    }
+
 }

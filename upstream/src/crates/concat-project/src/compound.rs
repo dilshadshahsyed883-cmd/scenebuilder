@@ -298,6 +298,48 @@ fn clear_leaf_boundary_transitions(t:&mut Timeline,boundary:&ParentTransitionBou
         clip.transition_in=None;clip.extra.remove("concatRandomTransition");}}
     Ok(())
 }
+/// Translate stored parent windows when every member of a parent is moved
+/// by the same drag displacement. Partial child edits deliberately leave the
+/// parent's independent window untouched.
+pub fn translate_parent_windows_for_drag(
+    before:&Timeline,
+    after:&mut Timeline,
+    moved_ids:&HashSet<String>,
+)->Result<(),CommandError>{
+    if moved_ids.is_empty(){return Ok(());}
+    let hierarchy=nodes(before)?;
+    let mut geometries=parent_geometries(before)?;
+    let mut changed=false;
+    for (group_id,geometry) in geometries.iter_mut(){
+        let Some(node)=hierarchy.get(group_id)else{continue;};
+        if node.member_ids.is_empty()||!node.member_ids.iter().all(|id|moved_ids.contains(id)){continue;}
+        let mut displacement=None;
+        let mut uniform=true;
+        for member_id in &node.member_ids{
+            let (Some(old),Some(new))=(before.clip(member_id),after.clip(member_id))else{
+                uniform=false;break;
+            };
+            let delta=new.start-old.start;
+            if let Some(first)=displacement{
+                if (first-delta).abs()>1e-6{uniform=false;break;}
+            }else{displacement=Some(delta);}
+        }
+        if !uniform{continue;}
+        let Some(delta)=displacement.filter(|delta|delta.abs()>1e-6)else{continue;};
+        let shifted=CompoundGeometry{start:geometry.start+delta,duration:geometry.duration};
+        shifted.validate()?;
+        *geometry=shifted;
+        changed=true;
+    }
+    if changed{
+        write_parent_geometries(after,&geometries)?;
+        nodes(after)?;
+    }
+    // Do not prune here: DragClips is also planned against detached compound
+    // snapshots. The owning restore path validates parent seams after rejoin.
+    Ok(())
+}
+
 pub fn set_parent_transition(project:&mut Project,scope_id:Option<String>,outgoing_id:String,
     incoming_id:String,transition:Option<crate::model::Transition>,locked:&[String])
     ->Result<Outcome,CommandError>{
