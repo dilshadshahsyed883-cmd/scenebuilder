@@ -1899,7 +1899,6 @@ mod singleton_tests {
     }
 
     #[test]
-    #[test]
     fn compound_group_ids_cannot_collide_with_clip_or_track_ids(){
         let mut clip_collision=Project::new();
         let mut clip=Clip::blank("g","T1",ClipKind::Image,"still",0.0,2.0);
@@ -1914,6 +1913,7 @@ mod singleton_tests {
         assert!(nodes(track_collision.active()).is_err());
     }
 
+    #[test]
     fn independent_parent_geometry_changes_window_without_moving_children() {
         let mut p=Project::new();
         let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
@@ -2246,7 +2246,7 @@ mod singleton_tests {
             let mut c=Clip::blank(id,"T1",ClipKind::Image,"layer",start,2.0);
             set_path(&mut c,vec!["outer".into()],vec!["outer".into()]);
             c.extra.insert("gpuCaptionSource".into(),serde_json::json!("source"));
-            c.extra.insert("concatTypographyLink".into(),serde_json::json!({"templateId":"master","instanceId":"instance","layerId":id}));
+            c.extra.insert("concatTypographyLink".into(),serde_json::json!({"id":"master","slot":0,"baseline":{}}));
             p.active_mut().clips.push(Arc::new(c));
         }
         mint.adopt_project(&p);
