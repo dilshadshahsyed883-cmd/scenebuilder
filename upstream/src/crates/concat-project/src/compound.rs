@@ -433,6 +433,29 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
     *project=staged;
     Ok(Outcome{created_id:None,applied:true})
 }
+/// Validate persisted parent geometry, appearance and transition contracts
+/// using the authoritative hierarchy and transition-boundary helpers.
+pub fn validate_parent_contract(t:&Timeline)->Result<(),CommandError>{
+    let hierarchy=nodes(t)?;
+    render_specs(t)?;
+    for record in parent_transitions(t)?.values(){
+        // Orphan records remain inert until the next successful editor
+        // mutation prunes them; malformed records still fail parsing.
+        let outgoing_exists=hierarchy.contains_key(&record.outgoing_id)||t.clip(&record.outgoing_id).is_some();
+        let incoming_exists=hierarchy.contains_key(&record.incoming_id)||t.clip(&record.incoming_id).is_some();
+        let scope_exists=record.scope_id.as_deref().is_none_or(|scope|hierarchy.contains_key(scope));
+        if !outgoing_exists||!incoming_exists||!scope_exists{continue;}
+        let boundary=parent_transition_boundary(t,record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[])?;
+        let outgoing=parent_surface(t,&record.outgoing_id)?;
+        let incoming=parent_surface(t,&record.incoming_id)?;
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(t,&boundary,record.transition.duration){
+            return Err(refused("Invalid compound parent transition window"));
+        }
+    }
+    Ok(())
+}
 /// Explicit parent appearance is separate from ordinary grouping and from
 /// editable child settings. It is opt-in; legacy groups have no render node.
 pub const PARENT_STYLES_KEY:&str="concatCompoundStylesV1";
@@ -626,6 +649,17 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
     write_styles(project.active_mut(),&styles)?;
     Ok(Outcome{created_id:None,applied:true})
 }
+fn validate_detached_audio_pair(t:&Timeline,audio:&Clip,source_id:&str,members:&HashSet<&str>)->Result<(),CommandError>{
+    let source=t.clip(source_id).filter(|clip|members.contains(clip.id.as_str()))
+        .ok_or_else(||refused("Include the linked video source in the compound"))?;
+    if audio.kind!=crate::model::ClipKind::Audio||source.kind!=crate::model::ClipKind::Video
+        ||audio.track_id==source.track_id||path(audio)!=path(source)
+        ||audio.start<source.start-1e-6
+        ||audio.start+audio.duration>source.start+source.duration+1e-6{
+        return Err(refused("Detached audio must remain inside its linked video in the same compound"));
+    }
+    Ok(())
+}
 /// Retiming is relative to the current parent duration. Apply the same
 /// affine time mapping to every child, including nested groups and audio.
 pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->Result<Outcome,CommandError>{
@@ -653,8 +687,8 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
             if locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
                 return Err(refused("Compound contains hidden or locked tracks"));
             }
-            if c.detached_from.as_ref().is_some_and(|source|!members.contains(source.as_str())){
-                return Err(refused("Compound retiming requires complete media and audio links"));
+            if let Some(source)=c.detached_from.as_deref(){
+                validate_detached_audio_pair(project.active(),c,source,&members)?;
             }
             if let Some(saved)=c.extra.get("canvasOriginal"){
                 serde_json::from_value::<Clip>(saved.clone()).map_err(|_|refused("Invalid canvas restoration snapshot"))?;
@@ -673,8 +707,12 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
                 }
             }
             if let Some(source)=c.extra.get("gpuCaptionSource"){
-                if !source.as_str().is_some_and(|id|members.contains(id)&&project.active().clip(id).is_some()){
-                    return Err(refused("Include the caption source in the compound before retiming"));
+                let source_id=source.as_str().filter(|id|members.contains(*id))
+                    .ok_or_else(||refused("Include the caption source in the compound before retiming"))?;
+                let linked=project.active().clip(source_id)
+                    .ok_or_else(||refused("Include the caption source in the compound before retiming"))?;
+                if c.start<linked.start-1e-6||c.start+c.duration>linked.start+linked.duration+1e-6{
+                    return Err(refused("Caption lies outside its linked source interval"));
                 }
             }
             if c.extra.contains_key("captionWords")&&c.text.as_ref().is_none_or(|text|text.karaoke_words.is_empty()){
@@ -1102,14 +1140,17 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
     let members:HashSet<_>=t.clips.iter().filter(|c|roots.iter().any(|id|contains(c,id))).map(|c|c.id.as_str()).collect();
     for c in &t.clips{
         if members.contains(c.id.as_str()){
-            // Audio and generated canvas companions still require aligned
-            // pairs. Captions use the native split's interval-aware remap.
-            for source in [c.detached_from.as_deref(),
-                c.extra.get("canvasOwner").and_then(serde_json::Value::as_str)].into_iter().flatten(){
-                let parent=t.clip(source).filter(|p|members.contains(p.id.as_str()))
-                    .ok_or_else(||refused("Include the linked source before splitting the compound"))?;
+            // Detached audio can be shorter than its source, but both sides
+            // must remain contained in the same compound and be split together.
+            if let Some(source)=c.detached_from.as_deref(){
+                validate_detached_audio_pair(t,c,source,&members)?;
+            }
+            // Generated Canvas companions are parent-owned and must stay exactly aligned.
+            if let Some(owner)=c.extra.get("canvasOwner").and_then(serde_json::Value::as_str){
+                let parent=t.clip(owner).filter(|p|members.contains(p.id.as_str()))
+                    .ok_or_else(||refused("Include the Canvas owner before splitting the compound"))?;
                 if (parent.start-c.start).abs()>1e-6||(parent.duration-c.duration).abs()>1e-6{
-                    return Err(refused("Split nonaligned linked contents explicitly"));
+                    return Err(refused("Split nonaligned Canvas companions explicitly"));
                 }
             }
             if let Some(source)=c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str){
@@ -1129,6 +1170,14 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
             }
             if c.extra.contains_key("captionWords")&&c.text.as_ref().is_none_or(|s|s.karaoke_words.is_empty()){
                 return Err(refused("Caption metadata has no canonical word timings"));
+            }
+            if let Some(text)=c.text.as_ref().filter(|s|!s.karaoke_words.is_empty()){
+                text.validate_caption_words(c.duration).map_err(|e|refused(&e))?;
+                if let Some(raw)=c.extra.get("captionWords"){
+                    if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+                        return Err(refused("Caption timing metadata disagrees with canonical words"));
+                    }
+                }
             }
              if !t.track(&c.track_id).is_some_and(|track|track.visible
                 &&track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
@@ -1281,7 +1330,7 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     Ok(right_clip)
 }
 fn protected(c:&Clip)->bool{
-    ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().any(|k|c.extra.contains_key(*k))||c.detached_from.is_some()
+    ["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords","concatTypographyLink"].iter().any(|k|c.extra.contains_key(*k))||c.detached_from.is_some()
 }
 struct Scope{members:HashSet<String>,suffix:Vec<String>,collapsed:Vec<String>,start:f64,end:f64}
 fn detach(project:&mut Project,group:&str,locked:&[String],linked_insert:bool)->Result<Scope,CommandError>{
@@ -1298,7 +1347,7 @@ fn detach_for_edit(project:&mut Project,group:&str,locked:&[String],linked_inser
     let collapsed=drag_edit::collapsed_group_ids(first).into_iter().filter(|g|suffix.contains(g)).collect::<Vec<_>>();
     for c in project.active().clips.iter().filter(|c|members.contains(&c.id)){
         let safe_link=linked_insert&&c.kind==crate::model::ClipKind::Audio&&c.detached_from.as_ref().is_some_and(|id|members.contains(id))
-            &&["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords"].iter().all(|k|!c.extra.contains_key(*k));
+            &&["canvasOwner","canvasOriginal","gpuCaptionSource","captionWords","concatTypographyLink"].iter().all(|k|!c.extra.contains_key(*k));
         if (protected(c)&&!safe_link&&!hierarchy_only)||locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)){
             return Err(refused("Compound contains locked, hidden or linked clips"));
         }
@@ -2261,4 +2310,58 @@ mod singleton_tests {
             assert!(drag_edit::compound_anchor(p.active(), id).is_some());
         }
     }
+    
+    #[test]
+    fn retime_preserves_shorter_detached_audio_with_its_video(){
+        let mut project=Project::new();
+        let mut video=Clip::blank("video","T1",ClipKind::Video,"video-media",0.0,4.0);
+        let mut audio=Clip::blank("audio","T2",ClipKind::Audio,"audio-media",0.5,1.5);
+        audio.detached_from=Some("video".into());
+        set_path(&mut video,vec!["g".into()],vec!["g".into()]);
+        set_path(&mut audio,vec!["g".into()],vec!["g".into()]);
+        project.active_mut().clips.extend([Arc::new(video),Arc::new(audio)]);
+        assert!(retime_parent(&mut project,"g",2.0,&[]).unwrap().applied);
+        let video=project.active().clip("video").unwrap();
+        let audio=project.active().clip("audio").unwrap();
+        assert!((video.duration-2.0).abs()<1e-6);
+        assert!((audio.start-0.25).abs()<1e-6);
+        assert!((audio.duration-0.75).abs()<1e-6);
+        assert!((audio.speed-2.0).abs()<1e-6);
+        assert_eq!(audio.detached_from.as_deref(),Some("video"));
+    }
+
+    #[test]
+    fn split_accepts_shorter_detached_audio_when_both_dependencies_are_selected(){
+        let mut project=Project::new();
+        let mut video=Clip::blank("video","T1",ClipKind::Video,"video-media",0.0,4.0);
+        let mut audio=Clip::blank("audio","T2",ClipKind::Audio,"audio-media",0.5,1.5);
+        audio.detached_from=Some("video".into());
+        set_path(&mut video,vec!["g".into()],vec!["g".into()]);
+        set_path(&mut audio,vec!["g".into()],vec!["g".into()]);
+        project.active_mut().clips.extend([Arc::new(video),Arc::new(audio)]);
+        let roots=split_roots(project.active(),&["video".into(),"audio".into()],2.0).unwrap();
+        assert!(roots.contains("g"));
+    }
+
+    #[test]
+    fn generic_compound_child_edits_protect_linked_typography(){
+        let mut project=Project::new();
+        let mut title=Clip::blank("title","T1",ClipKind::Text,"",0.0,2.0);
+        title.extra.insert("concatTypographyLink".into(),serde_json::json!({
+            "templateId":"master","instanceId":"instance","layerId":"title"
+        }));
+        let mut background=Clip::blank("background","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut title,vec!["g".into()],vec!["g".into()]);
+        set_path(&mut background,vec!["g".into()],vec!["g".into()]);
+        project.active_mut().clips.extend([Arc::new(title),Arc::new(background)]);
+        let mut mint=IdMint::default();mint.adopt_project(&project);
+        let before=project.clone();
+        let result=apply(&mut project,&mut mint,"g",&[],Command::SetClipTransform{
+            clip_id:"title".into(),scale:Some(1.2),offset_x:None,offset_y:None,
+            rotation:None,stretch_x:None,stretch_y:None
+        });
+        assert!(result.is_err());
+        assert_eq!(project,before);
+    }
+
 }

@@ -614,8 +614,7 @@ fn validate(view:&Value)->Result<Value,ApiError>{
     let compound_validation=serde_json::from_value::<concat_project::model::Project>(view["project"].clone())
         .map_err(|e|e.to_string()).and_then(|p|{
             let timeline=p.active();
-            concat_project::compound::nodes(timeline).map_err(|e|e.to_string())?;
-            concat_project::compound::render_specs(timeline).map(|_|()).map_err(|e|e.to_string())
+            concat_project::compound::validate_parent_contract(timeline).map_err(|e|e.to_string())
         });
     let mut lanes:BTreeMap<&str,Vec<&Value>>=BTreeMap::new();for c in clips.iter().filter(|c|original(c)){lanes.entry(c["trackId"].as_str().unwrap_or("")).or_default().push(c);}
     let(mut gaps,mut overlaps)=(Vec::new(),Vec::new());let(mut gap_count,mut overlap_count)=(0,0);
@@ -960,6 +959,12 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         parent["selection"] = json!({"tool":"project_summary","collection":"clipGroups","id":"groupId","changesGuiSelection":false,"parentField":"parentGroupId","membersField":"clipIds","styleField":"parentStyle","geometryField":"parentGeometry","compositingField":"parentCompositing","editableField":"editable","timeFields":["start","end"]});
         parent["operationEnvelope"] = json!({"action":"native_commands","commands":[{"op":"setCompoundStyle","groupId":"GROUP_ID","style":{"opacity":0.8}}]});
         parent["scopeRule"] = json!("One parent command per native_commands operation; groupId inside command; omit compoundGroupId on operation. Locked or hidden member tracks refuse parent edits.");
+        parent["timing"] = json!({
+            "geometryCommand":{"op":"setCompoundGeometry","fields":{"start":"Absolute timeline seconds","duration":"Visible parent duration"},"semantics":"Independent parent window; trims or shifts the visible parent without rewriting child clip timing. geometry:null restores content-derived bounds."},
+            "retimeCommand":{"op":"retimeCompound","factorRange":[0.0625,16],"semantics":"Relative parent speed. Child starts and durations, media rates, speed curves, fades, caption word timings, nested parent windows and animation clocks follow one affine mapping. Internal parent transitions scale with the retimed subtree; external parent seams must still meet."},
+            "timeFields":["start","end","contentStart","contentEnd"],
+            "dependencyRules":["Detached audio may be shorter but remains inside its linked video and shares its compound path","Caption sources and canonical word timings remain valid","Canvas owners and generated companions stay aligned","Linked typography metadata is preserved and generic child edits cannot detach it"]
+        });
         parent["maxActiveRenderDepth"] = json!(16);
         parent["styleFields"] = json!(["scale","offsetX","offsetY","rotation","stretchX","stretchY","opacity","keys","effects","mask","motion"]);
         parent["reset"] = json!({"identityStyle":{},"disableStyle":null,"ungroups":false,"note":"Both replace the entire parent style; copy existing fields for a partial appearance change."});
@@ -970,7 +975,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
         let profile: Value = serde_json::from_str(include_str!("../../../../../cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json")).map_err(|e| ApiError::failed(e.to_string()))?;
         parent["namedFilterIds"] = profile["filters"].clone();
         parent["motion"] = json!({"op":"applyCompoundMotion","modes":["preset","smart_preset","slots","clear","unified"],"catalogueFamily":"animation","presetIndexRange":[0,58],"presetSelector":"Exactly one of presetId or presetIndex in preset or smart_preset mode; unified accepts presetIndex and settings.phase. Omit presetIndex in unified to remove that phase.","slotsExample":{"in":{"presetIndex":8},"combo":{"presetIndex":6},"out":{"presetIndex":41}},"note":"Timing is automatic. Omitted slots remain unchanged; null clears a slot. Clear removes all intact generated motion only. Canvas layout and authored masks are independent."});
-        parent["transitions"] = json!({"parentAuthoringExposed":true,"operation":{"tool":"batch_edit","action":"native_commands","op":"setParentTransition","fields":{"scopeId":"Parent timeline group ID, or null for root timeline","outgoingId":"Outgoing clip or compound parent surface ID","incomingId":"Incoming clip or compound parent surface ID","transition":"Native Transition object; null removes the parent-owned transition"}},"boundaryRule":"Both visual surfaces must share the specified parent scope and track, and meet at one visible parent boundary. Parent transitions replace conflicting leaf-owned boundary transitions atomically.","timelineHandles":false,"previewExportComposition":false,"rendering":"Parent transition records are persisted and editable, but atomic parent-surface preview/export composition remains pending.","sfx":"Automatic parent-transition SFX is pending export integration; no separate SFX clip is authored."});
+        parent["transitions"] = json!({"parentAuthoringExposed":true,"operation":{"tool":"batch_edit","action":"native_commands","op":"setParentTransition","fields":{"scopeId":"Parent timeline group ID, or null for root timeline","outgoingId":"Outgoing clip or compound parent surface ID","incomingId":"Incoming clip or compound parent surface ID","transition":"Native Transition object; null removes the parent-owned transition"}},"boundaryRule":"Both visual surfaces must share the specified parent scope and track, meet at one visible parent boundary, and the complete transition window must fit within every ancestor parent window. Parent transitions replace conflicting leaf-owned boundary transitions atomically.","timelineHandles":false,"previewExportComposition":false,"rendering":"Parent transition records are persisted and editable, but atomic parent-surface preview/export composition remains pending.","sfx":"Automatic parent-transition SFX is pending export integration; no separate SFX clip is authored."});
         parent["execution"] = json!({"tool":"batch_edit","dryRun":true,"expectedRevision":"project_summary.revision","candidateRevision":"batchReport.candidateRevision","commitCandidateField":"expectedCandidateRevision","note":"Replay identical operations with dryRun:false and both revisions; required for Live parent edits and all Headless commits. Dry run and local GPU preflight are not render verification."});
         out["compoundChildEditing"] = json!({
             "discover":{"tool":"clips_select","compoundScope":"compoundGroupId","kind":"any","recursive":true,"next":"nextOffset","changesGuiSelection":false},
@@ -1178,6 +1183,14 @@ mod tests{
         assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5}},{"op":"setParentTransition","scopeId":null,"outgoingId":"b","incomingId":"c","transition":null}])).is_err());
         assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5,"unknown":1}}])).is_err());
         assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.01}}])).is_err());
+    }
+    #[test]
+    fn compound_parent_timing_commands_are_native_and_bounded(){
+        assert!(native_command_targets(&json!([{"op":"setCompoundGeometry","groupId":"g","geometry":{"start":1.0,"duration":2.0}}])).is_ok());
+        assert!(native_command_targets(&json!([{"op":"setCompoundGeometry","groupId":"g","geometry":{"start":1.0,"duration":0.0}}])).is_err());
+        assert!(native_command_targets(&json!([{"op":"setCompoundGeometry","groupId":"g","geometry":null}])).is_ok());
+        assert!(native_command_targets(&json!([{"op":"retimeCompound","groupId":"g","factor":2.0}])).is_ok());
+        assert!(native_command_targets(&json!([{"op":"retimeCompound","groupId":"g","factor":32.0}])).is_err());
     }
     #[test]
     fn parent_transition_recipe_requires_two_editable_surfaces_in_one_scope(){
