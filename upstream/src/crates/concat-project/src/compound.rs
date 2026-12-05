@@ -1880,6 +1880,25 @@ mod singleton_tests {
     }
 
     #[test]
+    fn retiming_parent_scales_transitions_owned_by_its_internal_timeline(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
+        set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
+        p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,Some("outer".into()),"left".into(),"right".into(),Some(transition),&[]).unwrap();
+        retime_parent(&mut p,"outer",2.0,&[]).unwrap();
+        let record=parent_transitions(p.active()).unwrap().remove("right").unwrap();
+        assert_eq!(record.transition.duration,0.25);
+        let boundary=parent_transition_boundary(p.active(),record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[]).unwrap();
+        assert!((boundary.seam-1.0).abs()<1e-6);
+    }
+
+    #[test]
     fn retiming_outer_parent_maps_nested_windows_and_preserves_animation_keys() {
         let mut p=Project::new();
         let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
