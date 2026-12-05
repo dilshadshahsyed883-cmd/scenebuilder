@@ -284,7 +284,7 @@ export global Keyframes {
     in-out property <SmartMotionScales> smart-motion-scales: {start:1.0,peak:1.12,end:1.04,rotation:0,easing:0,x1:0.42,y1:0,x2:0.58,y2:1};
     callback has-animation-default(index:int)->bool;
     callback load-animation(index:int)->AnimationInspectorData;
-    callback apply-unified-motion(phase:int,index:int,mode:int,images:bool,videos:bool,selected:bool);
+    callback apply-unified-motion(phase:int,index:int,mode:int,images:bool,videos:bool,selected:bool,speed:float);
     in-out property <AnimationInspectorData> animation-saved;
     in-out property <bool> animation-has-override: false;
     // Compare against the last loaded defaults; loading never marks the panel dirty.
@@ -366,6 +366,8 @@ export global Keyframes {
     in-out property <bool> animation-images: true;
     in-out property <bool> animation-videos: true;
     in-out property <int> animation-scope: 0;
+    /// One shared rate multiplier for Basic, Physics and Canvas animations.
+    in-out property <float> animation-speed: 1.0;
 
     // Inspector and Animations tab share these live physics settings.
     in-out property <float> physics-strength: 1;
