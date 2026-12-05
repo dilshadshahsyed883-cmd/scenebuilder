@@ -1915,8 +1915,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             result
         });
         keys.invoke_restore_current();
-        keys.on_apply_unified_motion(on_lanes!(|state,phase:i32,index:i32,mode:i32,images:bool,videos:bool,selected:bool| {
-            state.apply_unified_motion(phase,index,mode,images,videos,selected);
+        keys.on_apply_unified_motion(on_lanes!(|state,phase:i32,index:i32,mode:i32,images:bool,videos:bool,selected:bool,speed:f32| {
+            state.apply_unified_motion(phase,index,mode,images,videos,selected,speed);
         }));
         keys.on_toggle(on_lanes!(|state, field: ClipField| {
             state.toggle_key(field);
