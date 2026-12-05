@@ -358,6 +358,12 @@ export component ConfigPane inherits Rectangle {
 
 
     function motion-name(index: int) -> string {
+        if Keyframes.animation-phase == 2 {
+            if index == 18 { return "Slide Out Right"; }
+            if index == 19 { return "Slide Out Left"; }
+            if index == 20 { return "Slide Out Down"; }
+            if index == 21 { return "Slide Out Up"; }
+        }
         return index < 0 ? "None"
             : index < 9 ? root.animation-basic-names[index]
             : index >= 30 && index < 45 ? root.animation-expanded-names[index - 30]
@@ -594,6 +600,16 @@ export component ConfigPane inherits Rectangle {
                         text: root.motion-name(Keyframes.animation-selected);
                         color: Theme.fg; font-size: Theme.fs; font-weight: Theme.weight-title;
                         wrap: word-wrap;
+                    }
+                    if Keyframes.animation-selected >= 0: Param {
+                        label: "Speed";
+                        value <=> Keyframes.animation-speed;
+                        minimum: 0.25;
+                        maximum: 3.0;
+                        step: 0.05;
+                        default-value: 1.0;
+                        fmt: ParamFormat.rate;
+                        changed(v) => { Keyframes.animation-speed = v; }
                     }
 
                 }

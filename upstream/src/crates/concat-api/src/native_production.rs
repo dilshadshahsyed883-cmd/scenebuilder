@@ -963,11 +963,19 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
     }
     let command=if mode=="unified"{
         use concat_project::unified_motion::{self,Phase};
-        let settings=raw["settings"].as_object().filter(|m|m.len()==1).ok_or_else(||invalid("Supply only the animation phase"))?;
+        let settings=raw["settings"].as_object()
+            .filter(|m|m.contains_key("phase")&&m.keys().all(|key|key.as_str()=="phase"||key.as_str()=="speed"))
+            .ok_or_else(||invalid("Supply the animation phase and optional speed"))?;
         let phase=settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
+        let speed=settings.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
+        if !speed.is_finite()||!(0.25..=3.0).contains(&speed){return Err(invalid("Animation speed must be between 0.25x and 3.0x"));}
         let index=raw.get("presetIndex").map(|v|v.as_i64().and_then(|n|i32::try_from(n).ok()).ok_or_else(||invalid("Invalid animation index"))).transpose()?;
         let geometry=unified_motion::Geometry::for_size(&target,size,size);
-        unified_motion::command_with_geometry(&target,frame,phase,index,geometry).map_err(|e|refused(&e))?
+        if let Some(index)=index{
+            Some(unified_motion::command_with_geometry_speed(&target,frame,phase,index,geometry,speed).map_err(|e|refused(&e))?)
+        }else{
+            unified_motion::command_with_geometry(&target,frame,phase,None,geometry).map_err(|e|refused(&e))?
+        }
     }else if mode=="slots"{
         use concat_project::unified_motion;
         let mut slots=unified_motion::saved(&target).unwrap_or_default();
@@ -1931,13 +1939,18 @@ pub trait NativeEditor {
                 let path_only=matches!(mode,"canvas_random"|"canvas_favorites"|"smart_apply"|"smart_random"|"smart_favorites");
                 let basic_only=matches!(mode,"random"|"favorites");
                 let index=op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok());
-                let phase=if current{
-                    let settings=op["settings"].as_object().filter(|m|m.len()==1).ok_or_else(||invalid("Supply only the animation phase"))?;
-                    settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?
+                let (phase,speed)=if current{
+                    let settings=op["settings"].as_object()
+                        .filter(|m|m.contains_key("phase")&&m.keys().all(|key|key.as_str()=="phase"||key.as_str()=="speed"))
+                        .ok_or_else(||invalid("Supply the animation phase and optional speed"))?;
+                    let phase=settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
+                    let speed=settings.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
+                    if !speed.is_finite()||!(0.25..=3.0).contains(&speed){return Err(invalid("Animation speed must be between 0.25x and 3.0x"));}
+                    (phase,speed)
                 }else{
                     // Former tool modes retain their index and family restrictions.
                     // The automatic composer remains the single execution path.
-                    match index{Some(8)=>Phase::In,Some(41)=>Phase::Out,_=>Phase::Combo}
+                    (match index{Some(8)=>Phase::In,Some(41)=>Phase::Out,_=>Phase::Combo},1.0)
                 };
                 let fixed=if fixed_mode{
                     Some(index.filter(|i|unified_motion::compatible(*i,phase)&&(!path_only||canvas_preset_index(*i).is_some())).ok_or_else(||invalid("Incompatible animation preset"))?)
@@ -1976,7 +1989,9 @@ pub trait NativeEditor {
                     // Choose only native-generatable candidates, avoiding
                     // neighboring repeats where another candidate works.
                     if let Some(index)=fixed{
-                        if let Some(command)=unified_motion::command_with_geometry(clip,frame,phase,Some(index),unified_motion::Geometry::for_clip(self.project(),clip)).map_err(|e|refused(&e))?{commands.push(command);}
+                        commands.push(unified_motion::command_with_geometry_speed(
+                            clip,frame,phase,index,unified_motion::Geometry::for_clip(self.project(),clip),speed
+                        ).map_err(|e|refused(&e))?);
                         continue;
                     }
                     let prior=unified_motion::saved(clip).and_then(|s|s.get(phase)).map(|s|s.preset_index);
@@ -1986,7 +2001,9 @@ pub trait NativeEditor {
                         let rank=(!unified_motion::preferred(candidates[0],phase,clip.duration),Some(candidates[0])==prior);
                         let preferred:Vec<_>=candidates.iter().copied().filter(|i|(!unified_motion::preferred(*i,phase,clip.duration),Some(*i)==prior)==rank).collect();
                         let Some(index)=deterministic_pick(&preferred,&salt,id,previous)else{break;};
-                        if let Ok(Some(command))=unified_motion::command_with_geometry(clip,frame,phase,Some(index),unified_motion::Geometry::for_clip(self.project(),clip)){
+                        if let Ok(command)=unified_motion::command_with_geometry_speed(
+                            clip,frame,phase,index,unified_motion::Geometry::for_clip(self.project(),clip),speed
+                        ){
                             commands.push(command);previous=Some(index);break;
                         }
                         candidates.retain(|i|*i!=index);

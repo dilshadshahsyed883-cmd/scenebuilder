@@ -228,5 +228,47 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("captions-export-srt", APP)
 
 
+
+    def test_animation_phases_have_distinct_catalogues_and_categories(self):
+        unified = (ROOT.parent / "concat-project/src/unified_motion.rs").read_text(encoding="utf-8")
+        for label in (
+            "Fade & Reveal", "Zoom & Pop", "Slide & Fly-in",
+            "Spring & Bounce", "Orbit & Glide",
+            "Fade & Dissolve", "Zoom & Pull-away", "Slide & Fly-out",
+            "Spin & Tumble", "Drop & Recoil",
+            "Breathing & Floating", "Pendulum & Swing",
+            "Boomerang & Return", "Orbit & Spiral", "Multi-point Paths",
+        ):
+            self.assertIn(label, MEDIA)
+        self.assertIn("root.category-for(index) == root.category", MEDIA)
+        self.assertIn('return "Slide Out Right";', MEDIA)
+        self.assertIn('return "Slide Out Left";', MEDIA)
+        self.assertIn("Phase::In=>matches!", unified)
+        self.assertIn("Phase::Out=>matches!", unified)
+        self.assertIn("Phase::Combo=>matches!", unified)
+        self.assertIn("phase_libraries_are_curated_and_not_the_same_collection", unified)
+
+
+    def test_one_shared_animation_speed_control_drives_all_motion_families(self):
+        config = (ROOT / "ui/workspace/config-pane.slint").read_text(encoding="utf-8")
+        actions = (ROOT / "ui/workspace/animation-actions.slint").read_text(encoding="utf-8")
+        unified = (ROOT.parent / "concat-project/src/unified_motion.rs").read_text(encoding="utf-8")
+        native = (ROOT.parent / "concat-api/src/native_production.rs").read_text(encoding="utf-8")
+        self.assertEqual(config.count('label: "Speed";'), 1)
+        self.assertIn("value <=> Keyframes.animation-speed;", config)
+        self.assertIn("Keyframes.animation-speed);", actions)
+        self.assertIn("animation-speed: 1.0;", KEYFRAMES)
+        self.assertIn("speed:f32", LIB)
+        self.assertIn('"speed":speed', BULK)
+        self.assertIn("command_with_geometry_speed", native)
+        self.assertIn("slots.speed", unified)
+        self.assertIn("nominal_seconds(slot.preset_index)", unified)
+        self.assertIn("schedule_segments(duration,slots)", unified)
+        self.assertIn("COMBO_CYCLE_SECONDS/slots.speed", unified)
+        self.assertIn("at<segment.3", unified)
+        self.assertIn("scale_log", unified)
+        self.assertIn("short_clip_truncates_both_edges_at_its_boundary", unified)
+        self.assertIn("combo_repeats_only_at_its_real_cycle_duration", unified)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
