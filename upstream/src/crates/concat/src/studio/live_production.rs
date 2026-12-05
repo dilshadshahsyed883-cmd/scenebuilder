@@ -901,7 +901,10 @@ impl Studio {
             let surviving = self.timeline().clips.iter().map(|clip| clip.id.as_str()).collect::<std::collections::HashSet<_>>();
             let restored = selection.into_iter().filter(|id| surviving.contains(id.as_str())).collect();
             self.selection = restored;
-            self.transition_selected = transition_selection.filter(|id| self.clip(id).is_some_and(|c| c.transition_in.is_some()));
+            self.transition_selected = transition_selection.filter(|id|
+                self.clip(id).is_some_and(|clip|clip.transition_in.is_some())
+                    ||concat_project::compound::parent_transition(self.timeline(),id)
+                        .is_some_and(|record|record.scope_id.as_deref()==self.compound_edit_scope.as_deref()));
         }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
         let result = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;

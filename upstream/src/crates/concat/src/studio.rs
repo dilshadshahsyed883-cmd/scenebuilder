@@ -447,6 +447,14 @@ pub enum Gesture {
         clip: String,
         original_duration: f32,
     },
+    /// Dragging a transition owned by a boundary in the parent timeline.
+    ParentTransitionResize {
+        scope_id: Option<String>,
+        outgoing_id: String,
+        incoming_id: String,
+        original: concat_project::model::Transition,
+        request: Option<Command>,
+    },
     /// A drag on the stage: every selected picture under the playhead slides
     /// with the pointer, from where each one was when the press landed.
     StageMove {
@@ -6300,12 +6308,50 @@ impl Studio {
         self.notify("New transitions use bundled defaults again", false);
     }
 
+    fn parent_transition_for_surface(&self,incoming_id:&str)->Option<concat_project::compound::ParentTransition>{
+        let record=concat_project::compound::parent_transition(self.timeline(),incoming_id)?;
+        if record.scope_id.as_deref()!=self.compound_edit_scope.as_deref(){return None;}
+        concat_project::compound::parent_transition_boundary(
+            self.timeline(),record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]
+        ).ok()?;
+        Some(record)
+    }
+
+    fn selected_parent_transition(&self)->Option<concat_project::compound::ParentTransition>{
+        if !self.selection.is_empty(){return None;}
+        let incoming_id=self.transition_selected.as_deref()?;
+        self.parent_transition_for_surface(incoming_id)
+    }
+
+    fn parent_transition_duration(&self,scope_id:Option<&str>,outgoing_id:&str,incoming_id:&str,requested:f64)->Option<f64>{
+        if !requested.is_finite(){return None;}
+        let locked_tracks=self.timeline().tracks.iter().filter(|track|self.locked(&track.id))
+            .map(|track|track.id.clone()).collect::<Vec<_>>();
+        concat_project::compound::parent_transition_boundary(
+            self.timeline(),scope_id,outgoing_id,incoming_id,&locked_tracks
+        ).ok()?;
+        let hierarchy=concat_project::compound::nodes(self.timeline()).ok()?;
+        let surface_duration=|id:&str|hierarchy.get(id).map(|node|node.duration)
+            .or_else(||self.clip(id).map(|clip|clip.duration));
+        let maximum=surface_duration(outgoing_id)?.min(surface_duration(incoming_id)?);
+        let minimum=self.frame_seconds().max(concat_project::model::ranges::MIN_TRANSITION);
+        (maximum>=minimum).then_some(requested.max(minimum).min(maximum))
+    }
+
+    fn apply_parent_transition(&mut self,record:concat_project::compound::ParentTransition,
+        transition:Option<concat_project::model::Transition>){
+        let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
+            .map(|track|track.id.clone()).collect();
+        self.apply(Command::SetParentTransition{
+            scope_id:record.scope_id,outgoing_id:record.outgoing_id,incoming_id:record.incoming_id,
+            transition,locked_tracks,
+        });
+    }
+
     /// The clip whose incoming transition is selected: the one picked on
     /// its own while no clip is, if it still has a transition.
     pub fn selected_transition(&self) -> Option<&Clip> {
-        if !self.selection.is_empty() {
-            return None;
-        }
+        if self.selected_parent_transition().is_some()||!self.selection.is_empty(){return None;}
         let id = self.transition_selected.as_deref()?;
         self.clip(id).filter(|clip| clip.transition_in.is_some())
     }
@@ -6318,11 +6364,17 @@ impl Studio {
             .or_else(|| self.sole_selection())
     }
 
-    /// Takes the transition off its clip, leaving a plain cut.
+    /// Takes the selected leaf or parent transition off its boundary.
     pub fn remove_transition(&mut self) {
-        let Some(clip_id) = self.transition_target() else {
+        if let Some(record)=self.selected_parent_transition(){
+            let incoming_id=record.incoming_id.clone();
+            self.transition_selected=None;
+            let before=self.revision;
+            self.apply_parent_transition(record,None);
+            if self.revision==before{self.transition_selected=Some(incoming_id);}
             return;
-        };
+        }
+        let Some(clip_id) = self.transition_target() else { return; };
         if !self.clip(&clip_id).is_some_and(|clip| self.transition_editable(clip)) {
             self.notify("Transition is on a protected or hidden track.", true);
             return;
@@ -6330,21 +6382,24 @@ impl Studio {
         self.transition_selected = None;
         self.apply(Command::UpdateClip {
             clip_id,
-            patch: ClipPatch {
-                transition_in: Some(None),
-                ..ClipPatch::default()
-            },
+            patch: ClipPatch { transition_in: Some(None), ..ClipPatch::default() },
         });
     }
 
-    /// Sets the selected clip's transition to `seconds`, clamped to what
-    /// the cut can actually support - the same ceiling `apply_transition`
-    /// enforces, kept here so a drag on the timeline can never ask for more
-    /// than the render will give it.
+    /// Sets the selected leaf or parent transition to `seconds`, clamped to
+    /// the visible surfaces that own its boundary.
     pub fn set_transition_duration(&mut self, seconds: f64) {
-        let Some(clip_id) = self.transition_target() else {
+        if let Some(record)=self.selected_parent_transition(){
+            if let Some(duration)=self.parent_transition_duration(
+                record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,seconds
+            ){
+                let mut transition=record.transition.clone();
+                transition.duration=duration;
+                self.apply_parent_transition(record,Some(transition));
+            }
             return;
-        };
+        }
+        let Some(clip_id) = self.transition_target() else { return; };
         self.set_clip_transition_duration(&clip_id, seconds);
     }
 
@@ -6403,40 +6458,48 @@ impl Studio {
     /// Optional override keeps historical projects' preset defaults intact.
     /// Validate each explicit package control before recording a single undo step.
     pub fn set_transition_controls(&mut self, json:&str) {
+        if json.len()>8192 {self.notify("Transition settings exceed 8 KiB",true);return;}
+        let params:std::collections::BTreeMap<String,f64>=match serde_json::from_str(json){
+            Ok(value)=>value,Err(error)=>{self.notify(&error.to_string(),true);return;}
+        };
+        let catalogue=Catalogue::builtin();
+        if let Some(record)=self.selected_parent_transition(){
+            let mut transition=record.transition.clone();
+            let valid=catalogue.get(&transition.id).is_some_and(|package|params.iter().all(|(key,value)|
+                key!="intensity"&&value.is_finite()&&package.manifest.params.iter()
+                    .any(|parameter|&parameter.key==key&&*value>=parameter.min&&*value<=parameter.max)));
+            if !valid {self.notify("Unsupported transition control or value outside its package range",true);return;}
+            transition.params=params;
+            self.apply_parent_transition(record,Some(transition));
+            return;
+        }
         let Some(clip)=self.selected_transition().cloned() else {self.notify("Select a transition first",true);return;};
         if !self.transition_editable(&clip){self.notify("Transition is on a protected or hidden track",true);return;}
         let Some(mut transition)=clip.transition_in else{return;};
-        if json.len()>8192 {self.notify("Transition settings exceed 8 KiB",true);return;}
-        let params:std::collections::BTreeMap<String,f64>=match serde_json::from_str(json){Ok(v)=>v,Err(e)=>{self.notify(&e.to_string(),true);return;}};
-        let catalogue=Catalogue::builtin();
-        let valid=catalogue.get(&transition.id).is_some_and(|p|params.iter().all(|(key,value)|
-            key!="intensity" && value.is_finite() && p.manifest.params.iter().any(|q|&q.key==key&&*value>=q.min&&*value<=q.max)));
+        let valid=catalogue.get(&transition.id).is_some_and(|package|params.iter().all(|(key,value)|
+            key!="intensity"&&value.is_finite()&&package.manifest.params.iter()
+                .any(|parameter|&parameter.key==key&&*value>=parameter.min&&*value<=parameter.max)));
         if !valid {self.notify("Unsupported transition control or value outside its package range",true);return;}
         transition.params=params;
         self.apply(Command::UpdateClip {clip_id:clip.id,patch:ClipPatch {transition_in:Some(Some(transition)),..Default::default()}});
     }
 
     pub fn set_transition_intensity(&mut self, amount: f64) {
-        if !amount.is_finite() {
+        if !amount.is_finite(){return;}
+        if let Some(record)=self.selected_parent_transition(){
+            let mut transition=record.transition.clone();
+            transition.intensity=Some(amount.clamp(0.0,1.0));
+            self.apply_parent_transition(record,Some(transition));
             return;
         }
-        let Some(clip_id) = self.transition_target() else { return };
-        let Some(clip) = self.clip(&clip_id) else { return };
-        if !self.transition_editable(clip) {
-            self.notify("Transition is on a protected or hidden track.", true);
-            return;
-        }
-        let Some(existing) = clip.transition_in.clone() else { return };
-        self.apply(Command::UpdateClip {
-            clip_id,
-            patch: ClipPatch {
-                transition_in: Some(Some(Transition {
-                    intensity: Some(amount.clamp(0.0, 1.0)),
-                    ..existing
-                })),
-                ..ClipPatch::default()
-            },
-        });
+        let Some(clip_id)=self.transition_target() else{return;};
+        let Some(clip)=self.clip(&clip_id) else{return;};
+        if !self.transition_editable(clip){self.notify("Transition is on a protected or hidden track.",true);return;}
+        let Some(existing)=clip.transition_in.clone() else{return;};
+        self.apply(Command::UpdateClip{clip_id,patch:ClipPatch{
+            transition_in:Some(Some(Transition{intensity:Some(amount.clamp(0.0,1.0)),..existing})),
+            ..ClipPatch::default()
+        }});
     }
 
     /// Drops one entry from the selected clip's chains, by the row id the
@@ -6920,27 +6983,39 @@ impl Studio {
         // change would look for it on the newly selected clip and lose it.
         self.flush_commit();
         let parent_pressed = self.scoped_collapsed(&clip).is_some();
-        // A collapsed rectangle represents the parent, never the anchor's
-        // source trim or transition. Singleton parents obey the same rule.
-        if parent_pressed && (self.spacer_mode || edge >= 0) {
-            self.selection = self.scoped_group_selection(&[id.to_owned()]);
-            self.transition_selected = None;
-            self.clip_cancelled();
-            self.notify("Open compound contents to edit child edges or transitions", true);
-            return;
+        // A collapsed rectangle is the parent surface: its trim and
+        // transition handles belong to the parent, not its anchor child.
+        let surface_id=self.scoped_collapsed(&clip).unwrap_or(id).to_owned();
+        if !self.spacer_mode && edge == 2 {
+            if let Some(record)=self.parent_transition_for_surface(&surface_id) {
+                self.selection.clear();
+                self.transition_selected=Some(surface_id);
+                self.begin_echo();
+                self.gesture=Gesture::ParentTransitionResize{
+                    scope_id:record.scope_id,
+                    outgoing_id:record.outgoing_id,
+                    incoming_id:record.incoming_id,
+                    original:record.transition,
+                    request:None,
+                };
+                return;
+            }
+            if !parent_pressed && let Some(transition)=clip.transition_in.as_ref() {
+                self.selection.clear();
+                self.transition_selected=Some(id.to_owned());
+                self.begin_echo();
+                self.gesture=Gesture::TransitionResize{
+                    clip:id.to_owned(),
+                    original_duration:transition.duration as f32,
+                };
+                return;
+            }
         }
-        // A press on a transition's seam or handles selects the transition,
-        // not the clip it rides into; a drag there still sets its length.
-        if !self.spacer_mode && edge == 2
-            && let Some(transition) = clip.transition_in.as_ref()
-        {
-            self.selection.clear();
-            self.transition_selected = Some(id.to_owned());
-            self.begin_echo();
-            self.gesture = Gesture::TransitionResize {
-                clip: id.to_owned(),
-                original_duration: transition.duration as f32,
-            };
+        if parent_pressed && self.spacer_mode {
+            self.selection=self.scoped_group_selection(&[id.to_owned()]);
+            self.transition_selected=None;
+            self.clip_cancelled();
+            self.notify("Open compound contents to use Spacer",true);
             return;
         }
         self.transition_selected = None;
@@ -7026,6 +7101,7 @@ impl Studio {
     pub fn clip_dragged(&mut self, seconds: f32, pixels: f32) {
         let mut gesture = std::mem::replace(&mut self.gesture, Gesture::None);
         let mut trim_request=None;
+        let mut parent_transition_request=None;
         match &gesture {
             Gesture::Move {
                 primary,
@@ -7132,6 +7208,39 @@ impl Studio {
                     }
                 }
             }
+            Gesture::ParentTransitionResize{scope_id,outgoing_id,incoming_id,original,..}=>{
+                self.echo=None;
+                self.drag_feedback=Default::default();
+                if seconds.is_finite(){
+                    let wanted=original.duration+f64::from(seconds);
+                    if let Some(duration)=self.parent_transition_duration(
+                        scope_id.as_deref(),outgoing_id,incoming_id,wanted
+                    ){
+                        let mut transition=original.clone();
+                        transition.duration=duration;
+                        let command=Command::SetParentTransition{
+                            scope_id:scope_id.clone(),outgoing_id:outgoing_id.clone(),
+                            incoming_id:incoming_id.clone(),transition:Some(transition),
+                            locked_tracks:Vec::new(),
+                        };
+                        let mut staged=self.project().clone();
+                        let mut mint=concat_project::commands::IdMint::default();
+                        mint.adopt_project(&staged);
+                        match concat_project::commands::apply(&mut staged,&mut mint,self.protect_tracks(command.clone())){
+                            Ok(outcome) if outcome.applied=>{
+                                self.echo=Some(staged);
+                                parent_transition_request=Some(command);
+                            }
+                            Ok(_)=>{}
+                            Err(error)=>{
+                                self.drag_feedback.active=true;
+                                self.drag_feedback.valid=false;
+                                self.drag_feedback.label=error.to_string().into();
+                            }
+                        }
+                    }
+                }
+            }
             Gesture::TransitionResize {
                 clip,
                 original_duration,
@@ -7162,6 +7271,7 @@ impl Studio {
             | Gesture::Paint { .. } => {}
         }
         if let Gesture::Trim{request,..}=&mut gesture{*request=trim_request;}
+        if let Gesture::ParentTransitionResize{request,..}=&mut gesture{*request=parent_transition_request;}
         self.gesture = gesture;
     }
 
@@ -7201,6 +7311,12 @@ impl Studio {
                     }
                 } else if feedback.active {
                     self.notify(feedback.label.as_str(),true);
+                }
+            }
+            Gesture::ParentTransitionResize{request,..}=>{
+                self.echo=None;
+                if let Some(command)=request{
+                    if let Err(error)=self.apply_result(command){self.notify(&error,true);}
                 }
             }
             Gesture::TransitionResize {
@@ -9781,7 +9897,6 @@ impl Studio {
             for group in groups{
                 let Some(node)=nodes.get(&group)else{continue;};
                 if at<=node.origin||at>=node.origin+node.duration{continue;}
-                if self.compound_edit_scope.is_some(){self.notify("Exit the compound before splitting a nested parent",true);return;}
                 if node.member_ids.iter().any(|id|self.clip(id).is_none_or(|c|self.locked(&c.track_id)
                     || !self.timeline().track(&c.track_id).is_some_and(|t|t.visible))){
                     self.notify("A compound member is hidden or locked",true);return;
@@ -10021,7 +10136,6 @@ impl Studio {
         let at = (f64::from(seconds) * fps).round() / fps;
         let edge = f64::from(MIN_DURATION);
         let ids=if let Some(group)=self.scoped_collapsed(&clip){
-            if self.compound_edit_scope.is_some(){self.notify("Exit the compound before splitting a nested parent",true);return;}
             let Ok(nodes)=concat_project::compound::nodes(self.timeline())else{return;};
             let Some(node)=nodes.get(group)else{return;};
             if at<=node.origin+edge||at>=node.origin+node.duration-edge{return;}
@@ -10040,8 +10154,8 @@ impl Studio {
     /// Delete: the selection goes, and the hole stays unless the timeline
     /// is magnetic.
     pub fn delete_selected(&mut self) {
-        // A selected transition goes on its own, leaving a plain cut.
-        if self.selected_transition().is_some() {
+        // A selected leaf or parent transition goes on its own, leaving a plain cut.
+        if self.selected_parent_transition().is_some() || self.selected_transition().is_some() {
             self.remove_transition();
             return;
         }
@@ -10053,7 +10167,7 @@ impl Studio {
     /// it, so a rough cut needs no dragging-left after every deletion.
     /// https://github.com/jub0t/Concat/issues/106
     pub fn ripple_delete_selected(&mut self) {
-        if self.selected_transition().is_some() {
+        if self.selected_parent_transition().is_some() || self.selected_transition().is_some() {
             self.remove_transition();
             return;
         }
@@ -11357,6 +11471,8 @@ impl Studio {
 
         let timeline = self.timeline();
         let compounds = self.collapsed_compounds();
+        let parent_transitions=concat_project::compound::parent_transitions(timeline).unwrap_or_default();
+        let parent_boundaries=concat_project::compound::parent_transition_boundaries(timeline).unwrap_or_default();
         let heights = self.lane_heights_for_compounds(&compounds);
         let mut top = 0.0;
         sync(
@@ -11398,10 +11514,26 @@ impl Studio {
                     crate::panes::timeline::TimelinePane::shows(span,clip.start as f32,clip.duration as f32)
                 })
                 .map(|clip| {
-                    if let Some((_,start,duration,count))=self.scoped_collapsed(clip).and_then(|g|compounds.get(g)){
+                    let collapsed=self.scoped_collapsed(clip);
+                    let surface_id=collapsed.unwrap_or(clip.id.as_str());
+                    let parent_transition=parent_transitions.get(surface_id).filter(|record|
+                        record.scope_id.as_deref()==self.compound_edit_scope.as_deref()
+                        &&parent_boundaries.iter().any(|boundary|
+                            boundary.scope_id.as_deref()==record.scope_id.as_deref()
+                            &&boundary.outgoing_id==record.outgoing_id
+                            &&boundary.incoming_id==record.incoming_id));
+                    let transition_duration=if let Some(record)=parent_transition{
+                        record.transition.duration as f32
+                    }else if collapsed.is_some(){0.0}else{
+                        clip.transition_in.as_ref().map(|transition|transition.duration as f32).unwrap_or(0.0)
+                    };
+                    let transition_selected=transition_duration>0.0
+                        &&self.transition_selected.as_deref()==Some(surface_id);
+                    if let Some((_,start,duration,count))=collapsed.and_then(|g|compounds.get(g)){
                         return ClipData{id:clip.id.as_str().into(),name:format!("Compound Clip ({count})").into(),
                             kind:ClipKind::Filter,row:self.row_of(&clip.track_id),start:*start as f32,duration:*duration as f32,
-                            selected:self.selection.iter().any(|id|id==&clip.id),compound:true,..Default::default()};
+                            selected:self.selection.iter().any(|id|id==&clip.id),compound:true,
+                            transition_selected,transition_duration,..Default::default()};
                     }
                     let wave =
                         if matches!(clip.kind, model::ClipKind::Audio | model::ClipKind::Video) {
@@ -11417,16 +11549,10 @@ impl Studio {
                         start: clip.start as f32,
                         duration: clip.duration as f32,
                         selected: self.selection.iter().any(|id| id == &clip.id),
-                        transition_selected: self
-                            .selected_transition()
-                            .is_some_and(|picked| picked.id == clip.id),
+                        transition_selected,
                         compound: false,
                         fx: clip.video_effects.iter().any(|effect| effect.enabled),
-                        transition_duration: clip
-                            .transition_in
-                            .as_ref()
-                            .map(|transition| transition.duration as f32)
-                            .unwrap_or(0.0),
+                        transition_duration,
                         fade_in: clip.fade_in as f32,
                         fade_out: clip.fade_out as f32,
                         volume: clip.volume as f32,
@@ -11568,8 +11694,11 @@ impl Studio {
         }
         // The keyframe cluster's state, on its own global: every keyable row
         // in the inspector reads it, and none of them is threaded to.
-        let parameters=self.selected_transition().and_then(|c|c.transition_in.as_ref()).map(|t|&t.params);
-        app.global::<crate::ui::TransitionControls>().set_params(parameters.and_then(|p|serde_json::to_string_pretty(p).ok()).unwrap_or_else(||"{}".into()).into());
+        let parent_parameters=self.selected_parent_transition().map(|record|record.transition.params);
+        let parameters=parent_parameters.as_ref().or_else(||self.selected_transition()
+            .and_then(|clip|clip.transition_in.as_ref().map(|transition|&transition.params)));
+        app.global::<crate::ui::TransitionControls>().set_params(parameters
+            .and_then(|params|serde_json::to_string_pretty(params).ok()).unwrap_or_else(||"{}".into()).into());
         let keys = app.global::<Keyframes>();
         let physics_stars: Vec<bool> = (0..59).filter_map(bulk_presets::animation_favourite_id)
             .map(|preset| self.prefs.physics_motion_favourites.iter().any(|id| id == preset))
@@ -12859,30 +12988,42 @@ impl Studio {
     /// nothing.
     /// The selected transition, as the inspector's panel for it shows it.
     fn selected_transition_data(&self) -> crate::ui::SelectedTransitionData {
-        let Some(clip) = self.selected_transition() else {
-            return Default::default();
-        };
-        let transition = clip.transition_in.as_ref().expect("held to one");
-        let name = Catalogue::builtin()
-            .get(&transition.id)
-            .map(|package| package.manifest.effect.name.clone())
-            .unwrap_or_else(|| label_of(&transition.id));
-        crate::ui::SelectedTransitionData {
-            present: true,
-            id: clip.id.as_str().into(),
-            name: name.into(),
-            duration: transition.duration as f32,
-            intensity: transition.intensity.unwrap_or(
-                if matches!(transition.id.as_str(), "concat.fade-black" | "concat.fade-white") {
-                    1.0
-                } else {
-                    0.7
-                }
+        if let Some(record)=self.selected_parent_transition(){
+            let transition=&record.transition;
+            let name=Catalogue::builtin().get(&transition.id)
+                .map(|package|package.manifest.effect.name.clone())
+                .unwrap_or_else(||label_of(&transition.id));
+            let into=concat_project::compound::nodes(self.timeline()).ok()
+                .and_then(|mut nodes|nodes.remove(&record.incoming_id))
+                .map(|node|format!("Compound Clip ({})",node.member_ids.len()))
+                .or_else(||self.clip(&record.incoming_id).map(|clip|clip.name.clone()))
+                .unwrap_or_else(||"Parent surface".into());
+            return crate::ui::SelectedTransitionData{
+                present:true,id:record.incoming_id.into(),name:name.into(),
+                duration:transition.duration as f32,
+                intensity:transition.intensity.unwrap_or(
+                    if matches!(transition.id.as_str(),"concat.fade-black"|"concat.fade-white"){1.0}else{0.7}
+                ) as f32,
+                intensity_supported:transition.id.starts_with("concat.")
+                    && !matches!(transition.id.as_str(),"concat.cross-dissolve"|"concat.blur-dissolve")
+                    && gpu_catalogue_has("transitions",&transition.id),
+                into:into.into(),
+            };
+        }
+        let Some(clip)=self.selected_transition() else{return Default::default();};
+        let transition=clip.transition_in.as_ref().expect("held to one");
+        let name=Catalogue::builtin().get(&transition.id)
+            .map(|package|package.manifest.effect.name.clone())
+            .unwrap_or_else(||label_of(&transition.id));
+        crate::ui::SelectedTransitionData{
+            present:true,id:clip.id.as_str().into(),name:name.into(),duration:transition.duration as f32,
+            intensity:transition.intensity.unwrap_or(
+                if matches!(transition.id.as_str(),"concat.fade-black"|"concat.fade-white"){1.0}else{0.7}
             ) as f32,
-            intensity_supported: transition.id.starts_with("concat.")
+            intensity_supported:transition.id.starts_with("concat.")
                 && !matches!(transition.id.as_str(),"concat.cross-dissolve"|"concat.blur-dissolve")
-                && gpu_catalogue_has("transitions", &transition.id),
-            into: clip.name.as_str().into(),
+                && gpu_catalogue_has("transitions",&transition.id),
+            into:clip.name.as_str().into(),
         }
     }
 

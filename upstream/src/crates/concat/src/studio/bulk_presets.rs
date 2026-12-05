@@ -439,6 +439,50 @@ impl Studio {
     }
 
 
+    fn has_selected_parent_surface(&self)->bool{
+        self.selected_parent_id().is_some()||self.selected_parent_transition().is_some()
+            ||self.selection.iter().filter_map(|id|self.clip(id))
+                .any(|clip|self.scoped_collapsed(clip).is_some())
+    }
+
+    /// Resolve the parent-owned boundary represented by the current visible
+    /// surface selection, including a normal incoming clip after a compound.
+    fn selected_parent_transition_boundary(&self)->Option<concat_project::compound::ParentTransitionBoundary>{
+        let scope=self.compound_edit_scope.as_deref();
+        let hierarchy=concat_project::compound::nodes(self.timeline()).ok()?;
+        let boundaries=concat_project::compound::parent_transition_boundaries(self.timeline()).ok()?;
+        if let Some(record)=self.selected_parent_transition(){
+            return boundaries.into_iter().find(|boundary|
+                boundary.scope_id.as_deref()==scope
+                &&boundary.scope_id==record.scope_id
+                &&boundary.outgoing_id==record.outgoing_id
+                &&boundary.incoming_id==record.incoming_id);
+        }
+        let selected_parent=self.selected_parent_id();
+        let surfaces:HashSet<String>=self.selection.iter().filter_map(|id|self.clip(id))
+            .map(|clip|self.scoped_collapsed(clip).unwrap_or(clip.id.as_str()).to_owned())
+            .collect();
+        if surfaces.len()==2{
+            return boundaries.into_iter().find(|boundary|
+                boundary.scope_id.as_deref()==scope
+                &&surfaces.contains(&boundary.outgoing_id)
+                &&surfaces.contains(&boundary.incoming_id)
+                &&(hierarchy.contains_key(&boundary.outgoing_id)||hierarchy.contains_key(&boundary.incoming_id)));
+        }
+        let incoming=selected_parent.or_else(||self.sole_selection())?;
+        if let Some(record)=self.parent_transition_for_surface(&incoming){
+            return boundaries.into_iter().find(|boundary|
+                boundary.scope_id.as_deref()==scope
+                &&boundary.scope_id==record.scope_id
+                &&boundary.outgoing_id==record.outgoing_id
+                &&boundary.incoming_id==record.incoming_id);
+        }
+        boundaries.into_iter().find(|boundary|
+            boundary.scope_id.as_deref()==scope
+            &&boundary.incoming_id==incoming
+            &&(hierarchy.contains_key(&boundary.outgoing_id)||hierarchy.contains_key(&boundary.incoming_id)))
+    }
+
     /// A seam belongs to its incoming (second) picture, regardless of the
     /// outgoing picture's type. Never expose companion/hidden/locked tracks.
     fn scoped_transition_pairs(&self, images: bool, videos: bool, selected_only: bool) -> Vec<(Clip, Clip)> {
@@ -450,8 +494,8 @@ impl Studio {
         for track in &self.timeline().tracks {
             if !track.visible || self.locked(&track.id) { continue; }
             let mut lane: Vec<&Clip> = self.timeline().clips.iter()
-                .filter(|clip| clip.track_id == track.id)
-                .map(|clip| clip.as_ref()).collect();
+                .filter(|clip|clip.track_id==track.id&&self.scoped_clip(clip)&&self.scoped_collapsed(clip).is_none())
+                .map(|clip|clip.as_ref()).collect();
             lane.sort_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
             for pair in lane.windows(2) {
                 let (previous, incoming) = (pair[0], pair[1]);
@@ -493,6 +537,56 @@ impl Studio {
         if selected_only && self.selection.is_empty() && self.transition_selected.is_none() {
             self.notify("Select incoming clips or a transition seam first.", true);
             return;
+        }
+        if selected_only {
+            let parent_context=self.has_selected_parent_surface();
+            if let Some(boundary)=self.selected_parent_transition_boundary(){
+                let hierarchy=concat_project::compound::nodes(self.timeline()).unwrap_or_default();
+                let incoming_members=hierarchy.get(&boundary.incoming_id).map(|node|node.member_ids.clone())
+                    .unwrap_or_else(||vec![boundary.incoming_id.clone()]);
+                if !incoming_members.iter().filter_map(|member|self.clip(member))
+                    .any(|clip|clip.kind.is_visual()&&chosen_media_type(clip,images,videos)){
+                    self.notify("The incoming parent surface does not match the selected media filter.",true);
+                    return;
+                }
+                let surface_duration=|id:&str|hierarchy.get(id).map(|node|node.duration)
+                    .or_else(||self.clip(id).map(|clip|clip.duration));
+                let Some(maximum)=surface_duration(&boundary.outgoing_id)
+                    .zip(surface_duration(&boundary.incoming_id)).map(|(a,b)|a.min(b)) else {
+                    self.notify("A parent transition surface is no longer available.",true);
+                    return;
+                };
+                let available_frames=(maximum*FPS).floor() as i64;
+                if available_frames<3{
+                    self.notify("The parent boundary is too short for a transition.",true);
+                    return;
+                }
+                let wanted_frames=(self.transition_draft_duration*FPS).round().max(3.0) as i64;
+                let duration=wanted_frames.min(available_frames) as f64/FPS;
+                let transition=Transition{id:id.to_owned(),duration,intensity,params:params.clone()};
+                let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
+                    .map(|track|track.id.clone()).collect();
+                let command=Command::SetParentTransition{
+                    scope_id:boundary.scope_id.clone(),outgoing_id:boundary.outgoing_id.clone(),
+                    incoming_id:boundary.incoming_id.clone(),transition:Some(transition),locked_tracks,
+                };
+                self.flush_commit();
+                let previous_selection=std::mem::take(&mut self.selection);
+                let previous_transition=self.transition_selected.clone();
+                self.transition_selected=Some(boundary.incoming_id.clone());
+                let before=self.revision;
+                self.apply(command);
+                if self.revision!=before{
+                    self.notify("Apply Transition: 1 applied, 0 skipped, 0 unchanged.",false);
+                }else{
+                    self.selection=previous_selection;
+                    self.transition_selected=previous_transition;
+                }
+                return;
+            }else if parent_context{
+                self.notify("Select an incoming parent boundary on the same track.",true);
+                return;
+            }
         }
         let pairs = self.scoped_transition_pairs(images, videos, selected_only);
         let media: HashSet<String> = self.gpu_picture_media().into_iter().map(str::to_owned).collect();
@@ -576,6 +670,41 @@ impl Studio {
             self.notify("Select incoming clips or a transition seam first.", true);
             return;
         }
+        if selected_only{
+            let parent_context=self.has_selected_parent_surface();
+            if let Some(boundary)=self.selected_parent_transition_boundary(){
+                let record=concat_project::compound::parent_transition(self.timeline(),&boundary.incoming_id)
+                    .filter(|record|record.scope_id==boundary.scope_id&&record.outgoing_id==boundary.outgoing_id);
+                if let Some(record)=record{
+                    let hierarchy=concat_project::compound::nodes(self.timeline()).unwrap_or_default();
+                    let incoming_members=hierarchy.get(&boundary.incoming_id).map(|node|node.member_ids.clone())
+                        .unwrap_or_else(||vec![boundary.incoming_id.clone()]);
+                    if !incoming_members.iter().filter_map(|member|self.clip(member))
+                        .any(|clip|clip.kind.is_visual()&&chosen_media_type(clip,images,videos)){
+                        self.notify("The incoming parent surface does not match the selected media filter.",false);
+                        return;
+                    }
+                    self.flush_commit();
+                    let previous_selection=std::mem::take(&mut self.selection);
+                    let previous_transition=self.transition_selected.take();
+                    let before=self.revision;
+                    self.apply_parent_transition(record,None);
+                    if self.revision!=before{
+                        self.notify("Clear Transitions: 1 removed, 0 unchanged.",false);
+                    }else{
+                        self.selection=previous_selection;
+                        self.transition_selected=previous_transition;
+                    }
+                    return;
+                }else if parent_context{
+                    self.notify("No parent transition exists on the selected boundary.",false);
+                    return;
+                }
+            }else if parent_context{
+                self.notify("Select an incoming parent boundary on the same track.",true);
+                return;
+            }
+        }
         self.flush_commit();
         // Clearing metadata must also reach clips whose former neighbor is gone.
         let selected: HashSet<&str> = self.selection.iter().map(String::as_str)
@@ -633,6 +762,15 @@ impl Studio {
             } else {
                 "No compatible GPU transitions are available."
             }, true);
+            return;
+        }
+        if selected_only&&(self.has_selected_parent_surface()||self.selected_parent_transition_boundary().is_some()){
+            if self.selected_parent_transition_boundary().is_some(){
+                let index=(fresh_draw() as usize)%presets.len();
+                self.apply_transition_scoped(presets[index],images,videos,true);
+            }else{
+                self.notify("Select an incoming parent boundary on the same track.",true);
+            }
             return;
         }
         let media: HashSet<String> = self.gpu_picture_media().into_iter().map(str::to_owned).collect();
