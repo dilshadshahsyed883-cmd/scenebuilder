@@ -14,10 +14,10 @@ from pathlib import Path
 
 # Works both as a Python module and when invoked directly as an offline CLI.
 try:
-    from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION
+    from cloud_render.scenebuilder.hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION, COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION
     from cloud_render.scenebuilder.hybrid.transition_sfx import project_transition_audio, local_sfx_available
 except ModuleNotFoundError:
-    from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION
+    from hybrid.contract import RENDER_CONTRACT_ID, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION, COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION
     from hybrid.transition_sfx import project_transition_audio, local_sfx_available
 
 PROJECT_NAMES = ("concat.json", "wolfcut.json")
@@ -71,6 +71,20 @@ def requires_compound_renderer(project: dict) -> bool:
     if not isinstance(geometries, dict):
         raise TransferError("Invalid compound parent geometries")
     return bool(styles or geometries)
+
+
+def requires_compound_timing_renderer(project: dict) -> bool:
+    timelines = project.get("timelines") or [project]
+    if not isinstance(timelines, list) or not all(isinstance(t, dict) for t in timelines):
+        raise TransferError("Invalid project timelines")
+    active = next((t for t in timelines if t.get("id") == project.get("activeTimelineId")), timelines[0])
+    styles = active.get("concatCompoundStylesV1", {})
+    geometry = active.get("concatCompoundGeometryV1", {})
+    if not isinstance(styles, dict) or not isinstance(geometry, dict):
+        raise TransferError("Invalid compound timing metadata")
+    if any(not isinstance(style, dict) for style in styles.values()):
+        raise TransferError("Invalid compound style")
+    return bool(geometry or any("animationClock" in style for style in styles.values()))
 
 
 def requires_mask_renderer(project: dict) -> bool:
@@ -133,7 +147,7 @@ def pack(root: Path, destination: Path) -> dict:
         member, _, digest, size = seen[identity]
         references.append({"index": index, "member": member, "sha256": digest, "size": size})
     control = {"version": 1, "project_file": manifest_name, "references": references,
-               "render_contract": {"id": RENDER_CONTRACT_ID, "version": MASK_BUNDLE_CONTRACT_VERSION if requires_mask_renderer(project) else COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
+               "render_contract": {"id": RENDER_CONTRACT_ID, "version": COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION if requires_compound_timing_renderer(project) else MASK_BUNDLE_CONTRACT_VERSION if requires_mask_renderer(project) else COMPOUND_BUNDLE_CONTRACT_VERSION if requires_compound_renderer(project) else RENDER_CONTRACT_VERSION}}
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Acquire exclusive ownership before the cleanup handler. If another
     # writer already created the destination, never unlink its archive.
@@ -198,7 +212,7 @@ def restore(archive: Path, destination: Path) -> dict:
             if "render_contract" in control and (not isinstance(declared, dict)
                     or declared.get("id") != RENDER_CONTRACT_ID
                     or type(declared.get("version")) is not int
-                    or declared["version"] not in (1, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION)):
+                    or declared["version"] not in (1, RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION, COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION)):
                 raise TransferError("Concat ZIP render contract does not match this Salad worker image")
             project_name = control["project_file"]
             refs = control.get("references")
@@ -229,6 +243,9 @@ def restore(archive: Path, destination: Path) -> dict:
             project = json.loads(original.decode("utf-8-sig"))
             if not isinstance(project, dict) or not isinstance(project.get("media", []), list):
                 raise TransferError("Invalid project document")
+            if requires_compound_timing_renderer(project) and (
+                    not declared or declared.get("version") != COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION):
+                raise TransferError("Independent compound timing requires render contract version 5")
             # Every non-placeholder media record must resolve to exactly one
             # verified archive member. Otherwise a compound's leaf can silently
             # retain its original desktop path or be relinked to the wrong file.
