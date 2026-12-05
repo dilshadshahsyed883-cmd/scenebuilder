@@ -146,7 +146,7 @@ fn write_parent_transitions(t:&mut Timeline,values:&BTreeMap<String,ParentTransi
         .map_err(|_|refused("Cannot serialize compound parent transitions"))?);}
     Ok(())
 }
-fn validate_parent_transition(value:&crate::model::Transition)->Result<(),CommandError>{
+pub fn validate_parent_transition(value:&crate::model::Transition)->Result<(),CommandError>{
     if value.id.is_empty()||value.id.len()>128||!value.duration.is_finite()
         ||value.duration<crate::model::ranges::MIN_TRANSITION
         ||value.duration>crate::model::ranges::MAX_TIME

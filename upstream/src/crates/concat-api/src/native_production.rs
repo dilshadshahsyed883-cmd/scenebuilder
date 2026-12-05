@@ -2240,6 +2240,23 @@ pub trait NativeEditor {
             return Err(invalid("Unknown native command group field"));
         }
         let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
+        if raw_commands.iter().any(|c|c["op"]=="setParentTransition"){
+            if raw_commands.len()!=1||spec.get("compoundGroupId").is_some(){return Err(invalid("Use one parent boundary transition command without child scope"));}
+            let raw=&raw_commands[0];
+            if !raw.as_object().is_some_and(|o|o.len()==5&&o.contains_key("scopeId")&&o.contains_key("transition")){return Err(invalid("Expected scopeId, outgoingId, incomingId and transition"));}
+            let scope_id=if raw["scopeId"].is_null(){None}else{Some(raw["scopeId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid parent transition scope"))?.to_owned())};
+            let outgoing_id=raw["outgoingId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid outgoing parent surface"))?.to_owned();
+            let incoming_id=raw["incomingId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid incoming parent surface"))?.to_owned();
+            let transition:Option<model::Transition>=serde_json::from_value(raw["transition"].clone()).map_err(|e|invalid(&format!("Invalid parent transition: {e}")))?;
+            if let Some(value)=&transition{concat_project::compound::validate_parent_transition(value).map_err(|e|invalid(&e.to_string()))?;}
+            let before=concat_project::compound::parent_transitions(self.timeline()).map_err(|e|refused(&e.to_string()))?.get(&incoming_id).cloned();
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            self.apply_result(Command::SetParentTransition{scope_id:scope_id.clone(),outgoing_id:outgoing_id.clone(),incoming_id:incoming_id.clone(),transition,locked_tracks}).map_err(ApiError::failed)?;
+            let after=concat_project::compound::parent_transitions(self.timeline()).map_err(|e|refused(&e.to_string()))?.get(&incoming_id).cloned();
+            let changed=usize::from(before!=after);
+            let boundary=concat_project::compound::parent_transition_boundary(self.timeline(),scope_id.as_deref(),&outgoing_id,&incoming_id,&[]).ok();
+            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":changed,"unchanged":1-changed,"scopeId":scope_id,"outgoingId":outgoing_id,"incomingId":incoming_id,"transition":after.map(|record|record.transition),"boundary":boundary.map(|b|json!({"seam":b.seam,"track":b.track}))}})));
+        }
         if raw_commands.iter().any(|c|c["op"]=="setCompoundGeometry"){
             if raw_commands.len()!=1||spec.get("compoundGroupId").is_some(){return Err(invalid("Use one parent geometry command without child scope"));}
             let raw=&raw_commands[0];
