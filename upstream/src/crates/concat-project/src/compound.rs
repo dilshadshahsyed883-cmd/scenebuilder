@@ -265,8 +265,9 @@ pub fn parent_transition_boundaries(t:&Timeline)->Result<Vec<ParentTransitionBou
         for pair in surfaces.windows(2){
             let (a,b)=(&pair[0],&pair[1]);
             if a.track==b.track&&(a.start+a.duration-b.start).abs()<=tolerance{
-                result.push(ParentTransitionBoundary{scope_id:scope.clone(),outgoing_id:a.id.clone(),
-                    incoming_id:b.id.clone(),seam:a.start+a.duration,track:b.track});
+                let boundary=ParentTransitionBoundary{scope_id:scope.clone(),outgoing_id:a.id.clone(),
+                    incoming_id:b.id.clone(),seam:a.start+a.duration,track:b.track};
+                if parent_transition_fits(t,&boundary,0.0){result.push(boundary);}
             }
         }
     }
