@@ -2021,6 +2021,26 @@ mod singleton_tests {
     }
 
     #[test]
+    fn parent_transition_rebinds_when_its_surfaces_are_grouped_and_ungrouped(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        p.active_mut().clips.extend([
+            Arc::new(Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0)),
+            Arc::new(Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0)),
+        ]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,None,"a".into(),"b".into(),Some(transition.clone()),&[]).unwrap();
+        for id in ["a","b"]{set_path(p.active_mut().clip_mut(id).unwrap(),vec!["g".into()],vec!["g".into()]);}
+        prune_parent_transitions(p.active_mut());
+        assert_eq!(parent_transitions(p.active()).unwrap()["b"].scope_id.as_deref(),Some("g"));
+        for id in ["a","b"]{set_path(p.active_mut().clip_mut(id).unwrap(),vec![],vec![]);}
+        prune_parent_transitions(p.active_mut());
+        let record=parent_transitions(p.active()).unwrap().remove("b").unwrap();
+        assert_eq!(record.scope_id,None);
+        assert_eq!(record.transition,transition);
+    }
+
+    #[test]
     fn parent_geometry_cannot_clip_an_authored_parent_transition_window(){
         use crate::model::Transition;
         let mut p=Project::new();
