@@ -672,15 +672,19 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     // trajectory geometry, spring energy or easing shape.
     let templates=[
         slots.entrance.map(|slot|template(base,slot.preset_index,nominal_seconds(slot.preset_index),aspect)).transpose()?,
-        slots.combo.map(|slot|template(base,slot.preset_index,COMBO_CYCLE_SECONDS,aspect)).transpose()?,
+        slots.combo.filter(|_|has_combo).map(|slot|template(base,slot.preset_index,COMBO_CYCLE_SECONDS,aspect)).transpose()?,
         slots.out.map(|slot|template(base,slot.preset_index,nominal_seconds(slot.preset_index),aspect)).transpose()?,
     ];
     let mut active=[false;5];
-    for (group,phase) in [Phase::In,Phase::Combo,Phase::Out].into_iter().enumerate(){
-        let Some(local)=templates[group].as_ref() else{continue;};
-        let index=slots.get(phase).expect("phase slot").preset_index;
+    for (phase,slot,first,end) in &segments{
+        let local=templates[group(*phase)].as_ref().expect("scheduled phase template");
+        let reference_seconds=match phase{
+            Phase::In|Phase::Out=>nominal_seconds(slot.preset_index),
+            Phase::Combo=>COMBO_CYCLE_SECONDS,
+        };
+        let progress_end=((end-first)*slots.speed/reference_seconds).clamp(0.0,1.0);
         for i in 0..=24{
-            let value=pose(base,local,phase,i as f64/24.0,geometry,index);
+            let value=pose(base,local,*phase,progress_end*i as f64/24.0,geometry,slot.preset_index);
             for n in 0..5{active[n]|=(value[n]-base.constant(CHANNELS[n])).abs()>1e-10;}
         }
     }
