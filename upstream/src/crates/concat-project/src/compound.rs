@@ -820,7 +820,7 @@ pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),Comm
 }
 /// Restore only remapped groups present in the copied snapshots, keeping
 /// destination parent records intact.
-pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
+pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
     let (snapshot,geometry_snapshot,transition_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,ClipboardGeometry>,BTreeMap<String,ParentTransition>)=
         if raw.get("styles").is_some()||raw.get("geometry").is_some()||raw.get("transitions").is_some(){
             (serde_json::from_value(raw.get("styles").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard styles"))?,
