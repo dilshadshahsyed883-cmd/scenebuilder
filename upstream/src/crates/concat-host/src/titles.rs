@@ -241,6 +241,7 @@ impl Titles {
         }
         let timeline = project.active();
         let compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
+        let parent_transition_specs=concat_export::flatten::parent_transition_specs(timeline,&compound_specs);
         let mut out = Vec::new();
         for original in &timeline.clips {
             if cancelled() { break; }
@@ -336,6 +337,9 @@ impl Titles {
                 clip_id: clip.id.clone(),
                 clip: ExportClip {
                     path: path.to_string_lossy().into_owned(),
+                    // Caption segments share the original document surface ID:
+                    // parent boundaries are authored against that source clip.
+                    id: original.id.clone(),
                     compound_path: concat_project::compound::render_path(clip,&compound_specs),
                     hidden: !track.visible,
                     muted: true,
@@ -387,6 +391,13 @@ impl Titles {
                 frame,
             });
             }
+        }
+        // A title-only timeline has no ordinary flattened clip to carry
+        // timeline-owned parent boundaries. Attach the same projection to
+        // the first rasterized source; mixed timelines may carry a duplicate,
+        // which the shared resolver safely deduplicates by incoming surface.
+        if let Some(owner)=out.first_mut(){
+            owner.clip.parent_transitions=parent_transition_specs;
         }
         out
     }
@@ -783,6 +794,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         let title = &out[0];
         assert_eq!(title.clip_id, id);
+        assert_eq!(title.clip.id, id, "the rasterized still retains its source surface identity");
         assert!(matches!(title.clip.kind, ClipKind::Image));
         assert_eq!((title.clip.start, title.clip.duration), (2.0, 3.0));
         assert_eq!(title.clip.offset_y, 0.3);
@@ -842,6 +854,55 @@ mod tests {
             cold[0].clip.reveal_map.as_ref().map(|r| &*r.gray),
             left[0].clip.reveal_map.as_ref().map(|r| &*r.gray)
         );
+        let _ = std::fs::remove_dir_all(dirs.data.parent().unwrap());
+    }
+
+    #[test]
+    fn title_only_timeline_passes_parent_transitions_to_native_render_input() {
+        let dirs = scratch("title_parent_transition");
+        let mut editor = Editor::new();
+        let outgoing_id = editor.apply(Command::AddTextClip {
+            above: false,
+            track_id: None,
+            start: 0.0,
+            style: None,
+            duration: Some(3.0),
+            offset_y: None,
+        }).expect("adds outgoing title").created_id.expect("outgoing identity");
+        let track_id = editor.project().active().clip(&outgoing_id).expect("outgoing title").track_id.clone();
+        let incoming_id = editor.apply(Command::AddTextClip {
+            above: false,
+            track_id: Some(track_id),
+            start: 3.0,
+            style: None,
+            duration: Some(3.0),
+            offset_y: None,
+        }).expect("adds incoming title").created_id.expect("incoming identity");
+        let mut project = editor.project().clone();
+        concat_project::compound::set_parent_transition(
+            &mut project,
+            None,
+            outgoing_id.clone(),
+            incoming_id.clone(),
+            Some(concat_project::model::Transition {
+                id: "concat.cross-dissolve".into(),
+                duration: 0.75,
+                intensity: None,
+                params: Default::default(),
+            }),
+            &[],
+        ).expect("sets the title boundary transition");
+
+        let rendered = Titles::new(&dirs).clips(&project, 640, 360);
+        assert_eq!(rendered.len(), 2);
+        assert_eq!(rendered[0].clip.id, outgoing_id);
+        assert_eq!(rendered[1].clip.id, incoming_id);
+        let records: Vec<_> = rendered.iter()
+            .flat_map(|title| title.clip.parent_transitions.iter())
+            .collect();
+        assert_eq!(records.len(), 1, "the title-only source carries the boundary once");
+        assert_eq!(records[0].outgoing_id, outgoing_id);
+        assert_eq!(records[0].incoming_id, incoming_id);
         let _ = std::fs::remove_dir_all(dirs.data.parent().unwrap());
     }
 
