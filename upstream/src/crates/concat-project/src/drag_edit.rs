@@ -258,6 +258,67 @@ pub(crate) fn collisions(project: &Project, touched: Option<&HashSet<String>>) -
     Ok(())
 }
 
+/// Validate a trim while allowing legacy overlaps that already existed in the
+/// document, provided the edit does not increase the overlap between that pair.
+pub(crate) fn collisions_preserving_existing(
+    before: &Project,
+    after: &Project,
+    touched: Option<&HashSet<String>>,
+) -> Result<(), CommandError> {
+    let mut lanes: HashMap<&str, Vec<&Clip>> = HashMap::new();
+    let mut ids = HashSet::new();
+    for clip in &after.active().clips {
+        if !ids.insert(clip.id.as_str()) {
+            return Err(refuse("Duplicate clip identity in drag result"));
+        }
+        if !clip.start.is_finite()
+            || clip.start < -EPS
+            || !clip.duration.is_finite()
+            || clip.duration < crate::model::ranges::MIN_CLIP_DURATION
+            || !end(clip).is_finite()
+            || end(clip) > crate::model::ranges::MAX_TIME
+        {
+            return Err(refuse("Invalid drag geometry"));
+        }
+        if after.active().track(&clip.track_id).is_none() {
+            return Err(CommandError::TrackGone);
+        }
+        if touched.is_none_or(|tracks| tracks.contains(&clip.track_id)) {
+            lanes.entry(&clip.track_id).or_default().push(clip);
+        }
+    }
+    for lane in lanes.values_mut() {
+        lane.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for (index, left) in lane.iter().enumerate() {
+            for right in lane.iter().skip(index + 1) {
+                let overlap = (end(left).min(end(right)) - left.start.max(right.start)).max(0.0);
+                if overlap <= EPS {
+                    continue;
+                }
+                let previous_overlap = match (
+                    before.active().clip(&left.id),
+                    before.active().clip(&right.id),
+                ) {
+                    (Some(old_left), Some(old_right))
+                        if old_left.track_id == old_right.track_id =>
+                    {
+                        (end(old_left).min(end(old_right))
+                            - old_left.start.max(old_right.start))
+                            .max(0.0)
+                    }
+                    _ => 0.0,
+                };
+                if overlap > previous_overlap + EPS {
+                    return Err(refuse(
+                        "Drop would overlap another clip; choose Ripple mode or an empty slot",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn transition_seams(
     before: &Project,
     after: &Project,
