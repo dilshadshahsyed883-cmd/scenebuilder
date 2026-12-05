@@ -692,7 +692,7 @@ pub(crate) fn validate_copy_dependencies(copies:&[Clip])->Result<(),CommandError
             let source_id=source_id.as_str().filter(|id|!id.is_empty())
                 .ok_or_else(||refused("Invalid caption source identity"))?;
             let source=by_id.get(source_id).ok_or_else(||refused("Copy a linked caption together with its source"))?;
-            if clip.start<source.start-1e-6||clip.start+clip.duration>source.start+source.duration+1e-6{
+            if source.id==clip.id||clip.start<source.start-1e-6||clip.start+clip.duration>source.start+source.duration+1e-6{
                 return Err(refused("Caption must remain inside its linked source interval"));
             }
         }
