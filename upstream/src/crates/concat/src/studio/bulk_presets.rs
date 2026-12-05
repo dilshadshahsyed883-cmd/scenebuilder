@@ -440,23 +440,48 @@ impl Studio {
 
 
     fn has_selected_parent_surface(&self)->bool{
-        self.selected_parent_id().is_some()||self.selected_parent_transition().is_some()
-            ||self.selection.iter().filter_map(|id|self.clip(id))
-                .any(|clip|self.scoped_collapsed(clip).is_some())
+        (self.compound_edit_scope.is_some()&&!self.selection.is_empty())
+            ||self.selected_parent_id().is_some()||self.selected_parent_transition().is_some()
+            ||self.selection.iter().filter_map(|id|self.clip(id)).any(|clip|
+                self.scoped_collapsed(clip).is_some()
+                    ||concat_project::drag_edit::group_of(clip).is_some()
+                    ||!concat_project::drag_edit::group_ancestors(clip).is_empty())
     }
 
-    /// Resolve the parent-owned boundary represented by the current visible
-    /// surface selection, including a normal incoming clip after a compound.
+    fn scoped_parent_transition_boundaries(&self,images:bool,videos:bool)->Vec<concat_project::compound::ParentTransitionBoundary>{
+        let Ok(hierarchy)=concat_project::compound::nodes(self.timeline())else{return Vec::new();};
+        let locked_tracks=self.timeline().tracks.iter().filter(|track|self.locked(&track.id))
+            .map(|track|track.id.clone()).collect::<Vec<_>>();
+        concat_project::compound::parent_transition_boundaries(self.timeline()).unwrap_or_default()
+            .into_iter().filter_map(|boundary|{
+                if boundary.scope_id.is_none()
+                    && !hierarchy.contains_key(&boundary.outgoing_id)
+                    && !hierarchy.contains_key(&boundary.incoming_id){return None;}
+                if !self.parent_surface_visible_in_scope(&boundary.outgoing_id)
+                    ||!self.parent_surface_visible_in_scope(&boundary.incoming_id){return None;}
+                let incoming=concat_project::compound::parent_surface(self.timeline(),&boundary.incoming_id).ok()?;
+                if !incoming.member_ids.iter().filter_map(|member|self.clip(member))
+                    .any(|clip|clip.kind.is_visual()&&chosen_media_type(clip,images,videos)){return None;}
+                concat_project::compound::parent_transition_boundary(
+                    self.timeline(),boundary.scope_id.as_deref(),&boundary.outgoing_id,&boundary.incoming_id,&locked_tracks
+                ).ok()
+            }).collect()
+    }
+
+    /// Resolve a parent-owned boundary from the surfaces visible in the
+    /// current view, including clip-to-clip seams inside an edited compound.
     fn selected_parent_transition_boundary(&self)->Option<concat_project::compound::ParentTransitionBoundary>{
-        let scope=self.compound_edit_scope.as_deref();
         let hierarchy=concat_project::compound::nodes(self.timeline()).ok()?;
         let boundaries=concat_project::compound::parent_transition_boundaries(self.timeline()).ok()?;
+        let visible=|boundary:&concat_project::compound::ParentTransitionBoundary|{
+            (boundary.scope_id.is_some()||hierarchy.contains_key(&boundary.outgoing_id)||hierarchy.contains_key(&boundary.incoming_id))
+                &&self.parent_surface_visible_in_scope(&boundary.outgoing_id)
+                &&self.parent_surface_visible_in_scope(&boundary.incoming_id)
+        };
         if let Some(record)=self.selected_parent_transition(){
             return boundaries.into_iter().find(|boundary|
-                boundary.scope_id.as_deref()==scope
-                &&boundary.scope_id==record.scope_id
-                &&boundary.outgoing_id==record.outgoing_id
-                &&boundary.incoming_id==record.incoming_id);
+                boundary.scope_id==record.scope_id&&boundary.outgoing_id==record.outgoing_id
+                    &&boundary.incoming_id==record.incoming_id&&visible(boundary));
         }
         let selected_parent=self.selected_parent_id();
         let surfaces:HashSet<String>=self.selection.iter().filter_map(|id|self.clip(id))
@@ -464,23 +489,15 @@ impl Studio {
             .collect();
         if surfaces.len()==2{
             return boundaries.into_iter().find(|boundary|
-                boundary.scope_id.as_deref()==scope
-                &&surfaces.contains(&boundary.outgoing_id)
-                &&surfaces.contains(&boundary.incoming_id)
-                &&(hierarchy.contains_key(&boundary.outgoing_id)||hierarchy.contains_key(&boundary.incoming_id)));
+                surfaces.contains(&boundary.outgoing_id)&&surfaces.contains(&boundary.incoming_id)&&visible(boundary));
         }
         let incoming=selected_parent.or_else(||self.sole_selection())?;
         if let Some(record)=self.parent_transition_for_surface(&incoming){
             return boundaries.into_iter().find(|boundary|
-                boundary.scope_id.as_deref()==scope
-                &&boundary.scope_id==record.scope_id
-                &&boundary.outgoing_id==record.outgoing_id
-                &&boundary.incoming_id==record.incoming_id);
+                boundary.scope_id==record.scope_id&&boundary.outgoing_id==record.outgoing_id
+                    &&boundary.incoming_id==record.incoming_id&&visible(boundary));
         }
-        boundaries.into_iter().find(|boundary|
-            boundary.scope_id.as_deref()==scope
-            &&boundary.incoming_id==incoming
-            &&(hierarchy.contains_key(&boundary.outgoing_id)||hierarchy.contains_key(&boundary.incoming_id)))
+        boundaries.into_iter().find(|boundary|boundary.incoming_id==incoming&&visible(boundary))
     }
 
     /// A seam belongs to its incoming (second) picture, regardless of the
@@ -549,21 +566,12 @@ impl Studio {
                     self.notify("The incoming parent surface does not match the selected media filter.",true);
                     return;
                 }
-                let surface_duration=|id:&str|hierarchy.get(id).map(|node|node.duration)
-                    .or_else(||self.clip(id).map(|clip|clip.duration));
-                let Some(maximum)=surface_duration(&boundary.outgoing_id)
-                    .zip(surface_duration(&boundary.incoming_id)).map(|(a,b)|a.min(b)) else {
-                    self.notify("A parent transition surface is no longer available.",true);
+                let Some(duration)=self.parent_transition_duration(
+                    boundary.scope_id.as_deref(),&boundary.outgoing_id,&boundary.incoming_id,self.transition_draft_duration
+                ) else {
+                    self.notify("The parent transition does not fit its visible parent window.",true);
                     return;
                 };
-                let minimum_frames=((concat_project::model::ranges::MIN_TRANSITION*FPS).ceil() as i64).max(3);
-                let available_frames=(maximum*FPS).floor() as i64;
-                if available_frames<minimum_frames{
-                    self.notify("The parent boundary is too short for a transition.",true);
-                    return;
-                }
-                let wanted_frames=(self.transition_draft_duration*FPS).round().max(minimum_frames as f64) as i64;
-                let duration=wanted_frames.min(available_frames) as f64/FPS;
                 let transition=Transition{id:id.to_owned(),duration,intensity,params:params.clone()};
                 let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
                     .map(|track|track.id.clone()).collect();
@@ -647,6 +655,30 @@ impl Studio {
             });
             pending.push((incoming.id.clone(), span, native));
         }
+        if !selected_only {
+            let existing=concat_project::compound::parent_transitions(self.timeline()).unwrap_or_default();
+            for boundary in self.scoped_parent_transition_boundaries(images,videos) {
+                let Some(duration)=self.parent_transition_duration(
+                    boundary.scope_id.as_deref(),&boundary.outgoing_id,&boundary.incoming_id,self.transition_draft_duration
+                ) else { skipped+=1; continue; };
+                let transition=Transition{id:id.to_owned(),duration,intensity,params:params.clone()};
+                if existing.get(&boundary.incoming_id).is_some_and(|record|
+                    record.scope_id==boundary.scope_id&&record.outgoing_id==boundary.outgoing_id
+                        &&record.transition==transition){
+                    unchanged+=1;
+                    continue;
+                }
+                let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
+                    .map(|track|track.id.clone()).collect();
+                commands.push(Command::SetParentTransition{
+                    scope_id:boundary.scope_id,
+                    outgoing_id:boundary.outgoing_id,
+                    incoming_id:boundary.incoming_id,
+                    transition:Some(transition),
+                    locked_tracks,
+                });
+            }
+        }
         let count = commands.len();
         if count == 0 {
             self.notify(&format!("Apply Transition: 0 applied, {skipped} skipped, {unchanged} unchanged."), false);
@@ -712,6 +744,13 @@ impl Studio {
             .chain(self.transition_selected.as_deref()).collect();
         let mut ids = Vec::new();
         let mut unchanged = 0usize;
+        let parent_records=if selected_only{Vec::new()}else{
+            let records=concat_project::compound::parent_transitions(self.timeline()).unwrap_or_default();
+            self.scoped_parent_transition_boundaries(images,videos).into_iter().filter_map(|boundary|
+                records.get(&boundary.incoming_id).filter(|record|
+                    record.scope_id==boundary.scope_id&&record.outgoing_id==boundary.outgoing_id).cloned()
+            ).collect::<Vec<_>>()
+        };
         for incoming in &self.timeline().clips {
             if !chosen_media_type(incoming, images, videos)
                 || self.locked(&incoming.track_id)
@@ -720,23 +759,36 @@ impl Studio {
             if incoming.transition_in.is_some() { ids.push(incoming.id.clone()); }
             else { unchanged += 1; }
         }
-        if ids.is_empty() {
-            self.notify(&format!("Clear Transitions: 0 removed, {unchanged} unchanged."), false);
+        let mut commands:Vec<Command>=ids.iter().map(|id|Command::UpdateClip{
+            clip_id:id.clone(),
+            patch:ClipPatch{transition_in:Some(None),random_transition_signature:Some(None),..ClipPatch::default()},
+        }).collect();
+        let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
+            .map(|track|track.id.clone()).collect::<Vec<_>>();
+        for record in &parent_records{
+            commands.push(Command::SetParentTransition{
+                scope_id:record.scope_id.clone(),
+                outgoing_id:record.outgoing_id.clone(),
+                incoming_id:record.incoming_id.clone(),
+                transition:None,
+                locked_tracks:locked_tracks.clone(),
+            });
+        }
+        let removed=ids.len()+parent_records.len();
+        if commands.is_empty(){
+            self.notify(&format!("Clear Transitions: 0 removed, {unchanged} unchanged."),false);
             return;
         }
-        let commands = ids.iter().map(|id| Command::UpdateClip {
-            clip_id: id.clone(),
-            patch: ClipPatch { transition_in: Some(None), random_transition_signature: Some(None), ..ClipPatch::default() },
-        }).collect();
-        let before = self.revision;
-        self.apply(Command::Batch { commands });
-        if self.revision != before {
-            let timeline = self.timeline().id.clone();
-            for id in &ids { self.bulk_transitions.0.remove(&(timeline.clone(), id.clone())); }
-            if self.transition_selected.as_ref().is_some_and(|id| ids.contains(id)) {
-                self.transition_selected = None;
+        let before=self.revision;
+        self.apply(Command::Batch{commands});
+        if self.revision!=before{
+            let timeline=self.timeline().id.clone();
+            for id in &ids{self.bulk_transitions.0.remove(&(timeline.clone(),id.clone()));}
+            if self.transition_selected.as_ref().is_some_and(|id|
+                ids.contains(id)||parent_records.iter().any(|record|record.incoming_id==*id)){
+                self.transition_selected=None;
             }
-            self.notify(&format!("Clear Transitions: {} removed, {unchanged} unchanged.", ids.len()), false);
+            self.notify(&format!("Clear Transitions: {removed} removed, {unchanged} unchanged."),false);
         }
     }
 
