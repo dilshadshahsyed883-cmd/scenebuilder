@@ -618,6 +618,8 @@ def _compound_plan(timeline, track_order, transition_groups=(), *, details=False
         while current in nodes:
             styles.setdefault(current, {})
             current = nodes[current][0]
+    if len(styles) > 512:
+        raise ValueError("Too many compound parent transition surfaces")
     # Validate the same persisted geometry records as the native model.
     # A geometry-only group gets a neutral render descriptor, not a saved style.
     for ident, geometry in geometries.items():
@@ -749,12 +751,17 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents,
         ancestors = clip.get("concatClipGroupAncestors", ())
         return (*ancestors, *((clip["concatClipGroup"],) if "concatClipGroup" in clip else ()))
 
+    members_by_group = {}
+    for member in raw_clips.values():
+        for group_id in group_ids(member):
+            members_by_group.setdefault(group_id, []).append(member)
+
     def surface(ident):
         if ident in compound_parents:
             rank, picture = compound_parents[ident]
             start, duration = picture.compound_timing
-            members = [clip for clip in raw_clips.values()
-                       if ident in group_ids(clip) and clip["kind"] != "audio"]
+            members = [clip for clip in members_by_group.get(ident, ())
+                       if clip["kind"] != "audio"]
             if not members:
                 raise ValueError(f"Parent transition surface {ident} has no visual members")
             for member in members:
