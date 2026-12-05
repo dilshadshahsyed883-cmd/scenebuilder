@@ -1627,11 +1627,31 @@ def _plan_project(document, timeline, resolve_media):
         raise ValueError(f"GPU transition {spec.get('id')} lacks an adjacent clip on {ident}")
     parent_cuts = _plan_parent_transitions(
         timeline, track_order, sorted_lanes, compound_parents, parent_transition_records)
+    raw_clips_by_id = {clip["id"]: clip for clip in timeline["clips"]}
+
+    def clip_group_path(clip):
+        ancestors = clip.get("concatClipGroupAncestors", ())
+        return (*ancestors, *((clip["concatClipGroup"],) if "concatClipGroup" in clip else ()))
+
+    leaf_boundaries = set()
+    for cut in native_cuts:
+        outgoing = raw_clips_by_id.get(cut.outgoing.id)
+        incoming = raw_clips_by_id.get(cut.incoming.id)
+        if outgoing is None or incoming is None:
+            continue
+        old_path, new_path = clip_group_path(outgoing), clip_group_path(incoming)
+        common = 0
+        while common < min(len(old_path), len(new_path)) and old_path[-common-1] == new_path[-common-1]:
+            common += 1
+        scope = old_path[len(old_path)-common] if common else None
+        old_surface = old_path[len(old_path)-common-1] if len(old_path) > common else cut.outgoing.id
+        new_surface = new_path[len(new_path)-common-1] if len(new_path) > common else cut.incoming.id
+        leaf_boundaries.add((scope, old_surface, new_surface))
+
     for parent_cut in parent_cuts:
-        if any(not cut.parent_owned
-               and cut.outgoing.id == parent_cut.outgoing.id
-               and cut.incoming.id == parent_cut.incoming.id
-               for cut in native_cuts):
+        boundary = (parent_cut.scope_path[-1] if parent_cut.scope_path else None,
+                    parent_cut.outgoing.id, parent_cut.incoming.id)
+        if boundary in leaf_boundaries:
             raise ValueError(f"Duplicate leaf and parent transition on {parent_cut.incoming.id}")
     native_cuts.extend(parent_cuts)
     native_cuts.sort(key=lambda cut: cut.transition.span.start)

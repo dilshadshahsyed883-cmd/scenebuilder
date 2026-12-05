@@ -157,6 +157,17 @@ class ParentTransitionGpuPlanningTests(unittest.TestCase):
         self.assertEqual(cue.start, 54)
         self.assertAlmostEqual(cue.seconds, .4)
 
+    def test_rejects_duplicate_leaf_and_parent_owned_boundary(self):
+        clips = [
+            clip("out-leaf", 0, 2, group="outer", ancestors=("left",)),
+            clip("in-leaf", 2, 2, group="outer", ancestors=("right",)),
+        ]
+        clips[1]["transitionIn"] = {"id": "concat.cross-dissolve", "duration": .4}
+        doc = document_for(
+            clips, {"outgoingId": "left", "incomingId": "right"}, scope_id="outer")
+        with self.assertRaisesRegex(ValueError, "Duplicate leaf and parent transition"):
+            validate_gpu_manifest(doc)
+
     def test_rejects_unaligned_or_oversized_parent_boundary(self):
         cases = (
             (2.2, .4, "out", "incoming"),
