@@ -99,3 +99,4 @@ jobs:
           PYCODE
 # Full verification trigger: validate latest main after MCP recipe fixture correction.
 # Full verification trigger: validate latest main with synchronized Cargo.lock.
+# Full verification trigger: validate latest main after worker contract regression fixes.
