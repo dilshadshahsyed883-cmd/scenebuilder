@@ -248,5 +248,21 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("Phase::Combo=>matches!", unified)
         self.assertIn("phase_libraries_are_curated_and_not_the_same_collection", unified)
 
+
+    def test_one_shared_animation_speed_control_drives_all_motion_families(self):
+        config = (ROOT / "ui/workspace/config-pane.slint").read_text(encoding="utf-8")
+        actions = (ROOT / "ui/workspace/animation-actions.slint").read_text(encoding="utf-8")
+        unified = (ROOT.parent / "concat-project/src/unified_motion.rs").read_text(encoding="utf-8")
+        native = (ROOT.parent / "concat-api/src/native_production.rs").read_text(encoding="utf-8")
+        self.assertIn('label: "Speed";', config)
+        self.assertIn("value <=> Keyframes.animation-speed;", config)
+        self.assertIn("Keyframes.animation-speed);", actions)
+        self.assertIn("animation-speed: 1.0;", KEYFRAMES)
+        self.assertIn("speed:f32", LIB)
+        self.assertIn('"speed":speed', BULK)
+        self.assertIn("command_with_geometry_speed", native)
+        self.assertIn("slots.speed", unified)
+        self.assertIn("nominal_seconds(slot.preset_index)", unified)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
