@@ -565,7 +565,8 @@ def _compound_plan(timeline, track_order, transition_groups=(), *, details=False
 
     Match concat-project::compound::render_specs: derive bounds from all
     members (including audio/hidden clips), rank from visual members, and
-    activate only explicitly styled parents. No source media is synthesized.
+    activate explicitly styled parents and surfaces referenced by parent
+    transitions. No source media is synthesized.
     """
     styles = timeline.get("concatCompoundStylesV1", {})
     geometries = timeline.get("concatCompoundGeometryV1", {})
