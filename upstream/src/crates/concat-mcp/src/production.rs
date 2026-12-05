@@ -758,16 +758,16 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                         return Err(ApiError::invalid("Parent transition scope does not exist"));
                     }
                 }
-                let surface_parent=|id:&str|->Option<Option<&str>>{
+                let surface_parent=|id:&str|->Option<Option<String>>{
                     if let Some(clip)=clips.iter().find(|c|c["id"].as_str()==Some(id)){
-                        return Some(clip["concatClipGroup"].as_str());
+                        return Some(clip["concatClipGroup"].as_str().map(str::to_owned));
                     }
                     let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"].as_str()==Some(id)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(id)))).collect();
                     if members.is_empty(){return None;}
                     let parent=members.iter().find_map(|c|{
                         let ancestors=c["concatClipGroupAncestors"].as_array()?;
                         let at=ancestors.iter().position(|g|g.as_str()==Some(id))?;
-                        ancestors.get(at+1).and_then(Value::as_str).or_else(||c["concatClipGroup"].as_str())
+                        ancestors.get(at+1).and_then(Value::as_str).or_else(||c["concatClipGroup"].as_str()).map(str::to_owned)
                     });
                     Some(parent)
                 };
@@ -777,7 +777,7 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                     if members.is_empty()||members.iter().any(|c|c["trackId"].as_str().is_none_or(|t|!editable.contains(t))) {
                         return Err(ApiError::invalid("Parent transition surface is missing or contains a locked or hidden track"));
                     }
-                    if surface_parent(id)!=Some(scope){return Err(ApiError::invalid("Parent transition surfaces must share the specified parent scope"));}
+                    if surface_parent(id).as_deref()!=Some(scope){return Err(ApiError::invalid("Parent transition surfaces must share the specified parent scope"));}
                 }
                 report.push(json!({"operation":index,"action":op["action"],"requested":1,"selected":1}));
                 operations.push(op.clone());continue;
