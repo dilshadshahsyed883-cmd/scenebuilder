@@ -1198,7 +1198,7 @@ mod tests{
             {"id":"a","kind":"video","trackId":"v","start":0,"duration":2},
             {"id":"b","kind":"video","trackId":"v","start":2,"duration":2}]}]},
             "editableTrackIds":["v"]});
-        let args=json!({"expectedRevision":revision(&view["project"]),"recipe":{"version":1,"name":"Parent transition","seed":"p","samplePercent":100,"operations":[
+        let args=json!({"path":"test-project","expectedRevision":revision(&view["project"]),"recipe":{"version":1,"name":"Parent transition","seed":"p","samplePercent":100,"operations":[
             {"action":"native_commands","commands":[{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5}}]}]}});
         assert!(plan_recipe(&view,&args).is_ok());
         let mut invalid=args.clone();
