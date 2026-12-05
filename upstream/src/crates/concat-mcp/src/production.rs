@@ -760,7 +760,9 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
                 }
                 let surface_parent=|id:&str|->Option<Option<String>>{
                     if let Some(clip)=clips.iter().find(|c|c["id"].as_str()==Some(id)){
-                        return Some(clip["concatClipGroup"].as_str().map(str::to_owned));
+                        let parent=clip["concatClipGroupAncestors"].as_array().and_then(|a|a.last())
+                            .and_then(Value::as_str).or_else(||clip["concatClipGroup"].as_str()).map(str::to_owned);
+                        return Some(parent);
                     }
                     let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"].as_str()==Some(id)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(id)))).collect();
                     if members.is_empty(){return None;}
