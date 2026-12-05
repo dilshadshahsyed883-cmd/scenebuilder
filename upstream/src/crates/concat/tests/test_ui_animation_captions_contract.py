@@ -254,7 +254,7 @@ class DesktopUiContractTests(unittest.TestCase):
         actions = (ROOT / "ui/workspace/animation-actions.slint").read_text(encoding="utf-8")
         unified = (ROOT.parent / "concat-project/src/unified_motion.rs").read_text(encoding="utf-8")
         native = (ROOT.parent / "concat-api/src/native_production.rs").read_text(encoding="utf-8")
-        self.assertIn('label: "Speed";', config)
+        self.assertEqual(config.count('label: "Speed";'), 1)
         self.assertIn("value <=> Keyframes.animation-speed;", config)
         self.assertIn("Keyframes.animation-speed);", actions)
         self.assertIn("animation-speed: 1.0;", KEYFRAMES)
@@ -263,6 +263,12 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("command_with_geometry_speed", native)
         self.assertIn("slots.speed", unified)
         self.assertIn("nominal_seconds(slot.preset_index)", unified)
+        self.assertIn("schedule_segments(duration,slots)", unified)
+        self.assertIn("COMBO_CYCLE_SECONDS/slots.speed", unified)
+        self.assertIn("at<segment.3", unified)
+        self.assertIn("scale_log", unified)
+        self.assertIn("short_clip_truncates_both_edges_at_its_boundary", unified)
+        self.assertIn("combo_repeats_only_at_its_real_cycle_duration", unified)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
