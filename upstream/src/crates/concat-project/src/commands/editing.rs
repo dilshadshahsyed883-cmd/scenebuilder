@@ -50,8 +50,15 @@ fn scope(project: &Project, tracks: &[String], locked: &[String]) -> Result<(), 
         return Err(refused("Select at least one track"));
     }
     for id in tracks {
-        let track=project.active().track(id).ok_or(CommandError::TrackGone)?;
-        if locked.contains(id)||!track.visible||track.extra.get("locked").and_then(serde_json::Value::as_bool)==Some(true) {
+        let track = project.active().track(id).ok_or(CommandError::TrackGone)?;
+        if locked.contains(id)
+            || !track.visible
+            || track
+                .extra
+                .get("locked")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        {
             return Err(refused("Selected scope contains a hidden or locked track"));
         }
     }
@@ -76,7 +83,8 @@ fn links(project: &Project, tracks: &[String], from: f64) -> Result<(), CommandE
     for clip in &timeline.clips {
         if let Some(parent) = clip.detached_from.as_ref().and_then(|id| timeline.clip(id)) {
             if (clip.end() > from || parent.end() > from)
-                && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id) {
+                && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id)
+            {
                 return Err(refused(
                     "Include both linked audio and video tracks to preserve sync",
                 ));
@@ -764,15 +772,33 @@ pub(super) fn apply(
             if !grouped {
                 let styles = crate::compound::parent_styles(staged.active())?;
                 let geometries = crate::compound::parent_geometries(staged.active())?;
-                if staged.active().clips.iter().filter(|c| ids.contains(&c.id))
+                if staged
+                    .active()
+                    .clips
+                    .iter()
+                    .filter(|c| ids.contains(&c.id))
                     .filter_map(|c| crate::drag_edit::group_of(c))
-                    .any(|id| geometries.contains_key(id)) {
-                    return Err(refused("Reset the compound parent window before breaking apart; child timing will be preserved"));
+                    .any(|id| geometries.contains_key(id))
+                {
+                    return Err(refused(
+                        "Reset the compound parent window before breaking apart; child timing will be preserved",
+                    ));
                 }
-                if staged.active().clips.iter().filter(|c| ids.contains(&c.id))
+                if staged
+                    .active()
+                    .clips
+                    .iter()
+                    .filter(|c| ids.contains(&c.id))
                     .filter_map(|c| crate::drag_edit::group_of(c))
-                    .any(|id| styles.get(id).is_some_and(|style| *style != crate::compound::CompoundStyle::default())) {
-                    return Err(refused("Clear the compound parent appearance before breaking apart; child settings will be preserved"));
+                    .any(|id| {
+                        styles.get(id).is_some_and(|style| {
+                            *style != crate::compound::CompoundStyle::default()
+                        })
+                    })
+                {
+                    return Err(refused(
+                        "Clear the compound parent appearance before breaking apart; child settings will be preserved",
+                    ));
                 }
             }
             let group = grouped.then(|| mint.next("g"));
@@ -815,7 +841,9 @@ pub(super) fn apply(
                     applied |= old.as_ref() != clip.extra.get(crate::drag_edit::GROUP_KEY);
                 }
             }
-            if !grouped { crate::compound::prune_orphan_styles(staged.active_mut()); }
+            if !grouped {
+                crate::compound::prune_orphan_styles(staged.active_mut());
+            }
             Outcome {
                 created_id: None,
                 applied,
@@ -826,51 +854,95 @@ pub(super) fn apply(
             locked_tracks,
             collapsed,
         } => {
-            use crate::drag_edit::{
-                expand_groups, group_of,
-            };
+            use crate::drag_edit::{expand_groups, group_of};
             if clip_ids.iter().any(|id| staged.active().clip(id).is_none()) {
                 return Err(refused("Compound member missing"));
             }
             let ids = expand_groups(staged.active(), &clip_ids);
             // Collapse a selection of distinct logical roots directly. Stage
             // hierarchy, collapse and parent appearance together, including IDs.
-            let first_group = ids.first().and_then(|id| staged.active().clip(id)).and_then(group_of);
-            if collapsed && (first_group.is_none() || ids.iter().any(|id|
-                staged.active().clip(id).and_then(group_of) != first_group)) {
+            let first_group = ids
+                .first()
+                .and_then(|id| staged.active().clip(id))
+                .and_then(group_of);
+            if collapsed
+                && (first_group.is_none()
+                    || ids
+                        .iter()
+                        .any(|id| staged.active().clip(id).and_then(group_of) != first_group))
+            {
                 if !(2..=512).contains(&ids.len()) {
                     return Err(refused("Compound requires 2 to 512 members"));
                 }
                 let mut next = mint.clone();
-                apply(&mut staged, &mut next, Command::SetClipGroup {
-                    clip_ids: ids.clone(), locked_tracks: locked_tracks.clone(), grouped: true,
-                })?;
-                let group_id = staged.active().clip(&ids[0]).and_then(group_of)
-                    .ok_or_else(|| refused("Compound identity missing"))?.to_owned();
-                apply(&mut staged, &mut next, Command::SetNestedClipGroupCollapsed {
-                    group_id: group_id.clone(), locked_tracks: locked_tracks.clone(), collapsed: true,
-                })?;
-                crate::compound::set_parent_style(&mut staged, &group_id, Some(Default::default()), &locked_tracks)?;
+                apply(
+                    &mut staged,
+                    &mut next,
+                    Command::SetClipGroup {
+                        clip_ids: ids.clone(),
+                        locked_tracks: locked_tracks.clone(),
+                        grouped: true,
+                    },
+                )?;
+                let group_id = staged
+                    .active()
+                    .clip(&ids[0])
+                    .and_then(group_of)
+                    .ok_or_else(|| refused("Compound identity missing"))?
+                    .to_owned();
+                apply(
+                    &mut staged,
+                    &mut next,
+                    Command::SetNestedClipGroupCollapsed {
+                        group_id: group_id.clone(),
+                        locked_tracks: locked_tracks.clone(),
+                        collapsed: true,
+                    },
+                )?;
+                crate::compound::set_parent_style(
+                    &mut staged,
+                    &group_id,
+                    Some(Default::default()),
+                    &locked_tracks,
+                )?;
                 *project = staged;
                 *mint = next;
-                return Ok(Outcome { created_id: Some(group_id), applied: true });
+                return Ok(Outcome {
+                    created_id: Some(group_id),
+                    applied: true,
+                });
             }
             let mut groups = std::collections::BTreeSet::new();
             for id in &ids {
-                let group = staged.active().clip(id).and_then(group_of)
+                let group = staged
+                    .active()
+                    .clip(id)
+                    .and_then(group_of)
                     .ok_or_else(|| refused("Select a clip group"))?;
                 groups.insert(group.to_owned());
             }
-            if groups.is_empty() { return Err(refused("Select a clip group")); }
+            if groups.is_empty() {
+                return Err(refused("Select a clip group"));
+            }
             let mut next = mint.clone();
             let mut applied = false;
             for group_id in groups {
-                applied |= apply(&mut staged, &mut next, Command::SetNestedClipGroupCollapsed {
-                    group_id, locked_tracks: locked_tracks.clone(), collapsed,
-                })?.applied;
+                applied |= apply(
+                    &mut staged,
+                    &mut next,
+                    Command::SetNestedClipGroupCollapsed {
+                        group_id,
+                        locked_tracks: locked_tracks.clone(),
+                        collapsed,
+                    },
+                )?
+                .applied;
             }
             *mint = next;
-            Outcome { created_id: None, applied }
+            Outcome {
+                created_id: None,
+                applied,
+            }
         }
         Command::SetNestedClipGroupCollapsed {
             group_id,
@@ -925,10 +997,16 @@ pub(super) fn apply(
                 applied |= old.iter().any(|id| id == &group_id) != collapsed;
                 set_collapsed_group_ids(c, next);
             }
-            if collapsed && !crate::compound::parent_styles(staged.active())?.contains_key(&group_id) {
+            if collapsed
+                && !crate::compound::parent_styles(staged.active())?.contains_key(&group_id)
+            {
                 applied |= crate::compound::set_parent_style(
-                    &mut staged, &group_id, Some(Default::default()), &locked_tracks,
-                )?.applied;
+                    &mut staged,
+                    &group_id,
+                    Some(Default::default()),
+                    &locked_tracks,
+                )?
+                .applied;
             }
             Outcome {
                 created_id: None,
@@ -1564,13 +1642,15 @@ mod tests {
             .created_id
             .unwrap();
         assert_eq!(editor.project().active().clip(&id).unwrap().track_id, "T3");
+        let mut source = editor.project().active().clip("c1").unwrap().clone();
+        source.start = 25.0;
         let mut sound = Clip::blank("sound", "T2", ClipKind::Text, "Linked", 25.0, 2.0);
         sound
             .extra
             .insert("gpuCaptionSource".into(), serde_json::json!("c1"));
         editor
             .apply(Command::CopyClips {
-                copies: vec![sound],
+                copies: vec![source, sound],
             })
             .unwrap();
         let sound_id = editor
@@ -2093,29 +2173,51 @@ mod safety_tests {
         let mut p = Project::new();
         for i in 0..2 {
             p.active_mut().clips.push(Arc::new(Clip::blank(
-                format!("c{i}"), "T1", ClipKind::Image, "still", i as f64 * 2.0, 2.0,
+                format!("c{i}"),
+                "T1",
+                ClipKind::Image,
+                "still",
+                i as f64 * 2.0,
+                2.0,
             )));
         }
         let mut mint = IdMint::default();
         mint.adopt_project(&p);
         let command = |locked_tracks| Command::SetClipGroupCollapsed {
-            clip_ids: vec!["c0".into(), "c1".into()], locked_tracks, collapsed: true,
+            clip_ids: vec!["c0".into(), "c1".into()],
+            locked_tracks,
+            collapsed: true,
         };
         let before = p.clone();
         assert!(apply(&mut p, &mut mint, command(vec!["T1".into()])).is_err());
         assert_eq!(p, before);
         let result = apply(&mut p, &mut mint, command(vec![])).unwrap();
         let group = result.created_id.unwrap();
-        assert!(p.active().clips.iter().all(|c|
-            crate::drag_edit::visible_compound_group(c) == Some(group.as_str())));
-        assert!(crate::compound::parent_styles(p.active()).unwrap().contains_key(&group));
+        assert!(
+            p.active()
+                .clips
+                .iter()
+                .all(|c| crate::drag_edit::visible_compound_group(c) == Some(group.as_str()))
+        );
+        assert!(
+            crate::compound::parent_styles(p.active())
+                .unwrap()
+                .contains_key(&group)
+        );
     }
 
     #[test]
     fn identity_compound_can_break_apart_without_orphan_style() {
         let mut p = Project::new();
         for (id, start) in [("c0", 0.0), ("c1", 2.0)] {
-            p.active_mut().clips.push(Arc::new(Clip::blank(id, "T1", ClipKind::Image, "still", start, 2.0)));
+            p.active_mut().clips.push(Arc::new(Clip::blank(
+                id,
+                "T1",
+                ClipKind::Image,
+                "still",
+                start,
+                2.0,
+            )));
         }
         let mut mint = IdMint::default();
         mint.adopt_project(&p);
@@ -2133,15 +2235,17 @@ mod safety_tests {
 
     #[test]
     fn ripple_scope_checks_links_when_only_source_crosses_boundary() {
-        let mut p=Project::new();
-        let source=Clip::blank("source","T1",ClipKind::Video,"source",0.0,8.0);
-        let mut caption=Clip::blank("caption","T2",ClipKind::Image,"caption",0.0,2.0);
-        caption.extra.insert("gpuCaptionSource".into(),serde_json::json!("source"));
+        let mut p = Project::new();
+        let source = Clip::blank("source", "T1", ClipKind::Video, "source", 0.0, 8.0);
+        let mut caption = Clip::blank("caption", "T2", ClipKind::Image, "caption", 0.0, 2.0);
+        caption
+            .extra
+            .insert("gpuCaptionSource".into(), serde_json::json!("source"));
         p.active_mut().clips.push(Arc::new(source));
         p.active_mut().clips.push(Arc::new(caption));
-        assert!(links(&p,&["T1".into()],4.0).is_err());
-        assert!(links(&p,&["T1".into(),"T2".into()],4.0).is_ok());
-        assert!(links(&p,&["T1".into()],9.0).is_ok());
+        assert!(links(&p, &["T1".into()], 4.0).is_err());
+        assert!(links(&p, &["T1".into(), "T2".into()], 4.0).is_ok());
+        assert!(links(&p, &["T1".into()], 9.0).is_ok());
     }
 
     #[test]
@@ -2150,17 +2254,38 @@ mod safety_tests {
         for (id,start) in [("a",0.0),("b",2.0)] {
             p.active_mut().clips.push(Arc::new(Clip::blank(id,"T1",ClipKind::Image,"still",start,2.0)));
         }
-        let mut mint=IdMint::default();mint.adopt_project(&p);
-        let set=|grouped|Command::SetClipGroup{clip_ids:vec!["a".into(),"b".into()],locked_tracks:vec![],grouped};
+        let mut mint = IdMint::default();
+        mint.adopt_project(&p);
+        let set = |grouped| Command::SetClipGroup {
+            clip_ids: vec!["a".into(), "b".into()],
+            locked_tracks: vec![],
+            grouped,
+        };
         apply(&mut p,&mut mint,set(true)).unwrap();
-        let id=crate::drag_edit::group_of(p.active().clip("a").unwrap()).unwrap().to_owned();
-        crate::compound::set_parent_geometry(&mut p,&id,Some(crate::compound::CompoundGeometry{start:1.0,duration:2.0}),&[]).unwrap();
-        let before=p.clone();
+        let id = crate::drag_edit::group_of(p.active().clip("a").unwrap())
+            .unwrap()
+            .to_owned();
+        crate::compound::set_parent_geometry(
+            &mut p,
+            &id,
+            Some(crate::compound::CompoundGeometry {
+                start: 1.0,
+                duration: 2.0,
+            }),
+            &[],
+        )
+        .unwrap();
+        let before = p.clone();
         assert!(apply(&mut p,&mut mint,set(false)).is_err());
-        assert_eq!(p,before);
-        crate::compound::set_parent_geometry(&mut p,&id,None,&[]).unwrap();
+        assert_eq!(p, before);
+        crate::compound::set_parent_geometry(&mut p, &id, None, &[]).unwrap();
         apply(&mut p,&mut mint,set(false)).unwrap();
-        assert!(p.active().clips.iter().all(|c|crate::drag_edit::group_of(c).is_none()));
+        assert!(
+            p.active()
+                .clips
+                .iter()
+                .all(|c| crate::drag_edit::group_of(c).is_none())
+        );
     }
 
     #[test]
@@ -2172,10 +2297,17 @@ mod safety_tests {
             "layerId": "title"
         });
         let mut linked = Clip::blank("c0", "T1", ClipKind::Image, "title", 0.0, 2.0);
-        linked.extra.insert("concatTypographyLink".into(), link.clone());
+        linked
+            .extra
+            .insert("concatTypographyLink".into(), link.clone());
         p.active_mut().clips.push(Arc::new(linked));
         p.active_mut().clips.push(Arc::new(Clip::blank(
-            "c1", "T1", ClipKind::Image, "background", 2.0, 2.0,
+            "c1",
+            "T1",
+            ClipKind::Image,
+            "background",
+            2.0,
+            2.0,
         )));
 
         let mut mint = IdMint::default();
