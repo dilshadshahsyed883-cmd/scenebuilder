@@ -2348,7 +2348,7 @@ mod singleton_tests {
         let mut project=Project::new();
         let mut title=Clip::blank("title","T1",ClipKind::Text,"",0.0,2.0);
         title.extra.insert("concatTypographyLink".into(),serde_json::json!({
-            "templateId":"master","instanceId":"instance","layerId":"title"
+            "id":"master","slot":0,"baseline":{}
         }));
         let mut background=Clip::blank("background","T1",ClipKind::Image,"still",2.0,2.0);
         set_path(&mut title,vec!["g".into()],vec!["g".into()]);

@@ -20,6 +20,23 @@ fn invalid_geometry()->CommandError {
     CommandError::UnsafeEdit{reason:"Edit exceeds native timeline bounds".into()}
 }
 
+/// Copying detached audio without its source would silently clear the link
+/// during ID remapping. Require copied audio dependencies to travel with video.
+fn validate_copy_dependencies(copies:&[Clip])->Result<(),CommandError>{
+    let by_id:std::collections::HashMap<&str,&Clip>=copies.iter()
+        .map(|clip|(clip.id.as_str(),clip)).collect();
+    for clip in copies{
+        let Some(source_id)=clip.detached_from.as_deref()else{continue;};
+        let Some(source)=by_id.get(source_id)else{
+            return Err(CommandError::UnsafeEdit{reason:"Copy detached audio together with its linked video source".into()});
+        };
+        if clip.kind!=ClipKind::Audio||source.kind!=ClipKind::Video||clip.track_id==source.track_id{
+            return Err(CommandError::UnsafeEdit{reason:"Detached audio copy must retain a distinct linked video source".into()});
+        }
+    }
+    Ok(())
+}
+
 /// Applies one of this module's commands. Any other is a routing error.
 pub(super) fn apply(
     project: &mut Project,
@@ -74,6 +91,7 @@ pub(super) fn apply_with_locks(
                 }
                 ids.insert(source.id.clone(), next.next("c"));
             }
+            validate_copy_dependencies(&copies)?;
             let mut snapshot: Option<serde_json::Value> = None;
             let mut last = None;
             let mut groups=std::collections::HashMap::<String,String>::new();
@@ -1532,5 +1550,13 @@ mod timeline_guard_tests {
         assert!(editable_lane(p.active(),"T1",&[]));
         p.active_mut().tracks.iter_mut().find(|t|t.id=="T1").unwrap().visible=false;
         assert!(!editable_lane(p.active(),"T1",&[]));
+    }
+    #[test]
+    fn copying_detached_audio_requires_its_video_source() {
+        let video=Clip::blank("video","T1",ClipKind::Video,"video-media",0.0,4.0);
+        let mut audio=Clip::blank("audio","T2",ClipKind::Audio,"audio-media",0.5,1.5);
+        audio.detached_from=Some("video".into());
+        assert!(validate_copy_dependencies(&[audio.clone()]).is_err());
+        assert!(validate_copy_dependencies(&[video,audio]).is_ok());
     }
 }
