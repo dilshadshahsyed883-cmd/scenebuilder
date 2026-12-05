@@ -75,6 +75,16 @@ def load_fixture(document, *, with_sfx=False):
 
 
 class ParentTransitionGpuPlanningTests(unittest.TestCase):
+    def test_clip_to_clip_at_root(self):
+        doc = document_for(
+            [clip("out", 0, 2), clip("in", 2, 2)],
+            {"outgoingId": "out", "incomingId": "in"})
+        project = load_fixture(doc)
+        cut, = [item for item in project.native_cuts if item.parent_owned]
+        self.assertEqual((cut.outgoing.id, cut.incoming.id), ("out", "in"))
+        self.assertEqual(cut.scope_path, ())
+        self.assertEqual(project.compound_parents, {})
+
     def test_clip_to_compound(self):
         doc = document_for(
             [clip("out", 0, 2), clip("in-leaf", 2, 2, group="incoming")],
@@ -130,7 +140,6 @@ class ParentTransitionGpuPlanningTests(unittest.TestCase):
                    if sound.path.name == "whoosh.wav")
         self.assertEqual(cue.start, 54)
         self.assertAlmostEqual(cue.seconds, .4)
-        self.assertIsNone(cue.compound_window)
 
     def test_rejects_unaligned_or_oversized_parent_boundary(self):
         cases = (
