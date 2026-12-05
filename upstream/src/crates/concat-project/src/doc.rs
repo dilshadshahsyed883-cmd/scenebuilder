@@ -476,7 +476,7 @@ mod compound_persistence_tests {
         title.extra.insert(crate::drag_edit::GROUP_KEY.into(),Value::String("g".into()));
         project.active_mut().clips.push(Arc::new(title));
         project.active_mut().extra.insert(crate::compound::PARENT_GEOMETRY_KEY.into(),
-            json!({"g":{"start":0.0,"duration":2.0}}));
+            serde_json::json!({"g":{"start":0.0,"duration":2.0}}));
         let valid=serde_json::to_value(&project).unwrap();
         assert!(read_checked(&valid).is_ok());
         let mut invalid=valid;
