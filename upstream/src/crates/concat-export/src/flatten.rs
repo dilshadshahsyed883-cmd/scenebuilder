@@ -44,7 +44,7 @@ pub fn flatten_timeline_in(
     };
     // Found once: asked of every clip, it is a walk of every clip.
     let lane = timeline.background_lane();
-    let compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
+    let mut compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
     let hierarchy=concat_project::compound::nodes(timeline).unwrap_or_default();
     let records=concat_project::compound::parent_transitions(timeline).unwrap_or_default();
     let boundaries=concat_project::compound::parent_transition_boundaries(timeline).unwrap_or_default();
@@ -88,7 +88,6 @@ pub fn flatten_timeline_in(
             id:record.transition.id.clone(),duration:record.transition.duration,params,
         });
     }
-
 
     let mut flattened:Vec<ExportClip> = timeline
         .clips
@@ -169,49 +168,62 @@ pub fn flatten_timeline_in(
                 offset_y: export_base(clip, KeyProperty::OffsetY),
                 rotation: export_base(clip, KeyProperty::Rotation),
                 stretch_x: clip.stretch_x,
-                stretch_y: ccompound::parent_transitions(timeline).unwrap_or_default();
-    let boundaries=concat_project::compound::parent_transition_boundaries(timeline).unwrap_or_default();
-    let tolerance=0.5/timeline.video.rate().max(1.0);
-    let transition_fits=|boundary:&concat_project::compound::ParentTransitionBoundary,duration:f64| {
-        if !duration.is_finite()||duration<=0.0{return false;}
-        let half=duration*0.5;
-        let mut current=boundary.scope_id.as_deref();
-        while let Some(id)=current {
-            let Some(parent)=hierarchy.get(id)else{return false;};
-            if boundary.seam-half<parent.origin-tolerance
-                ||boundary.seam+half>parent.origin+parent.duration+tolerance{return false;}
-            current=parent.parent_id.as_deref();
-        }
-        true
-    };
-    let mut parent_transition_specs=Vec::<crate::ParentTransitionSpec>::new();
-    for boundary in boundaries {
-        let Some(record)=records.get(&boundary.incoming_id).filter(|record|
-            record.scope_id==boundary.scope_id&&record.outgoing_id==boundary.outgoing_id) else { continue; };
-        let (Ok(outgoing),Ok(incoming))=(
-            concat_project::compound::parent_surface(timeline,&boundary.outgoing_id),
-            concat_project::compound::parent_surface(timeline,&boundary.incoming_id)
-        ) else { continue; };
-        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
-            ||!transition_fits(&boundary,record.transition.duration){continue;}
-        let outgoing_group=hierarchy.contains_key(&boundary.outgoing_id);
-        let incoming_group=hierarchy.contains_key(&boundary.incoming_id);
-        // render_specs activates valid parent-transition endpoints and their
-        // ancestors with neutral styles. A missing group descriptor therefore
-        // means the transition is stale, invalid or unsupported; do not
-        // synthesize a second hierarchy here.
-        if (outgoing_group&&!compound_specs.contains_key(&boundary.outgoing_id))
-            ||(incoming_group&&!compound_specs.contains_key(&boundary.incoming_id))
-            ||boundary.scope_id.as_ref().is_some_and(|scope|!compound_specs.contains_key(scope)){continue;}
-        let mut params=record.transition.params.clone();
-        if let Some(intensity)=record.transition.intensity { params.insert("intensity".into(),intensity*100.0); }
-        parent_transition_specs.push(crate::ParentTransitionSpec{
-            scope_id:boundary.scope_id,outgoing_id:boundary.outgoing_id,incoming_id:boundary.incoming_id,
-            outgoing_group,incoming_group,seam:boundary.seam,track:boundary.track,
-            id:record.transition.id.clone(),duration:record.transition.duration,params,
-        });
+                stretch_y: clip.stretch_y,
+                opacity: export_base(clip, KeyProperty::Opacity),
+                // Passed through unconditionally: `resolve_transitions` is
+                // the one adjacency judge (frame/2 tolerance). A fixed
+                // 1/60 s gate here would agree at 30fps and disagree at
+                // every other rate; resolving is the kinder read of what
+                // the user placed.
+                transition: clip
+                    .transition_in
+                    .as_ref()
+                    .map(|transition| TransitionSpec {
+                        kind: transition.id.clone(),
+                        duration: transition.duration,
+                        params: {
+                            let mut params=transition.params.clone();
+                            if let Some(amount)=transition.intensity {params.insert("intensity".into(),amount*100.0);}
+                            params
+                        },
+                    }),
+                media_width: media.width,
+                media_height: media.height,
+                media_duration: media.duration,
+                has_audio: Some(media.has_audio),
+                backdrop: timeline
+                    .background_on(clip, lane)
+                    .and_then(|background| backdrop_of(project, background)),
+                cutout: clip.cutout.clone(),
+                // Pictures only: a mask on a clip that is all sound would
+                // keep part of nothing.
+                mask: clip.mask.filter(|_| kind != ClipKind::Audio),
+                canvas_frame:concat_project::canvas_viewport::Viewport::of(clip),
+                mask_dir: match (&clip.cutout, project_dir) {
+                    (Some(cutout), Some(dir)) => {
+                        concat_vision::mask_dir(dir, &media.path, cutout.subject)
+                            .to_string_lossy()
+                            .into_owned()
+                    }
+                    _ => String::new(),
+                },
+                stabilize: clip.stabilize.filter(|_| kind == ClipKind::Video),
+                motion_dir: match (&clip.stabilize, project_dir) {
+                    (Some(_), Some(dir)) if kind == ClipKind::Video => {
+                        concat_vision::stabilize::motion_dir(dir, &media.path)
+                            .to_string_lossy()
+                            .into_owned()
+                    }
+                    _ => String::new(),
+                },
+                ..ExportClip::blank(kind, clip.start, clip.duration, index)
+            })
+        })
+        .collect();
+    if let Some(owner)=flattened.iter_mut().find(|clip|clip.kind.is_visual()&&!clip.hidden) {
+        owner.parent_transitions=parent_transition_specs;
     }
-    parent_transition_specs
+    flattened
 }
 
 /// A background as it is drawn: a blur and a colour as they are, a still
