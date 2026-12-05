@@ -883,10 +883,10 @@ mod tests {
     fn collapsed_metadata_is_canonical_and_discards_stale_ids() {
         let mut p = fixture();
         let c = Arc::make_mut(&mut p.active_mut().clips[0]);
-        c.extra.insert(GROUP_KEY.into(), serde_json::json!("outer"));
-        set_group_ancestors(c, vec!["inner".into()]);
-        set_collapsed_group_ids(c, vec!["outer".into(), "stale".into(), "inner".into(), "outer".into()]);
-        assert_eq!(c.extra.get(COLLAPSED_GROUPS_KEY), Some(&serde_json::json!(["inner", "outer"])));
+        c.extra.insert(GROUP_KEY.into(), serde_json::json!("inner"));
+        set_group_ancestors(c, vec!["outer".into()]);
+        set_collapsed_group_ids(c, vec!["inner".into(), "stale".into(), "outer".into(), "inner".into()]);
+        assert_eq!(c.extra.get(COLLAPSED_GROUPS_KEY), Some(&serde_json::json!(["outer", "inner"])));
         assert_eq!(visible_compound_group(c), Some("outer"));
     }
 
