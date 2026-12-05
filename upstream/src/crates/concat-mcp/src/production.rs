@@ -750,7 +750,39 @@ fn plan_recipe(view: &Value, args: &Value) -> Result<Value, ApiError> {
             if percent!=100 {return Err(ApiError::invalid("Explicit native commands require samplePercent 100"));}
             let ids=native_command_targets(&op["commands"])?;
             let commands=op["commands"].as_array().expect("validated commands");
-            if matches!(commands[0]["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"|"retimeCompound"|"setCompoundGeometry"|"setParentTransition")) {
+            if commands[0]["op"]=="setParentTransition" {
+                if op.get("compoundGroupId").is_some(){return Err(ApiError::invalid("Parent transition cannot use child scope"));}
+                let scope=commands[0]["scopeId"].as_str();
+                if let Some(scope_id)=scope {
+                    if !clips.iter().any(|c|c["concatClipGroup"].as_str()==Some(scope_id)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(scope_id)))) {
+                        return Err(ApiError::invalid("Parent transition scope does not exist"));
+                    }
+                }
+                let surface_parent=|id:&str|->Option<Option<&str>>{
+                    if let Some(clip)=clips.iter().find(|c|c["id"].as_str()==Some(id)){
+                        return Some(clip["concatClipGroup"].as_str());
+                    }
+                    let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"].as_str()==Some(id)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(id)))).collect();
+                    if members.is_empty(){return None;}
+                    let parent=members.iter().find_map(|c|{
+                        let ancestors=c["concatClipGroupAncestors"].as_array()?;
+                        let at=ancestors.iter().position(|g|g.as_str()==Some(id))?;
+                        ancestors.get(at+1).and_then(Value::as_str).or_else(||c["concatClipGroup"].as_str())
+                    });
+                    Some(parent)
+                };
+                for field in ["outgoingId","incomingId"] {
+                    let id=commands[0][field].as_str().ok_or_else(||ApiError::invalid("Missing parent transition surface"))?;
+                    let members:Vec<_>=clips.iter().filter(|c|c["id"].as_str()==Some(id)||c["concatClipGroup"].as_str()==Some(id)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(id)))).collect();
+                    if members.is_empty()||members.iter().any(|c|c["trackId"].as_str().is_none_or(|t|!editable.contains(t))) {
+                        return Err(ApiError::invalid("Parent transition surface is missing or contains a locked or hidden track"));
+                    }
+                    if surface_parent(id)!=Some(scope){return Err(ApiError::invalid("Parent transition surfaces must share the specified parent scope"));}
+                }
+                report.push(json!({"operation":index,"action":op["action"],"requested":1,"selected":1}));
+                operations.push(op.clone());continue;
+            }
+            if matches!(commands[0]["op"].as_str(),Some("setCompoundStyle"|"applyCompoundMotion"|"applyCompoundEffect"|"retimeCompound"|"setCompoundGeometry")) {
                 if op.get("compoundGroupId").is_some(){return Err(ApiError::invalid("Parent edit cannot use child scope"));}
                 let group=commands[0]["groupId"].as_str().ok_or_else(||ApiError::invalid("Missing parent ID"))?;
                 let members:Vec<_>=clips.iter().filter(|c|c["concatClipGroup"].as_str()==Some(group)||c["concatClipGroupAncestors"].as_array().is_some_and(|a|a.iter().any(|g|g.as_str()==Some(group)))).collect();
@@ -1135,6 +1167,9 @@ mod tests{
         ] {assert!(native_command_targets(&bad).is_err());}
         // Ripple is structurally valid; execution requires explicit compound scope.
         assert_eq!(native_command_targets(&json!([{"op":"trimClip","clipId":"a","edge":"end","delta":1,"ripple":true}])).unwrap(),vec!["a".to_owned()]);
+        assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5}}])).is_ok());
+        assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5}},{"op":"setParentTransition","scopeId":null,"outgoingId":"b","incomingId":"c","transition":null}])).is_err());
+        assert!(native_command_targets(&json!([{"op":"setParentTransition","scopeId":null,"outgoingId":"a","incomingId":"b","transition":{"id":"cross-fade","duration":0.5,"unknown":1}}])).is_err());
     }
     #[test]
     fn recipe_plan_is_seeded_scoped_revision_bound_and_read_only() {
