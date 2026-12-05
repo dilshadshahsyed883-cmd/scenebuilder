@@ -2110,7 +2110,7 @@ fn render_picture(
         // that takes over. The copy is cheap - the pictures are shared.
         let (root_transitions,scoped_transitions)=partition_compound_transitions(&frame_plan,&compound_paths,&surface_ids,&transitions)?;
         let final_treatments=root_treatments_after_boundaries(&treatments,&scoped_transitions);
-        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
+        let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&surface_ids,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
         let mut composed = composite_treated(
             &mut EffectClock {
                 inner: &mut compositor,
@@ -2274,13 +2274,13 @@ type CompoundPaths=HashMap<ClipId,Vec<concat_project::compound::CompoundRenderSp
 /// Resolve isolated surfaces on the original document clock, just like
 /// EffectClock. Selection exports retain original compound origins.
 fn resolve_compound_at(
-    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],offset:Rational,frame:Rational,
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,surface_ids:&HashMap<ClipId,String>,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],offset:Rational,frame:Rational,
 )->Result<FramePlan,String>{
-    if offset==Rational::ZERO{return resolve_compound_plan(compositor,plan,paths,treatments,scoped,plan.time,frame);}
+    if offset==Rational::ZERO{return resolve_compound_plan(compositor,plan,paths,surface_ids,treatments,scoped,plan.time,frame);}
     let mut global=plan.clone();
     global.time=global.time+offset;
     for layer in &mut global.layers{layer.clip_start=layer.clip_start+offset;}
-    let mut resolved=resolve_compound_plan(compositor,&global,paths,treatments,scoped,plan.time,frame)?;
+    let mut resolved=resolve_compound_plan(compositor,&global,paths,surface_ids,treatments,scoped,plan.time,frame)?;
     resolved.time=plan.time;
     for layer in &mut resolved.layers{layer.clip_start=layer.clip_start-offset;}
     Ok(resolved)
@@ -2414,7 +2414,7 @@ fn compound_window_active(spec:&concat_project::compound::CompoundRenderSpec,tim
     time>=start&&time<start+duration
 }
 fn resolve_compound_plan(
-    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],local_time:Rational,frame:Rational,
+    compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,surface_ids:&HashMap<ClipId,String>,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],local_time:Rational,frame:Rational,
 )->Result<FramePlan,String>{
     use concat_render::plan::CompoundLayer;
     use concat_project::compound::CompoundRenderSpec;
@@ -2798,7 +2798,7 @@ impl PreviewSources {
     /// instead of silently exporting flat children.
     pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
         let (root,scoped)=partition_compound_transitions(&self.plan,&self.compound_paths,&self.surface_ids,&self.transitions)?;
-        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.treatments,&scoped,self.plan.time,self.frame_duration)?;
+        let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.surface_ids,&self.treatments,&scoped,self.plan.time,self.frame_duration)?;
         let final_treatments=root_treatments_after_boundaries(&self.treatments,&scoped);
         Ok(composite_treated(compositor,plan,&final_treatments,&root))
     }
