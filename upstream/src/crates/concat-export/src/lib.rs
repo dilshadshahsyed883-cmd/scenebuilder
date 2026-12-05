@@ -79,6 +79,23 @@ impl ClipKind {
     }
 }
 
+/// One parent-owned boundary transition, resolved from canonical project metadata.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParentTransitionSpec {
+    pub scope_id: Option<String>,
+    pub outgoing_id: String,
+    pub incoming_id: String,
+    pub outgoing_group: bool,
+    pub incoming_group: bool,
+    pub seam: f64,
+    pub track: usize,
+    pub id: String,
+    pub duration: f64,
+    #[serde(default)]
+    pub params: BTreeMap<String, f64>,
+}
+
 /// One clip, as the frontend's flattener describes it.
 #[derive(Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -253,6 +270,12 @@ pub struct ExportClip {
     /// black and for every other clip. See `Timeline::background_of`.
     #[serde(default)]
     pub backdrop: Option<ExportBackdrop>,
+    /// Stable document identity, retained across render-only hold copies.
+    #[serde(default)]
+    pub id: String,
+    /// Parent-owned boundaries are attached once by the document flattener.
+    #[serde(default)]
+    pub parent_transitions: Vec<ParentTransitionSpec>,
     /// Explicit activated compound ancestry, outermost first.
     #[serde(default)]
     pub compound_path: Vec<concat_project::compound::CompoundRenderSpec>,
@@ -358,6 +381,8 @@ impl ExportClip {
             highlighted: false,
             reveal_map: None,
             backdrop: None,
+            id: String::new(),
+            parent_transitions: Vec::new(),
             compound_path: Vec::new(),
         }
     }
@@ -655,9 +680,14 @@ fn resolve_transitions_with_audio(
     origin: f64,
     audio: &mut Vec<transition_sfx::ResolvedCue>,
 ) -> Vec<TransitionSpan> {
-    for clip in clips.iter_mut() {
-        clip.track *= 2;
+    let mut parent_records = BTreeMap::<String, ParentTransitionSpec>::new();
+    for clip in clips.iter() {
+        for record in &clip.parent_transitions {
+            parent_records.entry(record.incoming_id.clone()).or_insert_with(|| record.clone());
+        }
     }
+    let parent_records: Vec<ParentTransitionSpec> = parent_records.into_values().collect();
+    for clip in clips.iter_mut() { clip.track *= 2; }
     let mut spans: Vec<TransitionSpan> = Vec::new();
 
     let fps = rate.fps().as_f64();
@@ -705,9 +735,17 @@ fn resolve_transitions_with_audio(
     // Freeze the authored duration before extending any neighboring handles.
     // A middle clip participates in both adjacent cuts, but its first cut
     // must not lengthen the second cut's requested overlap.
-    let compound_render = clips.iter().any(|clip| !clip.compound_path.is_empty());
+    let compound_render = !parent_records.is_empty() || clips.iter().any(|clip| !clip.compound_path.is_empty());
     let mut compound_chain: std::collections::HashSet<usize> = clips.iter().enumerate()
         .filter_map(|(i,c)| (!c.compound_path.is_empty()).then_some(i)).collect();
+    for (index,clip) in clips.iter().enumerate() {
+        if parent_records.iter().any(|record|
+            parent_surface_member(clip,&record.outgoing_id,record.outgoing_group)
+                || parent_surface_member(clip,&record.incoming_id,record.incoming_group)) {
+            compound_chain.insert(index);
+        }
+    }
+    let mut track_bases = Vec::<usize>::new();
     if compound_render {
         // Propagate through connected cuts so a root-to-root cut in the same
         // chain uses the same atomic transition semantics.
@@ -729,6 +767,14 @@ fn resolve_transitions_with_audio(
             let rank=clips[cut.incoming].track/2;
             *widths.entry(rank).or_insert(2)+=1;
         }
+        for record in &parent_records {
+            let mut members = std::collections::HashSet::<(usize, String)>::new();
+            for clip in clips.iter().filter(|clip|clip.kind.is_visual()&&!clip.hidden
+                &&parent_surface_member(clip,&record.incoming_id,record.incoming_group)) {
+                members.insert((clip.track/2,clip.id.clone()));
+            }
+            for (rank,_) in members { *widths.entry(rank).or_insert(2)+=1; }
+        }
         let highest=clips.iter().flat_map(|c|std::iter::once(c.track/2)
             .chain(c.compound_path.iter().map(|p|p.track))).max().unwrap_or(0);
         let mut bases=Vec::with_capacity(highest+1);
@@ -737,9 +783,14 @@ fn resolve_transitions_with_audio(
             bases.push(base);
             base+=widths.get(&rank).copied().unwrap_or(2);
         }
+        track_bases=bases.clone();
         for clip in clips.iter_mut() {
-            clip.track=bases[clip.track/2];
+            let authored_track=clip.track/2;
+            clip.track=bases[authored_track];
             for spec in &mut clip.compound_path {spec.track=bases[spec.track];}
+            let incoming_uses=parent_records.iter().filter(|record|
+                parent_surface_member(clip,&record.incoming_id,record.incoming_group)).count();
+            clip.track+=incoming_uses;
         }
         cuts.sort_by(|a,b|clips[a.incoming].start.total_cmp(&clips[b.incoming].start));
         for cut in &mut cuts {
@@ -938,6 +989,7 @@ fn resolve_transitions_with_audio(
                     compound: compound_cut,
                     id: cut.kind.clone(),
                     params: cut.params.clone(),
+                    parent_boundary: None,
                 });
             }
             // A kind this build does not know renders as a plain cut rather
@@ -945,6 +997,48 @@ fn resolve_transitions_with_audio(
             // filter must NOT get, because there the user styled the picture.
             _ => {}
         }
+    }
+    for record in parent_records {
+        let duration=record.duration.max(0.0);
+        if !duration.is_finite()||duration<frame { continue; }
+        // Validate the package and frame-grid span before creating any
+        // render-only holds; an unsupported or sub-frame transition must
+        // never leave orphaned duplicate surfaces in the plan.
+        let (id,params)=parent_transition_package(&record.id,record.params.clone());
+        if !Catalogue::builtin().get(&id).is_some_and(|package|package.transition().is_some()){continue;}
+        let lead=duration/2.0;
+        let tail=duration-lead;
+        let seam=record.seam;
+        let start=quantise_at(seam-lead,rate,origin);
+        let end=quantise_at(seam+tail,rate,origin);
+        if end<=start{continue;}
+        let outgoing:Vec<usize>=clips.iter().enumerate().filter_map(|(i,clip)|
+            (clip.kind.is_visual()&&!clip.hidden&&parent_surface_member(clip,&record.outgoing_id,record.outgoing_group)).then_some(i)).collect();
+        let incoming:Vec<usize>=clips.iter().enumerate().filter_map(|(i,clip)|
+            (clip.kind.is_visual()&&!clip.hidden&&parent_surface_member(clip,&record.incoming_id,record.incoming_group)).then_some(i)).collect();
+        if outgoing.is_empty()||incoming.is_empty(){continue;}
+        let mut holds=Vec::<ExportClip>::new();
+        for index in outgoing {
+            let clip=&clips[index];
+            if clip.start>=seam+frame/2.0||clip.start+clip.duration<seam-frame/2.0 {continue;}
+            if clip.hold&&clip.start<=seam&&clip.start+clip.duration>=seam+tail {continue;}
+            let sample_at=(seam-frame).max(clip.start).min((clip.start+clip.duration-frame).max(clip.start));
+            let mut hold=parent_edge_hold(clip,sample_at,seam,tail,frame,rate,origin);
+            if record.outgoing_group {extend_parent_path_for_hold(&mut hold,&record.outgoing_id,seam,tail,false,frame);}
+            holds.push(hold);
+        }
+        for index in incoming {
+            let clip=&clips[index];
+            if clip.start>seam+frame/2.0||clip.start+clip.duration<=seam+frame/2.0 {continue;}
+            if clip.hold&&clip.start<=seam-lead&&clip.start+clip.duration>=seam {continue;}
+            let sample_at=seam.max(clip.start).min(clip.start+clip.duration-frame.min(clip.duration));
+            let mut hold=parent_edge_hold(clip,sample_at,seam-lead,lead,frame,rate,origin);
+            if record.incoming_group {extend_parent_path_for_hold(&mut hold,&record.incoming_id,seam,lead,true,frame);}
+            holds.push(hold);
+        }
+        clips.extend(holds);
+        let track=track_bases.get(record.track).copied().unwrap_or(record.track*2)+1;
+        spans.push(TransitionSpan{start,end,to_track:track,compound:true,id,params,parent_boundary:Some(record)});
     }
     spans
 }
@@ -957,6 +1051,74 @@ struct Cut {
     kind: String,
     duration: f64,
     params: BTreeMap<String,f64>,
+}
+
+fn parent_surface_member(clip:&ExportClip,surface_id:&str,group:bool)->bool{
+    if group {clip.compound_path.iter().any(|spec|spec.id==surface_id)} else {clip.id==surface_id}
+}
+fn parent_transition_package(kind:&str,mut params:BTreeMap<String,f64>)->(String,BTreeMap<String,f64>){
+    let package=match kind{
+        "cross-fade"=>Some("concat.cross-dissolve"),"fade-black"=>Some("concat.fade-black"),
+        "fade-white"=>Some("concat.fade-white"),"push"=>Some("concat.push"),
+        "zoom"=>Some("concat.smooth-zoom"),"wipe-left"|"wipe-right"=>Some("concat.linear-wipe"),_=>None,
+    };
+    if matches!(kind,"wipe-left"|"wipe-right"){
+        params.entry("direction".into()).or_insert(if kind=="wipe-left"{1.0}else{0.0});
+        params.entry("softness".into()).or_insert(0.0);
+    }
+    (package.unwrap_or(kind).to_owned(),params)
+}
+fn extend_parent_path_for_hold(clip:&mut ExportClip,surface_id:&str,seam:f64,amount:f64,incoming:bool,frame:f64){
+    if amount<=0.0{return;}
+    let Some(index)=clip.compound_path.iter().position(|spec|spec.id==surface_id)else{return;};
+    for spec in clip.compound_path.iter_mut().skip(index){
+        if incoming&&(spec.origin-seam).abs()<=frame/2.0{
+            let clock=spec.style.animation_clock.unwrap_or(concat_project::compound::CompoundAnimationClock{offset:0.0,duration:spec.duration});
+            spec.origin-=amount;spec.duration+=amount;
+            spec.style.animation_clock=Some(concat_project::compound::CompoundAnimationClock{offset:clock.offset+amount,duration:clock.duration});
+        }else if !incoming&&(spec.origin+spec.duration-seam).abs()<=frame/2.0{
+            let clock=spec.style.animation_clock.unwrap_or(concat_project::compound::CompoundAnimationClock{offset:0.0,duration:spec.duration});
+            spec.duration+=amount;spec.style.animation_clock=Some(clock);
+        }
+    }
+}
+fn parent_edge_hold(clip:&ExportClip,sample_at:f64,hold_start:f64,length:f64,_frame:f64,rate:FrameRate,origin:f64)->ExportClip{
+    let mut hold=clip.clone();hold.hold=true;hold.start=hold_start;hold.duration=length.max(0.0);
+    if clip.kind!=ClipKind::Image{
+        let progress=((sample_at-clip.start)/clip.duration.max(f64::EPSILON)).clamp(0.0,1.0);
+        let consumed=SpeedCurve::new(&clip.speed_curve).map(|curve|clip.duration*curve.consumed(progress))
+            .unwrap_or(clip.duration*clip.speed*progress);
+        hold.source_start=clip.source_start+consumed;
+    }
+    hold.speed=1.0;hold.speed_curve.clear();hold.muted=true;hold.has_audio=Some(false);hold.volume=0.0;
+    hold.fade_in=0.0;hold.fade_out=0.0;hold.transition=None;hold.video_fade_in=0.0;
+    hold.transition_shapes.clear();hold.parent_transitions.clear();
+    let sampled=quantise_at(sample_at,rate,origin);
+    let authored_start=clip.start+origin-quantise(origin,rate).as_f64();
+    let at=((sampled.as_f64()-authored_start)/clip.duration.max(f64::EPSILON)).clamp(0.0,1.0);
+    if let Some(animation)=animation_of(&clip.animation){
+        let transform=animation.transform_at(Transform{scale:clip.scale,offset_x:clip.offset_x,offset_y:clip.offset_y,
+            rotation:clip.rotation,stretch_x:clip.stretch_x,stretch_y:clip.stretch_y},at);
+        hold.scale=transform.scale;hold.offset_x=transform.offset_x;hold.offset_y=transform.offset_y;
+        hold.rotation=transform.rotation;hold.opacity=f64::from(animation.opacity_at(clip.opacity as f32,at));
+        if let Some(mask)=hold.mask.as_mut(){
+            let pose=animation.mask.mask_at(mask.engine(),at);
+            mask.x=pose.x;mask.y=pose.y;mask.width=pose.width;mask.height=pose.height;
+            mask.rotation=pose.rotation;mask.roundness=pose.roundness;mask.feather=pose.feather;
+            mask.expansion=pose.expansion;mask.opacity=pose.opacity;
+        }
+    }
+    hold.animation.clear();
+    for effect in &mut hold.effects{
+        let keys:Vec<String>=effect.keys.keys().cloned().collect();
+        for key in keys{
+            let default=effect.params.get(&key).copied().unwrap_or(0.0);
+            let value=effect.value_at(&key,at,default);
+            effect.params.insert(key,value);
+        }
+        effect.keys.clear();
+    }
+    hold
 }
 
 /// What [`overlap`] built a transition on.
@@ -1762,6 +1924,7 @@ fn render_picture(
         highlight: _,
         backdrops,
         compound_paths,
+        surface_ids,
     } = build_timeline(request, rate, visible, transitions);
 
     let options = EncodeOptions {
@@ -1945,7 +2108,7 @@ fn render_picture(
         // The plan is kept for a second drawing: a frame drawn on a device
         // that died under it is black, and is drawn again on the device
         // that takes over. The copy is cheap - the pictures are shared.
-        let (root_transitions,scoped_transitions)=partition_compound_transitions(&frame_plan,&compound_paths,&transitions)?;
+        let (root_transitions,scoped_transitions)=partition_compound_transitions(&frame_plan,&compound_paths,&surface_ids,&transitions)?;
         let final_treatments=root_treatments_after_boundaries(&treatments,&scoped_transitions);
         let resolved_plan=resolve_compound_at(&mut compositor,&frame_plan,&compound_paths,&treatments,&scoped_transitions,effect_offset,rate.frame_duration())?;
         let mut composed = composite_treated(
@@ -2125,10 +2288,25 @@ fn resolve_compound_at(
 
 /// Packaged transitions between atomic branches run in their lowest common
 /// scope, with each endpoint's own compound parents evaluated before mixing.
-struct CompoundBoundary {
-    outgoing:ClipId,
-    incoming:ClipId,
-    high:usize,
+#[derive(Clone,Debug,PartialEq,Eq)]
+enum CompoundSurface{Clip(String),Group(String),Layer(ClipId)}
+struct CompoundBoundary{outgoing:CompoundSurface,incoming:CompoundSurface,high:usize}
+fn surface_contains_layer(surface:&CompoundSurface,layer:&PlannedLayer,paths:&CompoundPaths,surface_ids:&HashMap<ClipId,String>)->bool{
+    match surface{
+        CompoundSurface::Clip(id)=>surface_ids.get(&layer.clip).is_some_and(|candidate|candidate==id),
+        CompoundSurface::Group(id)=>paths.get(&layer.clip).is_some_and(|path|path.iter().any(|spec|&spec.id==id)),
+        CompoundSurface::Layer(id)=>&layer.clip==id,
+    }
+}
+fn surface_contains_surface(container:&CompoundSurface,target:&CompoundSurface,paths:&CompoundPaths,surface_ids:&HashMap<ClipId,String>)->bool{
+    if container==target{return true;}
+    match (container,target){
+        (CompoundSurface::Group(group),CompoundSurface::Clip(clip))=>surface_ids.iter().any(|(layer_id,id)|
+            id==clip&&paths.get(layer_id).is_some_and(|path|path.iter().any(|spec|&spec.id==group))),
+        (CompoundSurface::Group(group),CompoundSurface::Group(child))=>paths.values().any(|path|
+            path.iter().any(|spec|&spec.id==group)&&path.iter().any(|spec|&spec.id==child)),
+        _=>false,
+    }
 }
 struct ScopedCompoundTransition {
     path:Vec<concat_project::compound::CompoundRenderSpec>,
@@ -2146,11 +2324,32 @@ fn root_treatments_after_boundaries(treatments:&[Treatment],scoped:&[ScopedCompo
     treatments.iter().filter(|t|!t.compound_path.is_empty()||top.is_none_or(|rank|t.track>rank)).cloned().collect()
 }
 fn partition_compound_transitions(
-    plan:&FramePlan,paths:&CompoundPaths,transitions:&[TransitionSpan],
+    plan:&FramePlan,paths:&CompoundPaths,surface_ids:&HashMap<ClipId,String>,transitions:&[TransitionSpan],
 )->Result<(Vec<TransitionSpan>,Vec<ScopedCompoundTransition>),String>{
     let mut root=Vec::new();
     let mut scoped:Vec<ScopedCompoundTransition>=Vec::new();
     for span in transitions.iter().filter(|span|span.covers(plan.time)){
+        if let Some(parent)=span.parent_boundary.as_ref(){
+            let path_of=|layer:&PlannedLayer|paths.get(&layer.clip).map_or(&[][..],Vec::as_slice);
+            let representative=|surface_id:&str,is_group:bool|plan.layers.iter().filter(|layer|{
+                if is_group{path_of(layer).iter().any(|spec|spec.id==surface_id)}
+                else{surface_ids.get(&layer.clip).is_some_and(|id|id==surface_id)}
+            }).max_by_key(|layer|layer.track);
+            let Some(outgoing)=representative(&parent.outgoing_id,parent.outgoing_group)else{continue;};
+            let Some(incoming)=representative(&parent.incoming_id,parent.incoming_group)else{continue;};
+            let old=path_of(outgoing);let new=path_of(incoming);
+            let depth=old.iter().zip(new).take_while(|(a,b)|a.id==b.id).count();
+            let path=old[..depth].to_vec();
+            let surface=|id:&str,is_group:bool|if is_group{CompoundSurface::Group(id.to_owned())}else{CompoundSurface::Clip(id.to_owned())};
+            let outgoing_surface=surface(&parent.outgoing_id,parent.outgoing_group);
+            let incoming_surface=surface(&parent.incoming_id,parent.incoming_group);
+            let rank=|target:&CompoundSurface|plan.layers.iter().filter(|layer|surface_contains_layer(target,layer,paths,surface_ids))
+                .map(|layer|layer.track).max().unwrap_or(0);
+            let high=rank(&outgoing_surface).max(rank(&incoming_surface));
+            scoped.push(ScopedCompoundTransition{path,span:span.clone(),
+                boundary:Some(CompoundBoundary{outgoing:outgoing_surface,incoming:incoming_surface,high})});
+            continue;
+        }
         let layer_at=|track:usize|plan.layers.iter().rev().find(|l|l.track==track);
         let incoming=layer_at(span.to_track);
         let outgoing=layer_at(span.to_track.saturating_sub(1));
@@ -2170,7 +2369,9 @@ fn partition_compound_transitions(
                 let from=outgoing.ok_or("Missing outgoing compound transition layer")?;
                 let to=incoming.ok_or("Missing incoming compound transition layer")?;
                 let x=rank(from,a)?;let y=rank(to,b)?;
-                let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,high:x.max(y)};
+                let surface_for=|layer:&PlannedLayer|surface_ids.get(&layer.clip).cloned()
+                    .map(CompoundSurface::Clip).unwrap_or(CompoundSurface::Layer(layer.clip));
+                let range=CompoundBoundary{outgoing:surface_for(from),incoming:surface_for(to),high:x.max(y)};
                 let common=&a[..depth];
                 boundary=Some(range);
                 common
@@ -2181,7 +2382,9 @@ fn partition_compound_transitions(
                 // in its alpha and cause a pop at the end of the transition.
                 let from=outgoing.ok_or("Missing outgoing compound child")?;
                 let to=incoming.ok_or("Missing incoming compound child")?;
-                let range=CompoundBoundary{outgoing:from.clip,incoming:to.clip,
+                let surface_for=|layer:&PlannedLayer|surface_ids.get(&layer.clip).cloned()
+                    .map(CompoundSurface::Clip).unwrap_or(CompoundSurface::Layer(layer.clip));
+                let range=CompoundBoundary{outgoing:surface_for(from),incoming:surface_for(to),
                     high:from.track.max(to.track)};
                 boundary=Some(range);
                 a
@@ -2255,7 +2458,8 @@ fn resolve_compound_plan(
     enum Leaf<'a>{Picture(&'a PlannedLayer,Option<f32>),Treatment(&'a Treatment),Transition(&'a ScopedCompoundTransition)}
     #[derive(Clone,Copy)]
     struct Entry<'a>{track:usize,start:f64,path:&'a [CompoundRenderSpec],leaf:Leaf<'a>}
-    fn descend(rows:&[Entry<'_>],depth:usize,time:Rational,local_time:Rational,budget:&mut usize,shutter:(Rational,f64))->Result<Vec<CompoundLayer>,String>{
+    fn descend(rows:&[Entry<'_>],depth:usize,time:Rational,local_time:Rational,budget:&mut usize,shutter:(Rational,f64),
+        paths:&CompoundPaths,surface_ids:&HashMap<ClipId,String>)->Result<Vec<CompoundLayer>,String>{
         if depth>16{return Err("Compound render depth exceeds 16".into());}
         // A parent owns an independent visible window. Exclude its children
         // outside that window before grouping, transitions or treatments run.
@@ -2293,18 +2497,21 @@ fn resolve_compound_plan(
             // the outgoing side, a later cut stays on the incoming side.
             // Keep all unrelated children, treatments and ancestor effects.
             let side = |outgoing:bool| {
-                let mut excluded=vec![if outgoing {b.incoming}else{b.outgoing}];
+                let mut excluded=vec![if outgoing {b.incoming.clone()}else{b.outgoing.clone()}];
                 let mut cuts:Vec<&ScopedCompoundTransition>=Vec::new();
                 loop {
                     let before=excluded.len();
                     for row in &prefix {
                         if let Leaf::Transition(t)=row.leaf {
                             if let Some(link)=&t.boundary {
-                                let (near,far)=if outgoing {(link.outgoing,link.incoming)}
-                                    else {(link.incoming,link.outgoing)};
-                                if excluded.contains(&near) && !cuts.iter().any(|old|std::ptr::eq(*old,t)) {
+                                let (near,far)=if outgoing {(link.outgoing.clone(),link.incoming.clone())}
+                                    else {(link.incoming.clone(),link.outgoing.clone())};
+                                if excluded.iter().any(|item|surface_contains_surface(item,&near,paths,surface_ids))
+                                    && !cuts.iter().any(|old|std::ptr::eq(*old,t)) {
                                     cuts.push(t);
-                                    if !excluded.contains(&far){excluded.push(far);}
+                                    if !excluded.iter().any(|item|surface_contains_surface(item,&far,paths,surface_ids)){
+                                        excluded.push(far);
+                                    }
                                 }
                             }
                         }
@@ -2312,7 +2519,7 @@ fn resolve_compound_plan(
                     if excluded.len()==before{break;}
                 }
                 prefix.iter().copied().filter(|row|match row.leaf{
-                    Leaf::Picture(l,_)=>!excluded.contains(&l.clip),
+                    Leaf::Picture(l,_)=>!excluded.iter().any(|surface|surface_contains_layer(surface,l,paths,surface_ids)),
                     Leaf::Transition(t)=>!cuts.iter().any(|old|std::ptr::eq(*old,t)),
                     _=>true,
                 }).collect::<Vec<_>>()
@@ -2321,10 +2528,10 @@ fn resolve_compound_plan(
             let to=side(false);
             let pass=Catalogue::builtin().transition_pass(&cut.span.id,&cut.span.params,cut.span.progress(local_time))
                 .ok_or("Unsupported compound boundary transition")?;
-            let from=descend(&from,depth,time,local_time,budget,shutter)?;
-            let to=descend(&to,depth,time,local_time,budget,shutter)?;
+            let from=descend(&from,depth,time,local_time,budget,shutter,paths,surface_ids)?;
+            let to=descend(&to,depth,time,local_time,budget,shutter,paths,surface_ids)?;
             let mut out=vec![CompoundLayer::BoundaryTransition{track:b.high,from,to,pass}];
-            if !suffix.is_empty(){out.extend(descend(&suffix,depth,time,local_time,budget,shutter)?);}
+            if !suffix.is_empty(){out.extend(descend(&suffix,depth,time,local_time,budget,shutter,paths,surface_ids)?);}
             return Ok(out);
         }
         let mut out=Vec::new();
@@ -2357,7 +2564,7 @@ fn resolve_compound_plan(
             let mut parent=parent_layer(spec,time,shutter)?;
             parent.track=parent.track.max(children.iter().map(|row|row.track).max().unwrap_or(0));
             out.push((parent.track,spec.origin,ordinal,CompoundLayer::Group{
-                parent,children:descend(&children,depth+1,time,local_time,budget,shutter)?}));
+                parent,children:descend(&children,depth+1,time,local_time,budget,shutter,paths,surface_ids)?}));
         }
         out.sort_by(|a,b|a.0.cmp(&b.0).then_with(||a.1.total_cmp(&b.1)).then_with(||a.2.cmp(&b.2)));
         Ok(out.into_iter().map(|(_,_,_,layer)|layer).collect())
@@ -2369,7 +2576,7 @@ fn resolve_compound_plan(
     rows.extend(scoped.iter().map(|t|Entry{track:t.track(),start:t.span.start.as_f64(),
         path:&t.path,leaf:Leaf::Transition(t)}));
     let tree=descend(&rows,0,plan.time,local_time,&mut 65536usize,
-        (frame/Rational::from_int(2),f64::from(plan.width)/f64::from(plan.height)))?;
+        (frame/Rational::from_int(2),f64::from(plan.width)/f64::from(plan.height)),paths,surface_ids)?;
     let mut result=plan.clone();
     result.layers=compositor.resolve_compounds(plan,&tree).ok_or_else(||"Compound RGBA composition refused or failed".to_owned())?;
     Ok(result)
@@ -2551,6 +2758,7 @@ pub struct PreviewSources {
     compound_paths: CompoundPaths,
     treatments: Vec<Treatment>,
     transitions: Vec<TransitionSpan>,
+    surface_ids: HashMap<ClipId,String>,
     frame_duration: Rational,
 }
 
@@ -2589,7 +2797,7 @@ impl PreviewSources {
     /// Draw the actual preview, reporting unsupported compound combinations
     /// instead of silently exporting flat children.
     pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
-        let (root,scoped)=partition_compound_transitions(&self.plan,&self.compound_paths,&self.transitions)?;
+        let (root,scoped)=partition_compound_transitions(&self.plan,&self.compound_paths,&self.surface_ids,&self.transitions)?;
         let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.treatments,&scoped,self.plan.time,self.frame_duration)?;
         let final_treatments=root_treatments_after_boundaries(&self.treatments,&scoped);
         Ok(composite_treated(compositor,plan,&final_treatments,&root))
@@ -2613,7 +2821,9 @@ impl PreviewSources {
         gpu: &mut concat_render::WgpuCompositor,
     ) -> Option<concat_render::wgpu::Texture> {
         let time = self.plan.time;
-        if !self.compound_paths.is_empty()||self.treatments.iter().any(|t|!t.compound_path.is_empty()&&t.covers(time)){return None;}
+        if !self.compound_paths.is_empty()
+            || self.treatments.iter().any(|t|!t.compound_path.is_empty()&&t.covers(time))
+            || self.transitions.iter().any(|span|span.covers(time)&&span.parent_boundary.is_some()){return None;}
         if self
             .treatments
             .iter()
@@ -2696,6 +2906,7 @@ pub fn preview_sources_of(
         highlight,
         backdrops,
         compound_paths,
+        surface_ids,
     } = &plan.built;
     let highlight = *highlight;
     let time = quantise(seconds, rate);
@@ -2787,6 +2998,7 @@ pub fn preview_sources_of(
         compound_paths: compound_paths.clone(),
         treatments: treatments.clone(),
         transitions: transitions.clone(),
+        surface_ids: surface_ids.clone(),
         frame_duration: plan.rate.frame_duration(),
     })
 }
@@ -4196,6 +4408,173 @@ mod tests {
         assert!(compound_window_active(&spec,Rational::from_int(2)));
         assert!(compound_window_active(&spec,Rational::from_int(4)));
         assert!(!compound_window_active(&spec,Rational::from_int(5)));
+    }
+
+    #[test]
+    fn parent_transition_resolves_clip_compound_and_nested_surface_pairs() {
+        let style = concat_project::compound::CompoundStyle::default();
+        let make_group = |id: &str, origin: f64, duration: f64, track: usize| {
+            concat_project::compound::CompoundRenderSpec {
+                id: id.into(), origin, duration, track, style: style.clone(),
+            }
+        };
+        let cases = [
+            ("clip-to-compound", false, true),
+            ("compound-to-clip", true, false),
+            ("compound-to-compound", true, true),
+        ];
+        for (name, outgoing_group, incoming_group) in cases {
+            let mut outgoing = clip("video", 0, 0.0, 2.0, 0.0);
+            outgoing.id = "outgoing".into();
+            if outgoing_group {
+                outgoing.compound_path = vec![make_group("out-parent", 0.0, 2.0, 0)];
+            }
+            let mut incoming = clip("video", 0, 2.0, 2.0, 0.0);
+            incoming.id = "incoming".into();
+            if incoming_group {
+                incoming.compound_path = vec![make_group("in-parent", 2.0, 2.0, 0)];
+            }
+            outgoing.parent_transitions.push(ParentTransitionSpec {
+                scope_id: None,
+                outgoing_id: if outgoing_group { "out-parent" } else { "outgoing" }.into(),
+                incoming_id: if incoming_group { "in-parent" } else { "incoming" }.into(),
+                outgoing_group,
+                incoming_group,
+                seam: 2.0,
+                track: 0,
+                id: "concat.cross-dissolve".into(),
+                duration: 1.0,
+                params: BTreeMap::new(),
+            });
+            let mut clips = vec![outgoing, incoming];
+            let spans = resolve_transitions_at(&mut clips, FrameRate::THIRTY, 0.0);
+            let span = spans.iter().find(|span| span.parent_boundary.is_some())
+                .unwrap_or_else(|| panic!("{name}: missing parent transition span"));
+            assert_eq!(span.start, Rational::new(3, 2), "{name}");
+            assert_eq!(span.end, Rational::new(5, 2), "{name}");
+            assert_eq!(span.parent_boundary.as_ref().unwrap().outgoing_group, outgoing_group);
+            assert_eq!(span.parent_boundary.as_ref().unwrap().incoming_group, incoming_group);
+            assert_eq!(clips.iter().filter(|clip| clip.hold).count(), 2, "{name}");
+            let incoming_hold = clips.iter().find(|clip| clip.hold && clip.id == "incoming").unwrap();
+            assert_eq!(incoming_hold.start, 1.5, "{name}");
+            if incoming_group {
+                let parent = incoming_hold.compound_path.last().unwrap();
+                assert_eq!(parent.origin, 1.5, "{name}");
+                assert_eq!(parent.duration, 2.5, "{name}");
+                assert!((parent.progress_at(2.0)).abs() < 1e-9, "{name}: authored parent clock shifted");
+            }
+            if outgoing_group {
+                let outgoing_hold = clips.iter().find(|clip| clip.hold && clip.id == "outgoing").unwrap();
+                let parent = outgoing_hold.compound_path.last().unwrap();
+                assert_eq!(parent.origin, 0.0, "{name}");
+                assert_eq!(parent.duration, 2.5, "{name}");
+                assert!((parent.progress_at(2.0) - 1.0).abs() < 1e-9, "{name}: outgoing parent clock stretched");
+            }
+        }
+
+        // A boundary between two nested groups extends only the endpoint
+        // groups; the common outer parent keeps its authored geometry/clock.
+        let outer = make_group("outer", 0.0, 4.0, 0);
+        let mut outgoing = clip("video", 0, 0.0, 2.0, 0.0);
+        outgoing.id = "nested-out".into();
+        outgoing.compound_path = vec![outer.clone(), make_group("nested-out-group", 0.0, 2.0, 0)];
+        let mut incoming = clip("video", 0, 2.0, 2.0, 0.0);
+        incoming.id = "nested-in".into();
+        incoming.compound_path = vec![outer.clone(), make_group("nested-in-group", 2.0, 2.0, 0)];
+        outgoing.parent_transitions.push(ParentTransitionSpec {
+            scope_id: Some("outer".into()),
+            outgoing_id: "nested-out-group".into(),
+            incoming_id: "nested-in-group".into(),
+            outgoing_group: true,
+            incoming_group: true,
+            seam: 2.0,
+            track: 0,
+            id: "concat.cross-dissolve".into(),
+            duration: 1.0,
+            params: BTreeMap::new(),
+        });
+        let mut nested = vec![outgoing, incoming];
+        let nested_spans = resolve_transitions_at(&mut nested, FrameRate::THIRTY, 0.0);
+        assert!(nested_spans.iter().any(|span|span.parent_boundary.is_some()));
+        let incoming_hold = nested.iter().find(|clip|clip.hold&&clip.id=="nested-in").unwrap();
+        assert_eq!(incoming_hold.compound_path[0].origin, 0.0);
+        assert_eq!(incoming_hold.compound_path[0].duration, 4.0);
+        assert_eq!(incoming_hold.compound_path[1].origin, 1.5);
+        assert_eq!(incoming_hold.compound_path[1].duration, 2.5);
+    }
+
+    #[test]
+    fn parent_transition_preview_and_export_share_the_same_resolver() {
+        let mut preview = vec![clip("video", 0, 0.0, 2.0, 0.0), clip("video", 0, 2.0, 2.0, 0.0)];
+        preview[0].id = "out".into();
+        preview[1].id = "in".into();
+        preview[0].parent_transitions.push(ParentTransitionSpec {
+            scope_id: None, outgoing_id: "out".into(), incoming_id: "in".into(),
+            outgoing_group: false, incoming_group: false, seam: 2.0, track: 0,
+            id: "concat.cross-dissolve".into(), duration: 0.75, params: BTreeMap::new(),
+        });
+        let mut export = preview.clone();
+        let preview_spans = resolve_transitions(&mut preview, FrameRate::THIRTY);
+        let export_spans = resolve_transitions_at(&mut export, FrameRate::THIRTY, 0.0);
+        let preview_parent = preview_spans.iter().find(|span|span.parent_boundary.is_some()).unwrap();
+        let export_parent = export_spans.iter().find(|span|span.parent_boundary.is_some()).unwrap();
+        assert_eq!(preview_parent.start, export_parent.start);
+        assert_eq!(preview_parent.end, export_parent.end);
+        assert_eq!(preview_parent.id, export_parent.id);
+        assert_eq!(preview_parent.params, export_parent.params);
+    }
+
+    #[test]
+    fn parent_transition_partition_uses_whole_group_surface_identity() {
+        let outgoing_id = concat_render::detached_clip();
+        let incoming_a_id = concat_render::detached_clip();
+        let incoming_b_id = concat_render::detached_clip();
+        let frame = Arc::new(Frame::black(8, 8));
+        let mut outgoing = PlannedLayer::picture(outgoing_id, Arc::clone(&frame));
+        outgoing.track = 0;
+        let mut incoming_a = PlannedLayer::picture(incoming_a_id, Arc::clone(&frame));
+        incoming_a.track = 1;
+        let mut incoming_b = PlannedLayer::picture(incoming_b_id, frame);
+        incoming_b.track = 1;
+        let parent = concat_project::compound::CompoundRenderSpec {
+            id: "incoming-group".into(), origin: 1.5, duration: 2.5, track: 1,
+            style: concat_project::compound::CompoundStyle::default(),
+        };
+        let paths: CompoundPaths = HashMap::from([
+            (incoming_a_id, vec![parent.clone()]),
+            (incoming_b_id, vec![parent]),
+        ]);
+        let surface_ids = HashMap::from([
+            (outgoing_id, "outgoing-clip".to_owned()),
+            (incoming_a_id, "incoming-a".to_owned()),
+            (incoming_b_id, "incoming-b".to_owned()),
+        ]);
+        let boundary = ParentTransitionSpec {
+            scope_id: None, outgoing_id: "outgoing-clip".into(), incoming_id: "incoming-group".into(),
+            outgoing_group: false, incoming_group: true, seam: 2.0, track: 0,
+            id: "concat.cross-dissolve".into(), duration: 1.0, params: BTreeMap::new(),
+        };
+        let span = TransitionSpan {
+            start: Rational::new(3, 2), end: Rational::new(5, 2), to_track: 1,
+            compound: true, id: "concat.cross-dissolve".into(), params: BTreeMap::new(),
+            parent_boundary: Some(boundary),
+        };
+        let plan = FramePlan {
+            time: Rational::from_int(2), width: 8, height: 8,
+            layers: vec![outgoing, incoming_a, incoming_b],
+            treatments: Vec::new(), output: Signal::Sdr,
+        };
+        let (root, scoped) = partition_compound_transitions(&plan, &paths, &surface_ids, &[span])
+            .expect("partition parent boundary");
+        assert!(root.is_empty());
+        assert_eq!(scoped.len(), 1);
+        assert!(scoped[0].path.is_empty());
+        let boundary = scoped[0].boundary.as_ref().unwrap();
+        assert_eq!(boundary.outgoing, CompoundSurface::Clip("outgoing-clip".into()));
+        assert_eq!(boundary.incoming, CompoundSurface::Group("incoming-group".into()));
+        assert!(surface_contains_layer(&boundary.incoming, &plan.layers[1], &paths, &surface_ids));
+        assert!(surface_contains_layer(&boundary.incoming, &plan.layers[2], &paths, &surface_ids));
+        assert!(surface_contains_surface(&boundary.incoming, &boundary.outgoing, &paths, &surface_ids) == false);
     }
 
     #[test]

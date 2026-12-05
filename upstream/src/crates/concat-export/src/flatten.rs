@@ -44,9 +44,52 @@ pub fn flatten_timeline_in(
     };
     // Found once: asked of every clip, it is a walk of every clip.
     let lane = timeline.background_lane();
-    let compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
+    let mut compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
+    let hierarchy=concat_project::compound::nodes(timeline).unwrap_or_default();
+    let records=concat_project::compound::parent_transitions(timeline).unwrap_or_default();
+    let boundaries=concat_project::compound::parent_transition_boundaries(timeline).unwrap_or_default();
+    let tolerance=0.5/timeline.video.rate().max(1.0);
+    let transition_fits=|boundary:&concat_project::compound::ParentTransitionBoundary,duration:f64| {
+        if !duration.is_finite()||duration<=0.0{return false;}
+        let half=duration*0.5;
+        let mut current=boundary.scope_id.as_deref();
+        while let Some(id)=current {
+            let Some(parent)=hierarchy.get(id)else{return false;};
+            if boundary.seam-half<parent.origin-tolerance
+                ||boundary.seam+half>parent.origin+parent.duration+tolerance{return false;}
+            current=parent.parent_id.as_deref();
+        }
+        true
+    };
+    let mut parent_transition_specs=Vec::<crate::ParentTransitionSpec>::new();
+    for boundary in boundaries {
+        let Some(record)=records.get(&boundary.incoming_id).filter(|record|
+            record.scope_id==boundary.scope_id&&record.outgoing_id==boundary.outgoing_id) else { continue; };
+        let (Ok(outgoing),Ok(incoming))=(
+            concat_project::compound::parent_surface(timeline,&boundary.outgoing_id),
+            concat_project::compound::parent_surface(timeline,&boundary.incoming_id)
+        ) else { continue; };
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!transition_fits(&boundary,record.transition.duration){continue;}
+        let outgoing_group=hierarchy.contains_key(&boundary.outgoing_id);
+        let incoming_group=hierarchy.contains_key(&boundary.incoming_id);
+        // render_specs activates valid parent-transition endpoints and their
+        // ancestors with neutral styles. A missing group descriptor therefore
+        // means the transition is stale, invalid or unsupported; do not
+        // synthesize a second hierarchy here.
+        if (outgoing_group&&!compound_specs.contains_key(&boundary.outgoing_id))
+            ||(incoming_group&&!compound_specs.contains_key(&boundary.incoming_id))
+            ||boundary.scope_id.as_ref().is_some_and(|scope|!compound_specs.contains_key(scope)){continue;}
+        let mut params=record.transition.params.clone();
+        if let Some(intensity)=record.transition.intensity { params.insert("intensity".into(),intensity*100.0); }
+        parent_transition_specs.push(crate::ParentTransitionSpec{
+            scope_id:boundary.scope_id,outgoing_id:boundary.outgoing_id,incoming_id:boundary.incoming_id,
+            outgoing_group,incoming_group,seam:boundary.seam,track:boundary.track,
+            id:record.transition.id.clone(),duration:record.transition.duration,params,
+        });
+    }
 
-    timeline
+    let mut flattened:Vec<ExportClip> = timeline
         .clips
         .iter()
         .filter_map(|clip| {
@@ -65,6 +108,7 @@ pub fn flatten_timeline_in(
             // its opacity the strength and its fades the ramps.
             if clip.kind == ModelClipKind::Layer {
                 return Some(ExportClip {
+                    id: clip.id.clone(),
                     hidden: !track.visible,
                     muted: true,
                     volume: 0.0,
@@ -89,6 +133,7 @@ pub fn flatten_timeline_in(
                 ModelClipKind::Text | ModelClipKind::Layer | ModelClipKind::Shape => return None,
             };
             Some(ExportClip {
+                id: clip.id.clone(),
                 path: media.path.clone(),
                 compound_path: concat_project::compound::render_path(clip,&compound_specs),
                 audio_stream: clip.audio_stream,
@@ -174,7 +219,11 @@ pub fn flatten_timeline_in(
                 ..ExportClip::blank(kind, clip.start, clip.duration, index)
             })
         })
-        .collect()
+        .collect();
+    if let Some(owner)=flattened.iter_mut().find(|clip|clip.kind.is_visual()&&!clip.hidden) {
+        owner.parent_transitions=parent_transition_specs;
+    }
+    flattened
 }
 
 /// A background as it is drawn: a blur and a colour as they are, a still
