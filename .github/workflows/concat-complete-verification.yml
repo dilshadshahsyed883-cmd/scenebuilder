@@ -97,4 +97,4 @@ jobs:
           if any(group['result'] != 'success' for group in results.values()):
               raise SystemExit('One or more verification groups failed or did not execute')
           PYCODE
-# Full verification trigger: validate the corrected compound transition integration on main.
+# Full verification trigger: validate latest main after export and timeline regression fixes.
