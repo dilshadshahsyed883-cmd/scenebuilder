@@ -167,6 +167,24 @@ class ParentTransitionGpuPlanningTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported CUDA parent transition"):
             validate_gpu_manifest(doc)
 
+    def test_rejects_parent_transition_outside_rewindowed_parent(self):
+        doc = document_for(
+            [clip("out-leaf", 0, 2, group="outer", ancestors=("left",)),
+             clip("in-leaf", 2, 2, group="outer", ancestors=("right",))],
+            {"outgoingId": "left", "incomingId": "right"}, scope_id="outer")
+        doc["timelines"][0]["concatCompoundGeometryV1"] = {
+            "outer": {"start": 0, "duration": 2.1},
+        }
+        with self.assertRaisesRegex(ValueError, "visible parent window"):
+            validate_gpu_manifest(doc)
+
+    def test_rejects_parent_transition_with_deleted_endpoint(self):
+        doc = document_for(
+            [clip("in", 2, 2)],
+            {"outgoingId": "deleted-parent", "incomingId": "in"})
+        with self.assertRaisesRegex(ValueError, "no longer exists"):
+            validate_gpu_manifest(doc)
+
     def test_rejects_hidden_parent_transition_members(self):
         doc = document_for(
             [clip("out", 0, 2, group="outgoing"),
