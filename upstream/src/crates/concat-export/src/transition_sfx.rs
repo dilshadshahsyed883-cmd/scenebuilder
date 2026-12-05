@@ -415,6 +415,92 @@ pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) 
     result
 }
 
+
+/// Derive audio for canonical parent-owned transitions without creating
+/// authored clips. Each boundary is projected onto an isolated synthetic
+/// lane, then passed through the same timing, sound selection, ducking and
+/// gain pipeline as ordinary transitions. The project remains untouched.
+pub fn parent_cues(
+    clips: &[ExportClip],
+    timeline: &concat_project::model::Timeline,
+    rate_num: i64,
+    rate_den: i64,
+    project: &Path,
+) -> Vec<ExportClip> {
+    let records = match concat_project::compound::parent_transitions(timeline) {
+        Ok(records) if !records.is_empty() => records,
+        _ => return Vec::new(),
+    };
+    if concat_project::compound::validate_parent_contract(timeline).is_err() {
+        return Vec::new();
+    }
+
+    let mut projected = clips.to_vec();
+    // The ordinary resolver must not emit a second cue for authored leaf
+    // transitions while it is measuring parent-transition audio occupancy.
+    for clip in &mut projected {
+        clip.transition = None;
+    }
+
+    let first_private_track = clips.iter().map(|clip| clip.track).max().unwrap_or(0).saturating_add(1);
+    for (index, record) in records.values().enumerate() {
+        let Ok(boundary) = concat_project::compound::parent_transition_boundary(
+            timeline,
+            record.scope_id.as_deref(),
+            &record.outgoing_id,
+            &record.incoming_id,
+            &[],
+        ) else {
+            // A stale endpoint is inert. Its next successful editor mutation
+            // will prune it; it must never leave a persistent audio orphan.
+            continue;
+        };
+        let (Ok(outgoing), Ok(incoming)) = (
+            concat_project::compound::parent_surface(timeline, &record.outgoing_id),
+            concat_project::compound::parent_surface(timeline, &record.incoming_id),
+        ) else {
+            continue;
+        };
+        if record.transition.duration > outgoing.duration.min(incoming.duration) + 1e-6 {
+            continue;
+        }
+        let outgoing_duration = boundary.seam - outgoing.start;
+        if !outgoing_duration.is_finite() || outgoing_duration <= 0.0
+            || !incoming.duration.is_finite() || incoming.duration <= 0.0 {
+            continue;
+        }
+
+        // A private lane per boundary prevents nested or adjacent parent
+        // transitions from accidentally matching one another as leaf cuts.
+        let track = first_private_track.saturating_add(index);
+        let old = ExportClip::blank(ClipKind::Image, outgoing.start, outgoing_duration, track);
+        let mut new = ExportClip::blank(ClipKind::Image, boundary.seam, incoming.duration, track);
+        let incoming_members: Vec<_> = incoming.member_ids.iter()
+            .filter_map(|id| timeline.clip(id))
+            .filter(|clip| matches!(clip.kind,
+                concat_project::model::ClipKind::Image | concat_project::model::ClipKind::Video))
+            .collect();
+        new.muted = !incoming_members.is_empty() && incoming_members.iter().all(|clip| {
+            clip.muted == Some(true)
+                || timeline.track(&clip.track_id).is_some_and(|track| track.muted)
+        });
+        let mut params = record.transition.params.clone();
+        if let Some(intensity) = record.transition.intensity {
+            params.insert("intensity".into(), intensity * 100.0);
+        }
+        new.transition = Some(crate::TransitionSpec {
+            kind: record.transition.id.clone(),
+            duration: record.transition.duration,
+            params,
+        });
+        projected.push(old);
+        projected.push(new);
+    }
+
+    cues(&projected, rate_num, rate_den, project)
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,4 +596,81 @@ mod tests {
         assert!(cues(&cleared, 30, 1, &project.0).is_empty());
         assert!(cues(&originals, 0, 0, &project.0).is_empty());
     }
+    #[test]
+    fn parent_owned_transition_cues_are_derived_and_disappear_with_the_boundary() {
+        use concat_project::model::{Clip, ClipKind as ModelClipKind, Project, Transition};
+
+        let project_dir = ProjectDir::new();
+        let mut project = Project::new();
+        project.active_mut().clips.extend([
+            std::sync::Arc::new(Clip::blank("out", "T1", ModelClipKind::Image, "still", 0.0, 2.0)),
+            std::sync::Arc::new(Clip::blank("in", "T1", ModelClipKind::Image, "still", 2.0, 2.0)),
+        ]);
+        let transition = Transition {
+            id: "zoom".into(),
+            duration: 0.4,
+            intensity: None,
+            params: BTreeMap::new(),
+        };
+        concat_project::compound::set_parent_transition(
+            &mut project, None, "out".into(), "in".into(), Some(transition), &[],
+        ).unwrap();
+
+        let flattened = [
+            ExportClip::blank(ClipKind::Image, 0.0, 2.0, 0),
+            ExportClip::blank(ClipKind::Image, 2.0, 2.0, 0),
+        ];
+        let first = parent_cues(&flattened, project.active(), 30, 1, &project_dir.0);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].start >= 0.0);
+        assert!(first[0].start + first[0].duration <= 4.0);
+        assert!(first[0].duration > 0.0 && first[0].duration <= 0.4 + 1e-9);
+        let again = parent_cues(&flattened, project.active(), 30, 1, &project_dir.0);
+        assert_eq!((first[0].start, first[0].duration, first[0].volume),
+                   (again[0].start, again[0].duration, again[0].volume));
+
+        concat_project::compound::set_parent_transition(
+            &mut project, None, "out".into(), "in".into(), None, &[],
+        ).unwrap();
+        assert!(parent_cues(&flattened, project.active(), 30, 1, &project_dir.0).is_empty());
+    }
+
+    #[test]
+    fn parent_owned_transition_cues_cover_compound_to_compound_boundaries() {
+        use concat_project::model::{Clip, ClipKind as ModelClipKind, Project, Transition};
+
+        let project_dir = ProjectDir::new();
+        let mut project = Project::new();
+        let mut left = Clip::blank("left-child", "T1", ModelClipKind::Image, "still", 0.0, 2.0);
+        let mut right = Clip::blank("right-child", "T1", ModelClipKind::Image, "still", 2.0, 2.0);
+        left.extra.insert(concat_project::drag_edit::GROUP_KEY.into(), serde_json::json!("left"));
+        right.extra.insert(concat_project::drag_edit::GROUP_KEY.into(), serde_json::json!("right"));
+        project.active_mut().clips.extend([
+            std::sync::Arc::new(left),
+            std::sync::Arc::new(right),
+        ]);
+        let transition = Transition {
+            id: "zoom".into(),
+            duration: 0.4,
+            intensity: Some(0.7),
+            params: BTreeMap::new(),
+        };
+        concat_project::compound::set_parent_transition(
+            &mut project, None, "left".into(), "right".into(), Some(transition), &[],
+        ).unwrap();
+
+        let flattened = [
+            ExportClip::blank(ClipKind::Image, 0.0, 2.0, 0),
+            ExportClip::blank(ClipKind::Image, 2.0, 2.0, 0),
+        ];
+        let cues = parent_cues(&flattened, project.active(), 30, 1, &project_dir.0);
+        assert_eq!(cues.len(), 1);
+        assert!(cues[0].duration <= 0.4 + 1e-9);
+
+        // Deleting one surface makes the persisted boundary inert even before
+        // the next editor mutation has had a chance to prune its metadata.
+        project.active_mut().clips.retain(|clip| clip.id != "right-child");
+        assert!(parent_cues(&flattened, project.active(), 30, 1, &project_dir.0).is_empty());
+    }
+
 }

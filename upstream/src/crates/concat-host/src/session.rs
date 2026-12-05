@@ -522,7 +522,10 @@ impl Session {
         let path = std::path::Path::new(&self.path);
         let base = concat_export::flatten::flatten_timeline_in(project, None, Some(path));
         let video = project.active().video;
-        let cues = concat_export::transition_sfx::cues(&base, video.rate_num, video.rate_den, path);
+        let mut cues = concat_export::transition_sfx::cues(&base, video.rate_num, video.rate_den, path);
+        cues.extend(concat_export::transition_sfx::parent_cues(
+            &base, project.active(), video.rate_num, video.rate_den, path,
+        ));
         if cues.is_empty() { return document; }
         // These records are transport-only; the editor reads the authored
         // project, and the bundle adds the derived audio to its render copy.
@@ -565,7 +568,11 @@ impl Session {
         );
         if project.transition_sfx_enabled() {
             let video = project.active().video;
-            let cues = concat_export::transition_sfx::cues(&clips, video.rate_num, video.rate_den, std::path::Path::new(&self.path));
+            let project_dir = std::path::Path::new(&self.path);
+            let mut cues = concat_export::transition_sfx::cues(&clips, video.rate_num, video.rate_den, project_dir);
+            cues.extend(concat_export::transition_sfx::parent_cues(
+                &clips, project.active(), video.rate_num, video.rate_den, project_dir,
+            ));
             clips.extend(cues);
         }
         clips
