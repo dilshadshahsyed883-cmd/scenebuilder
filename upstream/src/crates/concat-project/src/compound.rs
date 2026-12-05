@@ -937,7 +937,7 @@ fn allowed(command:&Command)->bool{
     match command{
         Command::Batch{commands}=>!commands.is_empty()&&commands.len()<=512&&commands.iter().all(allowed)
             && !commands.iter().any(structural_group_edit),
-        Command::SetClipGroup{..}|Command::SetClipGroupCollapsed{..}=>true,
+        Command::SetClipGroup{..}|Command::SetClipGroupCollapsed{..}|Command::SetParentTransition{..}=>true,
         Command::DragClips{request}=>!request.magnetic,
         Command::InsertMedia{..}|Command::ReplaceMediaInSlot{linked_audio:false,..}|Command::ReplaceMediaFromFile{linked_audio:false,..}|Command::ReplaceClipMedia{..}|Command::CopyClips{..}|Command::MoveClips{..}|Command::TrimClip{..}|Command::SplitClips{..}|Command::RemoveClips{..}|
         Command::UpdateClip{..}|Command::SetClipTransform{..}|Command::SetClipKey{..}|Command::ClearClipKey{..}|
@@ -1159,6 +1159,46 @@ fn restore(before:&Project,after:&mut Project,scope:&Scope,locked:&[String],nest
     Ok(())
 }
 pub fn apply(project:&mut Project,mint:&mut IdMint,group:&str,locked:&[String],command:Command)->Result<Outcome,CommandError>{
+    // Parent transitions edit the owning parent timeline, never a detached
+    // child snapshot. Only boundaries inside the currently open hierarchy
+    // are addressable from this scoped editor.
+    if let Command::SetParentTransition{scope_id,outgoing_id,incoming_id,transition,locked_tracks}=&command{
+        let hierarchy=nodes(project.active())?;
+        let mut current=scope_id.as_deref();
+        let mut inside=false;
+        while let Some(candidate)=current{
+            if candidate==group{inside=true;break;}
+            current=hierarchy.get(candidate).and_then(|node|node.parent_id.as_deref());
+        }
+        if !inside{return Err(refused("Parent transition is outside the open compound"));}
+        let mut all=locked_tracks.clone();all.extend_from_slice(locked);
+        return set_parent_transition(project,scope_id.clone(),outgoing_id.clone(),
+            incoming_id.clone(),transition.clone(),&all);
+    }
+    if let Command::Batch{commands}=&command{
+        let contains_parent=commands.iter().any(|item|matches!(item,Command::SetParentTransition{..}));
+        if contains_parent&&!commands.iter().all(|item|matches!(item,Command::SetParentTransition{..})){
+            return Err(refused("Parent transitions must be isolated from child-edit batches"));
+        }
+        if !commands.is_empty()&&contains_parent{
+            let mut staged=project.clone();let mut changed=false;
+            for item in commands{
+                let Command::SetParentTransition{scope_id,outgoing_id,incoming_id,transition,locked_tracks}=item else{unreachable!()};
+                let hierarchy=nodes(staged.active())?;
+                let mut current=scope_id.as_deref();let mut inside=false;
+                while let Some(candidate)=current{
+                    if candidate==group{inside=true;break;}
+                    current=hierarchy.get(candidate).and_then(|node|node.parent_id.as_deref());
+                }
+                if !inside{return Err(refused("Parent transition is outside the open compound"));}
+                let mut all=locked_tracks.clone();all.extend_from_slice(locked);
+                changed|=set_parent_transition(&mut staged,scope_id.clone(),outgoing_id.clone(),
+                    incoming_id.clone(),transition.clone(),&all)?.applied;
+            }
+            if changed{*project=staged;}
+            return Ok(Outcome{created_id:None,applied:changed});
+        }
+    }
     // Independent extraction is deliberately not a normal isolated child
     // transaction: the audio belongs on the main timeline and may need a new
     // lane. Stage only this exact native operation, and preserve the hierarchy.

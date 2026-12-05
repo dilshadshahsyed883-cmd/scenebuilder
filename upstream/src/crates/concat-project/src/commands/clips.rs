@@ -1107,6 +1107,7 @@ pub(super) fn reconcile_transition_links(before: &Project, after: &mut Project) 
             clip.transition_in = None;
             clip.extra.remove("concatRandomTransition");
         }
+        crate::compound::prune_parent_transitions(timeline);
     }
 }
 
