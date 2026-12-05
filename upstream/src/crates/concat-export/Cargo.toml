@@ -23,5 +23,8 @@ concat-vision.workspace = true
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true
