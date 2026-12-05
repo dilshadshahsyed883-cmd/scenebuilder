@@ -409,23 +409,57 @@ pub(super) fn apply_with_locks(
         }
 
         Command::MoveClips { moves } => {
-            let mut seen=HashSet::new();
+            let mut seen = HashSet::new();
+            let mut requested = Vec::with_capacity(moves.len());
             for wanted in &moves {
-                let c=project.active().clip(&wanted.clip_id).ok_or(CommandError::MediaGone)?;
-                if !seen.insert(&wanted.clip_id)||!valid_span(wanted.start,c.duration){return Err(invalid_geometry());}
-                if !editable_lane(project.active(),&c.track_id,locked)||!editable_lane(project.active(),&wanted.track_id,locked){
-                    return Err(CommandError::UnsafeEdit{reason:"Move touches a hidden or locked lane".into()});
+                let Some(clip) = project.active().clip(&wanted.clip_id) else {
+                    continue;
+                };
+                if !seen.insert(&wanted.clip_id) || !wanted.start.is_finite() {
+                    return Err(invalid_geometry());
                 }
-                if c.kind.is_visual()&&super::editing::audio_lane(project.active(),&wanted.track_id){
-                    return Err(CommandError::UnsafeEdit{reason:"Cannot move visual media onto an audio lane".into()});
+                let start = wanted.start.max(0.0);
+                if !valid_span(start, clip.duration) {
+                    return Err(invalid_geometry());
                 }
+                // A destination track can disappear between pointer-down and
+                // commit. Keep the horizontal half of the drag and retain the
+                // source lane rather than rejecting the entire edit.
+                let destination = if project.active().track(&wanted.track_id).is_some() {
+                    wanted.track_id.clone()
+                } else {
+                    clip.track_id.clone()
+                };
+                if !editable_lane(project.active(), &clip.track_id, locked)
+                    || (destination != clip.track_id
+                        && !editable_lane(project.active(), &destination, locked))
+                {
+                    return Err(CommandError::UnsafeEdit {
+                        reason: "Move touches a hidden or locked lane".into(),
+                    });
+                }
+                if clip.kind.is_visual()
+                    && super::editing::audio_lane(project.active(), &destination)
+                {
+                    return Err(CommandError::UnsafeEdit {
+                        reason: "Cannot move visual media onto an audio lane".into(),
+                    });
+                }
+                requested.push(ClipMove {
+                    clip_id: wanted.clip_id.clone(),
+                    start,
+                    track_id: destination,
+                });
             }
-            let mut staged=project.clone();
+            if requested.is_empty() {
+                return Ok(Outcome::default());
+            }
+            let mut staged = project.clone();
             let timeline = staged.active_mut();
             // Onto another clip is never where a move lands: the group goes
             // to the nearest gap that holds it, and a move whose own clips
             // would cover each other stays where it was.
-            let Some(moves) = timeline.resolve_moves(&moves) else {
+            let Some(moves) = timeline.resolve_moves(&requested) else {
                 return Ok(Outcome::default());
             };
             let mut applied = false;
@@ -559,7 +593,7 @@ pub(super) fn apply_with_locks(
                     *project=before;return Err(invalid_geometry());
                 }
                 let touched=HashSet::from([track_id]);
-                if let Err(error)=crate::drag_edit::collisions(project,Some(&touched))
+                if let Err(error)=crate::drag_edit::collisions_preserving_existing(&before,project,Some(&touched))
                     .and_then(|_|crate::drag_edit::validate_group_motion(&before,project)){
                     *project=before;
                     return Err(error);
