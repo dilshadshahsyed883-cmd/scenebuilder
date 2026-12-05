@@ -674,12 +674,12 @@ fn resolve_transitions_with_audio(
         // The outgoing clip is whatever ends where this one starts, on the
         // same lane. No match - the cut was edited apart - means the
         // transition is silently orphaned, exactly like the UI treats it.
-        let outgoing = clips.iter().position(|other| {
+        let outgoing = clips.iter().enumerate().filter(|(_,other)| {
             !other.hidden
                 && other.kind.is_visual()
                 && other.track == clip.track
                 && (other.start + other.duration - clip.start).abs() < frame / 2.0
-        });
+        }).max_by(|(_,a),(_,b)|a.start.total_cmp(&b.start)).map(|(index,_)|index);
         if let Some(outgoing)=outgoing.filter(|i|*i!=incoming){
             let previous=&clips[outgoing];
             let common=previous.compound_path.iter().zip(&clip.compound_path)
@@ -3739,6 +3739,23 @@ mod tests {
         ];
         clips[0].media_duration = Some(10.0);
         clips
+    }
+
+    #[test]
+    fn transition_uses_nearest_outgoing_clip_when_multiple_end_at_seam(){
+        let mut clips=vec![
+            clip("video",0,0.0,4.0,0.0),
+            clip("video",0,2.0,2.0,0.0),
+            clip("video",0,4.0,4.0,2.0),
+        ];
+        clips[2].transition=spec("cross-fade",1.0);
+        resolve_transitions(&mut clips,FrameRate::THIRTY);
+        // The most recently starting eligible predecessor is the outgoing
+        // branch. Earlier clips ending at the same timestamp must not win
+        // merely because they occur first in serialized project order.
+        assert_eq!((clips[1].start,clips[1].duration),(1.5,2.5));
+        assert_eq!((clips[0].start,clips[0].duration),(0.0,4.0));
+        assert_eq!((clips[2].start,clips[2].duration),(3.5,4.5));
     }
 
     #[test]
