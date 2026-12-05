@@ -63,6 +63,7 @@ class RenderContractTests(unittest.TestCase):
         pack(self.project, source)
         for name, change in (
             ("wrong-id", lambda c: c.update(render_contract={"id": "wrong", "version": 1})),
+            # Version 5 is supported for independent compound timing; reject the next version.
             ("wrong-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": max(RENDER_CONTRACT_VERSION, COMPOUND_BUNDLE_CONTRACT_VERSION, MASK_BUNDLE_CONTRACT_VERSION, COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION) + 1})),
             ("boolean-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": True})),
             ("string-version", lambda c: c.update(render_contract={"id": RENDER_CONTRACT_ID, "version": "1"})),
