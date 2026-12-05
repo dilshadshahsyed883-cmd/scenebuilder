@@ -2002,6 +2002,21 @@ mod singleton_tests {
     }
 
     #[test]
+    fn parent_geometry_cannot_clip_an_authored_parent_transition_window(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["outer".into()],vec!["outer".into()]);
+        set_path(&mut b,vec!["outer".into()],vec!["outer".into()]);
+        p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,Some("outer".into()),"a".into(),"b".into(),Some(transition),&[]).unwrap();
+        assert!(set_parent_geometry(&mut p,"outer",Some(CompoundGeometry{start:0.0,duration:2.1}),&[]).is_err());
+        assert_eq!(nodes(p.active()).unwrap()["outer"].duration,4.0);
+    }
+
+    #[test]
     fn parent_geometry_rejects_windows_without_content_or_outside_bounds() {
         let mut p=Project::new();
         let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
