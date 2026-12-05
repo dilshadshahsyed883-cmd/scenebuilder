@@ -809,7 +809,13 @@ const FOREGROUND_MASK: &str = "canvasGeneratedMaskV1";
 fn companion_value(clip: &Clip) -> Value {
     let mut value = serde_json::to_value(clip).unwrap_or(Value::Null);
     if let Some(map) = value.as_object_mut() {
-        for key in [COMPANION_SNAPSHOT, "id", "canvasOwner"] { map.remove(key); }
+        // Hierarchy is not a manual change to a generated companion's
+        // styling. Grouping and collapsing must not make Clear Canvas refuse.
+        for key in [COMPANION_SNAPSHOT, "id", "canvasOwner",
+            crate::drag_edit::GROUP_KEY,crate::drag_edit::GROUP_ANCESTORS_KEY,
+            crate::drag_edit::COLLAPSED_GROUP_KEY,crate::drag_edit::COLLAPSED_GROUPS_KEY] {
+            map.remove(key);
+        }
     }
     value
 }

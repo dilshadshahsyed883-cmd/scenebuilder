@@ -17,6 +17,8 @@ RENDER_CONTRACT_ID = "concat-cuda-hybrid-v1"
 RENDER_CONTRACT_VERSION = 2
 # Additive capability; legacy v1/v2 bundles remain readable.
 COMPOUND_PARENT_VERSION = 1
+COMPOUND_INDEPENDENT_TIMING_VERSION = 1
+COMPOUND_TIMING_BUNDLE_CONTRACT_VERSION = 5
 # Styled bundles require this contract; unstyled bundles keep version 2.
 COMPOUND_BUNDLE_CONTRACT_VERSION = 3
 # Explicit admission for animated and extended native masks.

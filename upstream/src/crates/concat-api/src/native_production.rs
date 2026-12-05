@@ -2240,6 +2240,20 @@ pub trait NativeEditor {
             return Err(invalid("Unknown native command group field"));
         }
         let raw_commands=spec["commands"].as_array().filter(|a|!a.is_empty()).ok_or_else(||invalid("Expected native commands"))?;
+        if raw_commands.iter().any(|c|c["op"]=="setCompoundGeometry"){
+            if raw_commands.len()!=1||spec.get("compoundGroupId").is_some(){return Err(invalid("Use one parent geometry command without child scope"));}
+            let raw=&raw_commands[0];
+            if !raw.as_object().is_some_and(|o|o.len()==3&&o.contains_key("geometry")){return Err(invalid("Expected groupId and geometry"));}
+            let group_id=raw["groupId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Invalid compound parent ID"))?.to_owned();
+            let geometry:Option<concat_project::compound::CompoundGeometry>=serde_json::from_value(raw["geometry"].clone()).map_err(|e|invalid(&e.to_string()))?;
+            if let Some(value)=geometry{value.validate().map_err(|e|invalid(&e.to_string()))?;}
+            let before=concat_project::compound::parent_geometries(self.timeline()).map_err(|e|refused(&e.to_string()))?.get(&group_id).copied();
+            let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
+            self.apply_result(Command::SetCompoundGeometry{group_id:group_id.clone(),geometry,locked_tracks}).map_err(ApiError::failed)?;
+            let after=concat_project::compound::nodes(self.timeline()).map_err(|e|refused(&e.to_string()))?.remove(&group_id).ok_or_else(||refused("Compound parent disappeared"))?;
+            let changed=usize::from(before!=geometry);
+            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":changed,"unchanged":1-changed,"groupId":group_id,"start":after.origin,"duration":after.duration,"geometry":geometry}})));
+        }
         if raw_commands.iter().any(|c|c["op"]=="retimeCompound"){
             if raw_commands.len()!=1||spec.get("compoundGroupId").is_some(){return Err(invalid("Use one parent retime command without child scope"));}
             let raw=&raw_commands[0];
@@ -2421,7 +2435,7 @@ pub trait NativeEditor {
                 ||matches!(mode,"group"|"ungroup")&&c.extra.contains_key("concatOverlayMember"){
                 return Err(refused("Group contains protected or noneditable clips"));
             }
-            if !grouped&&concat_project::drag_edit::group_of(c).is_none(){return Err(refused("Select grouped clips to ungroup"));}
+            if matches!(mode,"ungroup"|"expand")&&concat_project::drag_edit::group_of(c).is_none(){return Err(refused("Select grouped clips"));}
         }
         let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
         let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
@@ -2964,7 +2978,10 @@ pub trait NativeEditor {
             }
             let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect::<Vec<_>>();
             let ids=edits.keys().cloned().collect::<Vec<_>>();
-            let standalone=edits.len()==1&&edits.contains_key(group)&&self.clip(group).is_some_and(|c|is_title(c)&&concat_project::drag_edit::group_of(c).is_none());
+            let sync_only=edits.values().all(|fields|fields.len()==1&&fields.contains_key("typographySync"));
+            let standalone=edits.len()==1&&edits.contains_key(group)&&self.clip(group).is_some_and(|c|
+                (is_title(c)||sync_only&&c.kind==ClipKind::Shape&&c.extra.contains_key("concatTypographyLink"))
+                &&concat_project::drag_edit::group_of(c).is_none());
             let mut commands=Vec::new();
             for (id,mut fields) in edits{
                 let typography_only=fields.keys().all(|k|matches!(k.as_str(),"textStyle"|"motionStyle"|"typographyLink"|"typographySync"));
@@ -3096,7 +3113,9 @@ pub trait NativeEditor {
             if commands.is_empty(){return Err(invalid("No template parameter changes"));}
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             let batch=Command::Batch{commands};
-            let command=if standalone{batch}else{Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks,command:Box::new(batch)}};
+            // Master sync is a validated style-only update. Do not detach
+            // unrelated children or require a compound to be timing-editable.
+            let command=if standalone||sync_only{batch}else{Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks,command:Box::new(batch)}};
             let view=self.apply_result(command).map_err(ApiError::failed)?;
             let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
             return reported_view(&before,result,&ids,true);

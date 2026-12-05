@@ -20,11 +20,17 @@ if len(raw)>8*1024*1024: raise ValueError("manifest too large")
 document=json.loads(raw)
 timelines=document.get("timelines") or [document]
 active=next((item for item in timelines if item.get("id")==document.get("activeTimelineId")), timelines[0])
-if active.get("concatCompoundStylesV1"):
+if active.get("concatCompoundStylesV1") or active.get("concatCompoundGeometryV1"):
     # Old pinned planners can validate the leaves while ignoring the parent.
     # Require the explicit contract marker before accepting a styled project.
     from cloud_render.scenebuilder.hybrid.contract import COMPOUND_PARENT_VERSION
     if COMPOUND_PARENT_VERSION != 1: raise ValueError("compound parent rendering contract mismatch")
+    if active.get("concatCompoundGeometryV1") or any(
+        isinstance(style,dict) and style.get("animationClock") is not None
+        for style in active.get("concatCompoundStylesV1",{}).values()
+    ):
+        from cloud_render.scenebuilder.hybrid.contract import COMPOUND_INDEPENDENT_TIMING_VERSION
+        if COMPOUND_INDEPENDENT_TIMING_VERSION != 1: raise ValueError("compound independent timing contract mismatch")
 validate_gpu_manifest(document)
 print(json.dumps({"manifestAccepted":True,"inputSha256":hashlib.sha256(raw).hexdigest()}))
 "#;

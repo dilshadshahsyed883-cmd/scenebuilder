@@ -223,6 +223,10 @@ def add_audio_cuda(target, samples, relative_start, sound, xp):
     if sound.fade_out:
         fade = min(sound.fade_out, sound.seconds)
         gain *= xp.clip((sound.seconds - indices) / fade, 0, 1)
+    window = getattr(sound, "compound_window", None)
+    if window is not None:
+        absolute = xp.arange(samples.shape[0], dtype=xp.int64) + relative_start + start_sample(sound)
+        gain *= (absolute >= window[0]) & (absolute < window[1])
     target += samples * gain[:, None]
 
 

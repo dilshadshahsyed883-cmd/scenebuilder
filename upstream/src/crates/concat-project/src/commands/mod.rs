@@ -652,6 +652,10 @@ pub enum Command {
     SetNestedClipGroupCollapsed { group_id:String, locked_tracks:Vec<String>, collapsed:bool },
     /// Replace or disable the persistent appearance of an existing compound parent.
     SetCompoundStyle { group_id:String, style:Option<crate::compound::CompoundStyle>, #[serde(default)] locked_tracks:Vec<String> },
+    /// Set or clear an independent parent time window without moving child clips.
+    SetCompoundGeometry { group_id:String, geometry:Option<crate::compound::CompoundGeometry>, #[serde(default)] locked_tracks:Vec<String> },
+    /// Set or clear a transition owned by a boundary in its parent timeline.
+    SetParentTransition { scope_id:Option<String>, outgoing_id:String, incoming_id:String, transition:Option<crate::model::Transition>, #[serde(default)] locked_tracks:Vec<String> },
     /// Apply a relative uniform playback-rate factor to an existing compound.
     RetimeCompound { group_id:String, factor:f64, #[serde(default)] locked_tracks:Vec<String> },
     /// Edit children of one compound without affecting the outer timeline.
@@ -1348,6 +1352,9 @@ impl Command {
             Command::ApplyMusicDucking { duck_gain, attack_seconds, release_seconds, .. } => bad([*duck_gain, *attack_seconds, *release_seconds]),
             Command::ApplySpeechDucking { duck_gain, attack_seconds, release_seconds, threshold_db, minimum_speech_seconds, .. } => bad([*duck_gain, *attack_seconds, *release_seconds, *threshold_db, *minimum_speech_seconds]),
             Command::RetimeCompound { factor, .. } => bad([*factor]),
+            Command::SetParentTransition { transition:Some(value), .. } => bad([value.duration])
+                || value.intensity.is_some_and(|v|!v.is_finite())
+                || bad(value.params.values().copied()),
             Command::FrameClip { at, .. } => bad([*at]),
             Command::SetTimelineBackground {
                 background: Background::Blur { amount },
@@ -1415,9 +1422,10 @@ pub fn apply(
     }
     // Whole-project snapshots share Arcs, so normal edits on Canvas groups
     // can reconcile dependent timing/deletion transactionally at this boundary.
-    if project.timelines.iter().any(|t|t.clips.iter().any(|c|c.extra.contains_key("canvasOwner") || c.extra.contains_key("canvasOriginal") || c.detached_from.is_some() || c.transition_in.is_some())) {
+    if project.timelines.iter().any(|t|t.extra.contains_key(crate::compound::PARENT_TRANSITIONS_KEY) || t.clips.iter().any(|c|c.extra.contains_key("canvasOwner") || c.extra.contains_key("canvasOriginal") || c.detached_from.is_some() || c.transition_in.is_some())) {
         let mut staged = project.clone();
-        let outcome = apply_inner(&mut staged,mint,command)?;
+        let mut next=mint.clone();
+        let outcome = apply_inner(&mut staged,&mut next,command)?;
         if outcome.applied {
             crate::canvas_preset::reconcile_companions(project,&mut staged);
             clips::reconcile_transition_links(project, &mut staged);
@@ -1430,7 +1438,10 @@ pub fn apply(
                 }
             }
         }
-        *project = staged;
+        if outcome.applied {
+            *project = staged;
+            *mint=next;
+        }
         Ok(outcome)
     } else { apply_inner(project,mint,command) }
 }
@@ -1459,17 +1470,28 @@ fn apply_with_track_locks(project: &mut Project, mint: &mut IdMint, command: Com
                 // The outer lock wrapper still verifies every protected lane.
                 return apply(project, mint, Command::Batch { commands });
             }
+            let mut staged=project.clone();
+            let mut next_mint=mint.clone();
             let mut outcome = Outcome::default();
             for command in commands {
-                let next = apply_with_track_locks(project, mint, command, locked)?;
+                let next = apply_with_track_locks(&mut staged, &mut next_mint, command, locked)?;
                 outcome.applied |= next.applied;
                 if next.created_id.is_some() { outcome.created_id = next.created_id; }
             }
+            if outcome.applied{*project=staged;*mint=next_mint;}
             Ok(outcome)
         }
         Command::SetCompoundStyle {group_id,style,locked_tracks} => {
             let mut all=locked_tracks;all.extend_from_slice(locked);
             crate::compound::set_parent_style(project,&group_id,style,&all)
+        }
+        Command::SetCompoundGeometry {group_id,geometry,locked_tracks} => {
+            let mut all=locked_tracks;all.extend_from_slice(locked);
+            crate::compound::set_parent_geometry(project,&group_id,geometry,&all)
+        }
+        Command::SetParentTransition {scope_id,outgoing_id,incoming_id,transition,locked_tracks} => {
+            let mut all=locked_tracks;all.extend_from_slice(locked);
+            crate::compound::set_parent_transition(project,scope_id,outgoing_id,incoming_id,transition,&all)
         }
         Command::RetimeCompound {group_id,factor,locked_tracks} => {
             let mut all=locked_tracks;all.extend_from_slice(locked);
@@ -1504,6 +1526,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             // successful run, so one bad command cannot leave a half-applied
             // batch behind (and the editor records it as one undo step).
             let mut staged = project.clone();
+            let mut next_mint = mint.clone();
             let mut created = None;
             let mut applied = false;
             // Property-only edits cannot change relationships. Reconcile once
@@ -1513,9 +1536,9 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             let property_only = commands.iter().all(is_visual_property_edit);
             for command in commands {
                 let outcome = if property_only {
-                    apply_inner(&mut staged, mint, command)?
+                    apply_inner(&mut staged, &mut next_mint, command)?
                 } else {
-                    apply(&mut staged, mint, command)?
+                    apply(&mut staged, &mut next_mint, command)?
                 };
                 if outcome.created_id.is_some() {
                     created = outcome.created_id;
@@ -1523,6 +1546,7 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
                 applied |= outcome.applied;
             }
             *project = staged;
+            *mint = next_mint;
             Ok(Outcome {
                 created_id: created,
                 applied,
@@ -1531,23 +1555,25 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
 
         Command::ProtectTrackLocks { timeline_id, locked_tracks, command } => {
             let mut staged = project.clone();
-            let outcome = apply_with_track_locks(&mut staged, mint, *command, &locked_tracks)?;
+            let mut next = mint.clone();
+            let outcome = apply_with_track_locks(&mut staged, &mut next, *command, &locked_tracks)?;
             // Automatic placement can ripple an owner without directly touching
             // its companion. Reconcile before checking protected lane snapshots.
             if outcome.applied { crate::canvas_preset::reconcile_companions(project, &mut staged); }
             if crate::canvas_preset::protected_tracks_changed(project, &staged, &timeline_id, &locked_tracks) {
                 return Err(CommandError::UnsafeEdit { reason: "An affected track is locked; unlock it before editing".into() });
             }
-            *project = staged;
+            if outcome.applied{*project = staged;*mint = next;}
             Ok(outcome)
         }
         Command::ProtectCanvasTracks {timeline_id,locked_tracks,command} => {
             let mut staged = project.clone();
-            let outcome = apply(&mut staged,mint,*command)?;
+            let mut next = mint.clone();
+            let outcome = apply(&mut staged,&mut next,*command)?;
             if crate::canvas_preset::protected_tracks_changed(project,&staged,&timeline_id,&locked_tracks) {
                 return Err(CommandError::UnsafeEdit {reason:"A linked Canvas layer is on a locked track; unlock it before editing the group".into()});
             }
-            *project = staged;
+            if outcome.applied{*project = staged;*mint = next;}
             Ok(outcome)
         }
         Command::ClearCanvasPresets { targets, locked_tracks } =>
@@ -1556,6 +1582,8 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
             crate::canvas_preset::apply_with_confirmation(project,mint,config,targets,locked_tracks,true),
         Command::DragClips {request} => crate::drag_edit::apply(project,mint,request),
         Command::SetCompoundStyle {group_id,style,locked_tracks} => crate::compound::set_parent_style(project,&group_id,style,&locked_tracks),
+        Command::SetCompoundGeometry {group_id,geometry,locked_tracks} => crate::compound::set_parent_geometry(project,&group_id,geometry,&locked_tracks),
+        Command::SetParentTransition {scope_id,outgoing_id,incoming_id,transition,locked_tracks} => crate::compound::set_parent_transition(project,scope_id,outgoing_id,incoming_id,transition,&locked_tracks),
         Command::RetimeCompound {group_id,factor,locked_tracks} => crate::compound::retime_parent(project,&group_id,factor,&locked_tracks),
         Command::EditCompoundChildren {group_id,locked_tracks,command} => crate::compound::apply(project,mint,&group_id,&locked_tracks,*command),
         Command::ApplyCanvasPreset { config, targets, locked_tracks } => crate::canvas_preset::apply(project, mint, config, targets, locked_tracks),
@@ -1619,6 +1647,28 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
 #[cfg(test)]
 mod bulk_property_reconciliation_tests {
     use super::*;
+
+    #[test]
+    fn failed_structural_batch_restores_id_mint() {
+        let mut project = Project::new();
+        for (id, start) in [("c1", 0.0), ("c2", 2.0)] {
+            project.active_mut().clips.push(Arc::new(Clip::blank(
+                id, "T1", ClipKind::Image, "still", start, 2.0,
+            )));
+        }
+        let mut mint = IdMint::default();
+        mint.adopt_project(&project);
+        let before = project.clone();
+        let mut expected = mint.clone();
+        let ids = vec!["c1".to_owned(), "c2".to_owned()];
+        let command = Command::Batch { commands: vec![
+            Command::SetClipGroup { clip_ids: ids.clone(), locked_tracks: vec![], grouped: true },
+            Command::SetClipGroupCollapsed { clip_ids: ids, locked_tracks: vec!["T1".into()], collapsed: true },
+        ] };
+        assert!(apply(&mut project, &mut mint, command).is_err());
+        assert_eq!(project, before);
+        assert_eq!(mint.next("g"), expected.next("g"));
+    }
 
     #[test]
     fn property_batch_matches_sequential_reconciliation_and_rejects_invalid_patch() {

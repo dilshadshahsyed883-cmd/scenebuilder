@@ -8,6 +8,18 @@
 
 use super::*;
 
+fn editable_lane(t:&Timeline,id:&str,locked:&[String])->bool {
+    !locked.iter().any(|v|v==id) && t.track(id).is_some_and(|track|
+        track.visible && track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))
+}
+fn valid_span(start:f64,duration:f64)->bool {
+    start.is_finite() && duration.is_finite() && start>=0.0 && duration>=MIN_CLIP_DURATION
+        && start+duration<=crate::model::ranges::MAX_TIME
+}
+fn invalid_geometry()->CommandError {
+    CommandError::UnsafeEdit{reason:"Edit exceeds native timeline bounds".into()}
+}
+
 /// Applies one of this module's commands. Any other is a routing error.
 pub(super) fn apply(
     project: &mut Project,
@@ -26,12 +38,15 @@ pub(super) fn apply_with_locks(
             let mut staged = project.clone();
             let mut next = mint.clone();
             let mut ids = std::collections::HashMap::new();
+            let selected:HashSet<_>=copies.iter().map(|c|c.id.as_str()).collect();
             for source in &copies {
-                if ids.contains_key(&source.id) {
+                if source.id.is_empty() || ids.contains_key(&source.id) {
                     return Err(CommandError::UnsafeEdit { reason: "Copy selection contains duplicate clip IDs".into() });
                 }
-                if staged.active().track(&source.track_id).is_none() {
-                    return Err(CommandError::TrackGone);
+                let track = staged.active().track(&source.track_id).ok_or(CommandError::TrackGone)?;
+                if locked.contains(&source.track_id) || !track.visible
+                    || track.extra.get("locked").and_then(serde_json::Value::as_bool)==Some(true) {
+                    return Err(CommandError::UnsafeEdit { reason: "Copy destination is hidden or locked".into() });
                 }
                 if matches!(source.kind, ClipKind::Video | ClipKind::Image | ClipKind::Audio)
                     && staged.media_by_id(&source.media_id).is_none() {
@@ -41,8 +56,21 @@ pub(super) fn apply_with_locks(
                     && super::editing::audio_lane(staged.active(), &source.track_id) {
                     return Err(CommandError::UnsafeEdit { reason: "Cannot place visual media on a narration track".into() });
                 }
-                if source.duration < MIN_CLIP_DURATION || source.speed <= 0.0 {
+                if !source.start.is_finite() || !source.duration.is_finite() || !source.speed.is_finite()
+                    || !source.source_start.is_finite() || source.source_start < 0.0
+                    || source.duration < MIN_CLIP_DURATION || source.speed <= 0.0
+                    || !(source.start+source.duration).is_finite()
+                    || source.start < 0.0 || source.start+source.duration>crate::model::ranges::MAX_TIME
+                    || source.source_start>crate::model::ranges::MAX_TIME || !(MIN_SPEED..=MAX_SPEED).contains(&source.speed) {
                     return Err(CommandError::UnsafeEdit { reason: "Invalid copied clip timing".into() });
+                }
+                if source.speed_curve.as_ref().is_some_and(|points|crate::speed::curve_of(points).is_none()){
+                    return Err(CommandError::UnsafeEdit{reason:"Invalid copied speed curve".into()});
+                }
+                for key in ["canvasOwner","gpuCaptionSource"] {
+                    if source.extra.get(key).and_then(serde_json::Value::as_str).is_some_and(|id|!selected.contains(id)){
+                        return Err(CommandError::UnsafeEdit{reason:"Copy linked visual companions together with their source".into()});
+                    }
                 }
                 ids.insert(source.id.clone(), next.next("c"));
             }
@@ -62,6 +90,8 @@ pub(super) fn apply_with_locks(
                 } else {
                     copy.start = staged.active().nearest_free_start(&copy.track_id, copy.start.max(0.0), copy.duration, &[]);
                 }
+                if !valid_span(copy.start,copy.duration){return Err(invalid_geometry());}
+                touched.insert(copy.track_id.clone());
                 copy.name = format!("{} copy", copy.name);
                 copy.detached_from = copy.detached_from.as_ref().and_then(|id| ids.get(id)).cloned();
                 for key in ["canvasOwner", "gpuCaptionSource"] {
@@ -104,10 +134,13 @@ pub(super) fn apply_with_locks(
                 .media_by_id(&media_id)
                 .ok_or(CommandError::MediaGone)?
                 .clone();
-            let timeline = project.active_mut();
+            if !valid_span(start,clip_length(&media)){return Err(invalid_geometry());}
+            let mut staged=project.clone();
+            let timeline = staged.active_mut();
             if timeline.track(&track_id).is_none() {
                 return Err(CommandError::TrackGone);
             }
+            if !editable_lane(timeline,&track_id,locked){return Err(CommandError::UnsafeEdit{reason:"Insert destination is hidden or locked".into()});}
             if media.kind != MediaKind::Audio && super::editing::audio_lane(timeline, &track_id) {
                 return Err(CommandError::UnsafeEdit {
                     reason: "Cannot place visual media on a narration track".into(),
@@ -120,10 +153,14 @@ pub(super) fn apply_with_locks(
             } else {
                 timeline.nearest_free_start(&track_id, start, clip_length(&media), &[])
             };
+            if !valid_span(start,clip_length(&media))||timeline.clips.iter().any(|c|!valid_span(c.start,c.duration)){return Err(invalid_geometry());}
+            crate::drag_edit::validate_group_motion(project,&staged)?;
+            let timeline=staged.active_mut();
             let id = mint.next("c");
             timeline
                 .clips
                 .push(Arc::new(default_clip(id.clone(), track_id, &media, start)));
+            *project=staged;
             Ok(Outcome {
                 created_id: Some(id),
                 applied: true,
@@ -136,9 +173,10 @@ pub(super) fn apply_with_locks(
                 .ok_or(CommandError::MediaGone)?
                 .clone();
             let duration = clip_length(&media);
+            if !valid_span(start,duration){return Err(invalid_geometry());}
             let timeline = project.active_mut();
             let track_id = timeline.tracks.iter()
-                .find(|track| !locked.contains(&track.id)
+                .find(|track| editable_lane(timeline,&track.id,locked)
                     && (if media.kind == MediaKind::Audio {
                         // Automatic sound placement must not select a silent lane.
                         track.visible && !track.muted
@@ -179,13 +217,16 @@ pub(super) fn apply_with_locks(
                     applied: false,
                 });
             }
-            let start = start.max(0.0);
             let total: f64 = items.iter().map(clip_length).sum();
+            if !valid_span(start,total){return Err(invalid_geometry());}
             let has_visual = items.iter().any(|item| item.kind != MediaKind::Audio);
-            let timeline = project.active_mut();
+            let mut staged=project.clone();
+            let mut next=mint.clone();
+            let timeline = staged.active_mut();
             let free_range = track_id.is_none();
             let track_id = match track_id {
                 Some(id) if timeline.track(&id).is_none() => return Err(CommandError::TrackGone),
+                Some(id) if !editable_lane(timeline,&id,locked)=>return Err(CommandError::UnsafeEdit{reason:"Sequence destination is hidden or locked".into()}),
                 Some(id) if has_visual && super::editing::audio_lane(timeline, &id) => {
                     return Err(CommandError::UnsafeEdit {
                         reason: "Cannot ripple visual media through narration".into(),
@@ -193,7 +234,7 @@ pub(super) fn apply_with_locks(
                 }
                 Some(id) => id,
                 None => timeline.tracks.iter()
-                    .find(|track| !locked.contains(&track.id)
+                    .find(|track| editable_lane(timeline,&track.id,locked)
                         && (if has_visual {
                             !super::editing::audio_lane(timeline, &track.id)
                         } else {
@@ -203,7 +244,7 @@ pub(super) fn apply_with_locks(
                         })
                         && timeline.is_free(&track.id, start, total, &[]))
                     .map(|track| track.id.clone())
-                    .unwrap_or_else(|| fresh_track(timeline, mint)),
+                    .unwrap_or_else(|| fresh_track(timeline, &mut next)),
             };
             let mut at = start;
             let mut first = None;
@@ -215,7 +256,8 @@ pub(super) fn apply_with_locks(
                 } else {
                     timeline.nearest_free_start(&track_id, at, clip_length(media), &[])
                 };
-                let id = mint.next("c");
+                if !valid_span(place,clip_length(media)){return Err(invalid_geometry());}
+                let id = next.next("c");
                 timeline.clips.push(Arc::new(default_clip(
                     id.clone(),
                     track_id.clone(),
@@ -225,6 +267,10 @@ pub(super) fn apply_with_locks(
                 first.get_or_insert(id);
                 at = place + clip_length(media);
             }
+            if timeline.clips.iter().any(|c|!valid_span(c.start,c.duration)){return Err(invalid_geometry());}
+            crate::drag_edit::validate_group_motion(project,&staged)?;
+            *project=staged;
+            *mint=next;
             Ok(Outcome {
                 created_id: first,
                 applied: true,
@@ -360,7 +406,19 @@ pub(super) fn apply_with_locks(
         }
 
         Command::MoveClips { moves } => {
-            let timeline = project.active_mut();
+            let mut seen=HashSet::new();
+            for wanted in &moves {
+                let c=project.active().clip(&wanted.clip_id).ok_or(CommandError::MediaGone)?;
+                if !seen.insert(&wanted.clip_id)||!valid_span(wanted.start,c.duration){return Err(invalid_geometry());}
+                if !editable_lane(project.active(),&c.track_id,locked)||!editable_lane(project.active(),&wanted.track_id,locked){
+                    return Err(CommandError::UnsafeEdit{reason:"Move touches a hidden or locked lane".into()});
+                }
+                if c.kind.is_visual()&&super::editing::audio_lane(project.active(),&wanted.track_id){
+                    return Err(CommandError::UnsafeEdit{reason:"Cannot move visual media onto an audio lane".into()});
+                }
+            }
+            let mut staged=project.clone();
+            let timeline = staged.active_mut();
             // Onto another clip is never where a move lands: the group goes
             // to the nearest gap that holds it, and a move whose own clips
             // would cover each other stays where it was.
@@ -370,10 +428,13 @@ pub(super) fn apply_with_locks(
             let mut applied = false;
             for wanted in moves {
                 if let Some(clip) = timeline.clip_mut(&wanted.clip_id) {
+                    if !valid_span(wanted.start,clip.duration){return Err(invalid_geometry());}
                     applied |= assign(&mut clip.start, wanted.start);
                     applied |= assign(&mut clip.track_id, wanted.track_id);
                 }
             }
+            crate::drag_edit::validate_group_motion(project,&staged)?;
+            *project=staged;
             Ok(Outcome {
                 created_id: None,
                 applied,
@@ -386,8 +447,18 @@ pub(super) fn apply_with_locks(
             delta,
             ripple,
         } => {
+            if !delta.is_finite() { return Err(CommandError::UnsafeEdit{reason:"Invalid trim delta".into()}); }
+            let curve=match project.active().clip(&clip_id).and_then(|c|c.speed_curve.as_ref()) {
+                Some(points)=>Some(crate::speed::curve_of(points).ok_or_else(||CommandError::UnsafeEdit{reason:"Invalid trim speed curve".into()})?),
+                None=>None,
+            };
+            if let Some(c)=project.active().clip(&clip_id) {
+                if locked.contains(&c.track_id)||!project.active().track(&c.track_id).is_some_and(|t|t.visible&&t.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true)) {
+                    return Err(CommandError::UnsafeEdit{reason:"Trim target is hidden or locked".into()});
+                }
+            }
             // Ripple may shift stationary compound members on only one lane.
-            let before = (ripple && project.active().clips.iter().any(|c| crate::drag_edit::group_of(c).is_some())).then(|| project.clone());
+            let before=project.clone();
             let timeline = project.active_mut();
             let Some(clip) = timeline.clip_mut(&clip_id) else {
                 return Ok(Outcome::default());
@@ -415,10 +486,16 @@ pub(super) fn apply_with_locks(
                 TrimEdge::End => {
                     let duration = (clip.duration + delta)
                         .min(ceiling - clip.start)
+                        .min(crate::model::ranges::MAX_TIME-clip.start)
                         .max(MIN_CLIP_DURATION);
                     let old = clip.duration;
                     let applied = assign(&mut clip.duration, duration);
                     if applied {
+                        if let Some(curve)=&curve {
+                            let points=crate::speed::window_curve(curve,0.0,duration/old);
+                            clip.speed=crate::speed::mean_of(&points);
+                            clip.speed_curve=Some(points);
+                        }
                         clip.rewindow_keys(old, 0.0, duration);
                         clip.rewindow_caption(0.0,duration);
                     }
@@ -428,9 +505,11 @@ pub(super) fn apply_with_locks(
                     // Dragging the head moves the in-point too, so the pixels
                     // under the remaining part of the clip do not slide. The
                     // head cannot reach before the source begins.
+                    let initial_rate=curve.as_ref().map(|c|c.points()[0].1).unwrap_or(clip.speed);
                     let shift = delta
                         .min(clip.duration - MIN_CLIP_DURATION)
-                        .max(-clip.source_start / clip.speed);
+                        .max(-clip.source_start / initial_rate)
+                        .max(clip.duration-crate::model::ranges::MAX_TIME);
                     // A magnetic head trim never moves the clip, so the
                     // timeline's own start is no limit to it; a plain one
                     // stops at zero.
@@ -441,13 +520,19 @@ pub(super) fn apply_with_locks(
                     };
                     let moved = start - clip.start;
                     let duration = clip.duration - moved;
-                    let source_start = (clip.source_start + moved * clip.speed).max(0.0);
+                    let consumed=curve.as_ref().map(|c|clip.duration*crate::speed::extended_consumed(c,moved/clip.duration)).unwrap_or(moved*clip.speed);
+                    let source_start = (clip.source_start + consumed).max(0.0);
                     let old = clip.duration;
                     // Bitwise so no assignment is short-circuited away.
                     let applied = assign(&mut clip.start, start)
                         | assign(&mut clip.duration, duration)
                         | assign(&mut clip.source_start, source_start);
                     if applied {
+                        if let Some(curve)=&curve {
+                            let points=crate::speed::window_curve(curve,moved/old,1.0);
+                            clip.speed=crate::speed::mean_of(&points);
+                            clip.speed_curve=Some(points);
+                        }
                         clip.rewindow_keys(old, moved, old);
                         clip.rewindow_caption(moved,old);
                     }
@@ -463,12 +548,17 @@ pub(super) fn apply_with_locks(
                 for other in timeline.clips_where(|other| {
                     other.id != clip_id && other.track_id == track_id && other.start >= behind
                 }) {
-                    other.start = (other.start + by).max(0.0);
+                    other.start += by;
                 }
             }
-            if let Some(before) = before {
-                if let Err(error) = crate::drag_edit::validate_group_motion(&before, project) {
-                    *project = before;
+            if applied {
+                if project.active().clip(&clip_id).is_some_and(|c|!c.source_start.is_finite()||c.source_start<0.0||c.source_start>crate::model::ranges::MAX_TIME){
+                    *project=before;return Err(invalid_geometry());
+                }
+                let touched=HashSet::from([track_id]);
+                if let Err(error)=crate::drag_edit::collisions(project,Some(&touched))
+                    .and_then(|_|crate::drag_edit::validate_group_motion(&before,project)){
+                    *project=before;
                     return Err(error);
                 }
             }
@@ -480,15 +570,34 @@ pub(super) fn apply_with_locks(
 
         Command::SplitClips { clip_ids, time } => {
             let roots=crate::compound::split_roots(project.active(),&clip_ids,time)?;
+            if project.active().clips.iter().any(|c|roots.iter().any(|g|crate::compound::contains(c,g))
+                && !editable_lane(project.active(),&c.track_id,locked)){
+                return Err(CommandError::UnsafeEdit{reason:"Compound split touches a locked lane".into()});
+            }
             let mut staged=project.clone();
             let mut next=mint.clone();
             let timeline = staged.active_mut();
             let requested: HashSet<_> = clip_ids.iter().cloned().collect();
-            let mut expanded = clip_ids;
+            let mut seen = HashSet::new();
+            let mut expanded: Vec<_> = clip_ids.into_iter().filter(|id|seen.insert(id.clone())).collect();
+            expanded.sort_by(|a,b| {
+                let start=|id:&str|timeline.clip(id).map(|c|c.start).unwrap_or(f64::INFINITY);
+                start(a).total_cmp(&start(b)).then(a.cmp(b))
+            });
             for piece in &timeline.clips {
                 if piece.extra.get("canvasOwner").and_then(serde_json::Value::as_str)
                     .is_some_and(|owner|requested.contains(owner)) && !expanded.contains(&piece.id) {
                     expanded.push(piece.id.clone());
+                }
+            }
+            for id in &expanded {
+                if let Some(clip)=timeline.clip(id) {
+                    let offset=time-clip.start;
+                    if offset>MIN_CLIP_DURATION && offset<clip.duration-MIN_CLIP_DURATION
+                        && (locked.contains(&clip.track_id) || !timeline.track(&clip.track_id).is_some_and(|track|
+                            track.visible && track.extra.get("locked").and_then(serde_json::Value::as_bool)!=Some(true))) {
+                        return Err(CommandError::UnsafeEdit{reason:"Split affects a hidden or locked lane".into()});
+                    }
                 }
             }
             let mut remap = std::collections::HashMap::new();
@@ -497,27 +606,23 @@ pub(super) fn apply_with_locks(
                 let Some(index) = timeline.clips.iter().position(|clip| clip.id == clip_id) else {
                     continue;
                 };
-                {
-                    // A curve does not survive a cut in halves: the map from
-                    // here to the source is not affine, so both halves go to
-                    // the constant mean, which is what they averaged.
-                    let clip = timeline.clip_at_mut(index);
-                    let offset = time - clip.start;
-                    if offset > MIN_CLIP_DURATION
-                        && offset < clip.duration - MIN_CLIP_DURATION
-                        && clip.speed_curve.is_some()
-                    {
-                        clip.speed_curve = None;
-                    }
-                }
                 let clip: &Clip = &timeline.clips[index];
                 let offset = time - clip.start;
                 if offset <= MIN_CLIP_DURATION || offset >= clip.duration - MIN_CLIP_DURATION {
                     continue;
                 }
-                let (head_source, tail_source) =
-                    split_source(clip.source_start, clip.speed, offset);
                 let whole = clip.duration;
+                if !valid_span(clip.start,whole){return Err(invalid_geometry());}
+                let windows=match &clip.speed_curve {
+                    Some(points)=>Some(crate::speed::split_curve(points,offset/whole)
+                        .ok_or_else(||CommandError::UnsafeEdit{reason:"Invalid speed curve at split".into()})?),
+                    None=>None,
+                };
+                let (head_source, tail_source) = match &windows {
+                    Some((_,_,consumed))=>(clip.source_start,clip.source_start+whole*consumed),
+                    None=>split_source(clip.source_start,clip.speed,offset),
+                };
+                if !tail_source.is_finite()||tail_source<0.0||tail_source>crate::model::ranges::MAX_TIME{return Err(invalid_geometry());}
                 let untouched = crate::canvas_preset::untouched_companion(clip)
                     && clip.extra.get("canvasOwner").and_then(serde_json::Value::as_str).is_some_and(|owner|requested.contains(owner));
                 let mut tail = clip.clone();
@@ -525,11 +630,16 @@ pub(super) fn apply_with_locks(
                 tail.start = clip.start + offset;
                 tail.duration = clip.duration - offset;
                 tail.source_start = tail_source;
+                if let Some((_,right,_))=&windows {
+                    tail.speed=crate::speed::mean_of(right);
+                    tail.speed_curve=Some(right.clone());
+                }
                 // The transition belongs to the cut at the original clip's
                 // start, which the head keeps; the way in belongs to the
                 // head and the way out to the tail, so neither piece plays
                 // an entrance or an exit the whole did not have at the cut.
                 tail.transition_in = None;
+                tail.extra.remove("concatRandomTransition");
                 tail.fade_in = 0.0;
                 tail.rewindow_keys(whole, offset, whole);
                 tail.rewindow_caption(offset,whole);
@@ -541,6 +651,10 @@ pub(super) fn apply_with_locks(
                 let head = timeline.clip_at_mut(index);
                 head.duration = offset;
                 head.source_start = head_source;
+                if let Some((left,_,_))=windows {
+                    head.speed=crate::speed::mean_of(&left);
+                    head.speed_curve=Some(left);
+                }
                 head.fade_out = 0.0;
                 head.rewindow_keys(whole, 0.0, offset);
                 head.rewindow_caption(0.0,offset);
@@ -550,16 +664,62 @@ pub(super) fn apply_with_locks(
             }
             let tails: HashSet<_> = remap.values().cloned().collect();
             for tail in timeline.clips_where(|c|tails.contains(&c.id)) {
-                if let Some(parent) = tail.detached_from.as_ref().and_then(|id| remap.get(id)) {
-                    tail.detached_from = Some(parent.clone());
-                }
-                if let Some(owner) = tail.extra.get("canvasOwner").and_then(serde_json::Value::as_str)
+                 if let Some(owner) = tail.extra.get("canvasOwner").and_then(serde_json::Value::as_str)
                     .and_then(|id|remap.get(id)).cloned() {
                     tail.extra.insert("canvasOwner".into(),serde_json::json!(owner));
                 }
             }
+            // Detached audio may be shorter than its video. Preserve the
+            // source relationship on both sides, including unsplit right pieces.
+            let mut audio_updates=Vec::new();
+            for audio in &timeline.clips{
+                let Some(source)=audio.detached_from.as_ref().and_then(|id|remap.get(id))else{continue;};
+                if audio.start>=time-1e-6{
+                    if !editable_lane(timeline,&audio.track_id,locked){
+                        return Err(CommandError::UnsafeEdit{reason:"Split would remap detached audio on a hidden or locked lane".into()});
+                    }
+                    audio_updates.push((audio.id.clone(),source.clone()));
+                }else if audio.start+audio.duration>time+1e-6{
+                    return Err(CommandError::UnsafeEdit{reason:"Split crossing detached audio together with its source".into()});
+                }
+            }
+            for (id,source) in audio_updates{
+                if let Some(index)=timeline.clips.iter().position(|c|c.id==id){
+                    timeline.clip_at_mut(index).detached_from=Some(source);
+                }
+            }
+            // Track generated companions before hierarchy remapping changes
+            // their snapshot. Preserve the distinction from manually edited layers.
+            let generated: HashSet<_>=timeline.clips.iter().filter(|c|
+                crate::canvas_preset::untouched_companion(c)).map(|c|c.id.clone()).collect();
+            // Captions can occupy a shorter interval than their source.
+            // Reassign every right-side caption, not only minted caption tails.
+            // A crossing caption must be split in the same atomic transaction.
+            let mut caption_updates=Vec::new();
+            for caption in &timeline.clips{
+                let Some(source)=caption.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str)
+                    .and_then(|id|remap.get(id))else{continue;};
+                if caption.start>=time-1e-6{
+                    if !editable_lane(timeline,&caption.track_id,locked){
+                        return Err(CommandError::UnsafeEdit{reason:"Split would remap a caption on a hidden or locked lane".into()});
+                    }
+                    caption_updates.push((caption.id.clone(),source.clone()));
+                }else if caption.start+caption.duration>time+1e-6{
+                    return Err(CommandError::UnsafeEdit{reason:"Split the crossing caption together with its source".into()});
+                }
+            }
+            for (id,source) in caption_updates{
+                if let Some(index)=timeline.clips.iter().position(|c|c.id==id){
+                    timeline.clip_at_mut(index).extra.insert("gpuCaptionSource".into(),serde_json::json!(source));
+                }
+            }
             if let Some(right)=crate::compound::finish_split(project.active(),timeline,&mut next,&roots,time)?{
                 created=Some(right);
+            }
+            for piece in timeline.clips_where(|c|generated.contains(&c.id)){
+                if !crate::canvas_preset::untouched_companion(piece){
+                    crate::canvas_preset::stamp_companion(piece);
+                }
             }
             super::audio::reconcile_ducking_split(project.active(),timeline,&remap,locked)?;
             let applied = created.is_some();
@@ -880,8 +1040,11 @@ pub(super) fn apply_with_locks(
         }
 
         Command::RemoveClips { clip_ids, ripple } => {
-            // Ripple may shift stationary compound members on only one lane.
-            let before = (ripple && project.active().clips.iter().any(|c| crate::drag_edit::group_of(c).is_some())).then(|| project.clone());
+            let selected:HashSet<_>=clip_ids.iter().map(String::as_str).collect();
+            if project.active().clips.iter().any(|c|selected.contains(c.id.as_str())&&!editable_lane(project.active(),&c.track_id,locked)){
+                return Err(CommandError::UnsafeEdit{reason:"Delete touches a hidden or locked lane".into()});
+            }
+            let before=project.clone();
             let timeline = project.active_mut();
             let doomed: HashSet<&str> = clip_ids.iter().map(String::as_str).collect();
             // The spans going, per track, taken before they are gone: the
@@ -906,10 +1069,11 @@ pub(super) fn apply_with_locks(
             if ripple && applied {
                 close_gaps(timeline, &removed);
             }
-            if let Some(before) = before {
-                if let Err(error) = crate::drag_edit::validate_group_motion(&before, project) {
-                    *project = before;
-                    return Err(error);
+            if ripple && applied {
+                let touched=removed.iter().map(|(id,_,_)|id.clone()).collect();
+                if let Err(error)=crate::drag_edit::collisions(project,Some(&touched))
+                    .and_then(|_|crate::drag_edit::validate_group_motion(&before,project)){
+                    *project=before;return Err(error);
                 }
             }
             Ok(Outcome {
@@ -943,6 +1107,7 @@ pub(super) fn reconcile_transition_links(before: &Project, after: &mut Project) 
             clip.transition_in = None;
             clip.extra.remove("concatRandomTransition");
         }
+        crate::compound::prune_parent_transitions(timeline);
     }
 }
 
@@ -1348,4 +1513,24 @@ pub fn consolidation_clips(
         return Err(refuse("Include both sides of a transition in the merge."));
     }
     Ok(clips)
+}
+
+#[cfg(test)]
+mod timeline_guard_tests {
+    use super::*;
+    #[test]
+    fn native_span_rejects_invalid_or_overflowing_positions() {
+        assert!(valid_span(0.0,MIN_CLIP_DURATION));
+        assert!(!valid_span(f64::NAN,1.0));
+        assert!(!valid_span(-1.0,1.0));
+        assert!(!valid_span(crate::model::ranges::MAX_TIME,1.0));
+        assert!(!valid_span(0.0,0.0));
+    }
+    #[test]
+    fn hidden_lane_is_not_editable() {
+        let mut p=Project::new();
+        assert!(editable_lane(p.active(),"T1",&[]));
+        p.active_mut().tracks.iter_mut().find(|t|t.id=="T1").unwrap().visible=false;
+        assert!(!editable_lane(p.active(),"T1",&[]));
+    }
 }

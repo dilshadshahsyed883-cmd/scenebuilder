@@ -437,9 +437,10 @@ pub enum Gesture {
     Trim {
         clip: String,
         edge: Edge,
-        start: f32,
-        duration: f32,
-        source_start: f32,
+        start: f64,
+        duration: f64,
+        parent_group: Option<String>,
+        request: Option<Command>,
     },
     /// Dragging a transition's duration handle on the timeline.
     TransitionResize {
@@ -2799,10 +2800,10 @@ impl Studio {
             if !self.scoped_clip(clip){continue;}
             let Some(group)=self.scoped_collapsed(clip) else {continue;};
             if compounds.contains_key(group){continue;}
-            if let Some(anchor)=concat_project::drag_edit::compound_anchor(timeline,group){
+            if let Some((anchor,start,duration,rank))=concat_project::drag_edit::compound_anchor(timeline,group){
                 if timeline.clips.iter().filter(|c|concat_project::drag_edit::clip_in_group(c,group))
                     .all(|c|self.scoped_collapsed(c)==Some(group)&&!self.locked(&c.track_id)&&timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible)){
-                    compounds.insert(group,anchor);
+                    compounds.insert(group,(anchor,start,duration,rank));
                 }
             }
         }
@@ -2874,20 +2875,18 @@ impl Studio {
     /// the editing engine and source decoding remain in project seconds.
     pub(crate) fn compound_view_bounds(&self)->Option<(f32,f32)>{
         let group=self.compound_edit_scope.as_ref()?;
-        let mut start=f64::INFINITY;
-        let mut end=f64::NEG_INFINITY;
-        for c in &self.timeline().clips{
-            if concat_project::compound::contains(c,group){
-                start=start.min(c.start);end=end.max(c.start+c.duration);
-            }
-        }
-        (start.is_finite()&&end.is_finite()&&end>start).then_some((start as f32,end as f32))
+        let node=concat_project::compound::nodes(self.timeline()).ok()?.remove(group)?;
+        let end=node.origin+node.duration;
+        (node.origin.is_finite()&&end.is_finite()&&end>node.origin)
+            .then_some((node.origin as f32,end as f32))
     }
     /// Seconds the project runs to, for Fit and for the scroll floor.
     pub fn duration(&self) -> f32 {
-        self.timeline().clips.iter().fold(0.0_f64, |longest, clip| {
-            longest.max(clip.start + clip.duration)
-        }) as f32
+        let clips=self.timeline().clips.iter().fold(0.0_f64, |longest, clip|longest.max(clip.start+clip.duration));
+        let parents=concat_project::compound::nodes(self.timeline()).ok().into_iter()
+            .flat_map(|nodes|nodes.into_values().map(|node|node.origin+node.duration))
+            .fold(clips,f64::max);
+        parents as f32
     }
 
     /// Clip edges, the playhead and zero all pull, and the nearest inside
@@ -2904,9 +2903,7 @@ impl Studio {
         }
         let moving:std::collections::HashSet<_>=moving.iter().copied().collect();
         let mut targets=vec![f64::from(self.compound_view_bounds().map_or(0.0,|b|b.0)),f64::from(self.playhead)];
-        for clip in &self.timeline().clips {
-            if self.scoped_clip(clip)&&!moving.contains(clip.id.as_str()){targets.extend([clip.start,clip.start+clip.duration]);}
-        }
+        targets.extend(self.visible_snap_edges(&moving, false));
         targets.sort_by(f64::total_cmp);
         let mut best=0.0;let mut best_distance=threshold;
         for &edge in edges {
@@ -2919,6 +2916,33 @@ impl Studio {
             }
         }
         best
+    }
+
+    /// Publish the same logical edges used by the timeline rectangles.
+    /// A collapsed parent contributes only its outer span, never hidden child cuts.
+    fn visible_snap_edges(&self, selected: &HashSet<&str>, moving: bool) -> Vec<f64> {
+        let compounds = self.collapsed_compounds();
+        let selected_groups: HashSet<&str> = self.timeline().clips.iter()
+            .filter(|c| selected.contains(c.id.as_str()))
+            .filter_map(|c| self.scoped_collapsed(c)).collect();
+        let mut seen = HashSet::new();
+        let mut edges = Vec::new();
+        for clip in &self.timeline().clips {
+            if !self.scoped_clip(clip) { continue; }
+            if let Some(group) = self.scoped_collapsed(clip) {
+                if let Some((_, start, duration, _)) = compounds.get(group) {
+                    if !seen.insert(group) { continue; }
+                    let selected_parent = selected_groups.contains(group);
+                    if selected_parent == moving { edges.extend([*start, *start + *duration]); }
+                    continue;
+                }
+            }
+            if self.timeline().track(&clip.track_id).is_some_and(|t| t.visible)
+                && selected.contains(clip.id.as_str()) == moving {
+                edges.extend([clip.start, clip.start + clip.duration]);
+            }
+        }
+        edges
     }
 
     pub fn snapped(&self, time: f32, threshold: f32, exclude: &str) -> f32 {
@@ -2934,14 +2958,11 @@ impl Studio {
                 best_distance = distance;
             }
         };
-        consider(0.0);
+        consider(self.compound_view_bounds().map_or(0.0, |b| b.0));
         consider(self.playhead);
-        for clip in &self.timeline().clips {
-            if clip.id == exclude {
-                continue;
-            }
-            consider(clip.start as f32);
-            consider((clip.start + clip.duration) as f32);
+        let excluded = HashSet::from([exclude]);
+        for edge in self.visible_snap_edges(&excluded, false) {
+            consider(edge as f32);
         }
         best
     }
@@ -2994,7 +3015,7 @@ impl Studio {
             return command;
         }
         let locked_tracks: Vec<_> = self.timeline().tracks.iter().filter(|t|self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        let command=if !self.production_transaction && !matches!(&command,Command::SetCompoundStyle{..}|Command::EditCompoundChildren{..}|Command::RetimeCompound{..}){
+        let command=if !self.production_transaction && !matches!(&command,Command::SetCompoundStyle{..}|Command::SetCompoundGeometry{..}|Command::EditCompoundChildren{..}|Command::RetimeCompound{..}|Command::SetNestedClipGroupCollapsed{..}){
             if let Some(group)=&self.compound_edit_scope{
                 Command::EditCompoundChildren{group_id:group.clone(),locked_tracks:locked_tracks.clone(),command:Box::new(command)}
             }else{command}
@@ -5181,16 +5202,22 @@ impl Studio {
             let mut ops=Vec::new();
             for group in groups{
                 let members=self.typography_members(&group);
+                // Sync follows persisted master/slot identity, not the current
+                // outer compound's membership or layer count.
+                let members=if mode==1{
+                    self.timeline().clips.iter().filter(|c|
+                        concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str())==group
+                        &&c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master)
+                        .map(|c|c.as_ref()).collect::<Vec<_>>()
+                }else{members};
                 if members.is_empty()||members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)||(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))){return Err("Linked target contains protected layers".into());}
                 let slots=if mode==0{
                     Some(Self::typography_layer_slots(&members,layers.ok_or("Master layers missing")?,master,&stable_slots)
                         .ok_or("Master layout is incompatible or has ambiguous layer roles")?)
                 }else{
-                    if mode==1&&layers.is_some_and(|ls|ls.len()!=members.len()){return Err("Master layout changed; relink a compatible composition".into());}
                     None
                 };
                 let mut params=Vec::new();
-                let mut used_slots=std::collections::BTreeSet::new();
                 for (position,c) in members.iter().enumerate(){
                     if !matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape){continue;}
                     let link=c.extra.get("concatTypographyLink");
@@ -5198,7 +5225,7 @@ impl Studio {
                         let slot=link.filter(|v|v["id"].as_str()==master).and_then(|v|v["slot"].as_u64()).and_then(|i|usize::try_from(i).ok()).ok_or("Linked layer identity changed; relink the composition")?;
                         let visual_index=stable_slots.iter().position(|s|*s==slot).ok_or("Master layer slot missing")?;
                         let layer=layers.and_then(|ls|ls.get(visual_index)).ok_or("Master layer missing")?;
-                        if !used_slots.insert(slot)||match c.kind{model::ClipKind::Text=>layer["kind"]!="text",model::ClipKind::Shape=>layer["kind"]!="shape"||c.shape.as_ref().is_none_or(|shape|layer["shape"].as_str()!=Some(shape.kind.id())),_=>true}{return Err("Master layer identity changed".into());}
+                        if match c.kind{model::ClipKind::Text=>layer["kind"]!="text",model::ClipKind::Shape=>layer["kind"]!="shape"||c.shape.as_ref().is_none_or(|shape|layer["shape"].as_str()!=Some(shape.kind.id())),_=>true}{return Err("Master layer identity changed".into());}
                         visual_index
                     }else{slots.as_ref().map_or(position,|slots|slots[position])};
                     let stable_slot=if mode==2{position}else{*stable_slots.get(index).ok_or("Master layer slot missing")?};
@@ -5647,8 +5674,6 @@ impl Studio {
         let nodes=concat_project::compound::nodes(self.timeline()).ok()?;
         let node=nodes.get(group)?;
         if node.member_ids.len()!=self.selection.len()||!node.member_ids.iter().all(|id|self.selection.contains(id)){return None;}
-        // A surviving single member is not a valid compound appearance target.
-        if node.member_ids.len()<2{return None;}
         Some(group.to_owned())
     }
 
@@ -6851,7 +6876,7 @@ impl Studio {
         // collapsed parent in this scope. Never select individual children.
         if let Some(group)=previous{
             let members:Vec<String>=self.timeline().clips.iter().filter(|c|concat_project::compound::contains(c,&group)).map(|c|c.id.clone()).collect();
-            if members.len()>=2&&members.iter().all(|id|self.clip(id).is_some_and(|c|self.scoped_collapsed(c)==Some(group.as_str()))){self.selection=members;}
+            if !members.is_empty()&&members.iter().all(|id|self.clip(id).is_some_and(|c|self.scoped_collapsed(c)==Some(group.as_str()))){self.selection=members;}
         }
         if let Some((start,end))=self.compound_view_bounds(){self.lanes.scroll_left=start;self.seek(self.playhead.clamp(start,end));}
     }
@@ -6867,10 +6892,11 @@ impl Studio {
     }
     fn set_compound_collapsed(&mut self,collapsed:bool){
         self.clip_cancelled();
-        let group=self.selection.first().and_then(|id|self.clip(id)).and_then(|c|if collapsed{concat_project::drag_edit::group_of(c)}else{concat_project::drag_edit::visible_compound_group(c)}).map(str::to_owned);
-        let Some(group_id)=group else{self.notify("Select a compound clip",true);return;};
+        self.expand_timeline_groups();
+        let ids=self.selection.clone();
+        if ids.is_empty(){self.notify("Select timeline clips first",true);return;}
         let locked_tracks=self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect();
-        self.apply(Command::SetNestedClipGroupCollapsed{group_id,locked_tracks,collapsed});
+        self.apply(Command::SetClipGroupCollapsed{clip_ids:ids,locked_tracks,collapsed});
     }
     fn close_all_track_gaps(&mut self,include_start:bool){
         self.clip_cancelled();
@@ -6893,6 +6919,16 @@ impl Studio {
         // now lands before the selection moves: a commit flushed after the
         // change would look for it on the newly selected clip and lose it.
         self.flush_commit();
+        let parent_pressed = self.scoped_collapsed(&clip).is_some();
+        // A collapsed rectangle represents the parent, never the anchor's
+        // source trim or transition. Singleton parents obey the same rule.
+        if parent_pressed && (self.spacer_mode || edge >= 0) {
+            self.selection = self.scoped_group_selection(&[id.to_owned()]);
+            self.transition_selected = None;
+            self.clip_cancelled();
+            self.notify("Open compound contents to edit child edges or transitions", true);
+            return;
+        }
         // A press on a transition's seam or handles selects the transition,
         // not the clip it rides into; a drag there still sets its length.
         if !self.spacer_mode && edge == 2
@@ -6944,13 +6980,17 @@ impl Studio {
             self.notify("A selected group member is on a locked track",true);self.clip_cancelled();return;
         }
         self.begin_echo();
-        if !self.spacer_mode && edge >= 0 && self.selection.len() <= 1 {
+        let parent_group=self.selected_parent_id();
+        if !self.spacer_mode && edge >= 0 && (self.selection.len() <= 1 || parent_group.is_some()) {
+            let parent_node=parent_group.as_ref().and_then(|group|
+                concat_project::compound::nodes(self.timeline()).ok()?.remove(group));
             self.gesture = Gesture::Trim {
                 clip: id.to_owned(),
                 edge: if edge == 0 { Edge::Start } else { Edge::End },
-                start: clip.start as f32,
-                duration: clip.duration as f32,
-                source_start: clip.source_start as f32,
+                start: parent_node.as_ref().map(|node|node.origin).unwrap_or(clip.start),
+                duration: parent_node.as_ref().map(|node|node.duration).unwrap_or(clip.duration),
+                parent_group,
+                request: None,
             };
             return;
         }
@@ -6984,7 +7024,8 @@ impl Studio {
 
     /// The pointer moved: the echo follows it.
     pub fn clip_dragged(&mut self, seconds: f32, pixels: f32) {
-        let gesture = std::mem::replace(&mut self.gesture, Gesture::None);
+        let mut gesture = std::mem::replace(&mut self.gesture, Gesture::None);
+        let mut trim_request=None;
         match &gesture {
             Gesture::Move {
                 primary,
@@ -6998,7 +7039,9 @@ impl Studio {
                 if !seconds.is_finite() || !pixels.is_finite() {self.gesture=gesture;self.clip_cancelled();return;}
                 let threshold=8.0*self.lanes.seconds_per_pixel;
                 let moving:Vec<&str>=origins.iter().map(|o|o.clip.as_str()).collect();
-                let edges:Vec<f64>=origins.iter().filter_map(|o|self.clip(&o.clip).map(|c|[c.start+f64::from(seconds),c.start+c.duration+f64::from(seconds)])).flatten().collect();
+                let selected: HashSet<&str> = moving.iter().copied().collect();
+                let edges: Vec<f64> = self.visible_snap_edges(&selected, true).into_iter()
+                    .map(|edge| edge + f64::from(seconds)).collect();
                 let first=origins.iter().filter_map(|o|self.clip(&o.clip).map(|c|c.start)).fold(f64::INFINITY,f64::min);
                 let shift=(f64::from(seconds)+self.snap_shift(&edges,f64::from(threshold),&moving)).max(-first);
                 let rows=if self.spacer_mode{0}else{nearest_row(lanes,row_top(lanes,anchor.row)+pixels)-anchor.row};
@@ -7035,62 +7078,57 @@ impl Studio {
                     }
                 }
             }
-            Gesture::Trim {
-                clip,
-                edge,
-                start,
-                duration,
-                source_start,
-            } => {
-                let (id, edge) = (clip.clone(), *edge);
-                let (start, duration, source_start) = (*start, *duration, *source_start);
-                let threshold = 8.0 * self.lanes.seconds_per_pixel;
-                let speed = self.clip(&id).map_or(1.0, |clip| clip.speed as f32);
-                // A plain trim stops at the neighbours, as the command will;
-                // a magnetic one moves them, so the lane is all its room.
-                let (floor, ceiling) = if self.magnetic() {
-                    (0.0, f32::INFINITY)
-                } else {
-                    self.timeline()
-                        .room_around(&id)
-                        .map_or((0.0, f32::INFINITY), |(before, after)| {
-                            (before as f32, after as f32)
-                        })
-                };
-                if edge == Edge::Start {
-                    // The head cannot pass the tail, and cannot pull material
-                    // out of a file that has none before the in-point.
-                    let wanted = self.snapped(start + seconds, threshold, &id);
-                    let limit = start + duration - MIN_DURATION;
-                    let at = wanted.clamp(
-                        (start - source_start / speed.max(0.01))
-                            .max(floor)
-                            .min(limit),
-                        limit,
-                    );
-                    let delta = at - start;
-                    if let Some(clip) = self.echo_clip_mut(&id) {
-                        clip.start = f64::from(at);
-                        clip.duration = f64::from(duration - delta);
-                        clip.source_start = f64::from(source_start + delta * speed);
-                    }
-                    // Trim follow: the playhead on the new first frame.
-                    if self.prefs.trim_follow {
-                        self.seek(at);
-                    }
-                } else {
-                    let wanted = self.snapped(start + duration + seconds, threshold, &id);
-                    let at = wanted.min(ceiling).max(start + MIN_DURATION);
-                    if let Some(clip) = self.echo_clip_mut(&id) {
-                        clip.duration = f64::from(at - start);
-                    }
-                    // Trim follow: the playhead on the new last frame, one
-                    // frame inside the edge - at the edge itself the clip
-                    // has already ended and the monitor would show what
-                    // comes after it.
-                    if self.prefs.trim_follow {
-                        let frame = 1.0 / self.frame_rate().max(1.0);
-                        self.seek((at - frame).max(start));
+            Gesture::Trim {clip,edge,start,duration,parent_group,..} => {
+                self.echo=None;
+                self.drag_feedback=Default::default();
+                if seconds.is_finite() {
+                    let threshold=8.0*self.lanes.seconds_per_pixel;
+                    let boundary=if *edge==Edge::Start{*start}else{*start+*duration};
+                    let raw=boundary+f64::from(seconds);
+                    let wanted=self.snapped(raw as f32,threshold,clip);
+                    let delta=if wanted==raw as f32{f64::from(seconds)}else{f64::from(wanted)-boundary};
+                    let command=if let Some(group)=parent_group{
+                        let geometry=if *edge==Edge::Start{
+                            concat_project::compound::CompoundGeometry{start:f64::from(wanted),duration:*start+*duration-f64::from(wanted)}
+                        }else{
+                            concat_project::compound::CompoundGeometry{start:*start,duration:f64::from(wanted)-*start}
+                        };
+                        Command::SetCompoundGeometry{group_id:group.clone(),geometry:Some(geometry),locked_tracks:self.timeline().tracks.iter().filter(|t|!t.visible||self.locked(&t.id)).map(|t|t.id.clone()).collect()}
+                    }else{
+                        Command::TrimClip{
+                            clip_id:clip.clone(),
+                            edge:if *edge==Edge::Start{TrimEdge::Start}else{TrimEdge::End},
+                            delta,
+                            ripple:self.magnetic(),
+                        }
+                    };
+                    // Preview exactly the protected native transaction that
+                    // release will submit, including scoped and ripple edits.
+                    let mut staged=self.project().clone();
+                    let mut mint=concat_project::commands::IdMint::default();
+                    mint.adopt_project(&staged);
+                    match concat_project::commands::apply(&mut staged,&mut mint,self.protect_tracks(command.clone())){
+                        Ok(outcome)=>{
+                            if outcome.applied{
+                                let follow=if let Some(group)=parent_group{
+                                    concat_project::compound::nodes(staged.active()).ok()
+                                        .and_then(|mut nodes|nodes.remove(group))
+                                        .map(|node|if *edge==Edge::Start{node.origin}else{(node.origin+node.duration-1.0/f64::from(self.frame_rate().max(1.0))).max(node.origin)})
+                                }else{
+                                    staged.active().clip(clip).map(|c|if *edge==Edge::Start{c.start}else{(c.end()-1.0/f64::from(self.frame_rate().max(1.0))).max(c.start)})
+                                };
+                                self.echo=Some(staged);
+                                if self.prefs.trim_follow {
+                                    if let Some(at)=follow{self.seek(at as f32);}
+                                }
+                                trim_request=Some(command);
+                            }
+                        }
+                        Err(error)=>{
+                            self.drag_feedback.active=true;
+                            self.drag_feedback.valid=false;
+                            self.drag_feedback.label=error.to_string().into();
+                        }
                     }
                 }
             }
@@ -7123,6 +7161,7 @@ impl Studio {
             | Gesture::StageMask { .. }
             | Gesture::Paint { .. } => {}
         }
+        if let Gesture::Trim{request,..}=&mut gesture{*request=trim_request;}
         self.gesture = gesture;
     }
 
@@ -7146,41 +7185,22 @@ impl Studio {
                 else if let Some(id)=self.drag_click_deselect.take() {let ids=self.scoped_group_selection(&[id]);self.selection.retain(|held|!ids.contains(held));}
                 self.drag_copy=false;self.drag_copy_held=false;self.drag_click_deselect=None;
             }
-            Gesture::Trim {
-                clip,
-                edge,
-                start,
-                duration,
-                ..
-            } => {
-                let after = echo.as_ref().and_then(|e|e.active().clip(&clip)).cloned();
-                self.echo = None;
-                let Some(after) = after else { return };
-                let delta = match edge {
-                    Edge::Start => after.start - f64::from(start),
-                    Edge::End => after.duration - f64::from(duration),
-                };
-                if delta.abs() > 1e-6 {
-                    let id = clip.clone();
-                    self.apply(Command::TrimClip {
-                        clip_id: clip,
-                        edge: match edge {
-                            Edge::Start => TrimEdge::Start,
-                            Edge::End => TrimEdge::End,
-                        },
-                        delta,
-                        // Magnetic: the lane closes behind the edge.
-                        // https://github.com/jub0t/Concat/issues/106
-                        ripple: self.magnetic(),
-                    });
-                    // Trim follow: a magnetic head trim slides the clip back
-                    // into the gap, and the playhead goes with its first
-                    // frame.
-                    if self.prefs.trim_follow && edge == Edge::Start {
-                        if let Some(start) = self.clip(&id).map(|clip| clip.start) {
-                            self.seek(start as f32);
+            Gesture::Trim {clip,edge,parent_group,request,..} => {
+                self.echo=None;
+                let feedback=std::mem::take(&mut self.drag_feedback);
+                if let Some(command)=request {
+                    match self.apply_result(command){
+                        Ok(_) if self.prefs.trim_follow && edge==Edge::Start=>{
+                            let start=parent_group.as_ref().and_then(|group|
+                                concat_project::compound::nodes(self.timeline()).ok()?.remove(group).map(|node|node.origin))
+                                .or_else(||self.clip(&clip).map(|c|c.start));
+                            if let Some(start)=start{self.seek(start as f32);}
                         }
+                        Ok(_)=>{}
+                        Err(error)=>self.notify(&error,true),
                     }
+                } else if feedback.active {
+                    self.notify(feedback.label.as_str(),true);
                 }
             }
             Gesture::TransitionResize {
@@ -9751,6 +9771,7 @@ impl Studio {
                 && at < clip.start + clip.duration - f64::from(MIN_DURATION)
                 && (!only_selected || selection.is_empty() || selection.contains(&clip.id))
                 && !self.locked(&clip.track_id)
+                && self.timeline().track(&clip.track_id).is_some_and(|t|t.visible)
         }).map(|clip|clip.id.clone()).collect();
         let groups:HashSet<String>=self.timeline().clips.iter().filter(|c|self.scoped_clip(c)
             && (!only_selected||selection.is_empty()||selection.contains(&c.id)))
@@ -9761,8 +9782,9 @@ impl Studio {
                 let Some(node)=nodes.get(&group)else{continue;};
                 if at<=node.origin||at>=node.origin+node.duration{continue;}
                 if self.compound_edit_scope.is_some(){self.notify("Exit the compound before splitting a nested parent",true);return;}
-                if node.member_ids.iter().any(|id|self.clip(id).is_some_and(|c|self.locked(&c.track_id))){
-                    self.notify("A compound member is locked",true);return;
+                if node.member_ids.iter().any(|id|self.clip(id).is_none_or(|c|self.locked(&c.track_id)
+                    || !self.timeline().track(&c.track_id).is_some_and(|t|t.visible))){
+                    self.notify("A compound member is hidden or locked",true);return;
                 }
                 victims.extend(node.member_ids.iter().cloned());
             }
@@ -10050,13 +10072,20 @@ impl Studio {
             })
             .cloned()
             .collect();
-        if !doomed.is_empty() {
-            self.apply(Command::RemoveClips {
-                clip_ids: doomed,
-                ripple,
-            });
+        if doomed.is_empty() {
+            self.selection.clear();
+            return;
         }
-        self.selection.clear();
+        // Keep the selection when the native transaction rejects deletion.
+        // Clearing it before checking the result makes a failed edit look as
+        // though the selected clips were successfully removed.
+        match self.apply_result(Command::RemoveClips {
+            clip_ids: doomed,
+            ripple,
+        }) {
+            Ok(_) => self.selection.clear(),
+            Err(error) => self.notify(&error, true),
+        }
     }
 
     /// A freeze frame at the playhead on a picture clip.
@@ -13881,9 +13910,15 @@ impl Studio {
             ),
         ];
         if self.compound_edit_scope.is_some(){rows.insert(0,action("exit-compound","Return to Parent Timeline".into(),Glyph::Fold,"",true));}
-        else if concat_project::drag_edit::group_of(clip).is_some() {
-            rows.insert(0,action("enter-compound","Edit Compound Contents".into(),Glyph::Fold,"",!locked));
-            rows.insert(0,action("collapse-group","Create Compound Clip".into(),Glyph::Fold,"",!locked));
+        else {
+            let ids = self.scoped_group_selection(&self.selection);
+            let eligible = (2..=512).contains(&ids.len()) && ids.iter().all(|id|
+                self.clip(id).is_some_and(|c| !self.locked(&c.track_id)
+                    && self.timeline().track(&c.track_id).is_some_and(|t| t.visible)
+                    && ["canvasOwner", "gpuCaptionSource", "captionWords"].iter().all(|k| !c.extra.contains_key(*k))));
+            if eligible {
+                rows.insert(0,action("create-compound","Create Compound Clip".into(),Glyph::Fold,"",true));
+            }
         }
         if !cfg!(windows) {
             // The row opens the clip's local Enhance model in the inspector.
@@ -14867,10 +14902,22 @@ impl Studio {
             self.apply(Command::SetCompoundStyle{group_id,style:Some(Default::default()),locked_tracks});return;
         }
         if self.scoped_collapsed(&clip).is_some()
-            && !matches!(action,"expand-group"|"collapse-parent-group"|"copy"|"duplicate"|"delete"|"ripple-delete"){
+            && !matches!(action,"expand-group"|"collapse-parent-group"|"copy"|"duplicate"|"delete"|"ripple-delete"|"split"){
             self.notify("Open the compound clip before editing its contents",true);return;
         }
         match action {
+            "create-compound" => {
+                self.clip_cancelled();
+                let ids = self.scoped_group_selection(&self.selection);
+                let locked_tracks = self.timeline().tracks.iter()
+                    .filter(|t| !t.visible || self.locked(&t.id)).map(|t| t.id.clone()).collect();
+                match self.apply_result(Command::SetClipGroupCollapsed {
+                    clip_ids: ids.clone(), locked_tracks, collapsed: true,
+                }) {
+                    Ok(_) => self.selection = ids,
+                    Err(error) => self.notify(&error, true),
+                }
+            }
             "collapse-group"|"expand-group"|"collapse-parent-group"=>{
                 self.selection=vec![id.to_owned()];self.set_compound_collapsed(action!="expand-group");
             }

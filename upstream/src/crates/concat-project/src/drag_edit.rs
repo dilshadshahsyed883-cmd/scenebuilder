@@ -31,7 +31,9 @@ pub fn collapsed_group_ids(clip:&Clip)->Vec<String>{
     group_ancestors(clip).into_iter().chain(group_of(clip)).filter(|g|is_group_collapsed(clip,g)).map(str::to_owned).collect()
 }
 pub fn set_collapsed_group_ids(clip:&mut Clip,ids:Vec<String>){
-    let ids=ids.into_iter().filter(|g|clip_in_group(clip,g)).collect::<Vec<_>>();
+    // Persist in hierarchy order, dropping duplicates and stale identities.
+    let ids=group_ancestors(clip).into_iter().chain(group_of(clip))
+        .filter(|g|ids.iter().any(|id|id.as_str()==*g)).map(str::to_owned).collect::<Vec<_>>();
     let outer=group_of(clip).is_some_and(|g|ids.iter().any(|id|id==g));
     clip.extra.remove(COLLAPSED_GROUP_KEY);
     if outer{clip.extra.insert(COLLAPSED_GROUP_KEY.into(),serde_json::Value::Bool(true));}
@@ -44,14 +46,22 @@ pub fn group_collapsed(clip:&Clip)->bool{visible_compound_group(clip).is_some()}
 /// A compound is a view of existing clips, not a flattened render.
 pub fn compound_anchor<'a>(timeline: &'a crate::model::Timeline, group: &str) -> Option<(&'a Clip,f64,f64,usize)> {
     let members: Vec<_>=timeline.clips.iter().filter(|c|clip_in_group(c,group)).collect();
-    if members.len()<2 {return None;}
-    let start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
-    let end=members.iter().map(|c|c.start+c.duration).fold(0.0_f64,f64::max);
-    let anchor=members.iter().filter(|c|(c.start-start).abs()<EPS)
+    if members.is_empty() {return None;}
+    let content_start=members.iter().map(|c|c.start).fold(f64::INFINITY,f64::min);
+    let node=crate::compound::nodes(timeline).ok()?.remove(group)?;
+    let start=node.origin;
+    let end=start+node.duration;
+    // The anchor is a stable member identity, not the parent time window.
+    // Prefer a member intersecting the visible window after a parent trim.
+    let anchor=members.iter().filter(|c|c.start<end-EPS&&c.start+c.duration>start+EPS)
         .filter(|c|timeline.tracks.iter().any(|t|t.id==c.track_id&&t.visible))
         .filter(|c|!timeline.clips.iter().any(|other|other.track_id==c.track_id&&!clip_in_group(other,group)
             &&other.start<end-EPS&&other.start+other.duration>start+EPS))
-        .max_by_key(|c|timeline.tracks.iter().position(|t|t.id==c.track_id).unwrap_or(0))?;
+        .max_by(|a,b| {
+            let rank=|c:&Clip|timeline.tracks.iter().position(|t|t.id==c.track_id).unwrap_or(0);
+            let original=|c:&Clip|(c.start-content_start).abs()<EPS;
+            original(a).cmp(&original(b)).then_with(||rank(a).cmp(&rank(b))).then_with(||b.id.cmp(&a.id))
+        })?;
     Some(((*anchor).as_ref(),start,end-start,members.len()))
 }
 pub fn group_of(clip: &Clip) -> Option<&str> {
@@ -90,10 +100,12 @@ pub fn validate_group_motion(before: &Project, after: &Project) -> Result<(), Co
     let after_by_id: HashMap<_,_> = after.active().clips.iter().map(|c| (c.id.as_str(),c.as_ref())).collect();
     let mut offsets = HashMap::<&str,f64>::new();
     for old in &before.active().clips {
-        if let (Some(group),Some(new)) = (group_of(old),after_by_id.get(old.id.as_str())) {
+        if let Some(new) = after_by_id.get(old.id.as_str()) {
             let delta = new.start-old.start;
-            if let Some(first)=offsets.insert(group,delta) {
-                if (first-delta).abs()>EPS {return Err(refuse("This edit would separate a clip group; ungroup first"));}
+            for group in group_ancestors(old).into_iter().chain(group_of(old)) {
+                if let Some(first)=offsets.insert(group,delta) {
+                    if (first-delta).abs()>EPS {return Err(refuse("This edit would separate a clip group; ungroup first"));}
+                }
             }
         }
     }
@@ -215,10 +227,13 @@ pub(crate) fn collisions(project: &Project, touched: Option<&HashSet<String>>) -
         if !clip.start.is_finite()
             || clip.start < -EPS
             || !clip.duration.is_finite()
-            || clip.duration <= 0.0
+            || clip.duration < crate::model::ranges::MIN_CLIP_DURATION
+            || !end(clip).is_finite()
+            || end(clip)>crate::model::ranges::MAX_TIME
         {
             return Err(refuse("Invalid drag geometry"));
         }
+        if project.active().track(&clip.track_id).is_none(){return Err(CommandError::TrackGone);}
         if touched.is_none_or(|tracks| tracks.contains(&clip.track_id)) {
             lanes.entry(&clip.track_id).or_default().push(clip);
         }
@@ -359,7 +374,7 @@ fn calculate(
         if !selected.insert(wanted.clip_id.clone()) {
             return Err(refuse("The drag selection contains a duplicate clip"));
         }
-        if !wanted.start.is_finite() || wanted.start < 0.0 {
+        if !wanted.start.is_finite() || wanted.start < 0.0 || wanted.start>crate::model::ranges::MAX_TIME {
             return Err(CommandError::NotANumber);
         }
         let clip: Clip = clip_index.get(wanted.clip_id.as_str()).ok_or(CommandError::MediaGone)?.as_ref().clone();
@@ -373,8 +388,9 @@ fn calculate(
             .iter()
             .position(|t| t.id == wanted.track_id)
             .ok_or(CommandError::TrackGone)?;
-        if locked(&timeline.tracks[from], request) || locked(&timeline.tracks[to], request) {
-            return Err(refuse("Drag touches a locked track"));
+        if locked(&timeline.tracks[from], request) || locked(&timeline.tracks[to], request)
+            || !timeline.tracks[from].visible || !timeline.tracks[to].visible {
+            return Err(refuse("Drag touches a hidden or locked track"));
         }
         if clip.kind != ClipKind::Audio && typed_audio(&timeline.tracks[to]) {
             return Err(refuse(
@@ -586,11 +602,7 @@ fn calculate(
             .map(|c| c.as_ref().clone())
             .collect();
         for clip in &split {
-            if clip.speed_curve.is_some() {
-                return Err(refuse(
-                    "Split a variable-speed destination clip explicitly before ripple insertion",
-                ));
-            }
+            // Native SplitClips now preserves the exact variable-speed source map.
             if destination_start - clip.start <= crate::model::ranges::MIN_CLIP_DURATION
                 || end(clip) - destination_start <= crate::model::ranges::MIN_CLIP_DURATION
             {
@@ -608,15 +620,17 @@ fn calculate(
         )?;
         let mut tails = HashMap::new();
         for original in &split {
-            if let Some(tail) = staged
-                .active()
-                .clips
-                .iter()
-                .find(|c| !before_ids.contains(&c.id) && c.track_id == original.track_id)
-            {
-                tails.insert(original.id.clone(), tail.id.clone());
-                created_ids.push(tail.id.clone());
+            let mut candidates=staged.active().clips.iter().filter(|c|
+                !before_ids.contains(&c.id) && c.track_id==original.track_id
+                && c.media_id==original.media_id && c.kind==original.kind
+                && (c.start-destination_start).abs()<=EPS
+                && (end(c)-end(original)).abs()<=EPS);
+            let tail=candidates.next().ok_or_else(||refuse("Ripple split did not produce the expected tail"))?;
+            if candidates.next().is_some() || tails.values().any(|id|id==&tail.id){
+                return Err(refuse("Ripple split produced ambiguous tail identities"));
             }
+            tails.insert(original.id.clone(),tail.id.clone());
+            created_ids.push(tail.id.clone());
         }
         for clip in &mut staged.active_mut().clips {
             if clip.start >= destination_start - EPS {
@@ -646,6 +660,12 @@ fn calculate(
         }
         clip.track_id = target.track_id.clone();
         clip.start = destination_start + (target.start - requested_start);
+        if request.duplicate {
+            if let Some(original)=clip.extra.get_mut("canvasOriginal").and_then(serde_json::Value::as_object_mut){
+                original.insert("id".into(),serde_json::json!(clip.id));
+                original.insert("trackId".into(),serde_json::json!(clip.track_id));
+            }
+        }
         selected_ids.push(clip.id.clone());
         staged.active_mut().clips.push(Arc::new(clip));
     }
@@ -776,6 +796,32 @@ mod tests {
         let mut mint = IdMint::default();
         mint.adopt_project(p);
         mint
+    }
+
+    #[test]
+    fn collapsed_metadata_is_canonical_and_discards_stale_ids() {
+        let mut p = fixture();
+        let c = Arc::make_mut(&mut p.active_mut().clips[0]);
+        c.extra.insert(GROUP_KEY.into(), serde_json::json!("outer"));
+        set_group_ancestors(c, vec!["inner".into()]);
+        set_collapsed_group_ids(c, vec!["outer".into(), "stale".into(), "inner".into(), "outer".into()]);
+        assert_eq!(c.extra.get(COLLAPSED_GROUPS_KEY), Some(&serde_json::json!(["inner", "outer"])));
+        assert_eq!(visible_compound_group(c), Some("outer"));
+    }
+
+    #[test]
+    fn nested_group_geometry_rejects_partial_displacement() {
+        let mut p = fixture();
+        for c in p.active_mut().clips.iter_mut().take(2) {
+            let c = Arc::make_mut(c);
+            c.extra.insert(GROUP_KEY.into(), serde_json::json!("outer"));
+            set_group_ancestors(c, vec!["inner".into()]);
+        }
+        let mut after = p.clone();
+        Arc::make_mut(&mut after.active_mut().clips[0]).start += 1.0;
+        assert!(validate_group_motion(&p, &after).is_err());
+        Arc::make_mut(&mut after.active_mut().clips[1]).start += 1.0;
+        assert!(validate_group_motion(&p, &after).is_ok());
     }
 
     #[test]

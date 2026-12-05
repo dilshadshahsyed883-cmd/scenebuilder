@@ -407,7 +407,7 @@ class Picture:
         return length / FPS * speed_consumed(self.speed_curve, frames / length)
 
     def progress(self, index):
-        timing = self.compound_timing if self.compound_timing is not None else self.key_timing
+        timing = self.key_timing if self.key_timing is not None else self.compound_timing
         if timing is not None:
             start, duration = timing
             fraction = min(max((index / FPS - start) / duration, 0), 1)
@@ -465,6 +465,8 @@ class Sound:
     speed_curve: tuple = ()
     # Standalone audio is independent of the 30 fps picture clock.
     start_sample: int | None = None
+    # Absolute half-open sample window of the activated parent ancestry.
+    compound_window: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -506,12 +508,15 @@ def _compound_plan(timeline, track_order):
     members (including audio/hidden clips), rank from visual members, and
     activate only explicitly styled parents. No source media is synthesized.
     """
-    if "concatCompoundStylesV1" not in timeline:
-        return {}, {}
-    styles = timeline["concatCompoundStylesV1"]
+    styles = timeline.get("concatCompoundStylesV1", {})
+    geometries = timeline.get("concatCompoundGeometryV1", {})
     if not isinstance(styles, dict) or len(styles) > 512:
         raise ValueError("Invalid compound parent styles")
-    nodes, paths = {}, {}
+    if not isinstance(geometries, dict) or len(geometries) > 512:
+        raise ValueError("Invalid compound parent geometries")
+    if not styles and not geometries:
+        return {}, {}
+    nodes, paths, member_windows = {}, {}, {}
     for clip in timeline["clips"]:
         inner = clip.get("concatClipGroupAncestors", [])
         # Match strict native admission for explicit compound documents.
@@ -533,13 +538,37 @@ def _compound_plan(timeline, track_order):
         end = start + positive_time(clip.get("duration"), "compound child duration")
         for i, ident in enumerate(ids):
             parent = ids[i+1] if i+1 < len(ids) else None
-            node = nodes.setdefault(ident, [parent, start, end, -1])
+            member_windows.setdefault(ident, []).append((start, end))
+            if len(member_windows[ident]) > 512:
+                raise ValueError("Compound exceeds 512 members")
+            node = nodes.setdefault(ident, [parent, start, end, -1, -1])
             if node[0] != parent:
                 raise ValueError("Compound node has multiple parents")
             node[1] = min(node[1], start)
             node[2] = max(node[2], end)
+            rank = track_order[clip["trackId"]]
+            node[4] = max(node[4], rank)
             if clip["kind"] != "audio":
-                node[3] = max(node[3], track_order[clip["trackId"]])
+                node[3] = max(node[3], rank)
+    # Validate the same persisted geometry records as the native model.
+    # A geometry-only group gets a neutral render descriptor, not a saved style.
+    styles = dict(styles)
+    for ident, geometry in geometries.items():
+        if (not isinstance(ident, str) or not 1 <= len(ident) <= 128
+                or not isinstance(geometry, dict) or set(geometry) != {"start", "duration"}):
+            raise ValueError("Invalid compound parent geometry")
+        start = number(geometry["start"], "compound parent start")
+        duration = number(geometry["duration"], "compound parent duration")
+        end = start + duration
+        if start < 0 or duration < 1 / 60 or end > 360000:
+            raise ValueError("Invalid compound parent time window")
+        if ident not in nodes:
+            continue
+        if not any(a < end - 1e-9 and b > start + 1e-9
+                   for a, b in member_windows[ident]):
+            raise ValueError("Compound parent window does not intersect its contents")
+        nodes[ident][1:3] = [start, end]
+        styles.setdefault(ident, {})
     parents = {}
     bounds = {"scale": (.01, 100), "offsetX": (-10, 10), "offsetY": (-10, 10),
               "rotation": (-36000, 36000), "opacity": (0, 1),
@@ -547,11 +576,13 @@ def _compound_plan(timeline, track_order):
     allowed = {"concat.box-blur", "concat.gaussian-blur", MOTION_BLUR, ANIMATION_BLUR,
                ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *CINEMATIC_LUT_IDS, *PARTICLE_IDS}
     for ident, style in styles.items():
-        if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask", "motion"}:
+        if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask", "motion", "animationClock"}:
             raise ValueError(f"Invalid compound parent style {ident}")
         if ident not in nodes:
             continue
-        _, start, end, rank = nodes[ident]
+        _, start, end, rank, audio_rank = nodes[ident]
+        if rank < 0:
+            rank = audio_rank
         if rank < 0:
             continue
         def checked(key, value):
@@ -598,11 +629,23 @@ def _compound_plan(timeline, track_order):
                 raise ValueError("Invalid compound effect")
             if effect.get("enabled", True) and effect["id"] not in allowed:
                 raise ValueError(f"Unsupported CUDA compound effect {effect['id']}")
-        span = FrameSpan(floor(start * FPS + .5), floor(end * FPS + .5))
+        # Native visibility is half-open at the actual timeline sample time.
+        # A sub-frame window can legitimately contain no 30 fps sample.
+        clock = style.get("animationClock")
+        animation_start, animation_duration = start, end-start
+        if clock is not None:
+            if not isinstance(clock, dict) or set(clock) != {"offset", "duration"}:
+                raise ValueError("Invalid compound animation clock")
+            offset = number(clock["offset"], "compound animation offset")
+            animation_duration = number(clock["duration"], "compound animation duration")
+            if abs(offset) > 360000 or not 1 / 60 <= animation_duration <= 360000:
+                raise ValueError("Invalid compound animation clock")
+            animation_start += offset
+        span = FrameSpan(floor(start * FPS + .5), max(floor(start * FPS + .5) + 1, floor(end * FPS + .5)))
         parent = Picture(ident, "compound", None, span, 0, 1, constants,
                          {name: sorted(points.values()) for name, points in keys.items()},
-                         filters_for({"id": ident, "videoEffects": effects}, start, end-start),
-                         compound_timing=(start, end-start), mask=mask,
+                         filters_for({"id": ident, "videoEffects": effects}, animation_start, animation_duration),
+                         compound_timing=(start, end-start), key_timing=(animation_start, animation_duration), mask=mask,
                          mask_keys={name: sorted(points.values()) for name, points in mask_keys.items()})
         parents[ident] = (rank, parent)
     paths = {ident: tuple(g for g in reversed(ids) if g in parents)
@@ -1323,6 +1366,27 @@ def _plan_project(document, timeline, resolve_media):
                          "wipe-right": "concat.linear-wipe"}.get(ident, ident)
             span = incoming.span
             duration = positive_time(spec.get("duration", 1), "transition")
+            old_path = compound_paths.get(previous.id, ())
+            new_path = compound_paths.get(incoming.id, ())
+            common = 0
+            for a, b in zip(old_path, new_path):
+                if a != b:
+                    break
+                common += 1
+            seam = span.start / FPS
+            valid = True
+            for parent in old_path[common:]:
+                start, length = compound_parents[parent][1].compound_timing
+                valid &= abs(start + length - seam) <= .5 / FPS + 1e-9
+                duration = min(duration, length)
+            for parent in new_path[common:]:
+                start, length = compound_parents[parent][1].compound_timing
+                valid &= abs(start - seam) <= .5 / FPS + 1e-9
+                duration = min(duration, length)
+            if not valid or duration <= 0:
+                # The leaf cut is orphaned by an independent parent window,
+                # matching native cut and derived SFX admission.
+                continue
             intensity = (None if "intensity" not in spec else
                          number(spec["intensity"], f"GPU transition intensity on {incoming.id}"))
             if intensity is not None and not 0 <= intensity <= 1:
@@ -1372,6 +1436,19 @@ def _plan_project(document, timeline, resolve_media):
             raise ValueError(f"GPU transition on {cut.incoming.id} overlaps another transition")
         if cut.extend_audio:
             _native_cut_audio(sounds, cut)
+    # Apply after transition audio extensions, preserving the authored
+    # source clock and gain/fade envelope.
+    for ident, sound in list(sounds.items()):
+        ancestry = compound_paths.get(ident, ())
+        if not ancestry:
+            continue
+        windows = [compound_parents[parent][1].compound_timing for parent in ancestry]
+        first = ceil(max(start for start, _ in windows) * 48_000)
+        last = ceil(min(start + duration for start, duration in windows) * 48_000)
+        if last <= first:
+            del sounds[ident]
+        else:
+            sounds[ident] = replace(sound, compound_window=(first, last))
     if not captions and not any(clip.kind in ("image", "video", "shape")
                                 for lane in sorted_lanes for clip in lane):
         raise ValueError("The active timeline contains no visible video, images, shapes or text")

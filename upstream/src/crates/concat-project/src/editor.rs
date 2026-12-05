@@ -320,22 +320,6 @@ impl Editor {
             self.mint = before_mint;
             return Err(error);
         }
-        // A styled parent needs at least two members to remain selectable.
-        // Do not silently strand its appearance on an inaccessible singleton.
-        // Full deletion and explicit ungrouping remain valid (zero members).
-        let stranded = self.project.timelines.iter().any(|timeline| {
-            let Some(old) = before.timelines.iter().find(|t| t.id == timeline.id) else { return false; };
-            let Ok(styles) = crate::compound::parent_styles(timeline) else { return false; };
-            styles.keys().any(|id| {
-                old.clips.iter().filter(|c| crate::compound::contains(c,id)).take(2).count() == 2
-                    && timeline.clips.iter().filter(|c| crate::compound::contains(c,id)).take(2).count() == 1
-            })
-        });
-        if stranded {
-            self.project = before;
-            self.mint = before_mint;
-            return Err(CommandError::UnsafeEdit { reason: "Keep at least two members in a styled compound; ungroup it first".into() });
-        }
         // Validate the final hierarchy after structural changes, including
         // scoped paste/duplication and reparenting. Never publish a timeline
         // the shared desktop/CUDA render contract would refuse.

@@ -680,15 +680,25 @@ fn resolve_transitions_with_audio(
                 && other.track == clip.track
                 && (other.start + other.duration - clip.start).abs() < frame / 2.0
         });
-        match outgoing {
-            Some(outgoing) if outgoing != incoming => cuts.push(Cut {
-                incoming,
-                outgoing,
-                kind: transition.kind.clone(),
-                duration: transition.duration.max(0.0),
-                params: transition.params.clone(),
-            }),
-            _ => {}
+        if let Some(outgoing)=outgoing.filter(|i|*i!=incoming){
+            let previous=&clips[outgoing];
+            let common=previous.compound_path.iter().zip(&clip.compound_path)
+                .take_while(|(a,b)|a.id==b.id).count();
+            let seam=clip.start+origin;
+            let mut duration=transition.duration.max(0.0);
+            let mut valid=true;
+            for parent in &previous.compound_path[common..]{
+                valid &= (parent.origin+parent.duration-seam).abs()<frame/2.0;
+                duration=duration.min(parent.duration);
+            }
+            for parent in &clip.compound_path[common..]{
+                valid &= (parent.origin-seam).abs()<frame/2.0;
+                duration=duration.min(parent.duration);
+            }
+            if valid && duration>0.0{
+                cuts.push(Cut{incoming,outgoing,kind:transition.kind.clone(),
+                    duration,params:transition.params.clone()});
+            }
         }
     }
 
@@ -1334,7 +1344,7 @@ pub fn render_on(
         } else {
             reporter.cancelled()?;
             reporter.emit(0, total_frames, "mixing audio");
-            let mix: Vec<AudioClip> = sound.iter().flat_map(|clip| audio_pieces(clip)).collect();
+            let mix: Vec<AudioClip> = sound.iter().flat_map(|clip| audio_pieces_at(clip,request.effect_time_offset)).collect();
             audio::mix_timeline_to_file(&mix, timeline_end, &mixed).map_err(|error| error.to_string())?;
 
             reporter.cancelled()?;
@@ -1366,6 +1376,35 @@ fn volume_track(clip: &ExportClip) -> AnimTrack {
 /// into pieces of constant rate, each at the mean of its stretch of the
 /// curve and starting where the curve says the source had got to.
 pub fn audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
+    audio_pieces_at(clip,0.0)
+}
+
+fn audio_pieces_at(clip:&ExportClip,offset:f64)->Vec<AudioClip>{
+    let mut pieces=unwindowed_audio_pieces(clip);
+    if clip.compound_path.is_empty(){return pieces;}
+    let start=clip.compound_path.iter().map(|p|p.origin-offset).fold(f64::NEG_INFINITY,f64::max);
+    let end=clip.compound_path.iter().map(|p|p.origin+p.duration-offset).fold(f64::INFINITY,f64::min);
+    pieces.retain_mut(|piece|{
+        let from=(start-piece.start).max(0.0);
+        let to=(end-piece.start).min(piece.duration);
+        if to<=from{return false;}
+        if from>0.0||to<piece.duration{
+            // Gate after source processing, without restarting the original
+            // volume envelope or altering source consumption.
+            let origin=(piece.start*48000.0).round() as i64;
+            let first=((start*48000.0).ceil() as i64).saturating_sub(origin).max(0);
+            let last=((end*48000.0).ceil() as i64).saturating_sub(origin)
+                .min((piece.duration*48000.0).round() as i64);
+            if last<=first{return false;}
+            if !piece.filter_chain.is_empty(){piece.filter_chain.push(',');}
+            piece.filter_chain.push_str(&format!("aresample=48000,aeval=exprs='val(ch)*gte(n,{first})*lt(n,{last})'"));
+        }
+        true
+    });
+    pieces
+}
+
+fn unwindowed_audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
     let chain = clip.filter_chain.clone();
     let track = volume_track(clip);
     let Some(curve) = SpeedCurve::new(&clip.speed_curve) else {
@@ -2166,6 +2205,11 @@ fn partition_compound_transitions(
     }
     Ok((root,scoped))
 }
+fn compound_window_active(spec:&concat_project::compound::CompoundRenderSpec,time:Rational)->bool{
+    let Some(start)=Rational::approximate(spec.origin)else{return false;};
+    let Some(duration)=Rational::approximate(spec.duration).filter(|duration|*duration>Rational::ZERO)else{return false;};
+    time>=start&&time<start+duration
+}
 fn resolve_compound_plan(
     compositor:&mut dyn Compositor,plan:&FramePlan,paths:&CompoundPaths,treatments:&[Treatment],scoped:&[ScopedCompoundTransition],local_time:Rational,frame:Rational,
 )->Result<FramePlan,String>{
@@ -2179,8 +2223,10 @@ fn resolve_compound_plan(
     fn parent_layer(spec:&CompoundRenderSpec,time:Rational,shutter:(Rational,f64))->Result<PlannedLayer,String>{
         spec.style.validate().map_err(|e|e.to_string())?;
         let start=Rational::approximate(spec.origin).ok_or("Invalid compound start")?;
-        let duration=Rational::approximate(spec.duration).filter(|d|*d>Rational::ZERO).ok_or("Invalid compound duration")?;
-        let mut clip=Clip::new(MediaRef::new(""),start,duration);
+        let clock=spec.animation_clock();
+        let animation_start=Rational::approximate(spec.origin+clock.offset).ok_or("Invalid compound animation start")?;
+        let duration=Rational::approximate(clock.duration).filter(|d|*d>Rational::ZERO).ok_or("Invalid compound animation duration")?;
+        let mut clip=Clip::new(MediaRef::new(""),animation_start,duration);
         let style=&spec.style;
         let base=|prop:KeyProperty,value:f64,neutral:f64|if style.keys.iter().any(|k|k.property==prop){neutral}else{value};
         clip.transform=Transform{scale:base(KeyProperty::Scale,style.scale,1.0),offset_x:base(KeyProperty::OffsetX,style.offset_x,0.0),
@@ -2211,6 +2257,13 @@ fn resolve_compound_plan(
     struct Entry<'a>{track:usize,start:f64,path:&'a [CompoundRenderSpec],leaf:Leaf<'a>}
     fn descend(rows:&[Entry<'_>],depth:usize,time:Rational,local_time:Rational,budget:&mut usize,shutter:(Rational,f64))->Result<Vec<CompoundLayer>,String>{
         if depth>16{return Err("Compound render depth exceeds 16".into());}
+        // A parent owns an independent visible window. Exclude its children
+        // outside that window before grouping, transitions or treatments run.
+        let active_rows:Vec<_>=rows.iter().copied().filter(|row|
+            row.path.get(depth).is_none_or(|parent|compound_window_active(parent,time))
+        ).collect();
+        let rows=active_rows.as_slice();
+        if rows.is_empty(){return Ok(Vec::new());}
         *budget=(*budget).checked_sub(rows.len().max(1)).ok_or("Compound transition planning budget exceeded")?;
         // Build the highest active boundary first. Lower independent cuts
         // become part of both prefix variants, while higher layers retain
@@ -4114,6 +4167,18 @@ mod tests {
 
         let untouched = clip("video", 0, 0.0, 2.0, 0.0);
         assert_eq!(resolve::planned_geometry(&untouched), None);
+    }
+
+    #[test]
+    fn compound_parent_window_gates_children_at_exact_frame_boundaries() {
+        let spec=concat_project::compound::CompoundRenderSpec{
+            id:"g".into(),origin:2.0,duration:3.0,track:0,
+            style:concat_project::compound::CompoundStyle::default(),
+        };
+        assert!(!compound_window_active(&spec,Rational::from_int(1)));
+        assert!(compound_window_active(&spec,Rational::from_int(2)));
+        assert!(compound_window_active(&spec,Rational::from_int(4)));
+        assert!(!compound_window_active(&spec,Rational::from_int(5)));
     }
 
     #[test]
