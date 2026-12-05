@@ -22,6 +22,10 @@ fn invalid_geometry()->CommandError {
 
 /// Copying detached audio without its source would silently clear the link
 /// during ID remapping. Require copied audio dependencies to travel with video.
+fn copy_group_path(clip:&Clip)->Vec<&str>{
+    crate::drag_edit::group_ancestors(clip).into_iter()
+        .chain(crate::drag_edit::group_of(clip)).collect()
+}
 fn validate_copy_dependencies(copies:&[Clip])->Result<(),CommandError>{
     let by_id:std::collections::HashMap<&str,&Clip>=copies.iter()
         .map(|clip|(clip.id.as_str(),clip)).collect();
@@ -30,8 +34,11 @@ fn validate_copy_dependencies(copies:&[Clip])->Result<(),CommandError>{
         let Some(source)=by_id.get(source_id)else{
             return Err(CommandError::UnsafeEdit{reason:"Copy detached audio together with its linked video source".into()});
         };
-        if clip.kind!=ClipKind::Audio||source.kind!=ClipKind::Video||clip.track_id==source.track_id{
-            return Err(CommandError::UnsafeEdit{reason:"Detached audio copy must retain a distinct linked video source".into()});
+        if clip.kind!=ClipKind::Audio||source.kind!=ClipKind::Video||clip.track_id==source.track_id
+            ||clip.start<source.start-1e-6
+            ||clip.start+clip.duration>source.start+source.duration+1e-6
+            ||copy_group_path(clip)!=copy_group_path(source){
+            return Err(CommandError::UnsafeEdit{reason:"Detached audio copy must remain contained by its video in the same compound".into()});
         }
     }
     Ok(())
@@ -1557,6 +1564,11 @@ mod timeline_guard_tests {
         let mut audio=Clip::blank("audio","T2",ClipKind::Audio,"audio-media",0.5,1.5);
         audio.detached_from=Some("video".into());
         assert!(validate_copy_dependencies(&[audio.clone()]).is_err());
-        assert!(validate_copy_dependencies(&[video,audio]).is_ok());
+        assert!(validate_copy_dependencies(&[video.clone(),audio.clone()]).is_ok());
+        let mut outside=audio.clone();outside.start=3.5;outside.duration=1.0;
+        assert!(validate_copy_dependencies(&[video.clone(),outside]).is_err());
+        let mut wrong_path=audio.clone();
+        wrong_path.extra.insert(crate::drag_edit::GROUP_KEY.into(),serde_json::json!("other"));
+        assert!(validate_copy_dependencies(&[video,wrong_path]).is_err());
     }
 }
