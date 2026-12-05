@@ -964,7 +964,7 @@ pub fn compound_motion_style(style:&concat_project::compound::CompoundStyle,dura
     let command=if mode=="unified"{
         use concat_project::unified_motion::{self,Phase};
         let settings=raw["settings"].as_object()
-            .filter(|m|m.contains_key("phase")&&m.keys().all(|key|key=="phase"||key=="speed"))
+            .filter(|m|m.contains_key("phase")&&m.keys().all(|key|key.as_str()=="phase"||key.as_str()=="speed"))
             .ok_or_else(||invalid("Supply the animation phase and optional speed"))?;
         let phase=settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
         let speed=settings.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
@@ -1941,7 +1941,7 @@ pub trait NativeEditor {
                 let index=op["presetIndex"].as_i64().and_then(|n|i32::try_from(n).ok());
                 let (phase,speed)=if current{
                     let settings=op["settings"].as_object()
-                        .filter(|m|m.contains_key("phase")&&m.keys().all(|key|key=="phase"||key=="speed"))
+                        .filter(|m|m.contains_key("phase")&&m.keys().all(|key|key.as_str()=="phase"||key.as_str()=="speed"))
                         .ok_or_else(||invalid("Supply the animation phase and optional speed"))?;
                     let phase=settings.get("phase").and_then(Value::as_str).and_then(Phase::parse).ok_or_else(||invalid("Choose in, out or combo"))?;
                     let speed=settings.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
