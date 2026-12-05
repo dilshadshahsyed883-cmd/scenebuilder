@@ -98,7 +98,8 @@ fn links(project: &Project, tracks: &[String], from: f64) -> Result<(), CommandE
                 .and_then(|id| timeline.clip(id))
             {
                 if (clip.end() > from || parent.end() > from)
-                    && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id) {
+                    && tracks.contains(&clip.track_id) != tracks.contains(&parent.track_id)
+                {
                     return Err(refused(
                         "Include source and linked caption/canvas tracks in the ripple scope",
                     ));
@@ -2222,15 +2223,38 @@ mod safety_tests {
         let mut mint = IdMint::default();
         mint.adopt_project(&p);
         let ids = vec!["c0".into(), "c1".into()];
-        apply(&mut p, &mut mint, Command::SetClipGroupCollapsed {
-            clip_ids: ids.clone(), locked_tracks: vec![], collapsed: true,
-        }).unwrap();
+        apply(
+            &mut p,
+            &mut mint,
+            Command::SetClipGroupCollapsed {
+                clip_ids: ids.clone(),
+                locked_tracks: vec![],
+                collapsed: true,
+            },
+        )
+        .unwrap();
         assert_eq!(crate::compound::parent_styles(p.active()).unwrap().len(), 1);
-        apply(&mut p, &mut mint, Command::SetClipGroup {
-            clip_ids: ids, locked_tracks: vec![], grouped: false,
-        }).unwrap();
-        assert!(crate::compound::parent_styles(p.active()).unwrap().is_empty());
-        assert!(p.active().clips.iter().all(|c| crate::drag_edit::group_of(c).is_none()));
+        apply(
+            &mut p,
+            &mut mint,
+            Command::SetClipGroup {
+                clip_ids: ids,
+                locked_tracks: vec![],
+                grouped: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            crate::compound::parent_styles(p.active())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            p.active()
+                .clips
+                .iter()
+                .all(|c| crate::drag_edit::group_of(c).is_none())
+        );
     }
 
     #[test]
@@ -2250,9 +2274,16 @@ mod safety_tests {
 
     #[test]
     fn ungroup_requires_explicit_reset_of_parent_window() {
-        let mut p=Project::new();
-        for (id,start) in [("a",0.0),("b",2.0)] {
-            p.active_mut().clips.push(Arc::new(Clip::blank(id,"T1",ClipKind::Image,"still",start,2.0)));
+        let mut p = Project::new();
+        for (id, start) in [("a", 0.0), ("b", 2.0)] {
+            p.active_mut().clips.push(Arc::new(Clip::blank(
+                id,
+                "T1",
+                ClipKind::Image,
+                "still",
+                start,
+                2.0,
+            )));
         }
         let mut mint = IdMint::default();
         mint.adopt_project(&p);
@@ -2261,7 +2292,7 @@ mod safety_tests {
             locked_tracks: vec![],
             grouped,
         };
-        apply(&mut p,&mut mint,set(true)).unwrap();
+        apply(&mut p, &mut mint, set(true)).unwrap();
         let id = crate::drag_edit::group_of(p.active().clip("a").unwrap())
             .unwrap()
             .to_owned();
@@ -2276,10 +2307,10 @@ mod safety_tests {
         )
         .unwrap();
         let before = p.clone();
-        assert!(apply(&mut p,&mut mint,set(false)).is_err());
+        assert!(apply(&mut p, &mut mint, set(false)).is_err());
         assert_eq!(p, before);
         crate::compound::set_parent_geometry(&mut p, &id, None, &[]).unwrap();
-        apply(&mut p,&mut mint,set(false)).unwrap();
+        apply(&mut p, &mut mint, set(false)).unwrap();
         assert!(
             p.active()
                 .clips
