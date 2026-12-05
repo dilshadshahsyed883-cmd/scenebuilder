@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn a_clip_flattens_with_its_media_and_track_facts() {
-        let (editor, _, _) = project_with_clip();
+        let (editor, _, clip_id) = project_with_clip();
         let flat = flatten_timeline(editor.project(), None);
         assert_eq!(flat.len(), 1);
         let clip = &flat[0];
