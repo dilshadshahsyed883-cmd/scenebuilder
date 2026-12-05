@@ -1957,6 +1957,35 @@ mod singleton_tests {
     }
 
     #[test]
+    fn splitting_a_parent_rebinds_transition_to_the_right_side_boundary(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut a=Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut b=Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
+        set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
+        p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        set_parent_transition(&mut p,Some("outer".into()),"left".into(),"right".into(),Some(transition.clone()),&[]).unwrap();
+        let before=p.active().clone();
+        let roots=split_roots(&before,&["a".into(),"b".into()],1.0).unwrap();
+        let mut after=before.clone();
+        after.clip_mut("a").unwrap().duration=1.0;
+        let mut right=before.clip("a").unwrap().clone();
+        right.id="a-right".into();right.start=1.0;right.duration=1.0;
+        after.clips.push(Arc::new(right));
+        let mut mint=IdMint::default();mint.adopt_project(&p);
+        finish_split(&before,&mut after,&mut mint,&roots,1.0).unwrap();
+        let records=parent_transitions(&after).unwrap();
+        assert_eq!(records.len(),1);
+        let record=records.get("right").unwrap();
+        assert_eq!(record.scope_id.as_deref(),Some("outer-new"));
+        assert_eq!(record.outgoing_id,"left-new");
+        assert_eq!(record.transition,transition);
+        assert!(parent_transition_boundary(&after,record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]).is_ok());
+    }
+
+    #[test]
     fn split_rejects_invalid_time() {
         let p = Project::new();
         for time in [f64::NAN, f64::INFINITY, -1.0] {
