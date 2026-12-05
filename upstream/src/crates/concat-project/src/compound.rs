@@ -1050,6 +1050,7 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     if roots.is_empty(){return Ok(None);}
     let old_nodes=nodes(before)?;
     let old_geometries=parent_geometries(before)?;
+    let old_transitions=parent_transitions(before)?;
     let mut crossing=BTreeMap::<String,(usize,usize)>::new();
     let mut right_clip=None;
     for c in &after.clips{
@@ -1094,10 +1095,10 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     write_parent_geometries(after,&geometries)?;
     let new_nodes=nodes(after)?;
     let mut styles=parent_styles(after)?;
-    for (old,new) in remap{
-        let Some(style)=styles.get(&old).cloned()else{continue;};
-        let original=old_nodes.get(&old).ok_or_else(||refused("Missing original compound"))?;
-        for id in [old,new]{
+    for (old,new) in &remap{
+        let Some(style)=styles.get(old).cloned()else{continue;};
+        let original=old_nodes.get(old).ok_or_else(||refused("Missing original compound"))?;
+        for id in [old.clone(),new.clone()]{
             let node=new_nodes.get(&id).ok_or_else(||refused("Missing split compound"))?;
             let mut windowed=style.clone();
             if let Some(clock)=style.animation_clock{
@@ -1115,6 +1116,41 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
     render_specs_with_styles(after,&styles)?;
     write_styles(after,&styles)?;
     nodes(after)?;
+    // A split may move one side of an existing parent boundary into a newly
+    // minted right-hand parent. Rebind the transition to the unique remapped
+    // surfaces/scope that still meet at the original seam; never leave a
+    // stale incoming-surface key behind.
+    let mut transitions=BTreeMap::new();
+    let candidates=|id:&str|->Vec<String>{
+        let mut values=vec![id.to_owned()];
+        if let Some(mapped)=remap.get(id){values.push(mapped.clone());}
+        values
+    };
+    for record in old_transitions.values(){
+        let scopes=match record.scope_id.as_deref(){
+            Some(id)=>candidates(id).into_iter().map(Some).collect::<Vec<_>>(),
+            None=>vec![None],
+        };
+        let mut rebound=None;
+        'candidate: for scope in &scopes{
+            for outgoing in candidates(&record.outgoing_id){
+                for incoming in candidates(&record.incoming_id){
+                    if transitions.contains_key(&incoming){continue;}
+                    let Ok(boundary)=parent_transition_boundary(after,scope.as_deref(),&outgoing,&incoming,&[])else{continue;};
+                    let Ok(a)=parent_surface(after,&outgoing)else{continue;};
+                    let Ok(b)=parent_surface(after,&incoming)else{continue;};
+                    if record.transition.duration>a.duration.min(b.duration)+1e-6{continue;}
+                    rebound=Some((boundary.scope_id,outgoing,incoming));
+                    break 'candidate;
+                }
+            }
+        }
+        if let Some((scope_id,outgoing_id,incoming_id))=rebound{
+            transitions.insert(incoming_id.clone(),ParentTransition{scope_id,outgoing_id,incoming_id,
+                transition:record.transition.clone()});
+        }
+    }
+    write_parent_transitions(after,&transitions)?;
     Ok(right_clip)
 }
 fn protected(c:&Clip)->bool{
