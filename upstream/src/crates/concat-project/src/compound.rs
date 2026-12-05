@@ -649,14 +649,67 @@ pub fn set_parent_style(project:&mut Project,id:&str,style:Option<CompoundStyle>
     write_styles(project.active_mut(),&styles)?;
     Ok(Outcome{created_id:None,applied:true})
 }
-fn validate_detached_audio_pair(t:&Timeline,audio:&Clip,source_id:&str,members:&HashSet<&str>)->Result<(),CommandError>{
-    let source=t.clip(source_id).filter(|clip|members.contains(clip.id.as_str()))
-        .ok_or_else(||refused("Include the linked video source in the compound"))?;
+fn validate_detached_audio_clips(audio:&Clip,source:&Clip)->Result<(),CommandError>{
     if audio.kind!=crate::model::ClipKind::Audio||source.kind!=crate::model::ClipKind::Video
         ||audio.track_id==source.track_id||path(audio)!=path(source)
         ||audio.start<source.start-1e-6
         ||audio.start+audio.duration>source.start+source.duration+1e-6{
         return Err(refused("Detached audio must remain inside its linked video in the same compound"));
+    }
+    Ok(())
+}
+fn validate_detached_audio_pair(t:&Timeline,audio:&Clip,source_id:&str,members:&HashSet<&str>)->Result<(),CommandError>{
+    let source=t.clip(source_id).filter(|clip|members.contains(clip.id.as_str()))
+        .ok_or_else(||refused("Include the linked video source in the compound"))?;
+    validate_detached_audio_clips(audio,source)
+}
+
+/// Shared dependency closure for clipboard and drag duplication. Every
+/// copied companion must retain its canonical source and timing contract.
+pub(crate) fn validate_copy_dependencies(copies:&[Clip])->Result<(),CommandError>{
+    let by_id:std::collections::HashMap<&str,&Clip>=copies.iter()
+        .map(|clip|(clip.id.as_str(),clip)).collect();
+    for clip in copies{
+        if let Some(source_id)=clip.detached_from.as_deref(){
+            let source=by_id.get(source_id).ok_or_else(||refused("Copy detached audio together with its linked video source"))?;
+            validate_detached_audio_clips(clip,source)?;
+        }
+        if let Some(owner_id)=clip.extra.get("canvasOwner"){
+            let owner_id=owner_id.as_str().filter(|id|!id.is_empty())
+                .ok_or_else(||refused("Invalid Canvas owner identity"))?;
+            let owner=by_id.get(owner_id).ok_or_else(||refused("Copy a Canvas companion together with its owner"))?;
+            if owner.id==clip.id||owner.extra.contains_key("canvasOwner")
+                ||(owner.start-clip.start).abs()>1e-6||(owner.duration-clip.duration).abs()>1e-6{
+                return Err(refused("Canvas companion must remain aligned with its owner"));
+            }
+            if matches!(clip.kind,crate::model::ClipKind::Video|crate::model::ClipKind::Image)
+                &&((owner.source_start-clip.source_start).abs()>1e-6
+                    ||(owner.speed-clip.speed).abs()>1e-6||owner.speed_curve!=clip.speed_curve){
+                return Err(refused("Canvas source companion must match its owner"));
+            }
+        }
+        if let Some(source_id)=clip.extra.get("gpuCaptionSource"){
+            let source_id=source_id.as_str().filter(|id|!id.is_empty())
+                .ok_or_else(||refused("Invalid caption source identity"))?;
+            let source=by_id.get(source_id).ok_or_else(||refused("Copy a linked caption together with its source"))?;
+            if clip.start<source.start-1e-6||clip.start+clip.duration>source.start+source.duration+1e-6{
+                return Err(refused("Caption must remain inside its linked source interval"));
+            }
+        }
+        if let Some(saved)=clip.extra.get("canvasOriginal"){
+            serde_json::from_value::<Clip>(saved.clone()).map_err(|_|refused("Invalid Canvas restoration snapshot"))?;
+        }
+        if clip.extra.contains_key("captionWords")&&clip.text.as_ref().is_none_or(|text|text.karaoke_words.is_empty()){
+            return Err(refused("Caption metadata has no canonical word timings"));
+        }
+        if let Some(text)=clip.text.as_ref().filter(|text|!text.karaoke_words.is_empty()){
+            text.validate_caption_words(clip.duration).map_err(|error|refused(&error))?;
+            if let Some(raw)=clip.extra.get("captionWords"){
+                if serde_json::to_value(&text.karaoke_words).ok().as_ref()!=Some(raw){
+                    return Err(refused("Caption timing metadata disagrees with canonical words"));
+                }
+            }
+        }
     }
     Ok(())
 }

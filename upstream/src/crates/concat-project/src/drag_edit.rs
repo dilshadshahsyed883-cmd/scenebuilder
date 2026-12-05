@@ -459,6 +459,9 @@ fn calculate(
             }
         }
     }
+    if request.duplicate {
+        crate::compound::validate_copy_dependencies(&moving)?;
+    }
     let requested_start = targets
         .iter()
         .map(|m| m.start)
