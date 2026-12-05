@@ -885,7 +885,7 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         .map(|p|p[0].3).collect();
     if segments.first().is_some_and(|p|p.0==Phase::Combo){seam_times.push(segments[0].2);}
     if let Some((Phase::Combo,_,first,end))=segments.last(){
-        let progress=(end-first)*slots.speed/COMBO_CYCLE_SECONDS;
+        let progress=(*end-*first)*slots.speed/COMBO_CYCLE_SECONDS;
         if (progress-1.0).abs()<1e-8{seam_times.push(*end);}
     }
     let seams:Vec<usize>=seam_times.iter()
@@ -1115,6 +1115,22 @@ mod phase_catalogue_tests {
         assert_eq!(segments[0].0,Phase::In);
         assert_eq!(segments[1].0,Phase::Out);
         assert!(segments[1].2<segments[0].3);
+    }
+
+    #[test]
+    fn shared_speed_changes_combo_cycle_duration_without_stretching(){
+        let slots=Slots{
+            entrance:Some(Slot{preset_index:8}),
+            out:Some(Slot{preset_index:41}),
+            combo:Some(Slot{preset_index:27}),
+            speed:2.0,
+        };
+        let (segments,_,_)=schedule_segments(10.0,&slots).unwrap();
+        let middle:Vec<_>=segments.iter().filter(|segment|segment.0==Phase::Combo).collect();
+        assert_eq!(middle.len(),3);
+        assert!((middle[0].3-middle[0].2-COMBO_CYCLE_SECONDS/2.0).abs()<1e-8);
+        assert!((middle[1].3-middle[1].2-COMBO_CYCLE_SECONDS/2.0).abs()<1e-8);
+        assert!((middle[2].3-middle[2].2-2.2).abs()<1e-8);
     }
 
     #[test]
