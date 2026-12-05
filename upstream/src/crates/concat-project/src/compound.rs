@@ -233,11 +233,16 @@ pub fn boundary_for_clips(t:&Timeline,outgoing_clip:&str,incoming_clip:&str)
 fn parent_transition_fits(t:&Timeline,boundary:&ParentTransitionBoundary,duration:f64)->bool{
     let Some(scope)=boundary.scope_id.as_deref()else{return true;};
     let Ok(hierarchy)=nodes(t)else{return false;};
-    let Some(parent)=hierarchy.get(scope)else{return false;};
     let half=duration/2.0;
     let tolerance=0.5/t.video.rate().max(1.0);
-    boundary.seam-half>=parent.origin-tolerance
-        &&boundary.seam+half<=parent.origin+parent.duration+tolerance
+    let mut current=Some(scope);
+    while let Some(id)=current{
+        let Some(parent)=hierarchy.get(id)else{return false;};
+        if boundary.seam-half<parent.origin-tolerance
+            ||boundary.seam+half>parent.origin+parent.duration+tolerance{return false;}
+        current=parent.parent_id.as_deref();
+    }
+    true
 }
 pub fn parent_transition_boundaries(t:&Timeline)->Result<Vec<ParentTransitionBoundary>,CommandError>{
     let hierarchy=nodes(t)?;
@@ -379,8 +384,17 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
             return Err(refused("Remove the existing boundary transition before changing the compound seam"));
         }
     }
-    for record in parent_transitions(staged.active())?.values().filter(|record|
-        record.scope_id.as_deref()==Some(id)||record.outgoing_id==id||record.incoming_id==id){
+    for record in parent_transitions(staged.active())?.values().filter(|record|{
+        let nested_scope=record.scope_id.as_deref().is_some_and(|scope|{
+            let mut current=Some(scope);
+            while let Some(candidate)=current{
+                if candidate==id{return true;}
+                current=next.get(candidate).and_then(|node|node.parent_id.as_deref());
+            }
+            false
+        });
+        nested_scope||record.outgoing_id==id||record.incoming_id==id
+    }){
         let boundary=parent_transition_boundary(staged.active(),record.scope_id.as_deref(),
             &record.outgoing_id,&record.incoming_id,&[])?;
         let outgoing=parent_surface(staged.active(),&record.outgoing_id)?;
@@ -773,7 +787,8 @@ fn copy_mapped_parent_transitions(before:&Timeline,after:&mut Timeline,
         let Ok(boundary)=parent_transition_boundary(after,scope_id.as_deref(),&outgoing_id,&incoming_id,&[])else{continue;};
         let Ok(outgoing)=parent_surface(after,&outgoing_id)else{continue;};
         let Ok(incoming)=parent_surface(after,&incoming_id)else{continue;};
-        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6{continue;}
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(after,&boundary,record.transition.duration){continue;}
         destination.insert(incoming_id.clone(),ParentTransition{
             scope_id:boundary.scope_id,outgoing_id,incoming_id,transition:record.transition.clone()
         });
@@ -897,7 +912,8 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
         let Ok(boundary)=parent_transition_boundary(t,scope_id.as_deref(),&outgoing_id,&incoming_id,&[])else{continue;};
         let Ok(outgoing)=parent_surface(t,&outgoing_id)else{continue;};
         let Ok(incoming)=parent_surface(t,&incoming_id)else{continue;};
-        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6{continue;}
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(t,&boundary,record.transition.duration){continue;}
         transitions.insert(incoming_id.clone(),ParentTransition{scope_id:boundary.scope_id,
             outgoing_id,incoming_id,transition:record.transition.clone()});
     }
@@ -1169,7 +1185,8 @@ pub fn finish_split(before:&Timeline,after:&mut Timeline,mint:&mut IdMint,roots:
                     let Ok(boundary)=parent_transition_boundary(after,scope.as_deref(),&outgoing,&incoming,&[])else{continue;};
                     let Ok(a)=parent_surface(after,&outgoing)else{continue;};
                     let Ok(b)=parent_surface(after,&incoming)else{continue;};
-                    if record.transition.duration>a.duration.min(b.duration)+1e-6{continue;}
+                    if record.transition.duration>a.duration.min(b.duration)+1e-6
+                        ||!parent_transition_fits(after,&boundary,record.transition.duration){continue;}
                     rebound=Some((boundary.scope_id,outgoing,incoming));
                     break 'candidate;
                 }
