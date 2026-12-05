@@ -677,7 +677,8 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
     ];
     let mut active=[false;5];
     for (phase,slot,first,end) in &segments{
-        let local=templates[group(*phase)].as_ref().expect("scheduled phase template");
+        let group_index=match phase{Phase::In=>0,Phase::Combo=>1,Phase::Out=>2};
+        let local=templates[group_index].as_ref().expect("scheduled phase template");
         let reference_seconds=match phase{
             Phase::In|Phase::Out=>nominal_seconds(slot.preset_index),
             Phase::Combo=>COMBO_CYCLE_SECONDS,
