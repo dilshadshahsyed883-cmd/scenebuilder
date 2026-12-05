@@ -763,8 +763,8 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
                 }
             }
             if let Some(source)=c.extra.get("gpuCaptionSource"){
-                let source_id=source.as_str().filter(|id|members.contains(*id))
-                    .ok_or_else(||refused("Include the caption source in the compound before retiming"))?;
+                let source_id=source.as_str().filter(|id|members.contains(*id)&&*id!=c.id)
+                    .ok_or_else(||refused("Include a distinct caption source in the compound before retiming"))?;
                 let linked=project.active().clip(source_id)
                     .ok_or_else(||refused("Include the caption source in the compound before retiming"))?;
                 if c.start<linked.start-1e-6||c.start+c.duration>linked.start+linked.duration+1e-6{
@@ -1203,8 +1203,8 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
             }
             // Generated Canvas companions are parent-owned and must stay exactly aligned.
             if let Some(owner)=c.extra.get("canvasOwner").and_then(serde_json::Value::as_str){
-                let parent=t.clip(owner).filter(|p|members.contains(p.id.as_str()))
-                    .ok_or_else(||refused("Include the Canvas owner before splitting the compound"))?;
+                let parent=t.clip(owner).filter(|p|members.contains(p.id.as_str())&&p.id!=c.id&&!p.extra.contains_key("canvasOwner"))
+                    .ok_or_else(||refused("Include a distinct Canvas owner before splitting the compound"))?;
                 if (parent.start-c.start).abs()>1e-6||(parent.duration-c.duration).abs()>1e-6{
                     return Err(refused("Split nonaligned Canvas companions explicitly"));
                 }
@@ -1215,8 +1215,8 @@ pub fn split_roots(t:&Timeline,ids:&[String],time:f64)->Result<HashSet<String>,C
                 }
             }
             if let Some(source)=c.extra.get("gpuCaptionSource").and_then(serde_json::Value::as_str){
-                let parent=t.clip(source).filter(|p|members.contains(p.id.as_str()))
-                    .ok_or_else(||refused("Include the caption source before splitting the compound"))?;
+                let parent=t.clip(source).filter(|p|members.contains(p.id.as_str())&&p.id!=c.id)
+                    .ok_or_else(||refused("Include a distinct caption source before splitting the compound"))?;
                 if c.start<parent.start-1e-6||c.start+c.duration>parent.start+parent.duration+1e-6{
                     return Err(refused("Caption lies outside its linked source interval"));
                 }
