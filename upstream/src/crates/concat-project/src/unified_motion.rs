@@ -694,8 +694,8 @@ fn keys_with_geometry(base:&Clip,frame:f64,slots:&Slots,geometry:Option<Geometry
         templates[group].as_ref().and_then(|t|t.physics).map_or(0,|(p,c)|p.impacts(c).len())
     }).sum();
     let budget=(MAX_KEYS/channels).saturating_sub(3+extra+segments.len()*2);
-    // Allocate once per phase group. Every repeated Combo gets precisely
-    // the same count and primitive duration, even when the budget is tight.
+    // Allocate once per phase group. Every COMBO traversal uses the same
+    // reference curve and sample count; the final traversal may be cut short.
     let groups:[Phase;3]=[Phase::In,Phase::Combo,Phase::Out];
     let mut counts=[0usize;3];
     let mut desired=[0usize;3];
@@ -1071,6 +1071,81 @@ mod phase_catalogue_tests {
         assert!(!outgoing.contains(&27));
     }
 
+
+    #[test]
+    fn four_second_clip_preserves_each_family_duration_and_does_not_stretch_combo(){
+        let close=|actual:f64,expected:f64|{
+            assert!((actual-expected).abs()<1e-8,"expected {expected}, got {actual}");
+        };
+        let cases=[
+            (8,41,27,0.8,3.2),  // Basic: 0.8s IN and OUT.
+            (0,30,27,1.6,2.4),  // Physics: 1.6s IN and OUT.
+            (9,18,27,1.4,2.6),  // Canvas: 1.4s IN and OUT.
+        ];
+        for (incoming,outgoing,combo,in_end,out_start) in cases{
+            let slots=Slots{
+                entrance:Some(Slot{preset_index:incoming}),
+                out:Some(Slot{preset_index:outgoing}),
+                combo:Some(Slot{preset_index:combo}),
+                speed:1.0,
+            };
+            let (segments,actual_in_end,actual_out_start)=schedule_segments(4.0,&slots).unwrap();
+            close(actual_in_end,in_end);
+            close(actual_out_start,out_start);
+            let middle:Vec<_>=segments.iter().filter(|segment|segment.0==Phase::Combo).collect();
+            assert_eq!(middle.len(),1);
+            close(middle[0].2,in_end);
+            close(middle[0].3,out_start);
+            assert!(middle[0].3-middle[0].2<COMBO_CYCLE_SECONDS);
+        }
+    }
+
+    #[test]
+    fn slow_edges_overlap_without_being_compressed_or_forcing_combo(){
+        let slots=Slots{
+            entrance:Some(Slot{preset_index:8}),
+            out:Some(Slot{preset_index:41}),
+            combo:Some(Slot{preset_index:27}),
+            speed:0.25,
+        };
+        let (segments,in_end,out_start)=schedule_segments(4.0,&slots).unwrap();
+        assert!((in_end-3.2).abs()<1e-8);
+        assert!((out_start-0.8).abs()<1e-8);
+        assert_eq!(segments.len(),2);
+        assert_eq!(segments[0].0,Phase::In);
+        assert_eq!(segments[1].0,Phase::Out);
+        assert!(segments[1].2<segments[0].3);
+    }
+
+    #[test]
+    fn short_clip_truncates_both_edges_at_its_boundary(){
+        let slots=Slots{
+            entrance:Some(Slot{preset_index:0}),
+            out:Some(Slot{preset_index:30}),
+            combo:Some(Slot{preset_index:27}),
+            speed:0.25,
+        };
+        let (segments,in_end,out_start)=schedule_segments(1.0,&slots).unwrap();
+        assert_eq!(in_end,1.0);
+        assert_eq!(out_start,0.0);
+        assert_eq!(segments.len(),2);
+        assert!(segments.iter().all(|segment|segment.2==0.0&&segment.3==1.0));
+    }
+
+    #[test]
+    fn combo_repeats_only_at_its_real_cycle_duration_and_cuts_the_last_cycle(){
+        let slots=Slots{
+            entrance:Some(Slot{preset_index:8}),
+            out:Some(Slot{preset_index:41}),
+            combo:Some(Slot{preset_index:27}),
+            speed:1.0,
+        };
+        let (segments,_,_)=schedule_segments(10.0,&slots).unwrap();
+        let middle:Vec<_>=segments.iter().filter(|segment|segment.0==Phase::Combo).collect();
+        assert_eq!(middle.len(),2);
+        assert!((middle[0].3-middle[0].2-COMBO_CYCLE_SECONDS).abs()<1e-8);
+        assert!((middle[1].3-middle[1].2-1.4).abs()<1e-8);
+    }
 
     #[test]
     fn one_speed_control_changes_timing_across_all_motion_families(){
