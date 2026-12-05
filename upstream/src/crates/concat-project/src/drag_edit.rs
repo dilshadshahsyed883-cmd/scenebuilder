@@ -259,7 +259,7 @@ pub(crate) fn collisions(project: &Project, touched: Option<&HashSet<String>>) -
 }
 
 /// Validate a trim while allowing legacy overlaps that already existed in the
-/// document, provided the edit does not increase the overlap between that pair.
+/// document, provided the edit does not create a new overlapping pair.
 pub(crate) fn collisions_preserving_existing(
     before: &Project,
     after: &Project,
@@ -308,7 +308,7 @@ pub(crate) fn collisions_preserving_existing(
                     }
                     _ => 0.0,
                 };
-                if overlap > previous_overlap + EPS {
+                if previous_overlap <= EPS {
                     return Err(refuse(
                         "Drop would overlap another clip; choose Ripple mode or an empty slot",
                     ));
