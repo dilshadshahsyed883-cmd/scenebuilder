@@ -601,6 +601,16 @@ export component ConfigPane inherits Rectangle {
                         color: Theme.fg; font-size: Theme.fs; font-weight: Theme.weight-title;
                         wrap: word-wrap;
                     }
+                    if Keyframes.animation-selected >= 0: Param {
+                        label: "Speed";
+                        value <=> Keyframes.animation-speed;
+                        minimum: 0.25;
+                        maximum: 3.0;
+                        step: 0.05;
+                        default-value: 1.0;
+                        fmt: ParamFormat.rate;
+                        changed(v) => { Keyframes.animation-speed = v; }
+                    }
 
                 }
             }
