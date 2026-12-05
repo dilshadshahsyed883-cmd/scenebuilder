@@ -45,49 +45,7 @@ pub fn flatten_timeline_in(
     // Found once: asked of every clip, it is a walk of every clip.
     let lane = timeline.background_lane();
     let mut compound_specs=concat_project::compound::render_specs(timeline).unwrap_or_else(|error|{log::error!("Invalid compound styles: {error}");Default::default()});
-    let hierarchy=concat_project::compound::nodes(timeline).unwrap_or_default();
-    let records=concat_project::compound::parent_transitions(timeline).unwrap_or_default();
-    let boundaries=concat_project::compound::parent_transition_boundaries(timeline).unwrap_or_default();
-    let tolerance=0.5/timeline.video.rate().max(1.0);
-    let transition_fits=|boundary:&concat_project::compound::ParentTransitionBoundary,duration:f64| {
-        if !duration.is_finite()||duration<=0.0{return false;}
-        let half=duration*0.5;
-        let mut current=boundary.scope_id.as_deref();
-        while let Some(id)=current {
-            let Some(parent)=hierarchy.get(id)else{return false;};
-            if boundary.seam-half<parent.origin-tolerance
-                ||boundary.seam+half>parent.origin+parent.duration+tolerance{return false;}
-            current=parent.parent_id.as_deref();
-        }
-        true
-    };
-    let mut parent_transition_specs=Vec::<crate::ParentTransitionSpec>::new();
-    for boundary in boundaries {
-        let Some(record)=records.get(&boundary.incoming_id).filter(|record|
-            record.scope_id==boundary.scope_id&&record.outgoing_id==boundary.outgoing_id) else { continue; };
-        let (Ok(outgoing),Ok(incoming))=(
-            concat_project::compound::parent_surface(timeline,&boundary.outgoing_id),
-            concat_project::compound::parent_surface(timeline,&boundary.incoming_id)
-        ) else { continue; };
-        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
-            ||!transition_fits(&boundary,record.transition.duration){continue;}
-        let outgoing_group=hierarchy.contains_key(&boundary.outgoing_id);
-        let incoming_group=hierarchy.contains_key(&boundary.incoming_id);
-        // render_specs activates valid parent-transition endpoints and their
-        // ancestors with neutral styles. A missing group descriptor therefore
-        // means the transition is stale, invalid or unsupported; do not
-        // synthesize a second hierarchy here.
-        if (outgoing_group&&!compound_specs.contains_key(&boundary.outgoing_id))
-            ||(incoming_group&&!compound_specs.contains_key(&boundary.incoming_id))
-            ||boundary.scope_id.as_ref().is_some_and(|scope|!compound_specs.contains_key(scope)){continue;}
-        let mut params=record.transition.params.clone();
-        if let Some(intensity)=record.transition.intensity { params.insert("intensity".into(),intensity*100.0); }
-        parent_transition_specs.push(crate::ParentTransitionSpec{
-            scope_id:boundary.scope_id,outgoing_id:boundary.outgoing_id,incoming_id:boundary.incoming_id,
-            outgoing_group,incoming_group,seam:boundary.seam,track:boundary.track,
-            id:record.transition.id.clone(),duration:record.transition.duration,params,
-        });
-    }
+    let parent_transition_specs=parent_transition_specs(timeline,&compound_specs);
 
     let mut flattened:Vec<ExportClip> = timeline
         .clips
@@ -226,6 +184,59 @@ pub fn flatten_timeline_in(
     flattened
 }
 
+/// Project the timeline-owned parent transition records into the shared
+/// native preview/export transport. The same canonical boundary validation
+/// and activated parent descriptors are used by both media and title sources.
+pub fn parent_transition_specs(
+    timeline:&Timeline,
+    compound_specs:&std::collections::BTreeMap<String,concat_project::compound::CompoundRenderSpec>,
+)->Vec<crate::ParentTransitionSpec>{
+    let hierarchy=concat_project::compound::nodes(timeline).unwrap_or_default();
+    let records=concat_project::compound::parent_transitions(timeline).unwrap_or_default();
+    let boundaries=concat_project::compound::parent_transition_boundaries(timeline).unwrap_or_default();
+    let tolerance=0.5/timeline.video.rate().max(1.0);
+    let transition_fits=|boundary:&concat_project::compound::ParentTransitionBoundary,duration:f64| {
+        if !duration.is_finite()||duration<=0.0{return false;}
+        let half=duration*0.5;
+        let mut current=boundary.scope_id.as_deref();
+        while let Some(id)=current {
+            let Some(parent)=hierarchy.get(id)else{return false;};
+            if boundary.seam-half<parent.origin-tolerance
+                ||boundary.seam+half>parent.origin+parent.duration+tolerance{return false;}
+            current=parent.parent_id.as_deref();
+        }
+        true
+    };
+    let mut parent_transition_specs=Vec::<crate::ParentTransitionSpec>::new();
+    for boundary in boundaries {
+        let Some(record)=records.get(&boundary.incoming_id).filter(|record|
+            record.scope_id==boundary.scope_id&&record.outgoing_id==boundary.outgoing_id) else { continue; };
+        let (Ok(outgoing),Ok(incoming))=(
+            concat_project::compound::parent_surface(timeline,&boundary.outgoing_id),
+            concat_project::compound::parent_surface(timeline,&boundary.incoming_id)
+        ) else { continue; };
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!transition_fits(&boundary,record.transition.duration){continue;}
+        let outgoing_group=hierarchy.contains_key(&boundary.outgoing_id);
+        let incoming_group=hierarchy.contains_key(&boundary.incoming_id);
+        // render_specs activates valid parent-transition endpoints and their
+        // ancestors with neutral styles. A missing group descriptor therefore
+        // means the transition is stale, invalid or unsupported; do not
+        // synthesize a second hierarchy here.
+        if (outgoing_group&&!compound_specs.contains_key(&boundary.outgoing_id))
+            ||(incoming_group&&!compound_specs.contains_key(&boundary.incoming_id))
+            ||boundary.scope_id.as_ref().is_some_and(|scope|!compound_specs.contains_key(scope)){continue;}
+        let mut params=record.transition.params.clone();
+        if let Some(intensity)=record.transition.intensity { params.insert("intensity".into(),intensity*100.0); }
+        parent_transition_specs.push(crate::ParentTransitionSpec{
+            scope_id:boundary.scope_id,outgoing_id:boundary.outgoing_id,incoming_id:boundary.incoming_id,
+            outgoing_group,incoming_group,seam:boundary.seam,track:boundary.track,
+            id:record.transition.id.clone(),duration:record.transition.duration,params,
+        });
+    }
+    parent_transition_specs
+}
+
 /// A background as it is drawn: a blur and a colour as they are, a still
 /// found in the bin. None for black, and for a still that is no longer in
 /// the bin or is not a still - a background that cannot be drawn is no
@@ -362,6 +373,7 @@ mod tests {
         assert_eq!(flat.len(), 1);
         let clip = &flat[0];
         assert_eq!(clip.path, "/footage/a.mp4");
+        assert_eq!(clip.id, clip_id, "the native renderer keeps the document surface identity");
         assert!(matches!(clip.kind, ClipKind::Video));
         assert_eq!(clip.start, 1.0);
         assert_eq!(clip.duration, 10.0, "the clip takes its media's length");
