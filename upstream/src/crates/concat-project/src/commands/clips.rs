@@ -1541,12 +1541,12 @@ mod timeline_guard_tests {
         let video=Clip::blank("video","T1",ClipKind::Video,"video-media",0.0,4.0);
         let mut audio=Clip::blank("audio","T2",ClipKind::Audio,"audio-media",0.5,1.5);
         audio.detached_from=Some("video".into());
-        assert!(validate_copy_dependencies(&[audio.clone()]).is_err());
-        assert!(validate_copy_dependencies(&[video.clone(),audio.clone()]).is_ok());
+        assert!(crate::compound::validate_copy_dependencies(&[audio.clone()]).is_err());
+        assert!(crate::compound::validate_copy_dependencies(&[video.clone(),audio.clone()]).is_ok());
         let mut outside=audio.clone();outside.start=3.5;outside.duration=1.0;
-        assert!(validate_copy_dependencies(&[video.clone(),outside]).is_err());
+        assert!(crate::compound::validate_copy_dependencies(&[video.clone(),outside]).is_err());
         let mut wrong_path=audio.clone();
         wrong_path.extra.insert(crate::drag_edit::GROUP_KEY.into(),serde_json::json!("other"));
-        assert!(validate_copy_dependencies(&[video,wrong_path]).is_err());
+        assert!(crate::compound::validate_copy_dependencies(&[video,wrong_path]).is_err());
     }
 }
