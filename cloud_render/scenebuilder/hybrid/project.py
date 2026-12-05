@@ -481,6 +481,10 @@ class NativeCut:
     extend_audio: bool = True
     # Render-only connected chain, including any root clips touching it.
     compound: bool = False
+    # Parent-owned cuts reference atomic clip or compound surfaces, not just leaves.
+    parent_owned: bool = False
+    scope_path: tuple[str, ...] = ()
+    seam_frame: int | None = None
 
     def outgoing_frame(self, index):
         return min(index, self.outgoing.span.end - 1) if self.hold_outgoing else index
@@ -499,14 +503,70 @@ class Project:
     compound_parents: dict = field(default_factory=dict)
     compound_paths: dict = field(default_factory=dict)
     caption_paths: dict = field(default_factory=dict)
+    compound_surface_paths: dict = field(default_factory=dict)
 
 
-def _compound_plan(timeline, track_order):
-    """Consume concatCompoundStylesV1 and innermost-first membership metadata.
+def _parent_transition_records(timeline):
+    """Read the canonical concatCompoundTransitionsV1 boundary descriptors."""
+    raw = timeline.get("concatCompoundTransitionsV1", {})
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict) or len(raw) > 512:
+        raise ValueError("Invalid compound parent transitions")
+    records = []
+    for incoming_id, record in raw.items():
+        if (not isinstance(incoming_id, str) or not 1 <= len(incoming_id) <= 128
+                or not isinstance(record, dict)
+                or set(record) - {"scopeId", "outgoingId", "incomingId", "transition"}
+                or not {"outgoingId", "incomingId", "transition"} <= set(record)):
+            raise ValueError("Invalid compound parent transition record")
+        outgoing_id = record["outgoingId"]
+        recorded_incoming = record["incomingId"]
+        scope_id = record.get("scopeId")
+        if (not isinstance(outgoing_id, str) or not 1 <= len(outgoing_id) <= 128
+                or recorded_incoming != incoming_id
+                or (scope_id is not None
+                    and (not isinstance(scope_id, str) or not 1 <= len(scope_id) <= 128))
+                or outgoing_id == incoming_id):
+            raise ValueError("Invalid compound parent transition identity")
+        spec = record["transition"]
+        if (not isinstance(spec, dict)
+                or set(spec) - {"id", "duration", "intensity", "params"}
+                or not isinstance(spec.get("id"), str)
+                or not 1 <= len(spec["id"]) <= 128):
+            raise ValueError("Invalid compound parent transition settings")
+        duration = number(spec.get("duration", 1), "parent transition duration")
+        if not .1 <= duration <= 360000:
+            raise ValueError("Invalid compound parent transition duration")
+        intensity = spec.get("intensity")
+        if intensity is not None:
+            intensity = number(intensity, "parent transition intensity")
+            if not 0 <= intensity <= 1:
+                raise ValueError("Invalid compound parent transition intensity")
+        params = spec.get("params", {})
+        if (not isinstance(params, dict) or len(params) > 64
+                or any(not isinstance(key, str) or not 1 <= len(key) <= 128 for key in params)):
+            raise ValueError("Invalid compound parent transition parameters")
+        params = {key: number(value, f"parent transition {key}") for key, value in params.items()}
+        records.append({
+            "scope_id": scope_id,
+            "outgoing_id": outgoing_id,
+            "incoming_id": incoming_id,
+            "id": spec["id"],
+            "duration": duration,
+            "intensity": intensity,
+            "params": params,
+        })
+    return tuple(records)
+
+
+def _compound_plan(timeline, track_order, transition_groups=(), *, details=False):
+    """Consume compound styles, geometry and explicitly transition-owned surfaces.
 
     Match concat-project::compound::render_specs: derive bounds from all
     members (including audio/hidden clips), rank from visual members, and
-    activate only explicitly styled parents. No source media is synthesized.
+    activate explicitly styled parents and surfaces referenced by parent
+    transitions. No source media is synthesized.
     """
     styles = timeline.get("concatCompoundStylesV1", {})
     geometries = timeline.get("concatCompoundGeometryV1", {})
@@ -514,8 +574,9 @@ def _compound_plan(timeline, track_order):
         raise ValueError("Invalid compound parent styles")
     if not isinstance(geometries, dict) or len(geometries) > 512:
         raise ValueError("Invalid compound parent geometries")
-    if not styles and not geometries:
-        return {}, {}
+    if not styles and not geometries and not transition_groups:
+        return ({}, {}, {}) if details else ({}, {})
+    styles = dict(styles)
     nodes, paths, member_windows = {}, {}, {}
     for clip in timeline["clips"]:
         inner = clip.get("concatClipGroupAncestors", [])
@@ -550,9 +611,17 @@ def _compound_plan(timeline, track_order):
             node[4] = max(node[4], rank)
             if clip["kind"] != "audio":
                 node[3] = max(node[3], rank)
+    # A parent transition explicitly activates each referenced compound
+    # surface and its ancestors; ordinary legacy groups remain grouping-only.
+    for ident in transition_groups:
+        current = ident
+        while current in nodes:
+            styles.setdefault(current, {})
+            current = nodes[current][0]
+    if len(styles) > 512:
+        raise ValueError("Too many compound parent transition surfaces")
     # Validate the same persisted geometry records as the native model.
     # A geometry-only group gets a neutral render descriptor, not a saved style.
-    styles = dict(styles)
     for ident, geometry in geometries.items():
         if (not isinstance(ident, str) or not 1 <= len(ident) <= 128
                 or not isinstance(geometry, dict) or set(geometry) != {"start", "duration"}):
@@ -652,7 +721,134 @@ def _compound_plan(timeline, track_order):
              for ident, ids in paths.items()}
     if any(len(ids) > 16 for ids in paths.values()):
         raise ValueError("CUDA compound render depth exceeds 16")
-    return parents, {ident: ids for ident, ids in paths.items() if ids}
+    active_paths = {ident: ids for ident, ids in paths.items() if ids}
+    surface_paths = {}
+    for ident in parents:
+        lineage = []
+        current = nodes[ident][0]
+        while current is not None:
+            if current in parents:
+                lineage.append(current)
+            current = nodes[current][0]
+        surface_paths[ident] = tuple(reversed(lineage)) + (ident,)
+    return (parents, active_paths, surface_paths) if details else (parents, active_paths)
+
+
+def _plan_parent_transitions(timeline, track_order, lanes, compound_parents, records):
+    if not records:
+        return ()
+    raw_clips = {clip["id"]: clip for clip in timeline["clips"]}
+    tracks = {track["id"]: track for track in timeline["tracks"]}
+    pictures = {clip.id: clip for lane in lanes for clip in lane}
+
+    def locked(track):
+        extra = track.get("extra")
+        return (track.get("locked") is True
+                or isinstance(extra, dict) and extra.get("locked") is True)
+
+    def group_ids(clip):
+        ancestors = clip.get("concatClipGroupAncestors", ())
+        return (*ancestors, *((clip["concatClipGroup"],) if "concatClipGroup" in clip else ()))
+
+    members_by_group = {}
+    group_parents = {}
+    for member in raw_clips.values():
+        ids = group_ids(member)
+        for index, group_id in enumerate(ids):
+            parent_id = ids[index + 1] if index + 1 < len(ids) else None
+            if group_id in group_parents and group_parents[group_id] != parent_id:
+                raise ValueError("Compound node has multiple parents")
+            group_parents[group_id] = parent_id
+            members_by_group.setdefault(group_id, []).append(member)
+
+    def surface(ident):
+        if ident in compound_parents:
+            rank, picture = compound_parents[ident]
+            start, duration = picture.compound_timing
+            members = [clip for clip in members_by_group.get(ident, ())
+                       if clip["kind"] != "audio"]
+            if not members:
+                raise ValueError(f"Parent transition surface {ident} has no visual members")
+            for member in members:
+                track = tracks.get(member["trackId"])
+                if track is None or not track.get("visible", True) or locked(track):
+                    raise ValueError(f"Parent transition surface {ident} contains a hidden or locked track")
+            return picture, rank, start, duration, True
+        raw = raw_clips.get(ident)
+        if raw is None:
+            raise ValueError(f"Parent transition surface {ident} no longer exists")
+        kind = raw.get("kind")
+        if kind not in ("image", "video", "shape"):
+            raise ValueError(f"Unsupported CUDA parent transition surface {ident} ({kind})")
+        track = tracks.get(raw.get("trackId"))
+        if track is None or not track.get("visible", True) or locked(track):
+            raise ValueError(f"Parent transition surface {ident} is on a hidden or locked track")
+        picture = pictures.get(ident)
+        if picture is None:
+            raise ValueError(f"Parent transition surface {ident} is not renderable by the CUDA worker")
+        start = positive_time(raw.get("start"), f"parent surface {ident} start")
+        duration = positive_time(raw.get("duration"), f"parent surface {ident} duration")
+        return picture, track_order[raw["trackId"]], start, duration, False
+
+    def parent_path(ident, is_group):
+        if is_group:
+            lineage = []
+            current = group_parents.get(ident)
+            while current is not None:
+                lineage.append(current)
+                current = group_parents.get(current)
+            return tuple(reversed(lineage))
+        return tuple(reversed(group_ids(raw_clips[ident])))
+
+    cuts = []
+    for record in records:
+        outgoing_id, incoming_id = record["outgoing_id"], record["incoming_id"]
+        outgoing, out_rank, out_start, out_duration, out_group = surface(outgoing_id)
+        incoming, in_rank, in_start, in_duration, in_group = surface(incoming_id)
+        if out_rank != in_rank:
+            raise ValueError("Parent transition surfaces must occupy the same track")
+        scope_path = parent_path(outgoing_id, out_group)
+        if scope_path != parent_path(incoming_id, in_group):
+            raise ValueError("Parent transition surfaces must share one timeline scope")
+        expected_scope = scope_path[-1] if scope_path else None
+        if record["scope_id"] != expected_scope:
+            raise ValueError("Parent transition scope does not match its surface boundary")
+        seam = out_start + out_duration
+        tolerance = .5 / FPS + 1e-9
+        if abs(seam - in_start) > tolerance:
+            raise ValueError("Parent transition surfaces do not meet at one boundary")
+        duration = record["duration"]
+        if duration > min(out_duration, in_duration) + 1e-6:
+            raise ValueError("Parent transition exceeds one of its surfaces")
+        half = duration / 2
+        for parent_id in scope_path:
+            parent = compound_parents[parent_id][1]
+            start, length = parent.compound_timing
+            if seam - half < start - tolerance or seam + half > start + length + tolerance:
+                raise ValueError("Parent transition exceeds its visible parent window")
+        start_frame = floor((seam - half) * FPS + .5)
+        end_frame = floor((seam + half) * FPS + .5)
+        seam_frame = floor(seam * FPS + .5)
+        if start_frame < 0 or end_frame <= start_frame:
+            raise ValueError(f"Parent transition {record['id']} has an invalid frame span")
+        ident = record["id"]
+        if ident in NATIVE_TRANSITIONS:
+            kind, direction = NATIVE_TRANSITIONS[ident], "left"
+        elif ident in TRANSITIONS:
+            kind, direction = TRANSITIONS[ident]
+        else:
+            raise ValueError(f"Unsupported CUDA parent transition {ident} on {incoming_id}")
+        try:
+            transition = Transition(
+                kind, FrameSpan(start_frame, end_frame), direction,
+                record["intensity"], tuple(sorted(record["params"].items())))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Unsupported CUDA parent transition {ident} on {incoming_id}: {exc}") from exc
+        cuts.append(NativeCut(
+            in_rank, transition, outgoing, incoming, True,
+            extend_audio=False, compound=True, parent_owned=True,
+            scope_path=scope_path, seam_frame=seam_frame))
+    return tuple(cuts)
 
 
 def _native_cut(rank, previous, incoming, ident, duration, media_duration, intensity=None):
@@ -1244,7 +1440,14 @@ def _plan_project(document, timeline, resolve_media):
     sounds, captions, pending = {}, [], {}
     media_durations, native_cuts = {}, []
     track_order = {track: rank for rank, track in enumerate(tracks)}
-    compound_parents, compound_paths = _compound_plan(timeline, track_order)
+    parent_transition_records = _parent_transition_records(timeline)
+    transition_groups = {
+        ident for record in parent_transition_records
+        for ident in (record["scope_id"], record["outgoing_id"], record["incoming_id"])
+        if ident is not None
+    }
+    compound_parents, compound_paths, compound_surface_paths = _compound_plan(
+        timeline, track_order, transition_groups, details=True)
     caption_paths = {}
     end_frame = 0
     for clip in timeline["clips"]:
@@ -1422,6 +1625,35 @@ def _plan_project(document, timeline, resolve_media):
         sorted_lanes.append(tuple(lane))
     for ident, spec in pending.items():
         raise ValueError(f"GPU transition {spec.get('id')} lacks an adjacent clip on {ident}")
+    parent_cuts = _plan_parent_transitions(
+        timeline, track_order, sorted_lanes, compound_parents, parent_transition_records)
+    raw_clips_by_id = {clip["id"]: clip for clip in timeline["clips"]}
+
+    def clip_group_path(clip):
+        ancestors = clip.get("concatClipGroupAncestors", ())
+        return (*ancestors, *((clip["concatClipGroup"],) if "concatClipGroup" in clip else ()))
+
+    leaf_boundaries = set()
+    for cut in native_cuts:
+        outgoing = raw_clips_by_id.get(cut.outgoing.id)
+        incoming = raw_clips_by_id.get(cut.incoming.id)
+        if outgoing is None or incoming is None:
+            continue
+        old_path, new_path = clip_group_path(outgoing), clip_group_path(incoming)
+        common = 0
+        while common < min(len(old_path), len(new_path)) and old_path[-common-1] == new_path[-common-1]:
+            common += 1
+        scope = old_path[len(old_path)-common] if common else None
+        old_surface = old_path[len(old_path)-common-1] if len(old_path) > common else cut.outgoing.id
+        new_surface = new_path[len(new_path)-common-1] if len(new_path) > common else cut.incoming.id
+        leaf_boundaries.add((scope, old_surface, new_surface))
+
+    for parent_cut in parent_cuts:
+        boundary = (parent_cut.scope_path[-1] if parent_cut.scope_path else None,
+                    parent_cut.outgoing.id, parent_cut.incoming.id)
+        if boundary in leaf_boundaries:
+            raise ValueError(f"Duplicate leaf and parent transition on {parent_cut.incoming.id}")
+    native_cuts.extend(parent_cuts)
     native_cuts.sort(key=lambda cut: cut.transition.span.start)
     last_by_rank = {}
     for cut in native_cuts:
@@ -1467,4 +1699,5 @@ def _plan_project(document, timeline, resolve_media):
                                    for clip in lane)), None)
     return Project(tuple(sorted_lanes), tuple(caption for _, _, _, caption in sorted(
         captions, key=lambda entry: (entry[0], entry[1].start))), tuple(sounds.values()), end_frame,
-        tuple(native_cuts), background_rank, compound_parents, compound_paths, caption_paths)
+        tuple(native_cuts), background_rank, compound_parents, compound_paths, caption_paths,
+        compound_surface_paths)

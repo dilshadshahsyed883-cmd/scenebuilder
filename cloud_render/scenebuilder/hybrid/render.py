@@ -402,12 +402,19 @@ def timeline_frames(plan, temporary, log, profiler=None):
         cached = boundary_paths.get(key)
         if cached is not None:
             return cached
-        old = plan.compound_paths.get(cut.outgoing.id, ())
-        new = plan.compound_paths.get(cut.incoming.id, ())
-        common = 0
-        while common < min(len(old), len(new)) and old[common] == new[common]:
-            common += 1
-        result = old[:common], old, new
+        if cut.parent_owned:
+            old = plan.compound_surface_paths.get(
+                cut.outgoing.id, plan.compound_paths.get(cut.outgoing.id, ()))
+            new = plan.compound_surface_paths.get(
+                cut.incoming.id, plan.compound_paths.get(cut.incoming.id, ()))
+            result = cut.scope_path, old, new
+        else:
+            old = plan.compound_paths.get(cut.outgoing.id, ())
+            new = plan.compound_paths.get(cut.incoming.id, ())
+            common = 0
+            while common < min(len(old), len(new)) and old[common] == new[common]:
+                common += 1
+            result = old[:common], old, new
         boundary_paths[key] = result
         return result
 
@@ -415,7 +422,8 @@ def timeline_frames(plan, temporary, log, profiler=None):
                      *, selected_entries=None, overrides=None, initial_layers=(),
                      selected_captions=None, selected_boundaries=None,
                      effect_endpoint=None, budget=None,
-                     excluded_ids=frozenset(), excluded_cuts=frozenset()):
+                     excluded_ids=frozenset(), excluded_cuts=frozenset(),
+                     parent_surface_overrides=None):
         # Bound recursive per-frame variant work without retiming cuts.
         if budget is None:
             budget = [4096]
@@ -426,11 +434,16 @@ def timeline_frames(plan, temporary, log, profiler=None):
         captions_by_rank = (captions_by_scope.get(scope, {}) if selected_captions is None
                             else selected_captions)
         overrides = {} if overrides is None else overrides
+        parent_surface_overrides = ({} if parent_surface_overrides is None
+                                    else parent_surface_overrides)
         # The scope's rows are read-only. Boundary variants build a new
         # prefix/suffix list below, so no per-scope defensive copy is needed.
         entries = entries_by_scope.get(scope, ()) if selected_entries is None else selected_entries
         if excluded_ids:
-            entries = [row for row in entries if row[2] is None or row[2].id not in excluded_ids]
+            entries = [row for row in entries
+                       if (row[2] is None or isinstance(row[2], NativeCut)
+                           or row[2].id not in excluded_ids)
+                       and (row[3] is None or row[3][-1] not in excluded_ids)]
         # Retain the original rows for scope-wide particle passes.
         full_canvas_entries = entries
         segments = {}
@@ -496,6 +509,15 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                         consumed.add(id(link))
                                         removed.add(far.id)
                                         changed = True
+                        surface_overrides = {}
+                        if (cut.parent_owned and endpoint.id in plan.compound_parents
+                                and endpoint.id not in removed):
+                            seam = cut.seam_frame
+                            sample_index = min(index, seam - 1) if outgoing else max(index, seam)
+                            placement_index = seam if outgoing and sample_index != index else sample_index
+                            surface_overrides[endpoint.id] = render_parent_surface(
+                                endpoint.id, sample_index, placement_index,
+                                frozenset(removed), frozenset(consumed), budget)
                         return render_scope(scope,index,active_cuts,entries_by_scope,boundaries,
                                             selected_entries=segment_rows,
                                             overrides=overrides, initial_layers=layers,
@@ -503,45 +525,55 @@ def timeline_frames(plan, temporary, log, profiler=None):
                                             selected_boundaries=remaining,
                                             effect_endpoint=endpoint.id, budget=budget,
                                             excluded_ids=frozenset(removed),
-                                            excluded_cuts=frozenset(consumed))
+                                            excluded_cuts=frozenset(consumed),
+                                            parent_surface_overrides=surface_overrides)
                     outgoing_stack = variant(cut.outgoing,True)
                     incoming_stack = variant(cut.incoming,False)
                     layers = [Layer(render_transition(outgoing_stack,incoming_stack,cut.transition,index))]
                     del outgoing_stack,incoming_stack
                     continue
                 if child_path is not None:
-                    # An excluded endpoint may have been the only active
-                    # child of its branch. Do not render empty parent effects
-                    # (especially full-canvas particles) on the opposite side.
-                    if excluded_ids:
-                        def has_content(path):
-                            if any(r.active(index, RATE)
-                                   for rs in captions_by_scope.get(path, {}).values() for r in rs):
-                                return True
-                            for _, _, item, child in entries_by_scope.get(path, ()):
-                                if child is not None:
-                                    if has_content(child):
-                                        return True
-                                elif item is not None and item.id not in excluded_ids:
+                    group_id = child_path[-1]
+                    if group_id in excluded_ids:
+                        continue
+                    if group_id in parent_surface_overrides:
+                        # Parent-transition variants inject a fully evaluated
+                        # endpoint surface, sampled at its own visible edge.
+                        pixels = parent_surface_overrides[group_id]
+                    else:
+                        # An excluded endpoint may have been the only active
+                        # child of its branch. Do not render empty parent effects
+                        # (especially full-canvas particles) on the opposite side.
+                        if excluded_ids:
+                            def has_content(path):
+                                if any(r.active(index, RATE)
+                                       for rs in captions_by_scope.get(path, {}).values() for r in rs):
                                     return True
-                            return False
-                        if not has_content(child_path):
+                                for _, _, item, child in entries_by_scope.get(path, ()):
+                                    if child is not None:
+                                        if child[-1] not in excluded_ids and has_content(child):
+                                            return True
+                                    elif item is not None and item.id not in excluded_ids:
+                                        return True
+                                return False
+                            if not has_content(child_path):
+                                continue
+                        parent = plan.compound_parents[group_id][1]
+                        start, duration = parent.compound_timing
+                        if not start <= index / FPS < start + duration:
                             continue
-                    parent = plan.compound_parents[child_path[-1]][1]
-                    start, duration = parent.compound_timing
-                    if not start <= index / FPS < start + duration:
-                        continue
-                    transform = parent.transform(index)
-                    if transform.opacity <= 0:
-                        continue
-                    pixels = render_scope(child_path, index, active_cuts, entries_by_scope, boundaries,
-                                          overrides=overrides, budget=budget,
-                                          excluded_ids=excluded_ids, excluded_cuts=excluded_cuts)
-                    mask = parent.mask_at(index)
-                    if mask is not None:
-                        pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
-                    pixels = apply_picture_filters(pixels, parent, index, include_canvas_particles=True)
-                    pixels = apply_transform(pixels, transform)
+                        transform = parent.transform(index)
+                        if transform.opacity <= 0:
+                            continue
+                        pixels = render_scope(child_path, index, active_cuts, entries_by_scope, boundaries,
+                                              overrides=overrides, budget=budget,
+                                              excluded_ids=excluded_ids, excluded_cuts=excluded_cuts,
+                                              parent_surface_overrides=parent_surface_overrides)
+                        mask = parent.mask_at(index)
+                        if mask is not None:
+                            pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
+                        pixels = apply_picture_filters(pixels, parent, index, include_canvas_particles=True)
+                        pixels = apply_transform(pixels, transform)
                     # Resolve the lower stack immediately so sibling compounds
                     # don't retain separate full-resolution surfaces.
                     layers = [Layer(composite([*layers, Layer(pixels)], width=WIDTH,
@@ -696,11 +728,19 @@ def timeline_frames(plan, temporary, log, profiler=None):
                 boundaries.setdefault(scope, []).append(cut)
                 for clip, path, outgoing in ((cut.outgoing,old_path,True),(cut.incoming,new_path,False)):
                     activate(path)
+                    group_surface = cut.parent_owned and clip.id in plan.compound_parents
+                    if group_surface:
+                        continue
                     if clip.id not in overrides:
                         entries.setdefault(path, []).append((cut.rank, clip.span.start, clip, None))
                     if clip.id not in overrides or (outgoing and index >= clip.span.end):
-                        sample = cut.outgoing_frame(index) if outgoing else index
-                        placement = clip.span.end if outgoing and sample != index else None
+                        if cut.parent_owned:
+                            seam = cut.seam_frame
+                            sample = min(index, seam - 1) if outgoing else max(index, seam)
+                            placement = seam if outgoing and sample != index else None
+                        else:
+                            sample = cut.outgoing_frame(index) if outgoing else index
+                            placement = clip.span.end if outgoing and sample != index else None
                         overrides[clip.id] = (sample, outgoing, placement)
             else:
                 clip = cut.incoming
@@ -712,6 +752,48 @@ def timeline_frames(plan, temporary, log, profiler=None):
         for values in entries.values():
             values.sort(key=lambda row: (row[0], row[1]))
         return entries, boundaries, overrides
+
+    all_clips = tuple((rank, clip) for rank, lane in enumerate(plan.lanes) for clip in lane)
+
+    def active_clips_at(frame):
+        return [(rank, clip) for rank, clip in all_clips
+                if clip.span.start <= frame < clip.span.end]
+
+    def active_cuts_at(frame, excluded):
+        return {cut.incoming.id: cut for cut in plan.native_cuts
+                if id(cut) not in excluded and cut.transition.span.contains(frame)}
+
+    parent_surface_cache = {}
+
+    def render_parent_surface(group_id, sample_index, placement_index, excluded_ids,
+                              excluded_cuts, budget):
+        cache_key = (group_id, sample_index, placement_index,
+                     tuple(sorted(excluded_ids)), tuple(sorted(excluded_cuts)))
+        cached = parent_surface_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        path = plan.compound_surface_paths[group_id]
+        sample_cuts = active_cuts_at(sample_index, excluded_cuts)
+        entries, boundaries, overrides = frame_entries(
+            active_clips_at(sample_index), sample_index, sample_cuts)
+        pixels = render_scope(
+            path, sample_index, sample_cuts, entries, boundaries,
+            overrides=overrides, budget=budget, excluded_ids=excluded_ids,
+            excluded_cuts=excluded_cuts)
+        parent = plan.compound_parents[group_id][1]
+        transform = parent.transform(placement_index)
+        if transform.opacity <= 0:
+            cp = cuda()
+            pixels = cp.zeros((HEIGHT, WIDTH, 4), dtype=cp.float32)
+        else:
+            mask = parent.mask_at(placement_index)
+            if mask is not None:
+                pixels = apply_mask(pixels, mask, (WIDTH, HEIGHT), transform.scale)
+            pixels = apply_picture_filters(
+                pixels, parent, placement_index, include_canvas_particles=True)
+            pixels = apply_transform(pixels, transform)
+        parent_surface_cache[cache_key] = pixels
+        return pixels
 
     starts = sorted(((clip.span.start, rank, clip) for rank, lane in enumerate(plan.lanes)
                      for clip in lane), key=lambda row: (row[0], row[1]))
@@ -735,6 +817,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
             active.sort(key=lambda row: (row[0], row[1].span.start))
             event = next(events, None)
         entries, boundaries, overrides = frame_entries(active, index, active_cuts)
+        parent_surface_cache.clear()
         canvas = render_scope((), index, active_cuts, entries, boundaries, overrides=overrides)
         if index and index % 300 == 0:
             log(f"CUDA rendered {index}/{plan.frames} frames")

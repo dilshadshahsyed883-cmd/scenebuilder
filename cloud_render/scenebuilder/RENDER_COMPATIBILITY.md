@@ -19,6 +19,12 @@ The offline Python packer writes the same value.
 The ID is case-sensitive and the version is an integer; null, boolean, string
 and floating-point declarations are rejected by both clients and restore.
 
+The capabilities response separately advertises
+`compound_parent_transition_version: 1`. The Windows client checks the active
+timeline's `concatCompoundTransitionsV1` records and refuses an upload when the
+worker lacks this capability. Older images remain usable for projects without
+parent-transition records.
+
 Older saved **v1 ZIPs without `render_contract`** remain recoverable by
 the current worker for retry/backward compatibility. This does **not** imply
 all their contained editing features are supported by all images.

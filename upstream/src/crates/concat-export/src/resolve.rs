@@ -151,6 +151,8 @@ pub(crate) struct BuiltTimeline {
     pub(crate) decode_sizes: HashMap<ClipId, (u32, u32)>,
     /// Each picture's track, so a treatment knows what lies beneath it.
     pub(crate) tracks: HashMap<ClipId, usize>,
+    /// Stable document identities for original clips and render-only edge holds.
+    pub(crate) surface_ids: HashMap<ClipId, String>,
     pub(crate) compound_paths: HashMap<ClipId, Vec<concat_project::compound::CompoundRenderSpec>>,
     /// The crop and flips the frame plan draws. See [`planned_geometry`].
     pub(crate) geometry: HashMap<ClipId, PlannedGeometry>,
@@ -195,6 +197,8 @@ pub(crate) struct TransitionSpan {
     pub(crate) compound: bool,
     pub(crate) id: String,
     pub(crate) params: BTreeMap<String, f64>,
+    /// Present only for a transition owned by a native parent boundary.
+    pub(crate) parent_boundary: Option<crate::ParentTransitionSpec>,
 }
 
 impl TransitionSpan {
@@ -272,6 +276,7 @@ pub(crate) fn build_timeline(
     let mut stills = std::collections::HashSet::new();
     let mut decode_sizes: HashMap<ClipId, (u32, u32)> = HashMap::new();
     let mut tracks_of: HashMap<ClipId, usize> = HashMap::new();
+    let mut surface_ids: HashMap<ClipId, String> = HashMap::new();
     let mut compound_paths=HashMap::new();
     let mut treatments: Vec<Treatment> = Vec::new();
     let mut geometry: HashMap<ClipId, PlannedGeometry> = HashMap::new();
@@ -357,6 +362,7 @@ pub(crate) fn build_timeline(
 
         if let Some(id) = timeline.add_clip(tracks[clip.track], engine_clip) {
             tracks_of.insert(id, clip.track);
+            if !clip.id.is_empty() { surface_ids.insert(id, clip.id.clone()); }
             if !clip.compound_path.is_empty(){compound_paths.insert(id,clip.compound_path.clone());}
             if clip.kind == ClipKind::Image {
                 stills.insert(id);
@@ -419,6 +425,7 @@ pub(crate) fn build_timeline(
         stills,
         decode_sizes,
         tracks: tracks_of,
+        surface_ids,
         compound_paths,
         treatments,
         transitions,

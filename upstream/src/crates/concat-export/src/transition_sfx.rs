@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::{ClipKind, ExportClip, FrameRate, resolve_transitions_with_audio};
+use concat_project::model::Timeline;
 use crate::sfx_catalogue::{Sound, SOUNDS, wave};
 use concat_media::samples::{AudioDecoder, AudioOptions, SampleFormat};
 
@@ -21,6 +22,21 @@ pub(crate) struct ResolvedCue {
     pub id: String,
     pub params: BTreeMap<String, f64>,
     pub muted: bool,
+}
+
+/// An ephemeral render cue. Parent-owned cues carry a stable ID derived from
+/// the persisted incoming surface; ordinary clip-transition cues retain their
+/// existing chronological IDs in the preview transport.
+pub struct GeneratedCue {
+    /// Stable transport ID for parent-owned cues; absent for legacy clip cues.
+    pub generated_id: Option<String>,
+    /// The audio-only clip consumed by the existing render and audio pipelines.
+    pub clip: ExportClip,
+}
+
+struct OwnedCue {
+    span: ResolvedCue,
+    generated_id: Option<String>,
 }
 
 // Match actual visual families, including native non-shader fallbacks.
@@ -304,19 +320,172 @@ fn cue_bounds(span: &ResolvedCue, project_end: f64) -> (f64, f64) {
 /// Reapplying, moving, replacing, undoing or clearing a transition cannot
 /// leave an orphan: the resolved transition list is the sole owner.
 pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) -> Vec<ExportClip> {
-    if !clips.iter().any(|c| c.transition.is_some()) { return Vec::new(); }
+    cues_impl(clips, None, rate_num, rate_den, project)
+        .into_iter().map(|generated| generated.clip).collect()
+}
+
+/// Derive ordinary and parent-owned cues in one pass so both render paths
+/// receive the same timing, ducking and gain decisions. Parent cue IDs are
+/// stable across persistence and edits because they follow the incoming
+/// surface identity stored by the compound engine.
+pub fn cues_with_parent_transitions(
+    clips: &[ExportClip],
+    timeline: &Timeline,
+    rate_num: i64,
+    rate_den: i64,
+    project: &Path,
+) -> Vec<GeneratedCue> {
+    cues_impl(clips, Some(timeline), rate_num, rate_den, project)
+}
+
+/// Compatibility wrapper for callers that need only parent-generated clips.
+/// Use `cues_with_parent_transitions` when the stable transport identity is needed.
+pub fn parent_cues(
+    clips: &[ExportClip],
+    timeline: &Timeline,
+    rate_num: i64,
+    rate_den: i64,
+    project: &Path,
+) -> Vec<ExportClip> {
+    cues_with_parent_transitions(clips, timeline, rate_num, rate_den, project)
+        .into_iter()
+        .filter(|cue| cue.generated_id.is_some())
+        .map(|cue| cue.clip)
+        .collect()
+}
+
+/// The stable transport identity follows the incoming surface ID. Retiming,
+/// resizing, undo/redo and replacing the transition preserve its owner; a
+/// duplicated surface receives a new ID from the compound copy contract.
+fn stable_parent_cue_id(incoming_id: &str) -> String {
+    // FNV-1a is deliberately specified here rather than using DefaultHasher,
+    // whose output is not a persistence contract.
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in incoming_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("__transition_sfx_cue_{hash:016x}")
+}
+
+/// Resolve canonical parent records to their exact frame-grid transition
+/// spans. The compound contract validates endpoint identity, surface timing
+/// and every visible ancestor window before an audio cue is admitted.
+fn parent_transition_spans(timeline: &Timeline, rate: FrameRate) -> Vec<OwnedCue> {
+    let records = match concat_project::compound::parent_transitions(timeline) {
+        Ok(records) if !records.is_empty() => records,
+        _ => return Vec::new(),
+    };
+    if concat_project::compound::validate_parent_contract(timeline).is_err() {
+        return Vec::new();
+    }
+
+    let mut result = Vec::with_capacity(records.len());
+    for record in records.values() {
+        let Ok(boundary) = concat_project::compound::parent_transition_boundary(
+            timeline,
+            record.scope_id.as_deref(),
+            &record.outgoing_id,
+            &record.incoming_id,
+            &[],
+        ) else {
+            // Stale endpoints are inert until the next successful editor
+            // mutation prunes the record. They never leave persistent audio.
+            continue;
+        };
+        let (Ok(outgoing), Ok(incoming)) = (
+            concat_project::compound::parent_surface(timeline, &record.outgoing_id),
+            concat_project::compound::parent_surface(timeline, &record.incoming_id),
+        ) else {
+            continue;
+        };
+        let duration = record.transition.duration;
+        if !duration.is_finite()
+            || duration <= 0.0
+            || duration > outgoing.duration.min(incoming.duration) + 1e-6
+        {
+            continue;
+        }
+
+        // Parent transitions are centred on their seam. Quantise both ends
+        // on the same frame grid used by native transition resolution.
+        let start = crate::quantise_at(boundary.seam - duration * 0.5, rate, 0.0);
+        let end = crate::quantise_at(boundary.seam + duration * 0.5, rate, 0.0);
+        if end <= start {
+            continue;
+        }
+
+        // Match the existing clip-transition mute rule: the incoming visual
+        // surface is silent only when all its picture members are muted.
+        let incoming_members: Vec<_> = incoming.member_ids.iter()
+            .filter_map(|id| timeline.clip(id))
+            .filter(|clip| matches!(clip.kind,
+                concat_project::model::ClipKind::Image | concat_project::model::ClipKind::Video))
+            .collect();
+        let muted = incoming_members.is_empty() || incoming_members.iter().all(|clip| {
+            clip.muted == Some(true)
+                || timeline.track(&clip.track_id).is_some_and(|track| track.muted)
+        });
+
+        let mut params = record.transition.params.clone();
+        if let Some(intensity) = record.transition.intensity {
+            params.insert("intensity".into(), intensity * 100.0);
+        }
+        result.push(OwnedCue {
+            span: ResolvedCue {
+                start,
+                end,
+                id: record.transition.id.clone(),
+                params,
+                muted,
+            },
+            generated_id: Some(stable_parent_cue_id(&record.incoming_id)),
+        });
+    }
+    result
+}
+
+fn cues_impl(
+    clips: &[ExportClip],
+    timeline: Option<&Timeline>,
+    rate_num: i64,
+    rate_den: i64,
+    project: &Path,
+) -> Vec<GeneratedCue> {
+    if clips.is_empty() || (timeline.is_none() && !clips.iter().any(|c| c.transition.is_some())) {
+        return Vec::new();
+    }
     let Some(rate) = FrameRate::checked(rate_num, rate_den) else { return Vec::new(); };
-    let end = clips.iter().map(|c| c.start + c.duration).fold(0.0_f64, f64::max);
     let mut resolved = clips.to_vec();
     let mut spans = Vec::new();
     let _ = resolve_transitions_with_audio(&mut resolved, rate, 0.0, &mut spans);
+    let mut owned: Vec<OwnedCue> = spans.into_iter().map(|span| OwnedCue {
+        span,
+        generated_id: None,
+    }).collect();
+    if let Some(timeline) = timeline {
+        owned.extend(parent_transition_spans(timeline, rate));
+    }
+    if owned.is_empty() { return Vec::new(); }
+
+    let base_end = clips.iter().flat_map(|clip| {
+        std::iter::once(clip.start + clip.duration)
+            .chain(clip.compound_path.iter().map(|parent| parent.origin + parent.duration))
+    }).fold(0.0_f64, f64::max);
+    // A parent geometry window may extend beyond its last child. Include the
+    // resolved transition span so a valid parent cue is not clipped at the
+    // final leaf's earlier content-derived end.
+    let end = owned.iter().fold(base_end, |end, cue| end.max(cue.span.end.as_f64()));
+
     let mut paths: HashMap<&'static str, Option<PathBuf>> = HashMap::new();
-    // Stable chronological order keeps the bounded analysis budget and
-    // cue IDs reproducible across preview, export and manifest generation.
-    spans.sort_by(|a,b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)).then(a.id.cmp(&b.id)));
+    owned.sort_by(|a,b| a.span.start.cmp(&b.span.start)
+        .then(a.span.end.cmp(&b.span.end))
+        .then(a.span.id.cmp(&b.span.id))
+        .then(a.generated_id.cmp(&b.generated_id)));
     let mut used = HashSet::new();
     let mut result = Vec::new();
-    for span in spans {
+    for owned_cue in owned {
+        let OwnedCue { span, generated_id } = owned_cue;
         let (start, length) = cue_bounds(&span, end);
         if !length.is_finite() || length < 0.02 { continue; }
         // A muted incoming track remains silent. Unchecking the project
@@ -383,23 +552,24 @@ pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) 
         cue.volume *= (1.0 / (1.0 + occupied)).clamp(0.15, 1.0);
         cue.fade_in = (duration * 0.12).min(if matches!(motion, Motion::Impact) {0.008} else {0.035});
         cue.fade_out = (duration * 0.24).min(0.10);
-        result.push(cue);
+        result.push(GeneratedCue { generated_id, clip: cue });
     }
     // Bound each connected group of overlapping automatic cues. A dense
     // montage must not turn down unrelated cues elsewhere in the timeline.
-    result.sort_by(|a, b| a.start.total_cmp(&b.start));
+    result.sort_by(|a, b| a.clip.start.total_cmp(&b.clip.start)
+        .then(a.generated_id.cmp(&b.generated_id)));
     let mut first = 0;
     while first < result.len() {
         let mut last = first + 1;
-        let mut end = result[first].start + result[first].duration;
-        while last < result.len() && result[last].start < end {
-            end = end.max(result[last].start + result[last].duration);
+        let mut end = result[first].clip.start + result[first].clip.duration;
+        while last < result.len() && result[last].clip.start < end {
+            end = end.max(result[last].clip.start + result[last].clip.duration);
             last += 1;
         }
         let mut events = Vec::with_capacity((last - first) * 2);
-        for cue in &result[first..last] {
-            events.push((cue.start, cue.volume));
-            events.push((cue.start + cue.duration, -cue.volume));
+        for generated in &result[first..last] {
+            events.push((generated.clip.start, generated.clip.volume));
+            events.push((generated.clip.start + generated.clip.duration, -generated.clip.volume));
         }
         events.sort_by(|a,b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut active = 0.0_f64;
@@ -409,7 +579,9 @@ pub fn cues(clips: &[ExportClip], rate_num: i64, rate_den: i64, project: &Path) 
             peak = peak.max(active);
         }
         let scale = if peak > 0.20 {0.20 / peak} else {1.0};
-        for cue in &mut result[first..last] { cue.volume *= scale; }
+        for generated in &mut result[first..last] {
+            generated.clip.volume *= scale;
+        }
         first = last;
     }
     result
@@ -510,4 +682,214 @@ mod tests {
         assert!(cues(&cleared, 30, 1, &project.0).is_empty());
         assert!(cues(&originals, 0, 0, &project.0).is_empty());
     }
+    #[test]
+    fn parent_owned_transition_cues_are_derived_and_disappear_with_the_boundary() {
+        use concat_project::model::{Clip, ClipKind as ModelClipKind, Project, Transition};
+
+        let project_dir = ProjectDir::new();
+        let mut project = Project::new();
+        project.active_mut().clips.extend([
+            std::sync::Arc::new(Clip::blank("out", "T1", ModelClipKind::Image, "still", 0.0, 2.0)),
+            std::sync::Arc::new(Clip::blank("in", "T1", ModelClipKind::Image, "still", 2.0, 2.0)),
+        ]);
+        let transition = Transition {
+            id: "zoom".into(),
+            duration: 0.4,
+            intensity: None,
+            params: BTreeMap::new(),
+        };
+        concat_project::compound::set_parent_transition(
+            &mut project, None, "out".into(), "in".into(), Some(transition), &[],
+        ).unwrap();
+
+        let flattened = [
+            ExportClip::blank(ClipKind::Image, 0.0, 2.0, 0),
+            ExportClip::blank(ClipKind::Image, 2.0, 2.0, 0),
+        ];
+        let first = parent_cues(&flattened, project.active(), 30, 1, &project_dir.0);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].start >= 0.0);
+        assert!(first[0].start + first[0].duration <= 4.0);
+        assert!(first[0].duration > 0.0 && first[0].duration <= 0.4 + 1e-9);
+        let again = parent_cues(&flattened, project.active(), 30, 1, &project_dir.0);
+        assert_eq!((first[0].start, first[0].duration, first[0].volume),
+                   (again[0].start, again[0].duration, again[0].volume));
+
+        concat_project::compound::set_parent_transition(
+            &mut project, None, "out".into(), "in".into(), None, &[],
+        ).unwrap();
+        assert!(parent_cues(&flattened, project.active(), 30, 1, &project_dir.0).is_empty());
+    }
+
+    #[test]
+    fn parent_owned_transition_cues_cover_compound_to_compound_boundaries() {
+        use concat_project::model::{Clip, ClipKind as ModelClipKind, Project, Transition};
+
+        let project_dir = ProjectDir::new();
+        let mut project = Project::new();
+        let mut left = Clip::blank("left-child", "T1", ModelClipKind::Image, "still", 0.0, 2.0);
+        let mut right = Clip::blank("right-child", "T1", ModelClipKind::Image, "still", 2.0, 2.0);
+        left.extra.insert(concat_project::drag_edit::GROUP_KEY.into(), serde_json::json!("left"));
+        right.extra.insert(concat_project::drag_edit::GROUP_KEY.into(), serde_json::json!("right"));
+        project.active_mut().clips.extend([
+            std::sync::Arc::new(left),
+            std::sync::Arc::new(right),
+        ]);
+        let transition = Transition {
+            id: "zoom".into(),
+            duration: 0.4,
+            intensity: Some(0.7),
+            params: BTreeMap::new(),
+        };
+        concat_project::compound::set_parent_transition(
+            &mut project, None, "left".into(), "right".into(), Some(transition), &[],
+        ).unwrap();
+
+        let flattened = [
+            ExportClip::blank(ClipKind::Image, 0.0, 2.0, 0),
+            ExportClip::blank(ClipKind::Image, 2.0, 2.0, 0),
+        ];
+        let cues = parent_cues(&flattened, project.active(), 30, 1, &project_dir.0);
+        assert_eq!(cues.len(), 1);
+        assert!(cues[0].duration <= 0.4 + 1e-9);
+
+        // Deleting one surface makes the persisted boundary inert even before
+        // the next editor mutation has had a chance to prune its metadata.
+        project.active_mut().clips.retain(|clip| clip.id != "right-child");
+        assert!(parent_cues(&flattened, project.active(), 30, 1, &project_dir.0).is_empty());
+    }
+
+    #[derive(Clone, Copy)]
+    enum ParentBoundaryKind { ClipToCompound, CompoundToClip, CompoundToCompound }
+
+    fn set_test_group_path(clip: &mut concat_project::model::Clip, path: &[&str]) {
+        let mut ids: Vec<String> = path.iter().map(|id| (*id).to_owned()).collect();
+        if let Some(outer) = ids.pop() {
+            clip.extra.insert(concat_project::drag_edit::GROUP_KEY.into(), serde_json::json!(outer));
+        }
+        concat_project::drag_edit::set_group_ancestors(clip, ids);
+    }
+
+    fn parent_transition_project(kind: ParentBoundaryKind) -> concat_project::model::Project {
+        use concat_project::model::{Clip as ModelClip, ClipKind as ModelClipKind, Project, Transition};
+        use std::sync::Arc;
+        let mut project = Project::new();
+        let mut outgoing = ModelClip::blank("outgoing", "T1", ModelClipKind::Image, "still", 0.0, 2.0);
+        let mut incoming = ModelClip::blank("incoming", "T1", ModelClipKind::Image, "still", 2.0, 2.0);
+        let (outgoing_surface, incoming_surface) = match kind {
+            ParentBoundaryKind::ClipToCompound => {
+                set_test_group_path(&mut outgoing, &["outer"]);
+                set_test_group_path(&mut incoming, &["inner", "outer"]);
+                ("outgoing", "inner")
+            }
+            ParentBoundaryKind::CompoundToClip => {
+                set_test_group_path(&mut outgoing, &["left", "outer"]);
+                set_test_group_path(&mut incoming, &["outer"]);
+                ("left", "incoming")
+            }
+            ParentBoundaryKind::CompoundToCompound => {
+                set_test_group_path(&mut outgoing, &["left", "outer"]);
+                set_test_group_path(&mut incoming, &["right", "outer"]);
+                ("left", "right")
+            }
+        };
+        project.active_mut().clips.extend([Arc::new(outgoing), Arc::new(incoming)]);
+        let transition = Transition {
+            id: "zoom".into(),
+            duration: 0.5,
+            intensity: Some(0.7),
+            params: BTreeMap::new(),
+        };
+        concat_project::compound::set_parent_transition(
+            &mut project,
+            Some("outer".into()),
+            outgoing_surface.into(),
+            incoming_surface.into(),
+            Some(transition),
+            &[],
+        ).unwrap();
+        project
+    }
+
+    fn parent_test_export_clips(seam: f64, end: f64) -> Vec<ExportClip> {
+        vec![
+            ExportClip::blank(ClipKind::Image, 0.0, seam, 0),
+            ExportClip::blank(ClipKind::Image, seam, end - seam, 0),
+        ]
+    }
+
+    #[test]
+    fn parent_boundary_kinds_each_derive_exactly_one_stable_cue() {
+        let project_dir = ProjectDir::new();
+        for kind in [
+            ParentBoundaryKind::ClipToCompound,
+            ParentBoundaryKind::CompoundToClip,
+            ParentBoundaryKind::CompoundToCompound,
+        ] {
+            let project = parent_transition_project(kind);
+            let cues = cues_with_parent_transitions(
+                &parent_test_export_clips(2.0, 4.0), project.active(), 30, 1, &project_dir.0,
+            );
+            assert_eq!(cues.len(), 1, "each parent boundary must own one cue");
+            assert!(cues[0].generated_id.as_deref().is_some_and(|id| id.starts_with("__transition_sfx_cue_")));
+            assert!(cues[0].clip.start >= 1.75 - 1e-9);
+            assert!(cues[0].clip.start + cues[0].clip.duration <= 2.25 + 1e-9);
+        }
+    }
+
+    #[test]
+    fn parent_cue_identity_survives_persistence_and_parent_retime() {
+        let project_dir = ProjectDir::new();
+        let mut project = parent_transition_project(ParentBoundaryKind::CompoundToCompound);
+        let before = cues_with_parent_transitions(
+            &parent_test_export_clips(2.0, 4.0), project.active(), 30, 1, &project_dir.0,
+        );
+        let stable_id = before[0].generated_id.clone();
+
+        let saved = serde_json::to_value(project.active()).unwrap();
+        let restored: concat_project::model::Timeline = serde_json::from_value(saved).unwrap();
+        let reopened = cues_with_parent_transitions(
+            &parent_test_export_clips(2.0, 4.0), &restored, 30, 1, &project_dir.0,
+        );
+        assert_eq!(reopened[0].generated_id, stable_id);
+
+        concat_project::compound::retime_parent(&mut project, "outer", 2.0, &[]).unwrap();
+        let after = cues_with_parent_transitions(
+            &parent_test_export_clips(1.0, 2.0), project.active(), 30, 1, &project_dir.0,
+        );
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].generated_id, stable_id);
+        assert!(after[0].clip.start >= 0.875 - 1e-9);
+        assert!(after[0].clip.start + after[0].clip.duration <= 1.125 + 1e-9);
+    }
+
+    #[test]
+    fn muted_parent_surface_produces_no_automatic_cue() {
+        let project_dir = ProjectDir::new();
+        let mut project = parent_transition_project(ParentBoundaryKind::CompoundToCompound);
+        project.active_mut().tracks.iter_mut().find(|track| track.id == "T1").unwrap().muted = true;
+        let cues = cues_with_parent_transitions(
+            &parent_test_export_clips(2.0, 4.0), project.active(), 30, 1, &project_dir.0,
+        );
+        assert!(cues.is_empty());
+    }
+
+    #[test]
+    fn removing_parent_transition_removes_only_derived_cue_not_authored_audio() {
+        use concat_project::model::{Clip as ModelClip, ClipKind as ModelClipKind};
+        use std::sync::Arc;
+        let project_dir = ProjectDir::new();
+        let mut project = parent_transition_project(ParentBoundaryKind::CompoundToCompound);
+        let authored = ModelClip::blank("manual-audio", "T2", ModelClipKind::Audio, "audio", 0.0, 4.0);
+        project.active_mut().clips.push(Arc::new(authored.clone()));
+        concat_project::compound::set_parent_transition(
+            &mut project, Some("outer".into()), "left".into(), "right".into(), None, &[],
+        ).unwrap();
+        let cues = cues_with_parent_transitions(
+            &parent_test_export_clips(2.0, 4.0), project.active(), 30, 1, &project_dir.0,
+        );
+        assert!(cues.is_empty());
+        assert_eq!(project.active().clip("manual-audio"), Some(&authored));
+    }
+
 }

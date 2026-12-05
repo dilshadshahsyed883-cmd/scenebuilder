@@ -336,6 +336,9 @@ impl Titles {
                 clip_id: clip.id.clone(),
                 clip: ExportClip {
                     path: path.to_string_lossy().into_owned(),
+                    // Caption segments share the original document surface ID:
+                    // parent boundaries are authored against that source clip.
+                    id: original.id.clone(),
                     compound_path: concat_project::compound::render_path(clip,&compound_specs),
                     hidden: !track.visible,
                     muted: true,
@@ -783,6 +786,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         let title = &out[0];
         assert_eq!(title.clip_id, id);
+        assert_eq!(title.clip.id, id, "the rasterized still retains its source surface identity");
         assert!(matches!(title.clip.kind, ClipKind::Image));
         assert_eq!((title.clip.start, title.clip.duration), (2.0, 3.0));
         assert_eq!(title.clip.offset_y, 0.3);
@@ -842,6 +846,35 @@ mod tests {
             cold[0].clip.reveal_map.as_ref().map(|r| &*r.gray),
             left[0].clip.reveal_map.as_ref().map(|r| &*r.gray)
         );
+        let _ = std::fs::remove_dir_all(dirs.data.parent().unwrap());
+    }
+
+    #[test]
+    fn rasterized_title_keeps_stable_identity_and_active_parent_path() {
+        let dirs = scratch("title_parent_surface");
+        let mut editor = Editor::new();
+        let id = editor.apply(Command::AddTextClip {
+            above: false,
+            track_id: None,
+            start: 0.0,
+            style: None,
+            duration: Some(3.0),
+            offset_y: None,
+        }).expect("adds a title").created_id.expect("title identity");
+        let mut project = editor.project().clone();
+        let clip = project.active_mut().clip_mut(&id).expect("title remains in project");
+        clip.extra.insert(concat_project::drag_edit::GROUP_KEY.into(), serde_json::json!("title-parent"));
+        concat_project::compound::set_parent_style(
+            &mut project,
+            "title-parent",
+            Some(concat_project::compound::CompoundStyle::default()),
+            &[],
+        ).expect("activates the title's parent surface");
+
+        let rendered = Titles::new(&dirs).clips(&project, 640, 360);
+        assert_eq!(rendered.len(), 1);
+        assert_eq!(rendered[0].clip.id, id);
+        assert!(rendered[0].clip.compound_path.iter().any(|parent| parent.id == "title-parent"));
         let _ = std::fs::remove_dir_all(dirs.data.parent().unwrap());
     }
 

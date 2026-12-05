@@ -1188,6 +1188,36 @@ fn render_specs_with_styles(t:&Timeline,styles:&BTreeMap<String,CompoundStyle>)-
     for id in parent_geometries(t)?.keys(){
         active_styles.entry(id.clone()).or_default();
     }
+    // Parent transitions need isolated endpoint surfaces even when the
+    // groups have no explicit appearance. Activate each valid endpoint and
+    // every ancestor up to the shared scope with the neutral parent style.
+    for record in parent_transitions(t)?.values(){
+        let Ok(boundary)=parent_transition_boundary(t,record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[])else{continue;};
+        let (Ok(outgoing),Ok(incoming))=(parent_surface(t,&record.outgoing_id),parent_surface(t,&record.incoming_id))
+            else{continue;};
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(t,&boundary,record.transition.duration){continue;}
+        for surface_id in [&record.outgoing_id,&record.incoming_id]{
+            if let Some(node)=hierarchy.get(surface_id){
+                let mut current=Some(node.id.as_str());
+                while let Some(id)=current{
+                    active_styles.entry(id.to_owned()).or_default();
+                    current=hierarchy.get(id).and_then(|parent|parent.parent_id.as_deref());
+                }
+            }else if let Some(clip)=t.clip(surface_id){
+                for id in path(clip){active_styles.entry(id).or_default();}
+            }
+        }
+        if let Some(scope)=record.scope_id.as_deref(){
+            let mut current=Some(scope);
+            while let Some(id)=current{
+                let Some(node)=hierarchy.get(id)else{break;};
+                active_styles.entry(id.to_owned()).or_default();
+                current=node.parent_id.as_deref();
+            }
+        }
+    }
     if active_styles.is_empty(){return Ok(BTreeMap::new());}
     let ranks:BTreeMap<_,_>=t.tracks.iter().enumerate().map(|(i,track)|(track.id.as_str(),i)).collect();
     let mut specs=BTreeMap::new();
@@ -1925,6 +1955,45 @@ mod singleton_tests {
         assert!(parent_styles(staged.active()).unwrap().is_empty());
         restore_detached_styles(&p,&mut staged,&scope).unwrap();
         assert_eq!(parent_styles(staged.active()).unwrap(),parent_styles(p.active()).unwrap());
+    }
+
+    #[test]
+    fn parent_transition_endpoints_activate_neutral_render_surfaces(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut left=Clip::blank("left-child","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut right=Clip::blank("right-child","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut left,vec!["left".into()],vec!["left".into()]);
+        set_path(&mut right,vec!["right".into()],vec!["right".into()]);
+        p.active_mut().clips.extend([Arc::new(left),Arc::new(right)]);
+        set_parent_transition(&mut p,None,"left".into(),"right".into(),Some(Transition{
+            id:"cross-fade".into(),duration:0.4,intensity:None,params:Default::default()
+        }),&[]).unwrap();
+        let specs=render_specs(p.active()).unwrap();
+        assert!(specs.contains_key("left"));
+        assert!(specs.contains_key("right"));
+        assert_eq!(specs["left"].style,CompoundStyle::default());
+        assert_eq!(specs["right"].style,CompoundStyle::default());
+
+        // A stale boundary must not leave synthetic render surfaces behind.
+        p.active_mut().clips.retain(|clip|clip.id!="right-child");
+        assert!(render_specs(p.active()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parent_transition_activates_its_nested_scope_and_endpoint_ancestors(){
+        use crate::model::Transition;
+        let mut p=Project::new();
+        let mut left=Clip::blank("left-child","T1",ClipKind::Image,"still",0.0,2.0);
+        let mut right=Clip::blank("right-child","T1",ClipKind::Image,"still",2.0,2.0);
+        set_path(&mut left,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
+        set_path(&mut right,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
+        p.active_mut().clips.extend([Arc::new(left),Arc::new(right)]);
+        set_parent_transition(&mut p,Some("outer".into()),"left".into(),"right".into(),Some(Transition{
+            id:"cross-fade".into(),duration:0.4,intensity:None,params:Default::default()
+        }),&[]).unwrap();
+        let specs=render_specs(p.active()).unwrap();
+        for id in ["outer","left","right"]{assert!(specs.contains_key(id),"{id}");}
     }
 
     #[test]

@@ -522,21 +522,26 @@ impl Session {
         let path = std::path::Path::new(&self.path);
         let base = concat_export::flatten::flatten_timeline_in(project, None, Some(path));
         let video = project.active().video;
-        let cues = concat_export::transition_sfx::cues(&base, video.rate_num, video.rate_den, path);
+        let cues = concat_export::transition_sfx::cues_with_parent_transitions(
+            &base, project.active(), video.rate_num, video.rate_den, path,
+        );
         if cues.is_empty() { return document; }
         // These records are transport-only; the editor reads the authored
         // project, and the bundle adds the derived audio to its render copy.
         let mut media = Vec::new();
         let mut clips = Vec::new();
         let mut paths = std::collections::BTreeMap::new();
-        for (i, cue) in cues.iter().enumerate() {
+        for (i, generated) in cues.iter().enumerate() {
+            let cue = &generated.clip;
             let id = paths.entry(cue.path.clone()).or_insert_with(|| {
                 let id = format!("__transition_sfx_media_{i}");
                 media.push(serde_json::json!({"id":id,"name":"Transition SFX","path":cue.path,
                     "kind":"audio","duration":cue.media_duration,"hasAudio":true}));
                 id
             });
-            clips.push(serde_json::json!({"id":format!("__transition_sfx_cue_{i}"),
+            let cue_id = generated.generated_id.clone()
+                .unwrap_or_else(|| format!("__transition_sfx_cue_{i}"));
+            clips.push(serde_json::json!({"id":cue_id,
                 "trackId":"__transition_sfx_render","mediaId":id,"kind":"audio",
                 "start":cue.start,"duration":cue.duration,"sourceStart":cue.source_start,
                 "speed":cue.speed,"volume":cue.volume,"fadeIn":cue.fade_in,"fadeOut":cue.fade_out,
@@ -565,8 +570,11 @@ impl Session {
         );
         if project.transition_sfx_enabled() {
             let video = project.active().video;
-            let cues = concat_export::transition_sfx::cues(&clips, video.rate_num, video.rate_den, std::path::Path::new(&self.path));
-            clips.extend(cues);
+            let cues = concat_export::transition_sfx::cues_with_parent_transitions(
+                &clips, project.active(), video.rate_num, video.rate_den,
+                std::path::Path::new(&self.path),
+            );
+            clips.extend(cues.into_iter().map(|generated| generated.clip));
         }
         clips
     }

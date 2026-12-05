@@ -190,10 +190,23 @@ function Requires-CompoundRenderer($document) {
     $active=@($document.timelines | Where-Object {$_.id -ceq $document.activeTimelineId} | Select-Object -First 1)
     if ($active.Count -eq 0) {$active=@($document.timelines | Select-Object -First 1)}
     $timeline=if ($active.Count -gt 0 -and $null -ne $active[0]) {$active[0]} else {$document}
-    $styles=$timeline.concatCompoundStylesV1
-    if ($null -eq $styles) {return $false}
-    if ($styles -isnot [pscustomobject]) {throw "Invalid compound parent styles."}
-    return (@($styles.PSObject.Properties).Count -gt 0)
+    foreach ($key in @("concatCompoundStylesV1","concatCompoundGeometryV1","concatCompoundTransitionsV1")) {
+        $value=$timeline.$key
+        if ($null -eq $value) {continue}
+        if ($value -isnot [pscustomobject]) {throw "Invalid compound parent metadata: $key."}
+        if (@($value.PSObject.Properties).Count -gt 0) {return $true}
+    }
+    return $false
+}
+
+function Requires-ParentTransitionRenderer($document) {
+    $active=@($document.timelines | Where-Object {$_.id -ceq $document.activeTimelineId} | Select-Object -First 1)
+    if ($active.Count -eq 0) {$active=@($document.timelines | Select-Object -First 1)}
+    $timeline=if ($active.Count -gt 0 -and $null -ne $active[0]) {$active[0]} else {$document}
+    $transitions=$timeline.concatCompoundTransitionsV1
+    if ($null -eq $transitions) {return $false}
+    if ($transitions -isnot [pscustomobject]) {throw "Invalid compound parent transitions."}
+    return (@($transitions.PSObject.Properties).Count -gt 0)
 }
 
 function Requires-MaskRenderer($document) {
@@ -600,6 +613,13 @@ function Validate-WorkerProject([string]$manifest,[string]$domain,$headers,$capa
     if ($capabilities.compound_parent_version -ne 1) {
         if (Requires-CompoundRenderer $document) {
             throw "The Salad worker lacks compound parent rendering. Start a matching GPU image before uploading this project."
+        }
+    }
+    # Older workers can ignore concatCompoundTransitionsV1 unless this feature
+    # is explicitly negotiated; legacy projects without records remain valid.
+    if ($capabilities.compound_parent_transition_version -ne 1) {
+        if (Requires-ParentTransitionRenderer $document) {
+            throw "The Salad worker lacks parent transition rendering. Start a matching GPU image before uploading this project."
         }
     }
     try {
