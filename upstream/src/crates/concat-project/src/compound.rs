@@ -195,6 +195,12 @@ pub fn parent_transition_boundary(t:&Timeline,scope_id:Option<&str>,outgoing_id:
     if !seam.is_finite()||(seam-incoming.start).abs()>tolerance{
         return Err(refused("Parent transition surfaces must meet at one boundary"));
     }
+    if let Some(scope)=scope_id{
+        let parent=hierarchy.get(scope).ok_or_else(||refused("Parent transition scope no longer exists"))?;
+        if seam<parent.origin-tolerance||seam>parent.origin+parent.duration+tolerance{
+            return Err(refused("Parent transition boundary is outside its visible parent window"));
+        }
+    }
     for member in outgoing.member_ids.iter().chain(incoming.member_ids.iter()){
         let Some(clip)=t.clip(member)else{continue;};
         if !clip.kind.is_visual(){continue;}
@@ -223,6 +229,15 @@ pub fn boundary_for_clips(t:&Timeline,outgoing_clip:&str,incoming_clip:&str)
         ||(outgoing.start+outgoing.duration-boundary.seam).abs()>frame
         ||(incoming.start-boundary.seam).abs()>frame{return Ok(None);}
     Ok(Some(boundary))
+}
+fn parent_transition_fits(t:&Timeline,boundary:&ParentTransitionBoundary,duration:f64)->bool{
+    let Some(scope)=boundary.scope_id.as_deref()else{return true;};
+    let Ok(hierarchy)=nodes(t)else{return false;};
+    let Some(parent)=hierarchy.get(scope)else{return false;};
+    let half=duration/2.0;
+    let tolerance=0.5/t.video.rate().max(1.0);
+    boundary.seam-half>=parent.origin-tolerance
+        &&boundary.seam+half<=parent.origin+parent.duration+tolerance
 }
 pub fn parent_transition_boundaries(t:&Timeline)->Result<Vec<ParentTransitionBoundary>,CommandError>{
     let hierarchy=nodes(t)?;
@@ -285,6 +300,9 @@ pub fn set_parent_transition(project:&mut Project,scope_id:Option<String>,outgoi
         if transition.duration>outgoing.duration.min(incoming.duration)+1e-6{
             return Err(refused("Parent transition exceeds one of its surfaces"));
         }
+        if !parent_transition_fits(timeline,&boundary,transition.duration){
+            return Err(refused("Parent transition exceeds its visible parent window"));
+        }
         let record=ParentTransition{scope_id:boundary.scope_id.clone(),outgoing_id:outgoing_id.clone(),
             incoming_id:incoming_id.clone(),transition};
         if values.get(&incoming_id)==Some(&record){return Ok(Outcome::default());}
@@ -301,9 +319,10 @@ pub fn set_parent_transition(project:&mut Project,scope_id:Option<String>,outgoi
 pub fn prune_parent_transitions(t:&mut Timeline){
     let Ok(values)=parent_transitions(t)else{return;};
     let valid:BTreeMap<_,_>=values.into_iter().filter(|(_,record)|{
-        parent_transition_boundary(t,record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]).is_ok()
-            &&parent_surface(t,&record.outgoing_id).ok().zip(parent_surface(t,&record.incoming_id).ok())
-                .is_some_and(|(a,b)|record.transition.duration<=a.duration.min(b.duration)+1e-6)
+        parent_transition_boundary(t,record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]).ok()
+            .is_some_and(|boundary|parent_transition_fits(t,&boundary,record.transition.duration)
+                &&parent_surface(t,&record.outgoing_id).ok().zip(parent_surface(t,&record.incoming_id).ok())
+                    .is_some_and(|(a,b)|record.transition.duration<=a.duration.min(b.duration)+1e-6))
     }).collect();
     let _=write_parent_transitions(t,&valid);
 }
@@ -344,9 +363,9 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
     write_parent_geometries(staged.active_mut(),&geometries)?;
     let next=nodes(staged.active())?;
     let window=next.get(id).ok_or_else(||refused("Missing compound window"))?;
-    // Existing leaf-owned boundary cuts cannot silently migrate to a new
-    // parent seam. Until explicit parent-owned cuts exist, retain only cuts
-    // whose endpoint remains on the corresponding visible boundary.
+    // Existing leaf-owned and parent-owned boundary cuts cannot silently
+    // migrate when a parent window changes. Refuse only if this edit would
+    // invalidate a transition that references this surface or its scope.
     for incoming in &staged.active().clips{
         let Some(cut)=incoming.transition_in.as_ref()else{continue;};
         let Some(outgoing)=staged.active().clips.iter().filter(|c|
@@ -358,6 +377,17 @@ pub fn set_parent_geometry(project:&mut Project,id:&str,geometry:Option<Compound
             ||(exits&&(incoming.start-window.origin-window.duration).abs()>1e-6)
             ||((enters||exits)&&cut.duration>window.duration+1e-6){
             return Err(refused("Remove the existing boundary transition before changing the compound seam"));
+        }
+    }
+    for record in parent_transitions(staged.active())?.values().filter(|record|
+        record.scope_id.as_deref()==Some(id)||record.outgoing_id==id||record.incoming_id==id){
+        let boundary=parent_transition_boundary(staged.active(),record.scope_id.as_deref(),
+            &record.outgoing_id,&record.incoming_id,&[])?;
+        let outgoing=parent_surface(staged.active(),&record.outgoing_id)?;
+        let incoming=parent_surface(staged.active(),&record.incoming_id)?;
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6
+            ||!parent_transition_fits(staged.active(),&boundary,record.transition.duration){
+            return Err(refused("Remove the existing parent transition before changing this compound boundary"));
         }
     }
     if let Some(style)=styles.get_mut(id){
