@@ -190,10 +190,13 @@ function Requires-CompoundRenderer($document) {
     $active=@($document.timelines | Where-Object {$_.id -ceq $document.activeTimelineId} | Select-Object -First 1)
     if ($active.Count -eq 0) {$active=@($document.timelines | Select-Object -First 1)}
     $timeline=if ($active.Count -gt 0 -and $null -ne $active[0]) {$active[0]} else {$document}
-    $styles=$timeline.concatCompoundStylesV1
-    if ($null -eq $styles) {return $false}
-    if ($styles -isnot [pscustomobject]) {throw "Invalid compound parent styles."}
-    return (@($styles.PSObject.Properties).Count -gt 0)
+    foreach ($key in @("concatCompoundStylesV1","concatCompoundGeometryV1","concatCompoundTransitionsV1")) {
+        $value=$timeline.$key
+        if ($null -eq $value) {continue}
+        if ($value -isnot [pscustomobject]) {throw "Invalid compound parent metadata: $key."}
+        if (@($value.PSObject.Properties).Count -gt 0) {return $true}
+    }
+    return $false
 }
 
 function Requires-ParentTransitionRenderer($document) {
