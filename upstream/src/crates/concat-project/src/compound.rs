@@ -77,6 +77,9 @@ pub fn nodes(t:&Timeline)->Result<BTreeMap<String,CompoundNode>,CommandError>{
         if !ids.is_empty() && (!c.start.is_finite() || !c.duration.is_finite() || c.start<0.0 || c.duration<crate::model::ranges::MIN_CLIP_DURATION || !(c.start+c.duration).is_finite() || c.start+c.duration>crate::model::ranges::MAX_TIME){return Err(refused("Invalid compound member timing"));}
         for (i,id) in ids.iter().enumerate(){
             if ids.len()>17||id.is_empty()||id.len()>128||!seen.insert(id){return Err(refused("Invalid or cyclic compound hierarchy"));}
+            if t.clip(id).is_some()||t.track(id).is_some(){
+                return Err(refused("Compound group identity collides with a clip or track"));
+            }
             let parent=ids.get(i+1).cloned();
             let node=nodes.entry(id.clone()).or_insert_with(||CompoundNode{id:id.clone(),parent_id:parent.clone(),child_groups:vec![],direct_clip_ids:vec![],member_ids:vec![],origin:c.start,duration:c.duration});
             if node.parent_id!=parent{return Err(refused("Compound node has multiple parents"));}
@@ -1896,6 +1899,21 @@ mod singleton_tests {
     }
 
     #[test]
+    #[test]
+    fn compound_group_ids_cannot_collide_with_clip_or_track_ids(){
+        let mut clip_collision=Project::new();
+        let mut clip=Clip::blank("g","T1",ClipKind::Image,"still",0.0,2.0);
+        set_path(&mut clip,vec!["g".into()],vec!["g".into()]);
+        clip_collision.active_mut().clips.push(Arc::new(clip));
+        assert!(nodes(clip_collision.active()).is_err());
+
+        let mut track_collision=Project::new();
+        let mut clip=Clip::blank("clip","T1",ClipKind::Image,"still",0.0,2.0);
+        set_path(&mut clip,vec!["T1".into()],vec!["T1".into()]);
+        track_collision.active_mut().clips.push(Arc::new(clip));
+        assert!(nodes(track_collision.active()).is_err());
+    }
+
     fn independent_parent_geometry_changes_window_without_moving_children() {
         let mut p=Project::new();
         let mut clip=Clip::blank("a","T1",ClipKind::Image,"still",0.0,8.0);
