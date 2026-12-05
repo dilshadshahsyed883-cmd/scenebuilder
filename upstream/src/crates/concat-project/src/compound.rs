@@ -324,12 +324,30 @@ pub fn set_parent_transition(project:&mut Project,scope_id:Option<String>,outgoi
 }
 pub fn prune_parent_transitions(t:&mut Timeline){
     let Ok(values)=parent_transitions(t)else{return;};
-    let valid:BTreeMap<_,_>=values.into_iter().filter(|(_,record)|{
-        parent_transition_boundary(t,record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]).ok()
-            .is_some_and(|boundary|parent_transition_fits(t,&boundary,record.transition.duration)
-                &&parent_surface(t,&record.outgoing_id).ok().zip(parent_surface(t,&record.incoming_id).ok())
-                    .is_some_and(|(a,b)|record.transition.duration<=a.duration.min(b.duration)+1e-6))
-    }).collect();
+    let mut valid=BTreeMap::new();
+    for (_,mut record) in values{
+        let (Ok(outgoing),Ok(incoming))=(parent_surface(t,&record.outgoing_id),parent_surface(t,&record.incoming_id))else{continue;};
+        if outgoing.parent_id!=incoming.parent_id
+            ||record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6{continue;}
+        // Grouping and ungrouping changes the owning parent timeline without
+        // changing the boundary's surface identities. Rebind only when both
+        // endpoints now share one actual scope and the complete transition
+        // still fits every visible ancestor window.
+        let actual_scope=outgoing.parent_id.as_deref();
+        let candidates=[record.scope_id.as_deref(),actual_scope];
+        let mut accepted=None;
+        for scope in candidates{
+            let Ok(boundary)=parent_transition_boundary(t,scope,&record.outgoing_id,&record.incoming_id,&[])else{continue;};
+            if parent_transition_fits(t,&boundary,record.transition.duration){
+                accepted=Some(boundary.scope_id);break;
+            }
+        }
+        let Some(scope_id)=accepted else{continue;};
+        record.scope_id=scope_id;
+        if !valid.contains_key(&record.incoming_id){
+            valid.insert(record.incoming_id.clone(),record);
+        }
+    }
     let _=write_parent_transitions(t,&valid);
 }
 
