@@ -97,3 +97,4 @@ jobs:
           if any(group['result'] != 'success' for group in results.values()):
               raise SystemExit('One or more verification groups failed or did not execute')
           PYCODE
+# Full verification trigger: validate the current main integration baseline.
