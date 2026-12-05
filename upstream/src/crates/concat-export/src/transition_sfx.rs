@@ -832,8 +832,9 @@ mod tests {
             );
             assert_eq!(cues.len(), 1, "each parent boundary must own one cue");
             assert!(cues[0].generated_id.as_deref().is_some_and(|id| id.starts_with("__transition_sfx_cue_")));
-            assert!(cues[0].clip.start >= 1.75 - 1e-9);
-            assert!(cues[0].clip.start + cues[0].clip.duration <= 2.25 + 1e-9);
+            // Native visual spans round both endpoints to the 30 fps grid.
+            assert!(cues[0].clip.start >= 53.0 / 30.0 - 1e-9);
+            assert!(cues[0].clip.start + cues[0].clip.duration <= 68.0 / 30.0 + 1e-9);
         }
     }
 
@@ -859,8 +860,8 @@ mod tests {
         );
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].generated_id, stable_id);
-        assert!(after[0].clip.start >= 0.875 - 1e-9);
-        assert!(after[0].clip.start + after[0].clip.duration <= 1.125 + 1e-9);
+        assert!(after[0].clip.start >= 26.0 / 30.0 - 1e-9);
+        assert!(after[0].clip.start + after[0].clip.duration <= 34.0 / 30.0 + 1e-9);
     }
 
     #[test]
