@@ -111,7 +111,7 @@ pub(super) fn apply_with_locks(
             // Clipboard clips may have originated on another timeline. Group
             // IDs are project-wide; import only complete copied source groups.
             if let Some(raw)=snapshot{
-                crate::compound::paste_clipboard_styles(staged.active_mut(),raw,&groups)?;
+                crate::compound::paste_clipboard_styles(staged.active_mut(),raw,&groups,&ids)?;
             }else{
                 for source in &project.timelines {
                     if !source.clips.iter().any(|c| ids.contains_key(&c.id)) { continue; }

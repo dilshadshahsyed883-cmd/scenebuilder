@@ -727,10 +727,32 @@ pub fn retime_parent(project:&mut Project,id:&str,factor:f64,locked:&[String])->
     *project=staged;
     Ok(Outcome{created_id:None,applied:true})
 }
+fn copy_mapped_parent_transitions(before:&Timeline,after:&mut Timeline,
+    groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
+    if groups.is_empty()&&clips.is_empty(){return Ok(());}
+    let source=parent_transitions(before)?;
+    let mut destination=parent_transitions(after)?;
+    let map_surface=|id:&str|groups.get(id).or_else(||clips.get(id)).cloned();
+    for record in source.values(){
+        let (Some(outgoing_id),Some(incoming_id))=(map_surface(&record.outgoing_id),map_surface(&record.incoming_id))else{continue;};
+        let scope_id=match record.scope_id.as_deref(){
+            Some(old)=>{let Some(mapped)=groups.get(old)else{continue;};Some(mapped.clone())}
+            None=>None,
+        };
+        if destination.contains_key(&incoming_id){continue;}
+        let Ok(boundary)=parent_transition_boundary(after,scope_id.as_deref(),&outgoing_id,&incoming_id,&[])else{continue;};
+        let Ok(outgoing)=parent_surface(after,&outgoing_id)else{continue;};
+        let Ok(incoming)=parent_surface(after,&incoming_id)else{continue;};
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6{continue;}
+        destination.insert(incoming_id.clone(),ParentTransition{
+            scope_id:boundary.scope_id,outgoing_id,incoming_id,transition:record.transition.clone()
+        });
+    }
+    write_parent_transitions(after,&destination)
+}
 /// Preserve styles when a complete group is copied with fresh group IDs.
 /// Partial selections remain ordinary grouping-only copies.
 pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::collections::HashMap<String,String>,clips:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
-    if groups.is_empty(){return Ok(());}
     let source_styles=parent_styles(before)?;
     let source_geometry=parent_geometries(before)?;
     let mut styles=parent_styles(after)?;
@@ -755,7 +777,8 @@ pub fn copy_parent_styles(before:&Timeline,after:&mut Timeline,groups:&std::coll
     write_parent_geometries(after,&geometries)?;
     nodes(after)?;
     render_specs_with_styles(after,&styles)?;
-    write_styles(after,&styles)
+    write_styles(after,&styles)?;
+    copy_mapped_parent_transitions(before,after,groups,clips)
 }
 /// Copying a child from an open parent does not copy that enclosing parent.
 pub fn detach_copy_scope(clip:&mut Clip,group:&str){
@@ -784,21 +807,29 @@ pub fn snapshot_clipboard_styles(t:&Timeline,copies:&mut [Clip])->Result<(),Comm
         let origin=content_origin(t,node)?;
         Some((id,ClipboardGeometry{offset:geometry.start-origin,duration:geometry.duration}))
     }).collect();
-    let snapshot=serde_json::json!({"styles":styles,"geometry":geometry_snapshot});
+    let transitions=parent_transitions(t)?.into_iter().filter(|(_,record)|{
+        let included=|id:&str|hierarchy.get(id).map_or_else(||selected.contains(id),|node|
+            node.member_ids.iter().all(|member|selected.contains(member)));
+        let scope_included=record.scope_id.as_deref().is_none_or(|id|hierarchy.get(id)
+            .is_some_and(|node|node.member_ids.iter().all(|member|selected.contains(member))));
+        included(&record.outgoing_id)&&included(&record.incoming_id)&&scope_included
+    }).collect::<BTreeMap<_,_>>();
+    let snapshot=serde_json::json!({"styles":styles,"geometry":geometry_snapshot,"transitions":transitions});
     if let Some(clip)=copies.first_mut(){clip.extra.insert(CLIPBOARD_STYLES_KEY.into(),snapshot);}
     Ok(())
 }
 /// Restore only remapped groups present in the copied snapshots, keeping
 /// destination parent records intact.
 pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std::collections::HashMap<String,String>)->Result<(),CommandError>{
-    let (snapshot,geometry_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,ClipboardGeometry>)=
-        if raw.get("styles").is_some()||raw.get("geometry").is_some(){
+    let (snapshot,geometry_snapshot,transition_snapshot):(BTreeMap<String,CompoundStyle>,BTreeMap<String,ClipboardGeometry>,BTreeMap<String,ParentTransition>)=
+        if raw.get("styles").is_some()||raw.get("geometry").is_some()||raw.get("transitions").is_some(){
             (serde_json::from_value(raw.get("styles").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard styles"))?,
-             serde_json::from_value(raw.get("geometry").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard geometry"))?)
+             serde_json::from_value(raw.get("geometry").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard geometry"))?,
+             serde_json::from_value(raw.get("transitions").cloned().unwrap_or_else(||serde_json::json!({}))).map_err(|_|refused("Invalid compound clipboard transitions"))?)
         }else{
-            (serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?,BTreeMap::new())
+            (serde_json::from_value(raw).map_err(|_|refused("Invalid compound clipboard styles"))?,BTreeMap::new(),BTreeMap::new())
         };
-    if snapshot.len()>512||geometry_snapshot.len()>512{return Err(refused("Too many compound clipboard records"));}
+    if snapshot.len()>512||geometry_snapshot.len()>512||transition_snapshot.len()>512{return Err(refused("Too many compound clipboard records"));}
     let mut styles=parent_styles(t)?;
     let mut geometries=parent_geometries(t)?;
     let hierarchy=nodes(t)?;
@@ -824,6 +855,23 @@ pub fn paste_clipboard_styles(t:&mut Timeline,raw:serde_json::Value,groups:&std:
     nodes(t)?;
     render_specs_with_styles(t,&styles)?;
     write_styles(t,&styles)?;
+    let mut transitions=parent_transitions(t)?;
+    for record in transition_snapshot.values(){
+        let map_surface=|id:&str|groups.get(id).or_else(||clips.get(id)).cloned();
+        let (Some(outgoing_id),Some(incoming_id))=(map_surface(&record.outgoing_id),map_surface(&record.incoming_id))else{continue;};
+        let scope_id=match record.scope_id.as_deref(){
+            Some(old)=>{let Some(mapped)=groups.get(old)else{continue;};Some(mapped.clone())}
+            None=>None,
+        };
+        if transitions.contains_key(&incoming_id){continue;}
+        let Ok(boundary)=parent_transition_boundary(t,scope_id.as_deref(),&outgoing_id,&incoming_id,&[])else{continue;};
+        let Ok(outgoing)=parent_surface(t,&outgoing_id)else{continue;};
+        let Ok(incoming)=parent_surface(t,&incoming_id)else{continue;};
+        if record.transition.duration>outgoing.duration.min(incoming.duration)+1e-6{continue;}
+        transitions.insert(incoming_id.clone(),ParentTransition{scope_id:boundary.scope_id,
+            outgoing_id,incoming_id,transition:record.transition.clone()});
+    }
+    write_parent_transitions(t,&transitions)?;
     Ok(())
 }
 /// Remove records whose last member disappeared, only after a committed
