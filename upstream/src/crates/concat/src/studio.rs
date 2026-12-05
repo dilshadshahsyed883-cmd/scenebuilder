@@ -6311,10 +6311,12 @@ impl Studio {
     fn parent_transition_for_surface(&self,incoming_id:&str)->Option<concat_project::compound::ParentTransition>{
         let record=concat_project::compound::parent_transition(self.timeline(),incoming_id)?;
         if record.scope_id.as_deref()!=self.compound_edit_scope.as_deref(){return None;}
-        concat_project::compound::parent_transition_boundary(
-            self.timeline(),record.scope_id.as_deref(),&record.outgoing_id,&record.incoming_id,&[]
-        ).ok()?;
-        Some(record)
+        let boundaries=concat_project::compound::parent_transition_boundaries(self.timeline()).ok()?;
+        boundaries.iter().any(|boundary|
+            boundary.scope_id==record.scope_id
+            &&boundary.outgoing_id==record.outgoing_id
+            &&boundary.incoming_id==record.incoming_id
+        ).then_some(record)
     }
 
     fn selected_parent_transition(&self)->Option<concat_project::compound::ParentTransition>{
@@ -6327,6 +6329,12 @@ impl Studio {
         if !requested.is_finite(){return None;}
         let locked_tracks=self.timeline().tracks.iter().filter(|track|self.locked(&track.id))
             .map(|track|track.id.clone()).collect::<Vec<_>>();
+        let boundaries=concat_project::compound::parent_transition_boundaries(self.timeline()).ok()?;
+        if !boundaries.iter().any(|boundary|
+            boundary.scope_id.as_deref()==scope_id
+            &&boundary.outgoing_id==outgoing_id
+            &&boundary.incoming_id==incoming_id
+        ){return None;}
         concat_project::compound::parent_transition_boundary(
             self.timeline(),scope_id,outgoing_id,incoming_id,&locked_tracks
         ).ok()?;
@@ -7315,8 +7323,11 @@ impl Studio {
             }
             Gesture::ParentTransitionResize{request,..}=>{
                 self.echo=None;
+                let feedback=std::mem::take(&mut self.drag_feedback);
                 if let Some(command)=request{
                     if let Err(error)=self.apply_result(command){self.notify(&error,true);}
+                }else if feedback.active{
+                    self.notify(feedback.label.as_str(),true);
                 }
             }
             Gesture::TransitionResize {

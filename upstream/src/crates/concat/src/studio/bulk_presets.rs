@@ -556,12 +556,13 @@ impl Studio {
                     self.notify("A parent transition surface is no longer available.",true);
                     return;
                 };
+                let minimum_frames=((concat_project::model::ranges::MIN_TRANSITION*FPS).ceil() as i64).max(3);
                 let available_frames=(maximum*FPS).floor() as i64;
-                if available_frames<3{
+                if available_frames<minimum_frames{
                     self.notify("The parent boundary is too short for a transition.",true);
                     return;
                 }
-                let wanted_frames=(self.transition_draft_duration*FPS).round().max(3.0) as i64;
+                let wanted_frames=(self.transition_draft_duration*FPS).round().max(minimum_frames as f64) as i64;
                 let duration=wanted_frames.min(available_frames) as f64/FPS;
                 let transition=Transition{id:id.to_owned(),duration,intensity,params:params.clone()};
                 let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
