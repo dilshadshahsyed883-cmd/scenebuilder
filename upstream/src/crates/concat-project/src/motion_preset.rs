@@ -643,7 +643,7 @@ mod tests {
             .active_mut()
             .clips
             .push(std::sync::Arc::new(clip));
-        editor
+        reopen(&editor)
     }
 
     fn generated_command(
