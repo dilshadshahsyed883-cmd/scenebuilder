@@ -1247,6 +1247,36 @@ mod tests {
         assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(0,1_000_000),(11_000_000,13_000_000)]);
     }
     #[test]
+    fn supporting_assembly_preserves_every_narration_sample_in_native_timeline() {
+        let root=std::env::temp_dir().join(format!("c-builder-supporting-audio-{}",random_seed()));
+        fs::create_dir_all(&root).unwrap();
+        let body_path=root.join("body.jpg");
+        let support_path=root.join("support.jpg");
+        let narration=root.join("narration.mp3");
+        fs::write(&body_path,b"body").unwrap();
+        fs::write(&support_path,b"support").unwrap();
+        fs::write(&narration,b"narration").unwrap();
+        let body=fixture_asset(&body_path,"image",None,false);
+        let support=fixture_asset(&support_path,"image",None,false);
+        let main=vec![Shot{asset:body,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let placement=SupportingPlacement{
+            asset:support,media_filename:"support.jpg".into(),source_start_us:0,
+            source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000,
+        };
+        let assembly=assemble_supporting_clips(&main,10.0,&[placement]).unwrap();
+        let project=build_native_project_with_supporting(
+            &assembly.shots,&narration,10.0,"Supporting audio test",None,None,Some(&assembly)
+        ).unwrap();
+        let voice=project.active().clips.iter().filter(|clip|clip.track_id=="T3").collect::<Vec<_>>();
+        assert_eq!(voice.len(),2);
+        assert_eq!((voice[0].start,voice[0].duration,voice[0].source_start),(0.0,4.0,0.0));
+        assert_eq!((voice[1].start,voice[1].duration,voice[1].source_start),(6.0,6.0,4.0));
+        assert!((voice.iter().map(|clip|clip.duration).sum::<f64>()-10.0).abs()<0.000001);
+        assert_eq!(assembly.total_duration_us,12_000_000);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn adjacent_supporting_clips_produce_one_continuous_duck() {
         let plan=SupportingAssembly {
             shots:Vec::new(),narration_parts:Vec::new(),
