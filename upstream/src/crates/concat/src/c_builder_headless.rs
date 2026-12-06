@@ -75,6 +75,7 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
     let folder=folder.ok_or("Supporting clips folder for this project was not found")?;
     let segments=value.get("segments").and_then(Value::as_array)
         .or_else(||value.get("cues").and_then(Value::as_array))
+        .or_else(||value.get("sourceSegments").and_then(Value::as_array))
         .or_else(||value.as_array()).ok_or("Transcript must contain timestamped segments or cues")?;
     let mut ends=Vec::with_capacity(segments.len());
     let mut previous_start=0.0f64;
@@ -127,7 +128,7 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
 fn supporting_placements(value:&Value,folder:Option<&Path>,assets:&[Asset])->Result<Vec<c_builder::SupportingPlacement>,String>{
  let Some(rows)=value.get("supportingClips").and_then(Value::as_array) else{return Ok(Vec::new())};
  if rows.is_empty(){return Ok(Vec::new());} let folder=folder.ok_or("Supporting folder missing")?;
- let segments=value.get("segments").and_then(Value::as_array).or_else(||value.get("cues").and_then(Value::as_array)).or_else(||value.as_array()).ok_or("Transcript segments missing")?;
+ let segments=value.get("segments").and_then(Value::as_array).or_else(||value.get("cues").and_then(Value::as_array)).or_else(||value.get("sourceSegments").and_then(Value::as_array)).or_else(||value.as_array()).ok_or("Transcript segments missing")?;
  let mut out=Vec::new(); for row in rows{
   let name=row["mediaFilename"].as_str().ok_or("mediaFilename missing")?;
   let asset=assets.iter().find(|a|Path::new(&a.path).strip_prefix(folder).ok().is_some_and(|p|p.to_string_lossy().replace('\\',"/").eq_ignore_ascii_case(name))).ok_or("Supporting asset missing")?.clone();
