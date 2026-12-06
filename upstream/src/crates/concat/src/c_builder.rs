@@ -1953,16 +1953,26 @@ impl State {
         self.project_name = self.auto_name.clone();
     }
 
-    pub fn effective_name(&self) -> &str {
+    pub fn effective_name(&self) -> String {
         if self.name_overridden && !self.project_name.is_empty() {
-            &self.project_name
+            self.project_name.clone()
         } else if !self.auto_name.is_empty() {
-            &self.auto_name
+            self.auto_name.clone()
         } else if !self.project_name.is_empty() {
-            &self.project_name
+            self.project_name.clone()
         } else {
-            "Untitled project"
+            "Untitled project".to_owned()
         }
+    }
+
+    /// Count the currently scanned main-library images.
+    pub fn images(&self) -> usize {
+        self.assets.iter().filter(|asset| asset.kind == "image").count()
+    }
+
+    /// Count the currently scanned main-library videos.
+    pub fn videos(&self) -> usize {
+        self.assets.iter().filter(|asset| asset.kind == "video").count()
     }
 
     /// Preview the two output names generated from the same project stem.
