@@ -1229,7 +1229,7 @@ mod tests {
             shots:Vec::new(),narration_parts:Vec::new(),
             placements:vec![
                 SupportingPlacement{asset:image("first"),media_filename:"first.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:0,anchor_us:2_000_000},
-                SupportingPlacement{asset:image("second"),media_filename:"second.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:1,anchor_us:3_700_000},
+                SupportingPlacement{asset:image("second"),media_filename:"second.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:1,anchor_us:2_700_000},
             ],
             narration_duration_us:8_000_000,total_duration_us:10_000_000,
         };
