@@ -2,6 +2,10 @@
 //! Probe IO is deliberately unavailable: these tests cover cached planning and native document writing.
 extern crate self as concat_host;
 
+// The source-only harness has no desktop session; production supplies the real `dirs` crate.
+extern crate self as dirs;
+pub fn desktop_dir() -> Option<std::path::PathBuf> { None }
+
 pub mod media {
     use concat_project::model::MediaKind;
     pub struct VideoStreamInfo {
