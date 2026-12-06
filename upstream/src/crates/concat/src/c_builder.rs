@@ -1540,7 +1540,7 @@ mod narration_json_analysis_tests {
         let (audio,root)=fixture("valid",r#"{"segments":[{"id":"s1","start":0.0,"end":1.5,"text":"Opening"},{"id":"s2","start":1.5,"end":3.0,"text":"Main story"}]}"#);
         let sidecar=audio.with_extension("json");
         let before=fs::read(&sidecar).unwrap();
-        let result=analyze_narration_json(&audio,3.0);
+        let result=analyze_narration_json(&audio,3.0,&[]);
         assert_eq!(result.status,"Completed");
         assert_eq!(result.segment_count,2);
         assert_eq!(result.caption_count,2);
