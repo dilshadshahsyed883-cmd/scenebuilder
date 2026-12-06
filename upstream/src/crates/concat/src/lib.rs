@@ -3733,6 +3733,15 @@ fn c_builder_load_project_intro(name:&str)->Result<Option<c_builder::ProjectIntr
 #[cfg(any(target_os="android",target_os="ios"))]
 fn c_builder_load_project_intro(_name:&str)->Result<Option<c_builder::ProjectIntro>,String>{Ok(None)}
 #[cfg(not(any(target_os="android",target_os="ios")))]
+fn c_builder_load_shared_music()->Result<Option<c_builder::IntroAudio>,String>{
+    match dirs::desktop_dir(){
+        Some(desktop)=>c_builder::load_shared_background_music(&desktop),
+        None=>Ok(None),
+    }
+}
+#[cfg(any(target_os="android",target_os="ios"))]
+fn c_builder_load_shared_music()->Result<Option<c_builder::IntroAudio>,String>{Ok(None)}
+#[cfg(not(any(target_os="android",target_os="ios")))]
 fn c_builder_project_intro_available(name:&str)->bool{
     dirs::desktop_dir().is_some_and(|desktop|c_builder::project_intro_available(&desktop,name))
 }
@@ -3873,13 +3882,15 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             };
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             let project_intro=c_builder_load_project_intro(&project_intro_name)?;
+            let background_music=c_builder_load_shared_music()?;
             let narration_clip_id=c_builder::main_narration_clip_id(shots.len(),project_intro.as_ref());
             // On desktop, normalize an existing matching narration sidecar
             // before creating the project; audio-only projects remain supported.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let prepared = c_builder_headless::PreparedNarration::optional_for_audio(&audio,duration)?;
-            let folder = c_builder::write_native_with_project_intro_and_sidecars(&shots, &audio, duration, &output,
-                &project_name, Some(&profile), project_intro.as_ref(), |folder| {
+            let folder = c_builder::write_native_with_music_and_sidecars(&shots, &audio, duration, &output,
+                &project_name, Some(&profile), project_intro.as_ref(), None, background_music.as_ref(),
+                c_builder::BackgroundMusicSettings::default(), |folder| {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if let Some(prepared)=prepared {
                         prepared.write(&audio,folder,&narration_clip_id)?;
