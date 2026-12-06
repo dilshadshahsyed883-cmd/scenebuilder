@@ -56,6 +56,7 @@ jobs:
           from pathlib import Path
           root = Path('upstream/src/crates/concat')
           engine = (root/'src/c_builder.rs').read_text()
+          intelligence = (root/'src/c_builder_intelligence.rs').read_text()
           lib = (root/'src/lib.rs').read_text()
           studio = (root/'src/studio.rs').read_text()
           ui = (root/'ui/workspace/c-builder.slint').read_text()
@@ -72,6 +73,8 @@ jobs:
                      'shared_background_music_path', 'load_shared_background_music',
                      'add_background_music', 'supporting_music_duck_intervals',
                      'write_native_with_music_and_sidecars'],
+            intelligence: ['pub fn load_for_audio(', 'pub fn caption_matches_group(', 'automatic_selection(', 'has_segment_ids'],
+            engine: ['analyze_narration_segments(', 'merge_manual_keyword_overrides(', 'manual_image_overrides', 'manual_video_overrides'],
             lib: ['mod c_builder;', 'editor.on_cb_import_folder', 'editor.on_cb_refresh_folder',
                   'editor.on_cb_choose_narration', 'editor.on_cb_generate_project', 'c_builder_scan',
                   'c_builder_load_project_intro', 'c_builder_project_intro_available',
@@ -192,6 +195,7 @@ jobs:
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 video_only_intro_exact_boundary_and_remaining_ratio
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder_intelligence::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::bulk_presets::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::backdrop::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 presets::tests
