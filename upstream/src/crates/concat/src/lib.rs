@@ -3892,13 +3892,17 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             let project_intro=c_builder_load_project_intro(&project_intro_name)?;
             let background_music=c_builder_load_shared_music()?;
-            let narration_clip_id=c_builder::main_narration_clip_id(shots.len(),project_intro.as_ref());
+            // Resolve the narration's same-stem Supporting clips folder and
+            // assemble its placements against the already-planned main visuals.
+            let supporting=c_builder_headless::assemble_gui_supporting(&library,&audio,duration,&shots)?;
+            let final_shots=supporting.as_ref().map(|plan|plan.shots.as_slice()).unwrap_or(shots.as_slice());
+            let narration_clip_id=c_builder::main_narration_clip_id(final_shots.len(),project_intro.as_ref());
             // On desktop, normalize an existing matching narration sidecar
             // before creating the project; audio-only projects remain supported.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let prepared = c_builder_headless::PreparedNarration::optional_for_audio(&audio,duration)?;
-            let folder = c_builder::write_native_with_music_and_sidecars(&shots, &audio, duration, &output,
-                &project_name, Some(&profile), project_intro.as_ref(), None, background_music.as_ref(),
+            let folder = c_builder::write_native_with_music_and_sidecars(final_shots, &audio, duration, &output,
+                &project_name, Some(&profile), project_intro.as_ref(), supporting.as_ref(), background_music.as_ref(),
                 music_settings, |folder| {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if let Some(prepared)=prepared {
@@ -3911,10 +3915,13 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
                         .and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
                     Ok(())
                 })?;
-            let used: Vec<String> = shots.iter().map(|s| s.asset.path.clone())
+            let used: Vec<String> = final_shots.iter().map(|s| s.asset.path.clone())
                 .collect::<std::collections::HashSet<_>>().into_iter().collect();
             let intro_paths:std::collections::HashSet<_>=intro_assets.iter().flatten().map(|a|a.path.as_str()).collect();
+            // Supporting clips are stored in the sibling Supporting clips library,
+            // not the imported main-media folder; keep them out of its archival transaction.
             let (intro_used,normal_used):(Vec<_>,Vec<_>)=used.into_iter().partition(|p|profile.video_intro_seconds>0&&intro_paths.contains(p.as_str()));
+            let normal_used=normal_used.into_iter().filter(|p|std::path::Path::new(p).starts_with(&library)).collect::<Vec<_>>();
             let sources=normal_used.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
             let intro=(!intro_used.is_empty()).then(||(intro_library,intro_used.into_iter().map(std::path::PathBuf::from).collect(),intro_cache));
             let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro};
