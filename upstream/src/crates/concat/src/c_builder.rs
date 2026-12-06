@@ -684,7 +684,7 @@ where F:FnOnce(&Path)->Result<(),String>{
     }
     let (root,name)=chosen.ok_or("Too many project name collisions")?;
     let outcome = (|| -> Result<(), String> {
-        let project=build_native_project_with_supporting(shots,narration,duration,&name,profile,intro,supporting)?;
+        let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);\n        let project=build_native_project_with_supporting(shots,narration,source_duration,&name,profile,intro,supporting)?;
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
         };
