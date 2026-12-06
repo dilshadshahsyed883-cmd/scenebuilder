@@ -934,6 +934,12 @@ pub fn write_native_with_profile(shots:&[Shot],narration:&Path,duration:f64,pare
     profile:Option<&concat_project::planning::Profile>)->Result<PathBuf,String>{
     write_native_with_profile_and_sidecars(shots,narration,duration,parent,name,profile,|_|Ok(()))
 }
+/// Write the native project with its optional project-specific intro.
+pub fn write_native_with_project_intro_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
+    write_native_with_supporting_and_sidecars(shots,narration,duration,parent,name,profile,intro,None,sidecars)
+}
 /// Publish concat.json last, only after all required companion files succeed.
 pub fn write_native_with_profile_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
     profile:Option<&concat_project::planning::Profile>,sidecars:F)->Result<PathBuf,String>
@@ -965,7 +971,8 @@ where F:FnOnce(&Path)->Result<(),String>{
     }
     let (root,name)=chosen.ok_or("Too many project name collisions")?;
     let outcome = (|| -> Result<(), String> {
-        let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);\n        let mut project=build_native_project_with_supporting(shots,narration,source_duration,&name,profile,intro,supporting)?;
+        let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);
+        let mut project=build_native_project_with_supporting(shots,narration,source_duration,&name,profile,intro,supporting)?;
         let music_timeline_duration=supporting.map_or(duration,|plan|plan.total_duration_us as f64/1e6);
         add_background_music(&mut project,music,intro.map_or(0.0,ProjectIntro::duration),music_timeline_duration,supporting,music_settings)?;
         let settings = DocumentSettings {
