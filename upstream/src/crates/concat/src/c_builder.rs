@@ -355,6 +355,114 @@ pub fn validate(shots: &[Shot], total: u64) -> Result<(), String> {
     if cursor != total { return Err("Timeline endpoint differs from narration".into()); }
     Ok(())
 }
+
+#[derive(Clone, Debug)]
+pub struct SupportingPlacement {
+    pub asset: Asset,
+    pub media_filename: String,
+    pub source_start_us: u64,
+    pub source_end_us: u64,
+    pub segment_index: usize,
+    pub anchor_us: u64,
+}
+impl SupportingPlacement {
+    pub fn duration_us(&self) -> u64 { self.source_end_us.saturating_sub(self.source_start_us) }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NarrationPart {
+    pub source_start_us: u64,
+    pub timeline_start_us: u64,
+    pub duration_us: u64,
+}
+#[derive(Clone, Debug)]
+pub struct SupportingAssembly {
+    pub shots: Vec<Shot>,
+    pub narration_parts: Vec<NarrationPart>,
+    pub placements: Vec<SupportingPlacement>,
+    pub narration_duration_us: u64,
+    pub total_duration_us: u64,
+}
+impl SupportingAssembly {
+    pub fn supporting_duration_us(&self) -> u64 {
+        self.placements.iter().map(SupportingPlacement::duration_us).sum()
+    }
+}
+fn append_main_visual_range(source:&[Shot],source_start:u64,source_end:u64,
+    timeline_cursor:&mut u64,output:&mut Vec<Shot>)->Result<(),String>{
+    if source_end<=source_start{return Ok(());}
+    let mut covered=source_start;
+    for shot in source{
+        let start=shot.start_us.max(source_start);
+        let end=shot.end_us().min(source_end);
+        if end<=start{continue;}
+        if start!=covered{return Err("Main visual plan has a gap or overlap at a supporting insertion boundary".into());}
+        let duration=end-start;
+        let trim=if shot.asset.kind=="video"{shot.trim_us.checked_add(start-shot.start_us).ok_or("Video trim overflow")?}else{0};
+        output.push(Shot{asset:shot.asset.clone(),start_us:*timeline_cursor,duration_us:duration,trim_us:trim});
+        *timeline_cursor=timeline_cursor.checked_add(duration).ok_or("Expanded timeline overflow")?;
+        covered=end;
+        if covered==source_end{break;}
+    }
+    if covered!=source_end{return Err("Main visual plan does not cover the full narration range".into());}
+    Ok(())
+}
+pub fn assemble_supporting_clips(main_shots:&[Shot],duration:f64,placements:&[SupportingPlacement])->Result<SupportingAssembly,String>{
+    if !duration.is_finite()||duration<=0.0||duration>86_400.0{return Err("Narration duration must be between 0 and 24 hours".into());}
+    let narration_duration_us=(duration*1_000_000.0).round() as u64;
+    validate(main_shots,narration_duration_us)?;
+    let mut ordered=placements.to_vec();
+    ordered.sort_by_key(|p|(p.anchor_us,p.segment_index,p.media_filename.clone()));
+    let mut shots=Vec::with_capacity(main_shots.len()+ordered.len());
+    let mut narration_parts=Vec::with_capacity(ordered.len()+1);
+    let(mut source_cursor,mut timeline_cursor,mut index)=(0_u64,0_u64,0_usize);
+    while index<ordered.len(){
+        let anchor=ordered[index].anchor_us;
+        if anchor==0||anchor>narration_duration_us||anchor<source_cursor{return Err("Supporting clip anchor is outside or out of order on narration timeline".into());}
+        let part_start=timeline_cursor;
+        append_main_visual_range(main_shots,source_cursor,anchor,&mut timeline_cursor,&mut shots)?;
+        if anchor>source_cursor{narration_parts.push(NarrationPart{source_start_us:source_cursor,timeline_start_us:part_start,duration_us:anchor-source_cursor});}
+        source_cursor=anchor;
+        while index<ordered.len()&&ordered[index].anchor_us==anchor{
+            let p=&ordered[index];
+            if p.source_end_us<=p.source_start_us{return Err(format!("Invalid source range for {}",p.media_filename));}
+            if p.asset.kind=="video"{
+                let d=p.asset.duration.filter(|d|d.is_finite()&&*d>0.0).ok_or("Supporting video duration unavailable")?;
+                if p.source_end_us as f64/1e6>d+0.001{return Err(format!("Supporting source range exceeds media duration: {}",p.media_filename));}
+            }else if p.asset.kind=="image"{
+                if p.source_start_us!=0{return Err("Still image source start must be zero".into());}
+            }else{return Err("Unsupported supporting media type".into());}
+            let d=p.duration_us();
+            shots.push(Shot{asset:p.asset.clone(),start_us:timeline_cursor,duration_us:d,trim_us:p.source_start_us});
+            timeline_cursor=timeline_cursor.checked_add(d).ok_or("Expanded timeline overflow")?;
+            index+=1;
+        }
+    }
+    let part_start=timeline_cursor;
+    append_main_visual_range(main_shots,source_cursor,narration_duration_us,&mut timeline_cursor,&mut shots)?;
+    if narration_duration_us>source_cursor{narration_parts.push(NarrationPart{source_start_us:source_cursor,timeline_start_us:part_start,duration_us:narration_duration_us-source_cursor});}
+    let result=SupportingAssembly{shots,narration_parts,placements:ordered,narration_duration_us,total_duration_us:timeline_cursor};
+    validate_supporting_assembly(&result)?;
+    Ok(result)
+}
+pub fn validate_supporting_assembly(plan:&SupportingAssembly)->Result<(),String>{
+    validate(&plan.shots,plan.total_duration_us)?;
+    let(mut source_cursor,mut timeline_cursor,mut pi)=(0_u64,0_u64,0_usize);
+    for part in &plan.narration_parts{
+        if part.source_start_us!=source_cursor||part.duration_us==0||part.timeline_start_us!=timeline_cursor{
+            return Err("Narration parts contain a gap, overlap or invalid placement".into());
+        }
+        source_cursor=source_cursor.checked_add(part.duration_us).ok_or("Narration source overflow")?;
+        timeline_cursor=timeline_cursor.checked_add(part.duration_us).ok_or("Narration timeline overflow")?;
+        while pi<plan.placements.len()&&plan.placements[pi].anchor_us==source_cursor{
+            timeline_cursor=timeline_cursor.checked_add(plan.placements[pi].duration_us()).ok_or("Supporting duration overflow")?;
+            pi+=1;
+        }
+    }
+    if source_cursor!=plan.narration_duration_us||timeline_cursor!=plan.total_duration_us||pi!=plan.placements.len(){
+        return Err("Narration parts do not exactly cover source and expanded timeline".into());
+    }
+    Ok(())
+}
 pub fn narration_seconds(path: &Path) -> Result<f64, String> {
     let summary = media::probe(&path.to_string_lossy())?;
     if summary.kind != MediaKind::Audio { return Err("Please select an audio narration".into()); }
