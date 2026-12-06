@@ -1445,6 +1445,28 @@ mod tests {
         assert!(plan_profile_with_intro(&[normal],Some(&[]),30.,"","",&p).is_ok());
     }
     #[test]
+    fn automatic_keyword_percentages_survive_project_regeneration() {
+        let mut jalen=image("jalen");
+        jalen.keyword="Jalen Hurts".into();
+        let mut eagles=image("eagles");
+        eagles.keyword="Eagles".into();
+        let analysis=crate::c_builder_intelligence::NarrationAnalysis {
+            segments:vec![
+                crate::c_builder_intelligence::TranscriptSegment{id:"s1".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Jalen Hurts leads the Eagles".into()},
+                crate::c_builder_intelligence::TranscriptSegment{id:"s2".into(),has_source_id:true,start_us:5_000_000,end_us:10_000_000,text:"Jalen Hurts returns".into()},
+            ],
+            context:String::new(),signature:"fixture".into(),has_segment_ids:true,
+        };
+        let mut state=State{assets:vec![jalen,eagles],narration_analysis:Some(analysis),..Default::default()};
+        state.apply_narration_intelligence().unwrap();
+        let generated=concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        let before=generated.media_selection.as_ref().unwrap().images.clone();
+        assert_eq!(before.values().map(|row|row.weight).sum::<u32>(),100);
+        state.preserve_keyword_selections_after_build().unwrap();
+        let regenerated=concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        assert_eq!(regenerated.media_selection.unwrap().images,before);
+    }
+    #[test]
     fn explicit_video_disable_survives_automatic_keyword_matching() {
         let mut video=image("video");
         video.keyword="Eagles".into();
