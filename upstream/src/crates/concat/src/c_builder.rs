@@ -1549,6 +1549,18 @@ mod narration_json_analysis_tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn extracts_only_existing_media_groups_and_maps_them_to_segments(){
+        let (audio,root)=fixture("keywords",r#"{"segments":[{"id":"s1","start":0.0,"end":1.5,"text":"Jalen Hurts leads the Eagles."},{"id":"s2","start":1.5,"end":3.0,"text":"The quarterback celebrates."}]}"#);
+        let groups=vec!["Jalen Hurts".to_owned(),"Eagles".to_owned(),"Kansas City Chiefs".to_owned()];
+        let result=analyze_narration_json(&audio,3.0,&groups);
+        assert_eq!(result.status,"Completed");
+        assert_eq!(result.segments[0].keywords,vec!["Jalen Hurts".to_owned(),"Eagles".to_owned()]);
+        assert!(result.segments[1].keywords.is_empty());
+        assert_eq!(result.master_keywords.len(),2);
+        assert!(result.master_keywords.iter().all(|item|item.frequency==1));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn reports_invalid_timestamp_and_missing_sidecar(){
         let (audio,root)=fixture("invalid",r#"{"segments":[{"id":1,"start":2.0,"end":1.0,"text":"Bad"}]}"#);
         let result=analyze_narration_json(&audio,3.0);
