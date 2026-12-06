@@ -1514,13 +1514,15 @@ mod tests {
         state.assets[2].keyword="Chiefs".into();
         assert_eq!(state.apply_narration_intelligence().unwrap(),1);
         let profile=Profile::from_json(&state.profile_json).unwrap();
-        let selected=&profile.media_selection.unwrap().images;
+        let media_selection=profile.media_selection.unwrap();
+        let selected=&media_selection.images;
         assert_eq!(selected["Jalen Hurts"],KeywordSelection{selected:true,weight:35});
         assert_eq!(selected["Eagles"],KeywordSelection{selected:true,weight:65});
         assert_eq!(selected["Chiefs"],KeywordSelection{selected:false,weight:0});
         state.reset_keyword_selections_after_build().unwrap();
         let regenerated=Profile::from_json(&state.profile_json).unwrap();
-        let rows=&regenerated.media_selection.unwrap().images;
+        let regenerated_selection=regenerated.media_selection.unwrap();
+        let rows=&regenerated_selection.images;
         assert_eq!(rows["Jalen Hurts"],KeywordSelection{selected:true,weight:35});
         assert_eq!(rows["Eagles"],KeywordSelection{selected:true,weight:65});
         assert_eq!(rows["Chiefs"],KeywordSelection{selected:false,weight:0});
