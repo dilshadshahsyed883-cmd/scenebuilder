@@ -183,7 +183,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('"musicSettings": state.music_settings', fingerprint)
         self.assertIn('"musicSource": &music_source', fingerprint)
         self.assertIn('spec.get("musicSettings")', self.builder_home)
-        self.assertIn("self.c_builder.music_settings = previous_music", self.builder_home)
+        self.assertIn("self.c_builder.music_settings=previous_music", self.builder_home.replace(" ", ""))
         self.assertIn("c_builder::build_native_project_with_music", self.lib)
         self.assertIn("c_builder::write_native_with_music_and_sidecars", self.headless)
         self.assertIn("Shared music changed; inspect again", self.headless)
@@ -210,7 +210,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('profile.media_selection.as_mut().expect("selection prepared").normalize()', self.intelligence)
         self.assertIn("studio.builder_archive_finished(pending,finish)", self.lib)
         self.assertIn("studio.c_builder.effective_name()", self.lib)
-        self.assertIn("studio.c_builder.profile_json = encoded.clone()", self.lib)
+        self.assertIn("studio.c_builder.profile_json=encoded.clone()", self.lib.replace(" ", ""))
 
 
 if __name__ == "__main__":
