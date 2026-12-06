@@ -1526,13 +1526,13 @@ mod tests {
         ]);
         let manual=BTreeMap::from([
             ("A".into(),KeywordSelection{selected:true,weight:35}),
-            ("C".into(),KeywordSelection{selected:false,weight:0}),
+            ("Gone".into(),KeywordSelection{selected:true,weight:65}),
         ]);
-        let available=BTreeSet::from(["A".to_owned(),"B".to_owned(),"C".to_owned()]);
+        let available=BTreeSet::from(["A".to_owned(),"B".to_owned()]);
         merge_manual_keyword_overrides(&mut automatic,&manual,&available).unwrap();
         assert_eq!(automatic["A"],KeywordSelection{selected:true,weight:35});
         assert_eq!(automatic["B"],KeywordSelection{selected:true,weight:65});
-        assert_eq!(automatic["C"],KeywordSelection{selected:false,weight:0});
+        assert!(!automatic.contains_key("Gone"));
         assert_eq!(automatic.values().filter(|row|row.selected).map(|row|row.weight).sum::<u32>(),100);
     }
     #[test]
