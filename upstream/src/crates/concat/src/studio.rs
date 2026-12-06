@@ -14341,12 +14341,13 @@ impl Studio {
         let selection=profile.media_selection.get_or_insert_with(Default::default);
         let normalized_weight=weight.clamp(0,100) as u32;
         selection.change_keyword(video,keyword,selected,normalized_weight);
-        let override_row=concat_project::planning::KeywordSelection{selected,weight:normalized_weight};
-        if video {
-            self.c_builder.manual_video_overrides.insert(keyword.to_owned(),override_row);
-        } else {
-            self.c_builder.manual_image_overrides.insert(keyword.to_owned(),override_row);
-        }
+        // change_keyword redistributes the full 100% budget among peers.
+        // Persist the whole resulting allocation, not only the slider's row.
+        let rows=if video{&selection.videos}else{&selection.images};
+        let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
+        overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+        let _=normalized_weight;
+        let _=selected;
         // A deliberate user edit takes precedence over any later background scan completion.
         self.c_builder.auto_selection_applied=true;
         if !selected { self.c_builder.forget_keyword_weight(video, keyword); }
