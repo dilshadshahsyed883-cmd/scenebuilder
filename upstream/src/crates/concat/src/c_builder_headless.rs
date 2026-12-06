@@ -29,6 +29,100 @@ fn story_name(name:&str)->bool {
     !name.trim().is_empty() && name.len()<=240 && !name.contains(['/', '\\', ':'])
         && name!="." && name!=".." && !name.ends_with([' ', '.'])
 }
+
+/// Supporting-media discovery for the headless C Builder. This is inventory
+/// and JSON-contract work only: it does not alter timeline assembly.
+fn supporting_folder(library:&Path,story:&str)->Result<Option<PathBuf>,String>{
+    if !story_name(story){return Err("Invalid supporting-clips project name".into());}
+    let root_path=library.join("Supporting clips");
+    let meta=match fs::symlink_metadata(&root_path){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(err(e)),Ok(m)=>m
+    };
+    if meta.file_type().is_symlink()||!meta.is_dir(){
+        return Err("Supporting clips must be a real directory beside Narration".into());
+    }
+    let root=direct_dir(library,"Supporting clips")?;
+    let mut found=None;
+    for entry in fs::read_dir(&root).map_err(err)?{
+        let entry=entry.map_err(err)?;
+        if !entry.file_name().to_string_lossy().eq_ignore_ascii_case(story){continue;}
+        let kind=entry.file_type().map_err(err)?;
+        if kind.is_symlink()||!kind.is_dir(){return Err("Project supporting folder must be a real directory".into());}
+        let actual=entry.path().canonicalize().map_err(err)?;
+        if actual.parent()!=Some(root.as_path()){return Err("Supporting folder escapes its project root".into());}
+        if found.replace(actual).is_some(){return Err("Ambiguous project supporting folder".into());}
+    }
+    Ok(found)
+}
+fn supporting_inventory(assets:&[Asset],root:&Path)->Vec<Value>{
+    assets.iter().map(|a|{
+        let relative=Path::new(&a.path).strip_prefix(root).unwrap_or(Path::new(&a.path));
+        json!({"mediaFilename":relative.to_string_lossy().replace('\\',"/"),
+            "filename":Path::new(&a.path).file_name().unwrap_or_default().to_string_lossy(),
+            "kind":a.kind,"durationSeconds":a.duration,"hasAudio":a.has_audio,
+            "width":a.width,"height":a.height})
+    }).collect()
+}
+fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,assets:&[Asset])->Result<usize,String>{
+    let Some(raw)=value.get("supportingClips") else{return Ok(0)};
+    let rows=raw.as_array().ok_or("supportingClips must be an array")?;
+    if rows.len()>500{return Err("A maximum of 500 supporting clips is allowed".into());}
+    if rows.is_empty(){return Ok(0);}
+    if value.get("supportingClipsVersion").and_then(Value::as_u64)!=Some(1){
+        return Err("supportingClipsVersion must be 1".into());
+    }
+    let folder=folder.ok_or("Supporting clips folder for this project was not found")?;
+    let segments=value.get("segments").and_then(Value::as_array)
+        .or_else(||value.get("cues").and_then(Value::as_array))
+        .or_else(||value.as_array()).ok_or("Transcript must contain timestamped segments or cues")?;
+    let mut ends=Vec::with_capacity(segments.len());
+    let mut previous_start=0.0f64;
+    let mut previous_end=0.0f64;
+    for seg in segments{
+        let time=|s:&str,ms:&str|seg.get(s).and_then(Value::as_f64)
+            .or_else(||seg.get(ms).and_then(Value::as_f64).map(|v|v/1000.0));
+        let start=time("start","startMs").ok_or("Transcript segment is missing start")?;
+        let end=time("end","endMs").ok_or("Transcript segment is missing end")?;
+        if !start.is_finite()||!end.is_finite()||start<previous_start||end<=start||end<previous_end||end>duration+0.001{
+            return Err("Transcript segment timestamps are invalid or outside narration duration".into());
+        }
+        previous_start=start;previous_end=end;ends.push(end);
+    }
+    for (i,row) in rows.iter().enumerate(){
+        let name=row.get("mediaFilename").and_then(Value::as_str).ok_or("Supporting clip missing mediaFilename")?;
+        let path=Path::new(name);
+        if name.trim()!=name||name.is_empty()||name.starts_with('/')||name.contains(['\\',':'])
+            ||path.components().any(|c|!matches!(c,std::path::Component::Normal(_))){
+            return Err(format!("Supporting clip {i} has an unsafe mediaFilename"));
+        }
+        let matches:Vec<_>=assets.iter().filter(|a|{
+            Path::new(&a.path).strip_prefix(folder).ok()
+                .is_some_and(|p|p.to_string_lossy().replace('\\',"/").eq_ignore_ascii_case(name))
+        }).collect();
+        if matches.len()!=1{return Err(format!("Supporting media missing or ambiguous: {name}"));}
+        let asset=matches[0];
+        let start=row.get("sourceStartSeconds").and_then(Value::as_f64).ok_or("Missing sourceStartSeconds")?;
+        let end=row.get("sourceEndSeconds").and_then(Value::as_f64).ok_or("Missing sourceEndSeconds")?;
+        if !start.is_finite()||!end.is_finite()||start<0.0||end<=start{
+            return Err(format!("Invalid source range for {name}"));
+        }
+        if asset.kind=="video"{
+            let source_duration=asset.duration.filter(|d|d.is_finite()&&*d>0.0)
+                .ok_or_else(||format!("Source duration unavailable for {name}"))?;
+            if end>source_duration+0.001{return Err(format!("Source end exceeds media duration: {name}"));}
+        }else if asset.kind=="image"{
+            if start!=0.0{return Err(format!("Still image sourceStartSeconds must be zero: {name}"));}
+        }else{return Err(format!("Unsupported supporting media type: {name}"));}
+        let placement=&row["placement"];
+        if placement["type"].as_str()!=Some("after_segment"){
+            return Err(format!("Invalid placement type for {name}"));
+        }
+        let index=placement["segmentIndex"].as_u64().ok_or("placement.segmentIndex must be a zero-based integer")? as usize;
+        if index>=ends.len(){return Err(format!("Transcript segment index out of range for {name}"));}
+    }
+    Ok(rows.len())
+}
 fn stories(dir:&Path)->Result<Vec<String>,String>{
     let mut result=Vec::new();
     for e in fs::read_dir(dir).map_err(err)? {
