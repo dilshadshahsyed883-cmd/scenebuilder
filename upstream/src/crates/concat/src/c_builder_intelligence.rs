@@ -399,6 +399,12 @@ pub fn align_shots(
 ) -> usize {
     let Some(selection) = profile.media_selection.as_ref() else { return 0; };
     let mut aligned = 0usize;
+    // Reserve every planned video, including future shots and pinned/intro shots.
+    // Counts also preserve any explicit repeats already present in the plan.
+    let mut video_usage = BTreeMap::<String, usize>::new();
+    for shot in shots.iter().filter(|shot| shot.asset.kind == "video") {
+        *video_usage.entry(shot.asset.path.clone()).or_default() += 1;
+    }
     for (shot_index, shot) in shots.iter_mut().enumerate() {
         if profile.pins.iter().any(|pin| pin.start_us < shot.end_us()
             && pin.start_us.saturating_add(pin.duration_us) > shot.start_us) {
@@ -419,6 +425,7 @@ pub fn align_shots(
             let Some(row) = selected.get(keyword).filter(|row| row.selected && row.weight > 0) else { continue; };
             let pool: Vec<&Asset> = assets.iter().filter(|asset| {
                 asset.keyword == *keyword && (asset.kind == "video") == is_video
+                    && (!is_video || asset.path == shot.asset.path || !video_usage.contains_key(&asset.path))
                     && (!is_video || asset.duration.is_some_and(|duration| {
                         duration.is_finite() && duration * 1_000_000.0 + 1.0 >= shot.duration_us as f64
                     }))
@@ -444,6 +451,12 @@ pub fn align_shots(
             };
         } else {
             shot.trim_us = 0;
+        }
+        if is_video && asset.path != shot.asset.path {
+            let count = video_usage.get_mut(&shot.asset.path).expect("planned video reserved");
+            *count -= 1;
+            if *count == 0 { video_usage.remove(&shot.asset.path); }
+            *video_usage.entry(asset.path.clone()).or_default() += 1;
         }
         shot.asset = asset;
         aligned += 1;
@@ -656,6 +669,35 @@ mod tests {
         profile.media_selection.as_mut().unwrap().videos_enabled=false;
         assert_eq!(align_shots(&mut shots,&assets,None,&alignment,&profile),0);
         assert_eq!(shots[0].asset.keyword,"Generic");
+    }
+    #[test]
+    fn alignment_reserves_future_videos_and_never_reuses_replacements() {
+        let a = asset("/a.mp4", "Generic", "video", Some(10.0));
+        let b = asset("/b.mp4", "Eagles", "video", Some(10.0));
+        let c = asset("/c.mp4", "Generic", "video", Some(10.0));
+        let d = asset("/d.mp4", "Eagles", "video", Some(10.0));
+        let assets = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+        let mut shots = vec![
+            Shot { asset:a, start_us:0, duration_us:4_000_000, trim_us:0 },
+            Shot { asset:c, start_us:4_000_000, duration_us:4_000_000, trim_us:0 },
+            Shot { asset:b, start_us:8_000_000, duration_us:4_000_000, trim_us:0 },
+        ];
+        let alignment = KeywordAlignment {
+            segments: vec![SegmentKeywords { start_us:0, end_us:8_000_000,
+                groups:BTreeSet::from(["Eagles".to_owned()]) }],
+            ..Default::default()
+        };
+        let mut profile = Profile::default();
+        let mut selection = MediaSelection::default();
+        selection.videos_enabled = true;
+        selection.videos.insert("Eagles".into(), KeywordSelection { selected:true, weight:100 });
+        profile.media_selection = Some(selection);
+        assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
+        assert_eq!(shots[0].asset.path, d.path);
+        assert_eq!(shots[1].asset.path, "/c.mp4");
+        assert_eq!(shots[2].asset.path, "/b.mp4");
+        assert_eq!(shots.iter().map(|shot| &shot.asset.path).collect::<BTreeSet<_>>().len(), 3);
+        assert_eq!(shots[2].end_us(), 12_000_000);
     }
     #[test]
     fn alignment_skips_video_sources_shorter_than_planned_shot(){
