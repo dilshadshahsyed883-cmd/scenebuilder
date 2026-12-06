@@ -336,3 +336,61 @@ pub fn align_shots(
     }
     aligned
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn asset(path:&str,keyword:&str,kind:&str,duration:Option<f64>)->Asset{
+        Asset{path:path.into(),keyword:keyword.into(),kind:kind.into(),size:100,modified_ns:1,
+            duration,width:Some(1920),height:Some(1080),frame_rate:None,frame_rate_fraction:None,
+            video_codec:None,audio_codec:None,has_audio:kind=="video",used_count:0}
+    }
+    #[test]
+    fn matches_only_existing_groups_at_segment_level(){
+        let analysis=NarrationAnalysis{
+            segments:vec![
+                TranscriptSegment{start_us:0,end_us:5_000_000,text:"Jalen Hurts leads the Eagles".into()},
+                TranscriptSegment{start_us:5_000_000,end_us:10_000_000,text:"The quarterback celebrates".into()},
+            ],context:String::new(),signature:"test".into()
+        };
+        let assets=vec![asset("/jalen.jpg","Jalen Hurts","image",None),asset("/eagles.mp4","Eagles","video",Some(8.0)),
+            asset("/chiefs.jpg","Kansas City Chiefs","image",None)];
+        let result=match_assets(&analysis,&assets);
+        assert!(result.segments[0].groups.contains("Jalen Hurts"));
+        assert!(result.segments[0].groups.contains("Eagles"));
+        assert!(result.segments[1].groups.is_empty());
+        assert!(!result.image_scores.contains_key("Kansas City Chiefs"));
+    }
+    #[test]
+    fn automatic_selection_allocates_images_and_videos_separately_to_one_hundred(){
+        let mut alignment=KeywordAlignment::default();
+        alignment.image_scores=BTreeMap::from([("A".into(),3),("B".into(),1)]);
+        alignment.video_scores=BTreeMap::from([("A".into(),1),("C".into(),3)]);
+        let selection=automatic_selection(&alignment,true);
+        assert_eq!(selection.images.values().map(|row|row.weight).sum::<u32>(),100);
+        assert_eq!(selection.videos.values().map(|row|row.weight).sum::<u32>(),100);
+        assert!(selection.images.values().all(|row|row.selected));
+        assert!(selection.videos.values().all(|row|row.selected));
+    }
+    #[test]
+    fn alignment_keeps_shots_outside_relevant_segment_unchanged(){
+        let analysis=NarrationAnalysis{
+            segments:vec![TranscriptSegment{start_us:0,end_us:5_000_000,text:"Jalen Hurts".into()}],
+            context:String::new(),signature:"test".into()
+        };
+        let source=asset("/generic.jpg","Generic","image",None);
+        let relevant=asset("/jalen.jpg","Jalen Hurts","image",None);
+        let assets=vec![source.clone(),relevant];
+        let alignment=match_assets(&analysis,&assets);
+        let mut shots=vec![
+            Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,trim_us:0},
+            Shot{asset:source.clone(),start_us:6_000_000,duration_us:2_000_000,trim_us:0},
+        ];
+        let mut profile=Profile::default();
+        profile.media_selection=Some(automatic_selection(&alignment,false));
+        let changed=align_shots(&mut shots,&assets,None,&alignment,&profile);
+        assert_eq!(changed,1);
+        assert_eq!(shots[0].asset.keyword,"Jalen Hurts");
+        assert_eq!(shots[1].asset.keyword,"Generic");
+    }
+}
