@@ -452,6 +452,31 @@ impl Snapshot {
     }
 
 }
+/// Build the same narration-anchored supporting assembly for the interactive C Builder.
+ /// The media folder is normally Scene builder/clips; supporting media lives beside it
+ /// in Scene builder/Supporting clips/<narration-stem>/.
+ pub(crate) fn assemble_gui_supporting(
+     media_folder: &Path,
+     narration: &Path,
+     duration: f64,
+     main_shots: &[Shot],
+ ) -> Result<Option<c_builder::SupportingAssembly>, String> {
+     let media = media_folder.canonicalize().map_err(err)?;
+     let library = media.parent().ok_or("Media folder has no library parent")?;
+     let story = narration.file_stem().and_then(|s| s.to_str())
+         .ok_or("Narration filename has no valid project name")?;
+     let Some(folder) = supporting_folder(library, story)? else { return Ok(None); };
+     let json_path = narration.with_extension("json");
+     let (value, _) = transcript(&json_path)?;
+     let scratch = Scratch::create()?;
+     let report = c_builder::scan(&folder, &scratch.0.join("supporting.json"), |_, _| {})?;
+     for asset in &report.assets { assert_asset(asset, &folder)?; }
+     validate_supporting_json(&value, duration, Some(&folder), &report.assets)?;
+     let placements = supporting_placements(&value, Some(&folder), &report.assets)?;
+     if placements.is_empty() { return Ok(None); }
+     Ok(Some(c_builder::assemble_supporting_clips(main_shots, duration, &placements)?))
+ }
+
 fn intro_plan(mut p:Profile,duration:f64,seconds:u32,ids:&[usize],pool:&[Asset])->Result<(Profile,Vec<Asset>),String>{
     if f64::from(seconds)>(duration/3.0).floor(){return Err("Intro exceeds one third of narration".into());}
     if ids.len()>100{return Err("Select at most 100 intro videos".into());}
