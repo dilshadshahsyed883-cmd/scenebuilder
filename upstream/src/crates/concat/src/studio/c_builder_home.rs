@@ -69,7 +69,7 @@ impl Studio {
                 }
                 self.cb_pending_used=None;
                 if let Err(error) = self.c_builder.preserve_keyword_selections_after_build() {
-                    self.notify(&format!("Project saved; keyword selection reset failed: {error}"), true);
+                    self.notify(&format!("Project saved; keyword selection preservation failed: {error}"), true);
                 }
                 self.c_builder.status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
                     report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
