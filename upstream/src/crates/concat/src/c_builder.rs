@@ -817,7 +817,7 @@ pub fn supporting_music_duck_intervals(plan: Option<&SupportingAssembly>) -> Vec
         let end = start.saturating_add(placement.duration_us());
         if end > start {
             if let Some(last) = intervals.last_mut() {
-                if start <= last.1.saturating_add(500_000) {
+                if start <= last.1.saturating_add(1_000_000) {
                     last.1 = last.1.max(end);
                 } else {
                     intervals.push((start, end));
@@ -1222,6 +1222,18 @@ mod tests {
         assert_eq!(reopened_music.keys,music.keys);
         assert_eq!(reopened_music.start,music.start);
         fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn near_consecutive_supporting_clips_do_not_trigger_volume_bounce() {
+        let plan=SupportingAssembly {
+            shots:Vec::new(),narration_parts:Vec::new(),
+            placements:vec![
+                SupportingPlacement{asset:image("first"),media_filename:"first.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:0,anchor_us:2_000_000},
+                SupportingPlacement{asset:image("second"),media_filename:"second.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:1,anchor_us:3_700_000},
+            ],
+            narration_duration_us:8_000_000,total_duration_us:10_000_000,
+        };
+        assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(2_000_000,4_700_000)]);
     }
     #[test]
     fn supporting_music_ducking_covers_clips_at_narration_start_and_end() {
