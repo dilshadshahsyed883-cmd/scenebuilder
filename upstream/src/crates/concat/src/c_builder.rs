@@ -1232,7 +1232,7 @@ mod tests {
         ];
         let plan=assemble_supporting_clips(&main,10.0,&placements).unwrap();
         assert_eq!(plan.total_duration_us,13_000_000);
-        assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(0,1_000_000),(12_000_000,14_000_000)]);
+        assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(0,1_000_000),(11_000_000,13_000_000)]);
     }
     #[test]
     fn adjacent_supporting_clips_produce_one_continuous_duck() {
