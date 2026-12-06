@@ -1445,6 +1445,28 @@ mod tests {
         assert!(plan_profile_with_intro(&[normal],Some(&[]),30.,"","",&p).is_ok());
     }
     #[test]
+    fn explicit_video_disable_survives_automatic_keyword_matching() {
+        let mut video=image("video");
+        video.keyword="Eagles".into();
+        video.kind="video".into();
+        video.duration=Some(8.0);
+        let analysis=crate::c_builder_intelligence::NarrationAnalysis {
+            segments:vec![crate::c_builder_intelligence::TranscriptSegment{
+                id:"s1".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Eagles win".into()
+            }],
+            context:String::new(),signature:"fixture".into(),has_segment_ids:true,
+        };
+        let mut state=State {
+            assets:vec![video],
+            narration_analysis:Some(analysis),
+            manual_videos_enabled:Some(false),
+            ..Default::default()
+        };
+        state.apply_narration_intelligence().unwrap();
+        let profile=concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        assert!(!profile.media_selection.unwrap().videos_enabled);
+    }
+    #[test]
     fn successful_build_preserves_automatic_and_manual_keyword_percentages() {
         use concat_project::planning::{KeywordSelection, Profile};
         let mut profile = Profile::default();
