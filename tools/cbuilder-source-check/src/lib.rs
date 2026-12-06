@@ -20,6 +20,9 @@ pub mod media {
 #[path = "../../../upstream/src/crates/concat/src/c_builder.rs"]
 pub mod c_builder;
 
+#[path = "../../../upstream/src/crates/concat/src/c_builder_intelligence.rs"]
+pub mod c_builder_intelligence;
+
 #[path = "../../../upstream/src/crates/concat/src/c_builder_used.rs"]
 pub mod c_builder_used;
 
