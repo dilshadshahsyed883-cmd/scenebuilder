@@ -410,7 +410,7 @@ mod tests {
             segments:vec![
                 TranscriptSegment{id:"one".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Jalen Hurts leads the Eagles".into()},
                 TranscriptSegment{id:"two".into(),has_source_id:true,start_us:5_000_000,end_us:10_000_000,text:"The quarterback celebrates".into()},
-            ],context:String::new(),signature:"test".into(),has_segment_ids:true,has_segment_ids:true
+            ],context:String::new(),signature:"test".into(),has_segment_ids:true
         };
         let assets=vec![asset("/jalen.jpg","Jalen Hurts","image",None),asset("/eagles.mp4","Eagles","video",Some(8.0)),
             asset("/chiefs.jpg","Kansas City Chiefs","image",None)];
@@ -425,7 +425,7 @@ mod tests {
         let analysis=NarrationAnalysis{
             segments:vec![
                 TranscriptSegment{id:"one".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"The Fildelphia Eagles met the NFL".into()},
-            ],context:String::new(),signature:"test".into()
+             ],context:String::new(),signature:"test".into(),has_segment_ids:true
         };
         let assets=vec![asset("/philly.jpg","Philadelphia Eagles","image",None),
             asset("/league.jpg","National Football League","image",None),
@@ -503,7 +503,7 @@ mod tests {
     fn alignment_keeps_shots_outside_relevant_segment_unchanged(){
         let analysis=NarrationAnalysis{
             segments:vec![TranscriptSegment{id:"one".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Jalen Hurts".into()}],
-            context:String::new(),signature:"test".into()
+            context:String::new(),signature:"test".into(),has_segment_ids:true
         };
         let source=asset("/generic.jpg","Generic","image",None);
         let relevant=asset("/jalen.jpg","Jalen Hurts","image",None);
