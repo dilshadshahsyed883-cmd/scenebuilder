@@ -207,7 +207,7 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  }
 
 pub struct Snapshot {
-    desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, narration:PathBuf,
+    desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>, narration:PathBuf,
     json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
     duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
@@ -235,6 +235,7 @@ impl Snapshot {
         let normalized=portable_narration(transcript,duration)?;
         let normalization=normalized["normalization"].clone();
         let opening=opening(&normalized,duration)?;
+        let project_intro=c_builder::load_project_intro(&desktop,&story)?;
         let intro=match fs::symlink_metadata(library.join("intro")) {
             Ok(_)=>Some(direct_dir(&library,"intro")?),
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
@@ -243,7 +244,7 @@ impl Snapshot {
         let scratch=Scratch::create()?;
         let mut normal=c_builder::scan(&media,&scratch.0.join("normal.json"),|_,_|{})?;
         let (mut intros,failures)=if let Some(root)=&intro {
-            let r=c_builder::scan_intro(root,&scratch.0.join("intro.json"),|_,_|{})?;
+            let r=c_builder::scan_intro_root(root,&scratch.0.join("intro.json"),|_,_|{})?;
             (r.assets, r.failures.len())
         }else{(Vec::new(),0)};
         let protected=existing_sources(&desktop)?;
@@ -252,11 +253,16 @@ impl Snapshot {
         if normal.assets.is_empty(){return Err("No unused visuals in clips; existing project sources are protected".into());}
         for a in &normal.assets{assert_asset(a,&media)?;}
         if let Some(root)=&intro{for a in &intros{assert_asset(a,root)?;}}
+        let project_intro_revision=project_intro.as_ref().map(|intro|json!({
+            "video":[&intro.video.path,intro.video.size,intro.video.modified_ns],
+            "narration":intro.narration.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns])),
+            "music":intro.music.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns]))
+        }));
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
-            story,audio_stamp,transcript_hash,&normal.assets,&intros,c_builder::random_seed()
+            story,audio_stamp,transcript_hash,&normal.assets,&intros,project_intro_revision,c_builder::random_seed()
         ])).map_err(err)?));
         let profile=Profile::default();
-        let s=Self{desktop,media,intro,narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
+        let s=Self{desktop,media,intro,project_intro,narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
             assets:normal.assets,intros,revision,failures:failures+normal.failures.len(),profile};
         let page=s.page(0)?;Ok((Some(s),page))
     }
@@ -271,6 +277,9 @@ impl Snapshot {
         Ok(json!({"revision":self.revision,"story":self.story,"durationSeconds":self.duration,
             "maxIntroSeconds":(self.duration/3.0).floor(),"opening":self.opening,
             "normalization":self.normalization,"timelineGenerationReady":true,
+            "projectIntro":self.project_intro.as_ref().map(|intro|json!({
+                "durationSeconds":intro.duration(),"hasNarration":intro.narration.is_some(),"hasMusic":intro.music.is_some()
+            })),
             "introVideos":rows,"introCount":self.intros.len(),"nextOffset":if next<self.intros.len(){Some(next)}else{None},
             "normalImages":self.assets.iter().filter(|a|a.kind=="image").count(),
             "normalVideos":self.assets.iter().filter(|a|a.kind=="video").count(),
@@ -300,9 +309,9 @@ impl Snapshot {
         if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
         let prepared=PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,
             input:self.json_path.clone(),transcript_hash:hash};
-        let source_clip_id=format!("c{}",shots.len()+1);
-        let project=c_builder::write_native_with_profile_and_sidecars(&shots,&self.narration,self.duration,&output,&self.story,Some(&p),
-            |folder|prepared.write(&self.narration,folder,&source_clip_id))?;
+        let source_clip_id=c_builder::main_narration_clip_id(shots.len(),self.project_intro.as_ref());
+        let project=c_builder::write_native_with_project_intro_and_sidecars(&shots,&self.narration,self.duration,&output,&self.story,Some(&p),
+            self.project_intro.as_ref(),|folder|prepared.write(&self.narration,folder,&source_clip_id))?;
         // Use the same journaled relocation as GUI C Builder. Only actual
         // selected visual sources are consumed; narration remains in place.
         // Each pool is independently recoverable, and a failed second pool
@@ -323,8 +332,9 @@ impl Snapshot {
             Ok(())
         })();
         let archived=archive.is_ok()&&moved==normal.len()+intro.len();
-        Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":format!("c{}",shots.len()+1),
+        Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":source_clip_id,
             "narrationJson":json_name,"narrationJsonError":Value::Null,
+            "projectIntroSeconds":self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),
             "introSeconds":p.video_intro_seconds,
             "introFallback":seconds>0&&p.video_intro_seconds==0,"durationSeconds":self.duration,
             "shotCount":shots.len(),"summary":summary,"verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,

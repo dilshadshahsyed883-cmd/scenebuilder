@@ -128,8 +128,8 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertEqual(sorted(self.pane.index(label) for label in labels),[self.pane.index(label) for label in labels])
         self.assertIn('root.plan-intro > 0',self.pane)
         self.assertIn('open:Editor.cb-preview-open',self.home)
-        self.assertIn('c_builder::preview_range',self.lib)
-        self.assertIn('c_builder::build_native_project',self.lib)
+        self.assertIn('c_builder::preview_range_with_project_intro',self.lib)
+        self.assertIn('c_builder::build_native_project_with_intro',self.lib)
         self.assertIn('key==studio.c_builder.preview_plan_key',self.lib)
         self.assertIn('studio.builder_preview_close()',self.lib)
 
@@ -141,6 +141,22 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('cb-plan-intro:0', self.editor)
         self.assertIn('set_cb_plan_intro', self.studio)
         self.assertIn('profile.video_intro_seconds=intro.round()', self.lib)
+
+    def test_project_specific_intro_media_isolated_and_audio_is_conditional(self):
+        engine = (SRC / "c_builder.rs").read_text(encoding="utf-8")
+        for value in (
+            'project_intro_slug', '"Scene builder"', '"intro"', '"intro clips.mp4"',
+            '"intro narration.mp3"', '"intro music.mp3"', 'load_project_intro',
+            'scan_intro_root', 'is_project_intro_path', 'main_narration_clip_id',
+            'preview_range_with_project_intro', 'write_native_with_project_intro_and_sidecars',
+            'video.muted=Some(true)', '"T2"', '"T4"',
+        ):
+            self.assertIn(value, engine)
+        self.assertIn('c_builder_load_project_intro', self.lib)
+        self.assertIn('c_builder_project_intro_available', self.lib)
+        self.assertIn('project_intro.as_ref()', self.lib)
+        self.assertIn('project-intro-available', self.pane)
+        self.assertIn('set_cb_project_intro_available', self.studio)
 
     def test_keyword_reset_only_after_verified_archive(self):
         finished = self.builder_home.split("pub fn builder_archive_finished", 1)[1].split("pub fn builder_retry_used", 1)[0]

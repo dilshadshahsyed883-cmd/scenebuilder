@@ -1297,8 +1297,14 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     editor.on_cb_intro_keyword_changed(on_window!(|studio,json:SharedString,keyword:SharedString,selected:bool,weight:i32|{studio.set_c_builder_intro_keyword(&json,&keyword,selected,weight);}));
     editor.on_cb_equalize_intro_keywords(on_window!(|studio,json:SharedString|{studio.equalize_c_builder_intro(&json);}));
-    editor.on_cb_project_name_edited(on_window!(|studio,name:SharedString|{studio.c_builder.edit_project_name(&name);}));
-    editor.on_cb_reset_project_name(on_window!(|studio|{studio.c_builder.reset_project_name();}));
+    editor.on_cb_project_name_edited(on_window!(|studio,name:SharedString|{
+        studio.c_builder.edit_project_name(&name);
+        studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
+    }));
+    editor.on_cb_reset_project_name(on_window!(|studio|{
+        studio.c_builder.reset_project_name();
+        studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
+    }));
     editor.on_cb_choose_narration(|| {
         #[cfg(windows)]
         let narration_dir=dirs::desktop_dir().map(|p|p.join("Scene builder").join("Narration"));
@@ -1321,6 +1327,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                         match outcome {
                             Ok((path, duration)) => {
                                 studio.c_builder.choose_narration_name(&path);
+                                studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
                                 studio.c_builder.narration = path.to_string_lossy().into_owned();
                                 studio.c_builder.duration = Some(duration);
                                 studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();
@@ -1424,6 +1431,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
         let iw = images.to_string(); let vw = videos.to_string();
         let narration=studio.c_builder.narration.clone();
+        let project_name=studio.c_builder.effective_name();
         let key=c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile);
         let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()&&action!="reroll")
             .then(||(studio.c_builder.preview_shots.clone(),studio.c_builder.preview.clone()));
@@ -1433,8 +1441,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         host::spawn(move || {
             let (shots,summary)=match cached{Some(plan)=>plan,None=>c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile)?};
             let prepared=if playback{
-                let (start,end)=c_builder::preview_range(duration,profile.video_intro_seconds,intro_only)?;
-                let project=c_builder::build_native_project(&shots,std::path::Path::new(&narration),duration,"Preview",Some(&profile))?;
+                let project_intro=c_builder_load_project_intro(&project_name)?;
+                let intro_seconds=project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration);
+                let (start,end)=c_builder::preview_range_with_project_intro(duration,profile.video_intro_seconds,intro_only,intro_seconds)?;
+                let project=c_builder::build_native_project_with_intro(&shots,std::path::Path::new(&narration),duration,"Preview",Some(&profile),project_intro.as_ref())?;
                 let clips=std::sync::Arc::new(concat_export::flatten::flatten_timeline(&project,None));
                 Some((clips,start,end,intro_only))
             }else{None};
@@ -3661,6 +3671,22 @@ mod tests {
 }
 
 
+#[cfg(not(any(target_os="android",target_os="ios")))]
+fn c_builder_load_project_intro(name:&str)->Result<Option<c_builder::ProjectIntro>,String>{
+    match dirs::desktop_dir(){
+        Some(desktop)=>c_builder::load_project_intro(&desktop,name),
+        None=>Ok(None),
+    }
+}
+#[cfg(any(target_os="android",target_os="ios"))]
+fn c_builder_load_project_intro(_name:&str)->Result<Option<c_builder::ProjectIntro>,String>{Ok(None)}
+#[cfg(not(any(target_os="android",target_os="ios")))]
+fn c_builder_project_intro_available(name:&str)->bool{
+    dirs::desktop_dir().is_some_and(|desktop|c_builder::project_intro_available(&desktop,name))
+}
+#[cfg(any(target_os="android",target_os="ios"))]
+fn c_builder_project_intro_available(_name:&str)->bool{false}
+
 /// Import or refresh a folder using Concat's own probe. Work stays off the UI thread;
 /// saved metadata is reused for every unchanged file, and completed scans are durable.
 fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
@@ -3735,8 +3761,12 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     if output.as_os_str().is_empty(){studio.notify("Choose an output folder",true);return false;}
     let audio = std::path::PathBuf::from(studio.c_builder.narration.clone());
     let assets = studio.c_builder.assets.clone();
-    if !name.trim().is_empty() && name!=studio.c_builder.project_name {studio.c_builder.edit_project_name(name);}
+    if !name.trim().is_empty() && name!=studio.c_builder.project_name {
+        studio.c_builder.edit_project_name(name);
+        studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
+    }
     let project_name = studio.c_builder.effective_name();
+    let project_intro_name = project_name.clone();
     let image_weights = images.to_string();
     let video_weights = videos.to_string();
     let mut profile = match concat_project::planning::Profile::from_json(profile_json) {
@@ -3768,15 +3798,17 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             std::fs::create_dir_all(&output).map_err(|e|format!("Could not create output folder: {e}"))?;
             let shots=match cached{Some(shots)=>shots,None=>c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&image_weights,&video_weights,&profile)?.0};
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
+            let project_intro=c_builder_load_project_intro(&project_intro_name)?;
+            let narration_clip_id=c_builder::main_narration_clip_id(shots.len(),project_intro.as_ref());
             // On desktop, normalize an existing matching narration sidecar
             // before creating the project; audio-only projects remain supported.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let prepared = c_builder_headless::PreparedNarration::optional_for_audio(&audio,duration)?;
-            let folder = c_builder::write_native_with_profile_and_sidecars(&shots, &audio, duration, &output,
-                &project_name, Some(&profile), |folder| {
+            let folder = c_builder::write_native_with_project_intro_and_sidecars(&shots, &audio, duration, &output,
+                &project_name, Some(&profile), project_intro.as_ref(), |folder| {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if let Some(prepared)=prepared {
-                        prepared.write(&audio,folder,&format!("c{}",shots.len()+1))?;
+                        prepared.write(&audio,folder,&narration_clip_id)?;
                     }
                     use std::io::Write;
                     let mut file=std::fs::OpenOptions::new().write(true).create_new(true)
@@ -3806,6 +3838,9 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
 }
 
 fn check_cb_libraries(normal:&std::path::Path,intro:&std::path::Path)->Result<(),String>{
+    if c_builder::is_project_intro_path(normal)||c_builder::is_project_intro_path(intro){
+        return Err("Project-specific intro folders are discovered automatically and cannot be imported as general media libraries".into());
+    }
     if normal.as_os_str().is_empty()||intro.as_os_str().is_empty(){return Ok(());}
     if let (Ok(n),Ok(i))=(normal.canonicalize(),intro.canonicalize()){
         if n.starts_with(&i)||i.starts_with(&n){return Err("Normal and intro libraries must be distinct, non-overlapping folders".into());}
