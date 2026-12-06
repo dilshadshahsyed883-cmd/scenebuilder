@@ -1,0 +1,111 @@
+name: Automatic Actions cache retention
+
+on:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview eligible cache deletions without deleting
+        type: boolean
+        default: true
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: automatic-actions-cache-retention
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - name: Remove stale caches and caches of deleted branches
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import subprocess
+          import time
+          from urllib.parse import urlencode
+
+          repo = os.environ["REPO"]
+          base = f"repos/{repo}"
+          dry = os.environ.get("DRY_RUN", "").lower() == "true"
+          cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
+
+          def pages(endpoint):
+              return json.loads(subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp", endpoint],
+                  text=True))
+
+          def branches():
+              return {"refs/heads/" + branch["name"]
+                      for page in pages(f"{base}/branches?per_page=100")
+                      for branch in page}
+
+          def caches(ref=None):
+              params = {"per_page": 100}
+              if ref:
+                  params["ref"] = ref
+              return [cache
+                      for page in pages(f"{base}/actions/caches?{urlencode(params)}")
+                      for cache in page["actions_caches"]]
+
+          def reason(cache, live):
+              ref = cache.get("ref", "")
+              if ref.startswith("refs/heads/") and ref not in live:
+                  return "deleted branch"
+              accessed = dt.datetime.fromisoformat(
+                  cache["last_accessed_at"].replace("Z", "+00:00"))
+              if accessed <= cutoff:
+                  return "unused for at least 7 days"
+              return None
+
+          # Snapshot all pages before any deletion. API failures stop cleanup.
+          live = branches()
+          candidates = {cache["id"]: cache for cache in caches()
+                        if reason(cache, live)}
+          print(f"Eligible caches: {len(candidates)}; dry run: {dry}")
+          deleted = 0
+          reclaimed = 0
+          failures = []
+          for cid, original in candidates.items():
+              try:
+                  # Re-read cache access time and branch state before deletion.
+                  # Never treat PR or tag refs as deleted branches.
+                  current = next((c for c in caches(original["ref"])
+                                  if c["id"] == cid), None)
+                  if current is None:
+                      continue
+                  ref = current.get("ref", "")
+                  if ref.startswith("refs/heads/") and ref not in live:
+                      live = branches()
+                  why = reason(current, live)
+                  if not why:
+                      continue
+                  print(f"{'Would delete' if dry else 'Deleting'} cache {cid}: "
+                        f"{ref} ({why})", flush=True)
+                  if dry:
+                      continue
+                  subprocess.run(
+                      ["gh", "api", "--method", "DELETE",
+                       f"{base}/actions/caches/{cid}"], check=True)
+                  deleted += 1
+                  reclaimed += current.get("size_in_bytes", 0)
+                  time.sleep(0.3)
+              except subprocess.CalledProcessError:
+                  failures.append(cid)
+          print(f"Deleted: {deleted}; reclaimed bytes: {reclaimed}; errors: {len(failures)}")
+          if failures:
+              raise SystemExit(f"Cache cleanup errors: {failures}")
+          PY
