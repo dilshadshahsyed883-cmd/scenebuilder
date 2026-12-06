@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn alignment_respects_manual_deselection_and_video_enable_switch(){
         let alignment=KeywordAlignment{
-            segments:vec![AlignedSegment{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
+            segments:vec![SegmentKeywords{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
             image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
         };
         let source=asset("/generic.mp4","Generic","video",Some(10.0));
@@ -660,7 +660,7 @@ mod tests {
     #[test]
     fn alignment_skips_video_sources_shorter_than_planned_shot(){
         let alignment=KeywordAlignment{
-            segments:vec![AlignedSegment{start_us:0,end_us:8_000_000,groups:BTreeSet::from(["Eagles".to_owned()])}],
+            segments:vec![SegmentKeywords{start_us:0,end_us:8_000_000,groups:BTreeSet::from(["Eagles".to_owned()])}],
             image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
         };
         let source=asset("/generic.mp4","Generic","video",Some(10.0));
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn alignment_never_replaces_project_intro_assets(){
         let alignment=KeywordAlignment{
-            segments:vec![AlignedSegment{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
+            segments:vec![SegmentKeywords{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
             image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
         };
         let intro=asset("/intro.mp4","Intro","video",Some(8.0));
