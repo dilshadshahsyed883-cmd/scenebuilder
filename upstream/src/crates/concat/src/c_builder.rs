@@ -665,13 +665,13 @@ pub fn write_native_with_profile_and_sidecars<F>(shots:&[Shot],narration:&Path,d
 where F:FnOnce(&Path)->Result<(),String>{
     write_native_with_project_intro_and_sidecars(shots,narration,duration,parent,name,profile,None,sidecars)
 }
-pub fn write_native_with_project_intro_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
-    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,sidecars:F)->Result<PathBuf,String>
+pub fn write_native_with_supporting_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,sidecars:F)->Result<PathBuf,String>
 where F:FnOnce(&Path)->Result<(),String>{
     if let Some(profile)=profile {profile.validate()?;}
     let base_name=concat_project::naming::basename(name);
     let total = (duration * 1_000_000.0).round() as u64;
-    validate(shots, total)?;
+    if let Some(plan)=supporting { if plan.total_duration_us != total { return Err("Expanded duration differs from assembled timeline".into()); } validate_supporting_assembly(plan)?; } else { validate(shots,total)?; }
     let mut chosen=None;
     for n in 1..10000 {
         let name=concat_project::naming::numbered(&base_name,n);
@@ -684,7 +684,7 @@ where F:FnOnce(&Path)->Result<(),String>{
     }
     let (root,name)=chosen.ok_or("Too many project name collisions")?;
     let outcome = (|| -> Result<(), String> {
-        let project=build_native_project_with_intro(shots,narration,duration,&name,profile,intro)?;
+        let project=build_native_project_with_supporting(shots,narration,duration,&name,profile,intro,supporting)?;
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
         };
