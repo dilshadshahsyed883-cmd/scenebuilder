@@ -2,7 +2,7 @@
 //! C Builder: persistent, non-destructive media catalogue and native Concat timeline generation.
 //! All expensive probes happen on the caller's background worker, never during timeline generation.
 #![allow(missing_docs, dead_code)]
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use concat_host::media;
 use concat_project::doc::{self, DocumentSettings};
-use concat_project::model::{Clip, ClipKind, MediaItem, MediaKind, Project};
+use concat_project::model::{Clip, ClipKey, ClipKind, KeyEase, KeyProperty, MediaItem, MediaKind, Project, Track};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Asset {
@@ -37,6 +37,28 @@ pub struct IntroAudio {
     pub size: u64,
     pub modified_ns: u64,
     pub audio_codec: Option<String>,
+}
+/// C Builder background-music settings. Volumes are linear gains in 0..=1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct BackgroundMusicSettings {
+    pub enabled: bool,
+    pub normal_volume: f64,
+    pub supporting_volume: f64,
+}
+impl Default for BackgroundMusicSettings {
+    fn default() -> Self {
+        Self { enabled: true, normal_volume: 0.15, supporting_volume: 0.05 }
+    }
+}
+impl BackgroundMusicSettings {
+    pub fn validate(self) -> Result<Self, String> {
+        if !self.normal_volume.is_finite() || !(0.0..=1.0).contains(&self.normal_volume)
+            || !self.supporting_volume.is_finite() || !(0.0..=1.0).contains(&self.supporting_volume) {
+            return Err("Background music volumes must be between 0 and 100 percent".into());
+        }
+        Ok(self)
+    }
 }
 #[derive(Clone, Debug)]
 pub struct ProjectIntro {
@@ -355,6 +377,198 @@ pub fn validate(shots: &[Shot], total: u64) -> Result<(), String> {
     if cursor != total { return Err("Timeline endpoint differs from narration".into()); }
     Ok(())
 }
+
+#[derive(Clone, Debug)]
+pub struct SupportingPlacement {
+    pub asset: Asset,
+    pub media_filename: String,
+    pub source_start_us: u64,
+    pub source_end_us: u64,
+    pub segment_index: usize,
+    pub anchor_us: u64,
+}
+impl SupportingPlacement {
+    pub fn duration_us(&self) -> u64 { self.source_end_us.saturating_sub(self.source_start_us) }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NarrationPart {
+    pub source_start_us: u64,
+    pub timeline_start_us: u64,
+    pub duration_us: u64,
+}
+#[derive(Clone, Debug)]
+pub struct SupportingAssembly {
+    pub shots: Vec<Shot>,
+    pub narration_parts: Vec<NarrationPart>,
+    pub placements: Vec<SupportingPlacement>,
+    pub narration_duration_us: u64,
+    pub total_duration_us: u64,
+}
+impl SupportingAssembly {
+    pub fn supporting_duration_us(&self) -> u64 {
+        self.placements.iter().map(SupportingPlacement::duration_us).sum()
+    }
+}
+fn append_main_visual_range(source:&[Shot],source_start:u64,source_end:u64,
+    timeline_cursor:&mut u64,output:&mut Vec<Shot>)->Result<(),String>{
+    if source_end<=source_start{return Ok(());}
+    let mut covered=source_start;
+    for shot in source{
+        let start=shot.start_us.max(source_start);
+        let end=shot.end_us().min(source_end);
+        if end<=start{continue;}
+        if start!=covered{return Err("Main visual plan has a gap or overlap at a supporting insertion boundary".into());}
+        let duration=end-start;
+        let trim=if shot.asset.kind=="video"{shot.trim_us.checked_add(start-shot.start_us).ok_or("Video trim overflow")?}else{0};
+        output.push(Shot{asset:shot.asset.clone(),start_us:*timeline_cursor,duration_us:duration,trim_us:trim});
+        *timeline_cursor=timeline_cursor.checked_add(duration).ok_or("Expanded timeline overflow")?;
+        covered=end;
+        if covered==source_end{break;}
+    }
+    if covered!=source_end{return Err("Main visual plan does not cover the full narration range".into());}
+    Ok(())
+}
+pub fn assemble_supporting_clips(main_shots:&[Shot],duration:f64,placements:&[SupportingPlacement])->Result<SupportingAssembly,String>{
+    if !duration.is_finite()||duration<=0.0||duration>86_400.0{return Err("Narration duration must be between 0 and 24 hours".into());}
+    let narration_duration_us=(duration*1_000_000.0).round() as u64;
+    validate(main_shots,narration_duration_us)?;
+    let mut ordered=placements.to_vec();
+    ordered.sort_by_key(|p|(p.anchor_us,p.segment_index,p.media_filename.clone()));
+    let mut shots=Vec::with_capacity(main_shots.len()+ordered.len());
+    let mut narration_parts=Vec::with_capacity(ordered.len()+1);
+    let(mut source_cursor,mut timeline_cursor,mut index)=(0_u64,0_u64,0_usize);
+    while index<ordered.len(){
+        let anchor=ordered[index].anchor_us;
+        if anchor>narration_duration_us||anchor<source_cursor{return Err("Supporting clip anchor is outside or out of order on narration timeline".into());}
+        let part_start=timeline_cursor;
+        append_main_visual_range(main_shots,source_cursor,anchor,&mut timeline_cursor,&mut shots)?;
+        if anchor>source_cursor{narration_parts.push(NarrationPart{source_start_us:source_cursor,timeline_start_us:part_start,duration_us:anchor-source_cursor});}
+        source_cursor=anchor;
+        while index<ordered.len()&&ordered[index].anchor_us==anchor{
+            let p=&ordered[index];
+            if p.source_end_us<=p.source_start_us{return Err(format!("Invalid source range for {}",p.media_filename));}
+            if p.asset.kind=="video"{
+                let d=p.asset.duration.filter(|d|d.is_finite()&&*d>0.0).ok_or("Supporting video duration unavailable")?;
+                if p.source_end_us as f64/1e6>d+0.001{return Err(format!("Supporting source range exceeds media duration: {}",p.media_filename));}
+            }else if p.asset.kind=="image"{
+                if p.source_start_us!=0{return Err("Still image source start must be zero".into());}
+            }else{return Err("Unsupported supporting media type".into());}
+            let d=p.duration_us();
+            shots.push(Shot{asset:p.asset.clone(),start_us:timeline_cursor,duration_us:d,trim_us:p.source_start_us});
+            timeline_cursor=timeline_cursor.checked_add(d).ok_or("Expanded timeline overflow")?;
+            index+=1;
+        }
+    }
+    let part_start=timeline_cursor;
+    append_main_visual_range(main_shots,source_cursor,narration_duration_us,&mut timeline_cursor,&mut shots)?;
+    if narration_duration_us>source_cursor{narration_parts.push(NarrationPart{source_start_us:source_cursor,timeline_start_us:part_start,duration_us:narration_duration_us-source_cursor});}
+    let result=SupportingAssembly{shots,narration_parts,placements:ordered,narration_duration_us,total_duration_us:timeline_cursor};
+    validate_supporting_assembly(&result)?;
+    Ok(result)
+}
+pub fn validate_supporting_assembly(plan:&SupportingAssembly)->Result<(),String>{
+    validate(&plan.shots,plan.total_duration_us)?;
+    let(mut source_cursor,mut timeline_cursor,mut pi)=(0_u64,0_u64,0_usize);
+    while pi<plan.placements.len()&&plan.placements[pi].anchor_us==source_cursor {
+        timeline_cursor=timeline_cursor.checked_add(plan.placements[pi].duration_us()).ok_or("Supporting duration overflow")?;
+        pi+=1;
+    }
+    for part in &plan.narration_parts{
+        if part.source_start_us!=source_cursor||part.duration_us==0||part.timeline_start_us!=timeline_cursor{
+            return Err("Narration parts contain a gap, overlap or invalid placement".into());
+        }
+        source_cursor=source_cursor.checked_add(part.duration_us).ok_or("Narration source overflow")?;
+        timeline_cursor=timeline_cursor.checked_add(part.duration_us).ok_or("Narration timeline overflow")?;
+        while pi<plan.placements.len()&&plan.placements[pi].anchor_us==source_cursor{
+            timeline_cursor=timeline_cursor.checked_add(plan.placements[pi].duration_us()).ok_or("Supporting duration overflow")?;
+            pi+=1;
+        }
+    }
+    if source_cursor!=plan.narration_duration_us||timeline_cursor!=plan.total_duration_us||pi!=plan.placements.len(){
+        return Err("Narration parts do not exactly cover source and expanded timeline".into());
+    }
+    Ok(())
+}
+
+/// Read-only validation and structural analysis of the narration sidecar.
+/// The original JSON is never rewritten by this function.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct NarrationKeywordSegment {
+    pub id:String,
+    pub start:f64,
+    pub end:f64,
+    pub caption:String,
+    pub keywords:Vec<String>,
+}
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct NarrationKeyword {
+    pub keyword:String,
+    pub frequency:usize,
+    pub segment_ids:Vec<String>,
+}
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct NarrationJsonAnalysis {
+    pub status:String,
+    pub json_path:String,
+    pub segment_count:usize,
+    pub caption_count:usize,
+    pub has_segment_ids:bool,
+    pub master_keywords:Vec<NarrationKeyword>,
+    pub segments:Vec<NarrationKeywordSegment>,
+    pub error:Option<String>,
+}
+fn caption_matches_group(caption:&str,group:&str)->bool {
+    crate::c_builder_intelligence::caption_matches_group(caption,group)
+}
+pub fn analyze_narration_segments(
+    audio:&Path,
+    parsed:Option<&crate::c_builder_intelligence::NarrationAnalysis>,
+    error:Option<String>,
+    available_groups:&[String],
+)->NarrationJsonAnalysis {
+    let mut result=NarrationJsonAnalysis {
+        status:"Failed".into(),
+        json_path:audio.with_extension("json").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let Some(parsed)=parsed else {
+        result.error=Some(error.unwrap_or_else(||"Matching narration JSON not found".into()));
+        return result;
+    };
+    for segment in &parsed.segments {
+        let keywords=available_groups.iter()
+            .filter(|group|crate::c_builder_intelligence::caption_matches_group(&segment.text,group))
+            .cloned().collect::<Vec<_>>();
+        result.segments.push(NarrationKeywordSegment {
+            id:segment.id.clone(),
+            start:segment.start_us as f64/1_000_000.0,
+            end:segment.end_us as f64/1_000_000.0,
+            caption:segment.text.clone(),
+            keywords:keywords.clone(),
+        });
+        for keyword in keywords {
+            if let Some(existing)=result.master_keywords.iter_mut().find(|item|item.keyword==keyword) {
+                existing.frequency+=1;
+                existing.segment_ids.push(segment.id.clone());
+            } else {
+                result.master_keywords.push(NarrationKeyword {
+                    keyword,frequency:1,segment_ids:vec![segment.id.clone()],
+                });
+            }
+        }
+    }
+    result.segment_count=parsed.segments.len();
+    result.caption_count=parsed.segments.len();
+    result.has_segment_ids=parsed.has_segment_ids;
+    result.status="Completed".into();
+    result
+}
+pub fn analyze_narration_json(audio:&Path,duration:f64,available_groups:&[String])->NarrationJsonAnalysis {
+    match crate::c_builder_intelligence::load_for_audio(audio,duration) {
+        Ok(parsed)=>analyze_narration_segments(audio,parsed.as_ref(),None,available_groups),
+        Err(error)=>analyze_narration_segments(audio,None,Some(error),available_groups),
+    }
+}
 pub fn narration_seconds(path: &Path) -> Result<f64, String> {
     let summary = media::probe(&path.to_string_lossy())?;
     if summary.kind != MediaKind::Audio { return Err("Please select an audio narration".into()); }
@@ -396,6 +610,39 @@ fn direct_child_file(parent: &Path, name: &str, required: bool) -> Result<Option
         return Err(format!("Intro media escapes its project folder: {}", candidate.display()));
     }
     Ok(Some(actual))
+}
+/// Locate the one shared background-music file at
+/// Desktop/Scene builder/music/music.mp3. Absence is intentionally non-fatal.
+pub fn shared_music_folder(desktop: &Path) -> Result<Option<PathBuf>, String> {
+    let desktop = match desktop.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let Some(library) = direct_child_dir(&desktop, "Scene builder")? else { return Ok(None); };
+    direct_child_dir(&library, "music")
+}
+pub fn shared_background_music_path(desktop: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(folder) = shared_music_folder(desktop)? else { return Ok(None); };
+    direct_child_file(&folder, "music.mp3", false)
+}
+pub fn load_shared_background_music(desktop: &Path) -> Result<Option<IntroAudio>, String> {
+    shared_background_music_path(desktop)?
+        .map(|path| probe_intro_audio(&path))
+        .transpose()
+}
+/// Lightweight source identity for MCP status/revision checks; never probes or
+/// decodes music on the UI thread. Errors remain visible without blocking Cancel.
+pub fn background_music_source(desktop: &Path) -> serde_json::Value {
+    let inspect = || -> Result<serde_json::Value, String> {
+        let Some(path) = shared_background_music_path(desktop)? else {
+            return Ok(serde_json::json!({"available":false}));
+        };
+        let metadata = fs::metadata(&path).map_err(|error|error.to_string())?;
+        Ok(serde_json::json!({"available":true,"path":path,
+            "size":metadata.len(),"modifiedNs":stamp(&metadata)}))
+    };
+    inspect().unwrap_or_else(|error|serde_json::json!({"available":false,"error":error}))
 }
 pub fn project_intro_slug(project_name: &str) -> String {
     let mut slug = String::new();
@@ -528,6 +775,145 @@ fn intro_audio_item(asset: &IntroAudio, id: String) -> MediaItem {
         ..MediaItem::default()
     }
 }
+/// Convert supporting placements from narration-source time to expanded timeline time.
+/// Consecutive placements at one anchor are kept contiguous and are ducked as one interval.
+pub fn supporting_music_duck_intervals(plan: Option<&SupportingAssembly>) -> Vec<(u64, u64)> {
+    let Some(plan) = plan else { return Vec::new(); };
+    let mut placements = plan.placements.iter().collect::<Vec<_>>();
+    placements.sort_by_key(|p| (p.anchor_us, p.segment_index, p.media_filename.as_str()));
+    let mut added = 0_u64;
+    let mut intervals: Vec<(u64, u64)> = Vec::new();
+    for placement in placements {
+        let start = placement.anchor_us.saturating_add(added);
+        let end = start.saturating_add(placement.duration_us());
+        if end > start {
+            if let Some(last) = intervals.last_mut() {
+                if start <= last.1.saturating_add(1_000_000) {
+                    last.1 = last.1.max(end);
+                } else {
+                    intervals.push((start, end));
+                }
+            } else {
+                intervals.push((start, end));
+            }
+        }
+        added = added.saturating_add(placement.duration_us());
+    }
+    intervals
+}
+
+/// C Builder background music uses a dedicated track below narration and intro audio.
+const BACKGROUND_MUSIC_TRACK_ID: &str = "T5";
+
+/// Add source-bounded shared background-music repeats on T5, after the intro and across the
+/// complete expanded narration timeline. Ducking keyframes affect this clip only.
+pub fn add_background_music(
+    project: &mut Project,
+    audio: Option<&IntroAudio>,
+    intro_duration: f64,
+    narration_timeline_duration: f64,
+    supporting: Option<&SupportingAssembly>,
+    settings: BackgroundMusicSettings,
+) -> Result<bool, String> {
+    let settings = settings.validate()?;
+    project.extra.insert("cBuilderBackgroundMusic".into(), serde_json::json!({
+        "enabled": settings.enabled,
+        "normalVolume": settings.normal_volume,
+        "supportingVolume": settings.supporting_volume,
+        "trackId": BACKGROUND_MUSIC_TRACK_ID,
+        "mediaPath": audio.map(|item| item.path.as_str())
+    }));
+    if !settings.enabled { return Ok(false); }
+    let Some(audio) = audio else { return Ok(false); };
+    if !intro_duration.is_finite() || intro_duration < 0.0
+        || !narration_timeline_duration.is_finite() || narration_timeline_duration <= 0.0 {
+        return Err("Invalid background music timeline boundaries".into());
+    }
+    let source = Path::new(&audio.path);
+    let metadata = fs::symlink_metadata(source).map_err(|e| format!("Background music is unavailable: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file()
+        || metadata.len() != audio.size || stamp(&metadata) != audio.modified_ns {
+        return Err("Shared background music changed after discovery".into());
+    }
+    let actual = source.canonicalize().map_err(|e| e.to_string())?;
+    if actual != source || source.file_name().map_or(true,|name| !name.to_string_lossy().eq_ignore_ascii_case("music.mp3"))
+        || source.parent().map_or(true,|folder| !folder.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("music")))
+        || source.parent().and_then(Path::parent).map_or(true,|parent| !parent.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Scene builder"))) {
+        return Err("Background music must remain at Scene builder/music/music.mp3".into());
+    }
+    if !audio.duration.is_finite() || audio.duration <= 0.0 {
+        return Err("Shared background music has no valid duration".into());
+    }
+    let total_end = intro_duration + narration_timeline_duration;
+    if !total_end.is_finite() || total_end <= intro_duration {
+        return Err("Invalid background music end boundary".into());
+    }
+    let media_id = format!("m{}", project.media.len() + 1);
+    project.media.push(intro_audio_item(audio, media_id.clone()));
+    if project.active().track(BACKGROUND_MUSIC_TRACK_ID).is_none() {
+        project.active_mut().tracks.push(Track { id: BACKGROUND_MUSIC_TRACK_ID.into(), ..Track::default() });
+    }
+    let mut clip_number = project.active().clips.iter()
+        .filter_map(|clip| clip.id.strip_prefix('c').and_then(|n| n.parse::<usize>().ok()))
+        .max().unwrap_or(0) + 1;
+    const RAMP_SECONDS: f64 = 0.5;
+    let mut keys: Vec<(f64, f64)> = vec![(0.0, settings.normal_volume), (1.0, settings.normal_volume)];
+    for (start_us, end_us) in supporting_music_duck_intervals(supporting) {
+        let start = start_us as f64 / 1_000_000.0;
+        let end = end_us as f64 / 1_000_000.0;
+        let down_at = (start - RAMP_SECONDS).max(0.0).min(narration_timeline_duration);
+        let low_at = start.max(0.0).min(narration_timeline_duration);
+        let high_at = end.max(0.0).min(narration_timeline_duration);
+        let up_at = (end + RAMP_SECONDS).max(0.0).min(narration_timeline_duration);
+        if down_at <= narration_timeline_duration {
+            keys.push((down_at / narration_timeline_duration, settings.normal_volume));
+            keys.push((low_at / narration_timeline_duration, settings.supporting_volume));
+            keys.push((high_at / narration_timeline_duration, settings.supporting_volume));
+            keys.push((up_at / narration_timeline_duration, settings.normal_volume));
+        }
+    }
+    keys.sort_by(|a,b| a.0.total_cmp(&b.0));
+    let mut compact: Vec<(f64,f64)> = Vec::new();
+    for key in keys {
+        if let Some(last) = compact.last_mut() {
+            if (last.0-key.0).abs() < 0.000_001 { last.1=key.1; continue; }
+        }
+        compact.push(key);
+    }
+    // Split the global envelope at source-repeat boundaries, interpolating
+    // boundary gains so ducking remains continuous across adjacent clips.
+    let gain_at = |at: f64| -> f64 {
+        let i = compact.partition_point(|key| key.0 < at);
+        if i == 0 { return compact[0].1; }
+        if i == compact.len() { return compact[i - 1].1; }
+        let (x0, y0) = compact[i - 1];
+        let (x1, y1) = compact[i];
+        y0 + (y1 - y0) * ((at - x0) / (x1 - x0))
+    };
+    let mut offset = 0.0;
+    while offset < narration_timeline_duration {
+        let duration = audio.duration.min(narration_timeline_duration - offset);
+        let next = offset + duration;
+        if next <= offset { return Err("Background music repeat cannot advance timeline".into()); }
+        let lo = offset / narration_timeline_duration;
+        let hi = next / narration_timeline_duration;
+        let mut clip = Clip::blank(format!("c{clip_number}"), BACKGROUND_MUSIC_TRACK_ID,
+            ClipKind::Audio, "music.mp3", intro_duration + offset, duration);
+        clip.media_id = media_id.clone();
+        clip.volume = settings.normal_volume;
+        let mut local = vec![(0.0, gain_at(lo))];
+        local.extend(compact.iter().filter(|key| key.0 > lo && key.0 < hi)
+            .map(|&(at, value)| ((at - lo) / (hi - lo), value)));
+        local.push((1.0, gain_at(hi)));
+        clip.keys = local.into_iter().map(|(at, value)| ClipKey {
+            property: KeyProperty::Volume, at: at.clamp(0.0, 1.0), value, ease: KeyEase::LINEAR
+        }).collect();
+        project.active_mut().clips.push(Arc::new(clip));
+        clip_number += 1;
+        offset = next;
+    }
+    Ok(true)
+}
 pub fn main_narration_clip_id(shot_count: usize, intro: Option<&ProjectIntro>) -> String {
     format!("c{}", shot_count + intro.map_or(0, ProjectIntro::clip_count) + 1)
 }
@@ -551,19 +937,32 @@ pub fn write_native_with_profile(shots:&[Shot],narration:&Path,duration:f64,pare
     profile:Option<&concat_project::planning::Profile>)->Result<PathBuf,String>{
     write_native_with_profile_and_sidecars(shots,narration,duration,parent,name,profile,|_|Ok(()))
 }
+/// Write the native project with its optional project-specific intro.
+pub fn write_native_with_project_intro_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
+    write_native_with_supporting_and_sidecars(shots,narration,duration,parent,name,profile,intro,None,sidecars)
+}
 /// Publish concat.json last, only after all required companion files succeed.
 pub fn write_native_with_profile_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
     profile:Option<&concat_project::planning::Profile>,sidecars:F)->Result<PathBuf,String>
 where F:FnOnce(&Path)->Result<(),String>{
     write_native_with_project_intro_and_sidecars(shots,narration,duration,parent,name,profile,None,sidecars)
 }
-pub fn write_native_with_project_intro_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
-    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,sidecars:F)->Result<PathBuf,String>
+pub fn write_native_with_supporting_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
+    let music=match dirs::desktop_dir(){Some(desktop)=>load_shared_background_music(&desktop)?,None=>None};
+    write_native_with_music_and_sidecars(shots,narration,duration,parent,name,profile,intro,supporting,music.as_ref(),BackgroundMusicSettings::default(),sidecars)
+}
+pub fn write_native_with_music_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
+    music:Option<&IntroAudio>,music_settings:BackgroundMusicSettings,sidecars:F)->Result<PathBuf,String>
 where F:FnOnce(&Path)->Result<(),String>{
     if let Some(profile)=profile {profile.validate()?;}
     let base_name=concat_project::naming::basename(name);
-    let total = (duration * 1_000_000.0).round() as u64;
-    validate(shots, total)?;
+    let total = supporting.map_or((duration * 1_000_000.0).round() as u64, |plan| plan.total_duration_us);
+    if let Some(plan)=supporting { if plan.total_duration_us != total { return Err("Expanded duration differs from assembled timeline".into()); } validate_supporting_assembly(plan)?; } else { validate(shots,total)?; }
     let mut chosen=None;
     for n in 1..10000 {
         let name=concat_project::naming::numbered(&base_name,n);
@@ -576,7 +975,8 @@ where F:FnOnce(&Path)->Result<(),String>{
     }
     let (root,name)=chosen.ok_or("Too many project name collisions")?;
     let outcome = (|| -> Result<(), String> {
-        let project=build_native_project_with_intro(shots,narration,duration,&name,profile,intro)?;
+        let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);
+        let project=build_native_project_with_music(shots,narration,source_duration,&name,profile,intro,supporting,music,music_settings)?;
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
         };
@@ -597,123 +997,119 @@ where F:FnOnce(&Path)->Result<(),String>{
     if outcome.is_err() { let _ = fs::remove_dir_all(&root); }
     outcome.map(|()| root)
 }
-/// Construct exactly the same native timeline for preview and save, with no filesystem writes.
+/// Complete native assembly shared by preview, GUI/Live save and Headless save.
+/// Resolves expanded narration timing once and applies the same music automation.
+pub fn build_native_project_with_music(shots:&[Shot],narration:&Path,duration:f64,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,
+    supporting:Option<&SupportingAssembly>,music:Option<&IntroAudio>,
+    music_settings:BackgroundMusicSettings)->Result<Project,String>{
+    let mut project=build_native_project_with_supporting(shots,narration,duration,name,profile,intro,supporting)?;
+    let expanded=supporting.map_or(duration,|plan|plan.total_duration_us as f64/1e6);
+    add_background_music(&mut project,music,intro.map_or(0.0,ProjectIntro::duration),expanded,supporting,music_settings)?;
+    Ok(project)
+}
+/// Construct the base native timeline without optional background music.
 pub fn build_native_project(shots:&[Shot],narration:&Path,duration:f64,name:&str,
     profile:Option<&concat_project::planning::Profile>)->Result<Project,String>{
     build_native_project_with_intro(shots,narration,duration,name,profile,None)
 }
 pub fn build_native_project_with_intro(shots:&[Shot],narration:&Path,duration:f64,name:&str,
     profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>)->Result<Project,String>{
-    validate(shots,(duration*1e6).round() as u64)?;
+    build_native_project_with_supporting(shots,narration,duration,name,profile,intro,None)
+}
+pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,duration:f64,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,
+    supporting:Option<&SupportingAssembly>)->Result<Project,String>{
+    if let Some(plan)=supporting{
+        if (plan.narration_duration_us as f64/1e6-duration).abs()>0.001{return Err("Supporting plan narration duration changed".into());}
+        validate_supporting_assembly(plan)?;
+    }else{validate(shots,(duration*1e6).round() as u64)?;}
     if let Some(profile)=profile{profile.validate()?;}
     let intro_duration=intro.map_or(0.0,ProjectIntro::duration);
-    if !intro_duration.is_finite() || intro_duration < 0.0 {
-        return Err("Invalid project intro duration".into());
-    }
-    let mut project = Project::new();
-    if let Some(profile)=profile {project.extra.insert("cBuilderPlanning".into(),serde_json::to_value(profile).map_err(|e|e.to_string())?);}
-    let mut intro_video_id=None;
-    let mut intro_narration_id=None;
-    let mut intro_music_id=None;
-    if let Some(intro)=intro {
+    if !intro_duration.is_finite()||intro_duration<0.0{return Err("Invalid project intro duration".into());}
+    let visual_shots=supporting.map(|p|p.shots.as_slice()).unwrap_or(shots);
+    let mut project=Project::new();
+    if let Some(profile)=profile{project.extra.insert("cBuilderPlanning".into(),serde_json::to_value(profile).map_err(|e|e.to_string())?);}
+    let(mut intro_video_id,mut intro_narration_id,mut intro_music_id)=(None,None,None);
+    if let Some(intro)=intro{
         let folder=Path::new(&intro.folder).canonicalize().map_err(|e|e.to_string())?;
-        if folder!=Path::new(&intro.folder) || !folder.is_dir() {
-            return Err("Project intro folder changed after discovery".into());
-        }
-        if intro_duration<=0.0 {return Err("Project intro video has no valid duration".into());}
+        if folder!=Path::new(&intro.folder)||!folder.is_dir(){return Err("Project intro folder changed after discovery".into());}
+        if intro_duration<=0.0{return Err("Project intro video has no valid duration".into());}
         let video_path=verify_intro_file(&intro.video.path,&folder,intro.video.size,intro.video.modified_ns)?;
-        let video_id=format!("m{}",project.media.len()+1);
-        project.media.push(media_item(&intro.video,video_id.clone()));
-        intro_video_id=Some(video_id);
-        if let Some(audio)=&intro.narration {
-            if !audio.duration.is_finite() || audio.duration<=0.0 || audio.duration>intro_duration+0.1 {
-                return Err("Intro narration must finish within the intro video duration".into());
-            }
+        let id=format!("m{}",project.media.len()+1);project.media.push(media_item(&intro.video,id.clone()));intro_video_id=Some(id);
+        if let Some(audio)=&intro.narration{
+            if !audio.duration.is_finite()||audio.duration<=0.0||audio.duration>intro_duration+0.1{return Err("Intro narration must finish within intro video duration".into());}
             verify_intro_file(&audio.path,&folder,audio.size,audio.modified_ns)?;
-            let id=format!("m{}",project.media.len()+1);
-            project.media.push(intro_audio_item(audio,id.clone()));
-            intro_narration_id=Some(id);
+            let id=format!("m{}",project.media.len()+1);project.media.push(intro_audio_item(audio,id.clone()));intro_narration_id=Some(id);
         }
-        if let Some(audio)=&intro.music {
-            if !audio.duration.is_finite() || audio.duration<=0.0 {
-                return Err("Intro music has no valid duration".into());
-            }
+        if let Some(audio)=&intro.music{
+            if !audio.duration.is_finite()||audio.duration<=0.0{return Err("Intro music has no valid duration".into());}
             verify_intro_file(&audio.path,&folder,audio.size,audio.modified_ns)?;
-            let id=format!("m{}",project.media.len()+1);
-            project.media.push(intro_audio_item(audio,id.clone()));
-            intro_music_id=Some(id);
+            let id=format!("m{}",project.media.len()+1);project.media.push(intro_audio_item(audio,id.clone()));intro_music_id=Some(id);
         }
-        if shots.iter().any(|shot| shot.asset.path==video_path.to_string_lossy().as_ref()
-            || intro.narration.as_ref().is_some_and(|audio|shot.asset.path==audio.path)
-            || intro.music.as_ref().is_some_and(|audio|shot.asset.path==audio.path)) {
+        if visual_shots.iter().any(|shot|shot.asset.path==video_path.to_string_lossy().as_ref()
+            ||intro.narration.as_ref().is_some_and(|a|shot.asset.path==a.path)
+            ||intro.music.as_ref().is_some_and(|a|shot.asset.path==a.path)){
             return Err("Project intro media cannot also be selected as main documentary media".into());
         }
     }
-    let mut media_ids: HashMap<String, String> = HashMap::new();
-    for shot in shots {
-        let source = Path::new(&shot.asset.path);
-        let metadata = fs::metadata(source)
-            .map_err(|_| format!("Missing source: {}", shot.asset.path))?;
-        if metadata.len() != shot.asset.size || stamp(&metadata) != shot.asset.modified_ns {
-            return Err(format!("Media changed since scanning; refresh library: {}", shot.asset.path));
-        }
-        if !media_ids.contains_key(&shot.asset.path) {
-            let id = format!("m{}", project.media.len() + 1);
-            project.media.push(media_item(&shot.asset, id.clone()));
-            media_ids.insert(shot.asset.path.clone(), id);
+    let supporting_paths:HashSet<String>=supporting.map(|p|p.placements.iter().map(|x|x.asset.path.clone()).collect()).unwrap_or_default();
+    let mut media_ids:HashMap<String,String>=HashMap::new();
+    for shot in visual_shots{
+        let source=Path::new(&shot.asset.path);
+        let metadata=fs::metadata(source).map_err(|_|format!("Missing source: {}",shot.asset.path))?;
+        if metadata.len()!=shot.asset.size||stamp(&metadata)!=shot.asset.modified_ns{return Err(format!("Media changed since scanning: {}",shot.asset.path));}
+        if !media_ids.contains_key(&shot.asset.path){
+            let id=format!("m{}",project.media.len()+1);project.media.push(media_item(&shot.asset,id.clone()));media_ids.insert(shot.asset.path.clone(),id);
         }
     }
-    let audio_path = narration.canonicalize().map_err(|e| e.to_string())?;
-    let audio_name = audio_path.to_string_lossy().into_owned();
-    let audio_id = format!("m{}", project.media.len() + 1);
-    project.media.push(MediaItem {
-        id: audio_id.clone(), path: audio_name.clone(),
-        name: audio_path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        duration: Some(duration), kind: MediaKind::Audio,
-        audio_codec: None,
-        has_audio: true, ..MediaItem::default()
-    });
-    let timeline = project.active_mut();
-    timeline.name = name.to_owned();
+    let audio_path=narration.canonicalize().map_err(|e|e.to_string())?;
+    let audio_name=audio_path.to_string_lossy().into_owned();
+    let audio_id=format!("m{}",project.media.len()+1);
+    project.media.push(MediaItem{id:audio_id.clone(),path:audio_name.clone(),
+        name:audio_path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        duration:Some(duration),kind:MediaKind::Audio,audio_codec:None,has_audio:true,..MediaItem::default()});
+    let timeline=project.active_mut();timeline.name=name.to_owned();
     let mut clip_number=1usize;
-    if let Some(intro)=intro {
+    if let Some(intro)=intro{
         let mut video=Clip::blank(format!("c{clip_number}"),"T1",ClipKind::Video,"intro clips.mp4",0.0,intro_duration);
         video.media_id=intro_video_id.expect("intro video media was added");
-        // Keep embedded intro audio unless the dedicated intro voice replaces it.
-        if intro.narration.is_some() {video.muted=Some(true);video.volume=0.0;}
-        timeline.clips.push(Arc::new(video));
-        clip_number+=1;
-        if let (Some(audio),Some(media_id))=(&intro.narration,intro_narration_id) {
+        if intro.narration.is_some(){video.muted=Some(true);video.volume=0.0;}
+        timeline.clips.push(Arc::new(video));clip_number+=1;
+        if let(Some(audio),Some(id))=(&intro.narration,intro_narration_id){
             let mut voice=Clip::blank(format!("c{clip_number}"),"T2",ClipKind::Audio,"intro narration.mp3",0.0,audio.duration.min(intro_duration));
-            voice.media_id=media_id;
-            timeline.clips.push(Arc::new(voice));
-            clip_number+=1;
+            voice.media_id=id;timeline.clips.push(Arc::new(voice));clip_number+=1;
         }
-        if let (Some(audio),Some(media_id))=(&intro.music,intro_music_id) {
+        if let(Some(audio),Some(id))=(&intro.music,intro_music_id){
             let mut music=Clip::blank(format!("c{clip_number}"),"T4",ClipKind::Audio,"intro music.mp3",0.0,audio.duration.min(intro_duration));
-            music.media_id=media_id;
-            timeline.clips.push(Arc::new(music));
-            clip_number+=1;
+            music.media_id=id;timeline.clips.push(Arc::new(music));clip_number+=1;
         }
     }
-    for shot in shots {
-        let is_image = shot.asset.kind == "image";
-        let mut clip = Clip::blank(format!("c{clip_number}"),
-            "T1",
-            if is_image { ClipKind::Image } else { ClipKind::Video },
+    for shot in visual_shots{
+        let image=shot.asset.kind=="image";
+        let mut clip=Clip::blank(format!("c{clip_number}"),"T1",
+            if image{ClipKind::Image}else{ClipKind::Video},
             Path::new(&shot.asset.path).file_name().unwrap_or_default().to_string_lossy(),
-            intro_duration + shot.start_us as f64 / 1e6, shot.duration_us as f64 / 1e6);
-        clip.media_id = media_ids[&shot.asset.path].clone();
-        clip.source_start = shot.trim_us as f64 / 1e6;
-        if !is_image { clip.muted = Some(true); clip.volume = 0.0; }
-        timeline.clips.push(Arc::new(clip));
-        clip_number+=1;
+            intro_duration+shot.start_us as f64/1e6,shot.duration_us as f64/1e6);
+        clip.media_id=media_ids[&shot.asset.path].clone();clip.source_start=shot.trim_us as f64/1e6;
+        // Ordinary documentary visuals stay muted as before. Supporting clips
+        // retain their embedded source audio, matching the established T1 workflow.
+        if !image&&!supporting_paths.contains(&shot.asset.path){clip.muted=Some(true);clip.volume=0.0;}
+        timeline.clips.push(Arc::new(clip));clip_number+=1;
     }
-    let mut voice = Clip::blank(format!("c{clip_number}"), "T3",
-        ClipKind::Audio, audio_path.file_name().unwrap_or_default().to_string_lossy(),
-        intro_duration, duration);
-    voice.media_id = audio_id;
-    timeline.clips.push(Arc::new(voice));
+    if let Some(plan)=supporting{
+        for part in &plan.narration_parts{
+            let mut voice=Clip::blank(format!("c{clip_number}"),"T3",ClipKind::Audio,
+                audio_path.file_name().unwrap_or_default().to_string_lossy(),
+                intro_duration+part.timeline_start_us as f64/1e6,part.duration_us as f64/1e6);
+            voice.media_id=audio_id.clone();voice.source_start=part.source_start_us as f64/1e6;
+            timeline.clips.push(Arc::new(voice));clip_number+=1;
+        }
+    }else{
+        let mut voice=Clip::blank(format!("c{clip_number}"),"T3",ClipKind::Audio,
+            audio_path.file_name().unwrap_or_default().to_string_lossy(),intro_duration,duration);
+        voice.media_id=audio_id;timeline.clips.push(Arc::new(voice));
+    }
     Ok(project)
 }
 /// Key includes every deterministic planning input and inventory, not just the seed.
@@ -765,6 +1161,243 @@ mod tests {
         let metadata=fs::metadata(path).unwrap();
         IntroAudio {path:path.canonicalize().unwrap().to_string_lossy().into_owned(),duration,
             size:metadata.len(),modified_ns:stamp(&metadata),audio_codec:Some("aac".into())}
+    }
+    #[test]
+    fn shared_music_source_identity_changes_when_file_appears_changes_or_disappears() {
+        let desktop=std::env::temp_dir().join(format!("c-builder-music-revision-{}",random_seed()));
+        let folder=desktop.join("Scene builder").join("music");
+        fs::create_dir_all(&folder).unwrap();
+        let absent=background_music_source(&desktop);
+        assert_eq!(absent["available"],false);
+        let file=folder.join("music.mp3");
+        fs::write(&file,b"one").unwrap();
+        let first=background_music_source(&desktop);
+        assert_eq!(first["available"],true);
+        assert_ne!(first,absent);
+        fs::write(&file,b"a different size").unwrap();
+        assert_ne!(background_music_source(&desktop),first);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(background_music_source(&desktop),absent);
+        fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn music_controls_reject_out_of_range_and_unknown_inputs() {
+        assert!(BackgroundMusicSettings{normal_volume:f64::NAN,..Default::default()}.validate().is_err());
+        assert!(BackgroundMusicSettings{supporting_volume:1.01,..Default::default()}.validate().is_err());
+        assert!(serde_json::from_value::<BackgroundMusicSettings>(serde_json::json!({"normalVolume":0.2,"unknown":true})).is_err());
+        let settings=BackgroundMusicSettings{enabled:false,normal_volume:0.7,supporting_volume:0.1};
+        assert_eq!(serde_json::from_value::<BackgroundMusicSettings>(serde_json::to_value(settings).unwrap()).unwrap(),settings);
+    }
+    #[test]
+    fn shared_music_is_optional_and_uses_one_exact_shared_location() {
+        let desktop=std::env::temp_dir().join(format!("c-builder-shared-music-{}",random_seed()));
+        assert_eq!(shared_background_music_path(&desktop).unwrap(),None);
+        let folder=desktop.join("Scene builder").join("music");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(shared_background_music_path(&desktop).unwrap(),None);
+        let music=folder.join("music.mp3");
+        fs::write(&music,b"placeholder").unwrap();
+        assert_eq!(shared_background_music_path(&desktop).unwrap(),Some(music.canonicalize().unwrap()));
+        fs::remove_file(&music).unwrap();
+        fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn shared_music_rejects_symlinked_music_folder_and_file() {
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            let desktop=std::env::temp_dir().join(format!("c-builder-shared-music-link-{}",random_seed()));
+            let external=desktop.join("external");
+            fs::create_dir_all(&external).unwrap();
+            let library=desktop.join("Scene builder");
+            fs::create_dir_all(&library).unwrap();
+            symlink(&external,library.join("music")).unwrap();
+            assert!(shared_background_music_path(&desktop).is_err());
+            fs::remove_file(library.join("music")).unwrap();
+            let folder=library.join("music");fs::create_dir_all(&folder).unwrap();
+            let outside=external.join("music.mp3");fs::write(&outside,b"placeholder").unwrap();
+            symlink(&outside,folder.join("music.mp3")).unwrap();
+            assert!(shared_background_music_path(&desktop).is_err());
+            fs::remove_dir_all(&desktop).unwrap();
+        }
+    }
+    #[test]
+    fn background_music_repeats_and_trims_to_narration_end() {
+        let desktop = std::env::temp_dir().join(format!("c-builder-music-repeat-{}", random_seed()));
+        let folder = desktop.join("Scene builder").join("music");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("music.mp3");
+        fs::write(&path, b"fixture").unwrap();
+        let audio = fixture_audio(&path, 4.0);
+        let mut project = Project::new();
+        assert!(add_background_music(&mut project, Some(&audio), 5.0, 10.0, None,
+            BackgroundMusicSettings::default()).unwrap());
+        let clips = project.active().clips.iter().filter(|c| c.track_id == BACKGROUND_MUSIC_TRACK_ID)
+            .collect::<Vec<_>>();
+        assert_eq!(clips.iter().map(|c| (c.start, c.duration)).collect::<Vec<_>>(),
+            vec![(5.0, 4.0), (9.0, 4.0), (13.0, 2.0)]);
+        assert!(clips.iter().all(|c| c.media_id == clips[0].media_id));
+        fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn background_music_is_separate_after_intro_and_ducks_only_its_own_clip() {
+        let desktop=std::env::temp_dir().join(format!("c-builder-music-track-{}",random_seed()));
+        let folder=desktop.join("Scene builder").join("music");
+        fs::create_dir_all(&folder).unwrap();
+        let path=folder.join("music.mp3");
+        fs::write(&path,b"fixture").unwrap();
+        let audio=fixture_audio(&path,120.0);
+        let mut project=Project::new();
+        let plan=SupportingAssembly {
+            shots:Vec::new(), narration_parts:Vec::new(),
+            placements:vec![SupportingPlacement {
+                asset:image("supporting"), media_filename:"supporting.jpg".into(),
+                source_start_us:0, source_end_us:2_000_000, segment_index:0, anchor_us:4_000_000,
+            }],
+            narration_duration_us:10_000_000,total_duration_us:12_000_000,
+        };
+        let settings=BackgroundMusicSettings{enabled:true,normal_volume:0.2,supporting_volume:0.04};
+        assert!(add_background_music(&mut project,Some(&audio),5.0,12.0,Some(&plan),settings).unwrap());
+        let timeline=project.active();
+        let music=timeline.clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
+        assert_eq!(music.track_id,BACKGROUND_MUSIC_TRACK_ID);
+        assert_eq!((music.start,music.duration,music.volume),(5.0,12.0,0.2));
+        let keys=music.keys.iter().filter(|key|key.property==KeyProperty::Volume).collect::<Vec<_>>();
+        assert!(keys.iter().any(|key|(key.at-(3.5/12.0)).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
+        assert!(keys.iter().any(|key|(key.at-(4.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
+        assert!(keys.iter().any(|key|(key.at-(6.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
+        assert!(keys.iter().any(|key|(key.at-(6.5/12.0)).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
+        let music_metadata=&project.extra["cBuilderBackgroundMusic"];
+        assert_eq!(music_metadata["trackId"].as_str(),Some(music.track_id.as_str()));
+        assert_eq!(music_metadata["mediaPath"].as_str(),Some(path.canonicalize().unwrap().to_string_lossy().as_ref()));
+        let document=doc::to_document(&DocumentSettings{name:"Music test".into(),width:1920,height:1080,rate_num:30,rate_den:1},&project);
+        let reopened=doc::from_document(&document).expect("music project must round-trip");
+        let reopened_music=reopened.active().clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
+        assert_eq!(reopened_music.track_id,BACKGROUND_MUSIC_TRACK_ID);
+        assert_eq!(reopened_music.keys,music.keys);
+        assert_eq!(reopened_music.start,music.start);
+        fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn supporting_preview_and_generated_project_share_expanded_timing() {
+        let root=std::env::temp_dir().join(format!("c-builder-preview-parity-{}",random_seed()));
+        let music_folder=root.join("Scene builder").join("music");
+        fs::create_dir_all(&music_folder).unwrap();
+        let body_path=root.join("body.jpg");
+        let support_path=root.join("support.jpg");
+        let narration=root.join("narration.mp3");
+        let music_path=music_folder.join("music.mp3");
+        for path in [&body_path,&support_path,&narration,&music_path] { fs::write(path,b"fixture").unwrap(); }
+        let body=fixture_asset(&body_path,"image",None,false);
+        let support=fixture_asset(&support_path,"image",None,false);
+        let audio=fixture_audio(&music_path,30.0);
+        let main=vec![Shot{asset:body,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let placement=SupportingPlacement{
+            asset:support,media_filename:"support.jpg".into(),source_start_us:0,
+            source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000,
+        };
+        let assembly=assemble_supporting_clips(&main,10.0,&[placement]).unwrap();
+        let settings=BackgroundMusicSettings{enabled:true,normal_volume:0.2,supporting_volume:0.04};
+        let preview=build_native_project_with_music(
+            &assembly.shots,&narration,10.0,"Preview",None,None,Some(&assembly),Some(&audio),settings
+        ).unwrap();
+        let output=write_native_with_music_and_sidecars(&assembly.shots,&narration,10.0,&root,
+            "Generated",None,None,Some(&assembly),Some(&audio),settings,|_|Ok(())).unwrap();
+        let document=serde_json::from_slice(&fs::read(output.join("concat.json")).unwrap()).unwrap();
+        let generated=doc::from_document(&document).unwrap();
+        let snapshot=|project:&Project|project.active().clips.iter().map(|clip|
+            (clip.track_id.clone(),clip.start,clip.duration,clip.source_start,clip.volume,clip.keys.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(snapshot(&preview),snapshot(&generated));
+        assert_eq!(preview.extra["cBuilderBackgroundMusic"],generated.extra["cBuilderBackgroundMusic"]);
+        assert!(preview.active().clips.iter().any(|clip|clip.name=="music.mp3"));
+        let preview_end=preview_range_with_project_intro(10.0,0,false,0.0).unwrap().1
+            +assembly.supporting_duration_us() as f64/1e6;
+        let generated_music=generated.active().clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
+        assert!((generated_music.start+generated_music.duration-preview_end).abs()<0.000001);
+        let visual_end=generated.active().clips.iter().map(|clip|clip.start+clip.duration)
+            .fold(0.0f64,f64::max);
+        assert!((visual_end-preview_end).abs()<0.000001);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn near_consecutive_supporting_clips_do_not_trigger_volume_bounce() {
+        let plan=SupportingAssembly {
+            shots:Vec::new(),narration_parts:Vec::new(),
+            placements:vec![
+                SupportingPlacement{asset:image("first"),media_filename:"first.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:0,anchor_us:2_000_000},
+                SupportingPlacement{asset:image("second"),media_filename:"second.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:1,anchor_us:2_700_000},
+            ],
+            narration_duration_us:8_000_000,total_duration_us:10_000_000,
+        };
+        assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(2_000_000,4_700_000)]);
+    }
+    #[test]
+    fn supporting_music_ducking_covers_clips_at_narration_start_and_end() {
+        let main=vec![Shot{asset:image("body"),start_us:0,duration_us:10_000_000,trim_us:0}];
+        let placements=vec![
+            SupportingPlacement{asset:image("start"),media_filename:"start.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:0,anchor_us:0},
+            SupportingPlacement{asset:image("end"),media_filename:"end.jpg".into(),source_start_us:0,source_end_us:2_000_000,segment_index:1,anchor_us:10_000_000},
+        ];
+        let plan=assemble_supporting_clips(&main,10.0,&placements).unwrap();
+        assert_eq!(plan.total_duration_us,13_000_000);
+        assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(0,1_000_000),(11_000_000,13_000_000)]);
+    }
+    #[test]
+    fn supporting_assembly_preserves_every_narration_sample_in_native_timeline() {
+        let root=std::env::temp_dir().join(format!("c-builder-supporting-audio-{}",random_seed()));
+        fs::create_dir_all(&root).unwrap();
+        let body_path=root.join("body.jpg");
+        let support_path=root.join("support.jpg");
+        let narration=root.join("narration.mp3");
+        fs::write(&body_path,b"body").unwrap();
+        fs::write(&support_path,b"support").unwrap();
+        fs::write(&narration,b"narration").unwrap();
+        let body=fixture_asset(&body_path,"image",None,false);
+        let support=fixture_asset(&support_path,"image",None,false);
+        let main=vec![Shot{asset:body,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let placement=SupportingPlacement{
+            asset:support,media_filename:"support.jpg".into(),source_start_us:0,
+            source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000,
+        };
+        let assembly=assemble_supporting_clips(&main,10.0,&[placement]).unwrap();
+        let project=build_native_project_with_supporting(
+            &assembly.shots,&narration,10.0,"Supporting audio test",None,None,Some(&assembly)
+        ).unwrap();
+        let voice=project.active().clips.iter().filter(|clip|clip.track_id=="T3").collect::<Vec<_>>();
+        assert_eq!(voice.len(),2);
+        assert_eq!((voice[0].start,voice[0].duration,voice[0].source_start),(0.0,4.0,0.0));
+        assert_eq!((voice[1].start,voice[1].duration,voice[1].source_start),(6.0,6.0,4.0));
+        assert!((voice.iter().map(|clip|clip.duration).sum::<f64>()-10.0).abs()<0.000001);
+        assert_eq!(assembly.total_duration_us,12_000_000);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn adjacent_supporting_clips_produce_one_continuous_duck() {
+        let plan=SupportingAssembly {
+            shots:Vec::new(),narration_parts:Vec::new(),
+            placements:vec![
+                SupportingPlacement{asset:image("one"),media_filename:"one.jpg".into(),source_start_us:0,source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000},
+                SupportingPlacement{asset:image("two"),media_filename:"two.jpg".into(),source_start_us:0,source_end_us:3_000_000,segment_index:1,anchor_us:4_000_000},
+            ],
+            narration_duration_us:10_000_000,total_duration_us:15_000_000,
+        };
+        assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(4_000_000,9_000_000)]);
+    }
+    #[test]
+    fn disabled_or_missing_background_music_adds_no_track() {
+        let mut project=Project::new();
+        assert!(!add_background_music(&mut project,None,3.0,10.0,None,BackgroundMusicSettings::default()).unwrap());
+        assert!(project.active().clips.is_empty());
+        let root=std::env::temp_dir().join(format!("c-builder-music-disabled-{}",random_seed()));
+        let folder=root.join("Scene builder").join("music");fs::create_dir_all(&folder).unwrap();
+        let path=folder.join("music.mp3");fs::write(&path,b"fixture").unwrap();
+        let audio=fixture_audio(&path,20.0);
+        let disabled=BackgroundMusicSettings{enabled:false,..BackgroundMusicSettings::default()};
+        assert!(!add_background_music(&mut project,Some(&audio),3.0,10.0,None,disabled).unwrap());
+        assert!(project.active().clips.is_empty());
+        fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn project_intro_slug_is_lowercase_and_project_specific() {
@@ -901,7 +1534,51 @@ mod tests {
         assert!(plan_profile_with_intro(&[normal],Some(&[]),30.,"","",&p).is_ok());
     }
     #[test]
-    fn successful_build_reset_keeps_preferences_but_excludes_every_keyword() {
+    fn automatic_keyword_percentages_survive_project_regeneration() {
+        let mut jalen=image("jalen");
+        jalen.keyword="Jalen Hurts".into();
+        let mut eagles=image("eagles");
+        eagles.keyword="Eagles".into();
+        let analysis=crate::c_builder_intelligence::NarrationAnalysis {
+            segments:vec![
+                crate::c_builder_intelligence::TranscriptSegment{id:"s1".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Jalen Hurts leads the Eagles".into()},
+                crate::c_builder_intelligence::TranscriptSegment{id:"s2".into(),has_source_id:true,start_us:5_000_000,end_us:10_000_000,text:"Jalen Hurts returns".into()},
+            ],
+            context:String::new(),signature:"fixture".into(),has_segment_ids:true,
+        };
+        let mut state=State{assets:vec![jalen,eagles],narration_analysis:Some(analysis),..Default::default()};
+        state.apply_narration_intelligence().unwrap();
+        let generated=concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        let before=generated.media_selection.as_ref().unwrap().images.clone();
+        assert_eq!(before.values().map(|row|row.weight).sum::<u32>(),100);
+        state.preserve_keyword_selections_after_build().unwrap();
+        let regenerated=concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        assert_eq!(regenerated.media_selection.unwrap().images,before);
+    }
+    #[test]
+    fn explicit_video_disable_survives_automatic_keyword_matching() {
+        let mut video=image("video");
+        video.keyword="Eagles".into();
+        video.kind="video".into();
+        video.duration=Some(8.0);
+        let analysis=crate::c_builder_intelligence::NarrationAnalysis {
+            segments:vec![crate::c_builder_intelligence::TranscriptSegment{
+                id:"s1".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Eagles win".into()
+            }],
+            context:String::new(),signature:"fixture".into(),has_segment_ids:true,
+        };
+        let mut state=State {
+            assets:vec![video],
+            narration_analysis:Some(analysis),
+            manual_videos_enabled:Some(false),
+            ..Default::default()
+        };
+        state.apply_narration_intelligence().unwrap();
+        let profile=concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        assert!(!profile.media_selection.unwrap().videos_enabled);
+    }
+    #[test]
+    fn successful_build_preserves_automatic_and_manual_keyword_percentages() {
         use concat_project::planning::{KeywordSelection, Profile};
         let mut profile = Profile::default();
         profile.seed = 42;
@@ -914,25 +1591,76 @@ mod tests {
         selection.videos.insert("Other".into(), KeywordSelection { selected: false, weight: 0 });
         let saved_project_profile = profile.clone();
         let mut state = State { profile_json: serde_json::to_string(&profile).unwrap(), ..Default::default() };
-        state.reset_keyword_selections_after_build().unwrap();
+        state.preserve_keyword_selections_after_build().unwrap();
         assert_eq!(state.remembered_keyword_weight(false, "Eala"), 40);
         assert_eq!(state.remembered_keyword_weight(false, "Osaka"), 60);
         assert_eq!(state.remembered_keyword_weight(true, "Eala"), 100);
         assert_eq!(state.remembered_keyword_weight(true, "Other"), 0);
         let draft = Profile::from_json(&state.profile_json).unwrap();
-        let mut expected = saved_project_profile.clone();
-        let empty = expected.media_selection.as_mut().unwrap();
-        empty.images.clear();
-        empty.videos.clear();
-        assert_eq!(draft, expected);
-        let error = plan_profile(&[image("one")], 10., "", "", &draft).err().unwrap();
-        assert!(error.contains("Select at least one"));
-        state.reset_keyword_selections_after_build().unwrap();
-        assert_eq!(state.remembered_keyword_weight(false, "Eala"), 40);
+        assert_eq!(draft, saved_project_profile);
+        let shots=plan_profile(&[image("one")], 10., "", "", &draft).unwrap().0;
+        assert_eq!(shots.first().map(|shot|shot.start_us),Some(0));
+        assert_eq!(shots.last().map(|shot|shot.end_us()),Some(10_000_000));
+        state.preserve_keyword_selections_after_build().unwrap();
+        assert_eq!(Profile::from_json(&state.profile_json).unwrap(),saved_project_profile);
         state.forget_keyword_weight(false, "Eala");
         assert_eq!(state.remembered_keyword_weight(false, "Eala"), 0);
         assert_eq!(state.remembered_keyword_weight(true, "Eala"), 100);
-        assert!(saved_project_profile.media_selection.unwrap().images["Eala"].selected);
+    }
+    #[test]
+    fn manual_percentage_overrides_keep_exact_values_and_allocate_only_the_remainder() {
+        use concat_project::planning::KeywordSelection;
+        let mut automatic=BTreeMap::from([
+            ("A".into(),KeywordSelection{selected:true,weight:60}),
+            ("B".into(),KeywordSelection{selected:true,weight:40}),
+        ]);
+        let manual=BTreeMap::from([
+            ("A".into(),KeywordSelection{selected:true,weight:35}),
+            ("Gone".into(),KeywordSelection{selected:true,weight:65}),
+        ]);
+        let available=BTreeSet::from(["A".to_owned(),"B".to_owned()]);
+        merge_manual_keyword_overrides(&mut automatic,&manual,&available).unwrap();
+        assert_eq!(automatic["A"],KeywordSelection{selected:true,weight:35});
+        assert_eq!(automatic["B"],KeywordSelection{selected:true,weight:65});
+        assert!(!automatic.contains_key("Gone"));
+        assert_eq!(automatic.values().filter(|row|row.selected).map(|row|row.weight).sum::<u32>(),100);
+    }
+    #[test]
+    fn narration_auto_percentages_are_overlaid_by_manual_selections_and_survive_build() {
+        use concat_project::planning::{KeywordSelection,Profile};
+        let analysis=crate::c_builder_intelligence::NarrationAnalysis {
+            segments:vec![crate::c_builder_intelligence::TranscriptSegment {
+                id:"s1".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Jalen Hurts".into()
+            }],
+            context:String::new(),signature:"fixture".into(),has_segment_ids:true,
+        };
+        let mut state=State {
+            assets:vec![image("jalen"),image("eagles"),image("chiefs")],
+            narration_analysis:Some(analysis),
+            manual_image_overrides:BTreeMap::from([
+                ("Jalen Hurts".into(),KeywordSelection{selected:true,weight:35}),
+                ("Eagles".into(),KeywordSelection{selected:true,weight:65}),
+                ("Chiefs".into(),KeywordSelection{selected:false,weight:0}),
+            ]),
+            ..Default::default()
+        };
+        state.assets[0].keyword="Jalen Hurts".into();
+        state.assets[1].keyword="Eagles".into();
+        state.assets[2].keyword="Chiefs".into();
+        assert_eq!(state.apply_narration_intelligence().unwrap(),1);
+        let profile=Profile::from_json(&state.profile_json).unwrap();
+        let media_selection=profile.media_selection.unwrap();
+        let selected=&media_selection.images;
+        assert_eq!(selected["Jalen Hurts"],KeywordSelection{selected:true,weight:35});
+        assert_eq!(selected["Eagles"],KeywordSelection{selected:true,weight:65});
+        assert_eq!(selected["Chiefs"],KeywordSelection{selected:false,weight:0});
+        state.preserve_keyword_selections_after_build().unwrap();
+        let regenerated=Profile::from_json(&state.profile_json).unwrap();
+        let regenerated_selection=regenerated.media_selection.unwrap();
+        let rows=&regenerated_selection.images;
+        assert_eq!(rows["Jalen Hurts"],KeywordSelection{selected:true,weight:35});
+        assert_eq!(rows["Eagles"],KeywordSelection{selected:true,weight:65});
+        assert_eq!(rows["Chiefs"],KeywordSelection{selected:false,weight:0});
     }
     #[test]
     fn keyword_suffixes_preserve_base() {
@@ -1188,11 +1916,124 @@ pub struct State {
     // Session-local preferences are separate from active planner weights.
     pub remembered_image_weights: BTreeMap<String, u32>,
     pub remembered_video_weights: BTreeMap<String, u32>,
+    /// Explicit user edits take precedence over every narration-derived refresh.
+    pub manual_image_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    pub manual_video_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    /// Explicit video-enable preference; None means infer from available matches.
+    pub manual_videos_enabled: Option<bool>,
     pub preview: String,
     pub preview_shots: Vec<Shot>,
     pub preview_plan_key:String,
+    /// Parsed same-stem narration JSON; loaded asynchronously when audio is selected.
+    pub narration_analysis: Option<crate::c_builder_intelligence::NarrationAnalysis>,
+    /// Per-segment matches against the currently scanned media keyword groups.
+    pub narration_alignment: Option<crate::c_builder_intelligence::KeywordAlignment>,
+    /// Prevent background refreshes from overwriting the user's manual selection.
+    pub auto_selection_applied: bool,
+    /// C Builder's new-project background music controls.
+    pub music_settings: BackgroundMusicSettings,
 }
+fn merge_manual_keyword_overrides(
+    automatic:&mut BTreeMap<String,concat_project::planning::KeywordSelection>,
+    manual:&BTreeMap<String,concat_project::planning::KeywordSelection>,
+    available:&BTreeSet<String>,
+)->Result<(),String>{
+    use concat_project::planning::KeywordSelection;
+    let applicable=manual.iter().filter(|(keyword,_)|available.contains(*keyword))
+        .map(|(keyword,row)|(keyword.clone(),row.clone())).collect::<BTreeMap<_,_>>();
+    if applicable.is_empty(){return Ok(());}
+    let fixed_total:u64=applicable.values().filter(|row|row.selected).map(|row|row.weight as u64).sum();
+    if fixed_total>100{return Err("Manual keyword percentages exceed the 100% budget".into());}
+    let weighted=automatic.iter().filter(|(keyword,row)|row.selected&&row.weight>0&&!applicable.contains_key(*keyword))
+        .map(|(keyword,row)|(keyword.clone(),row.weight)).collect::<Vec<_>>();
+    for (keyword,row) in &applicable { automatic.insert(keyword.clone(),row.clone()); }
+    let budget=100-fixed_total as u32;
+    let total:u128=weighted.iter().map(|(_,weight)|*weight as u128).sum();
+    if weighted.is_empty()||total==0{return Ok(());}
+    let mut allocated=0_u32;
+    let mut shares=weighted.iter().map(|(keyword,weight)|{
+        let numerator=budget as u128*(*weight as u128);
+        let base=(numerator/total) as u32;
+        allocated+=base;
+        (keyword.clone(),base,numerator%total)
+    }).collect::<Vec<_>>();
+    let mut order=(0..shares.len()).collect::<Vec<_>>();
+    order.sort_by(|a,b|shares[*b].2.cmp(&shares[*a].2).then_with(||shares[*a].0.cmp(&shares[*b].0)));
+    for index in order.into_iter().take((budget-allocated) as usize){shares[index].1+=1;}
+    for (keyword,weight,_) in shares {
+        automatic.insert(keyword,KeywordSelection{selected:true,weight});
+    }
+    Ok(())
+}
+
 impl State {
+    /// Use the selected narration stem as the default project name unless the
+    /// user has explicitly overridden it.
+    pub fn choose_narration_name(&mut self, narration: &Path) {
+        let Some(stem) = narration.file_stem().and_then(|value| value.to_str())
+            .map(str::trim).filter(|value| !value.is_empty()) else { return; };
+        self.auto_name = concat_project::naming::basename(stem);
+        if !self.name_overridden {
+            self.project_name = self.auto_name.clone();
+        }
+    }
+
+    /// An edited name remains authoritative when a different narration is selected.
+    pub fn edit_project_name(&mut self, name: &str) {
+        let name = concat_project::naming::basename(name.trim());
+        if name.is_empty() {
+            self.project_name.clear();
+            self.name_overridden = false;
+        } else {
+            self.project_name = name;
+            self.name_overridden = true;
+        }
+    }
+
+    /// Restore the latest narration-derived name.
+    pub fn reset_project_name(&mut self) {
+        self.name_overridden = false;
+        self.project_name = self.auto_name.clone();
+    }
+
+    pub fn effective_name(&self) -> String {
+        if self.name_overridden && !self.project_name.is_empty() {
+            self.project_name.clone()
+        } else if !self.auto_name.is_empty() {
+            self.auto_name.clone()
+        } else if !self.project_name.is_empty() {
+            self.project_name.clone()
+        } else {
+            "Untitled project".to_owned()
+        }
+    }
+
+    /// Count the currently scanned main-library images.
+    pub fn images(&self) -> usize {
+        self.assets.iter().filter(|asset| asset.kind == "image").count()
+    }
+
+    /// Count the currently scanned main-library videos.
+    pub fn videos(&self) -> usize {
+        self.assets.iter().filter(|asset| asset.kind == "video").count()
+    }
+
+    /// Preview the two output names generated from the same project stem.
+    pub fn naming_preview(&self) -> String {
+        let name = self.effective_name();
+        format!("{name}.zip · {name}.mp4")
+    }
+
+    /// Explicit MCP selections have the same precedence as GUI checkbox/slider
+    /// edits when a later narration or library refresh initializes defaults.
+    pub fn remember_manual_selection(&mut self, selection: &concat_project::planning::MediaSelection) {
+        let mut selection = selection.clone();
+        selection.normalize();
+        self.manual_image_overrides = selection.images;
+        self.manual_video_overrides = selection.videos;
+        self.manual_videos_enabled = Some(selection.videos_enabled);
+    }
+
     pub fn apply_intro_report(&mut self, report: ScanReport) {
         let mut totals = BTreeMap::<String, usize>::new();
         for asset in &report.assets {
@@ -1212,14 +2053,55 @@ impl State {
         weights.get(keyword).copied().unwrap_or(0)
     }
 
+    /// Apply the narration-derived initial selection once media groups are known.
+    /// Later manual checkbox/slider edits are never overwritten by background work.
+    pub fn apply_narration_intelligence(&mut self) -> Result<usize, String> {
+        if self.auto_selection_applied || self.assets.is_empty() {
+            return Ok(0);
+        }
+        let Some(analysis) = self.narration_analysis.as_ref() else {
+            return Ok(0);
+        };
+        let alignment = crate::c_builder_intelligence::match_assets(analysis, &self.assets);
+        let current = if self.profile_json.trim().is_empty() {
+            concat_project::planning::Profile::default()
+        } else {
+            concat_project::planning::Profile::from_json(&self.profile_json)?
+        };
+        let videos_enabled = self.manual_videos_enabled.unwrap_or_else(|| {
+            current.media_selection.as_ref()
+                .filter(|selection| !selection.videos.is_empty())
+                .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled)
+        });
+        let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
+        // Automatic percentages are defaults; explicit user choices always win.
+        let available_images=self.assets.iter().filter(|asset|asset.kind=="image")
+            .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        let available_videos=self.assets.iter().filter(|asset|asset.kind=="video")
+            .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        merge_manual_keyword_overrides(&mut selection.images,&self.manual_image_overrides,&available_images)?;
+        merge_manual_keyword_overrides(&mut selection.videos,&self.manual_video_overrides,&available_videos)?;
+        let matched = alignment.matched_groups;
+        let mut profile = current;
+        profile.media_selection = Some(selection);
+        profile.media_selection.as_mut().expect("selection inserted").normalize();
+        self.profile_json = serde_json::to_string_pretty(&profile).map_err(|error| error.to_string())?;
+        self.narration_alignment = Some(alignment);
+        self.auto_selection_applied = true;
+        self.preview.clear();
+        self.preview_shots.clear();
+        self.preview_plan_key.clear();
+        Ok(matched)
+    }
+
     pub fn forget_keyword_weight(&mut self, video: bool, keyword: &str) {
         let weights = if video { &mut self.remembered_video_weights } else { &mut self.remembered_image_weights };
         weights.remove(keyword);
     }
 
-    /// Clear only the active keyword choices after a verified generation.
-    /// The completed project's profile is already saved; this changes only the next draft.
-    pub fn reset_keyword_selections_after_build(&mut self) -> Result<(), String> {
+    /// Keep automatic percentages and manual overrides intact after generation.
+    /// Used-media archival changes inventory, not the user's next-run selection policy.
+    pub fn preserve_keyword_selections_after_build(&mut self) -> Result<(), String> {
         let mut profile = if self.profile_json.trim().is_empty() {
             concat_project::planning::Profile::default()
         } else {
@@ -1227,37 +2109,24 @@ impl State {
         };
         let selection = profile.media_selection.get_or_insert_with(Default::default);
         selection.normalize();
-        let images = std::mem::take(&mut selection.images);
-        let videos = std::mem::take(&mut selection.videos);
-        if let Some(intro)=profile.intro_selection.as_mut(){intro.normalize();self.remembered_intro_weights.extend(std::mem::take(&mut intro.videos).into_iter().filter(|(_,row)|row.selected).map(|(k,row)|(k,row.weight)));}
-        let encoded = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
-        self.remembered_image_weights.extend(images.into_iter().filter(|(_, row)| row.selected).map(|(key, row)| (key, row.weight)));
-        self.remembered_video_weights.extend(videos.into_iter().filter(|(_, row)| row.selected).map(|(key, row)| (key, row.weight)));
-        self.profile_json = encoded;
-        self.preview_shots.clear();
-        Ok(())
-    }
-
-    pub fn choose_narration_name(&mut self,path:&Path) {
-        let next=concat_project::naming::audio_stem(path);
-        if !self.name_overridden || self.project_name.trim().is_empty() {self.project_name=next.clone();}
-        self.auto_name=next;
-    }
-    pub fn edit_project_name(&mut self,name:&str){self.project_name=name.to_owned();self.name_overridden=true;}
-    pub fn reset_project_name(&mut self){self.project_name=self.auto_name.clone();self.name_overridden=false;}
-    pub fn effective_name(&self)->String {concat_project::naming::basename(if self.project_name.trim().is_empty(){&self.auto_name}else{&self.project_name})}
-    pub fn naming_preview(&self)->String {let name=self.effective_name();format!("Project: {name} · ZIP: {} · MP4: {} (duplicate names receive a numbered suffix)",concat_project::naming::zip_name(&name),concat_project::naming::mp4_name(&name))}
-
-    pub fn images(&self) -> usize { self.assets.iter().filter(|a| a.kind == "image").count() }
-    pub fn videos(&self) -> usize { self.assets.iter().filter(|a| a.kind == "video").count() }
-    pub fn keywords(&self) -> String {
-        let mut totals: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        for a in &self.assets {
-            let count = totals.entry(a.keyword.clone()).or_default();
-            if a.kind == "image" { count.0 += 1; } else { count.1 += 1; }
+        for (keyword, row) in &selection.images {
+            self.remembered_image_weights.insert(keyword.clone(), row.weight);
         }
-        totals.into_iter().map(|(k, (i, v))| format!("{k}: {i} images, {v} videos"))
-            .collect::<Vec<_>>().join("\n")
+        for (keyword, row) in &selection.videos {
+            self.remembered_video_weights.insert(keyword.clone(), row.weight);
+        }
+        if let Some(intro)=profile.intro_selection.as_mut() {
+            intro.normalize();
+            for (keyword,row) in &intro.videos {
+                self.remembered_intro_weights.insert(keyword.clone(),row.weight);
+            }
+        }
+        self.profile_json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
+        self.preview_shots.clear();
+        self.preview.clear();
+        self.preview_plan_key.clear();
+        self.auto_selection_applied = true;
+        Ok(())
     }
 }
 
@@ -1298,6 +2167,64 @@ pub fn save_planning_settings(config:&Path,p:&concat_project::planning::Profile)
 }
 
 #[cfg(test)]
+mod narration_json_analysis_tests {
+    use super::*;
+    fn fixture(name:&str,json:&str)->(PathBuf,PathBuf){
+        let root=std::env::temp_dir().join(format!("cb-narration-analysis-{}-{name}",random_seed()));
+        fs::create_dir_all(&root).unwrap();
+        let audio=root.join("story.mp3");
+        fs::write(&audio,b"not probed by this test").unwrap();
+        let sidecar=audio.with_extension("json");
+        fs::write(&sidecar,json).unwrap();
+        (audio,root)
+    }
+    #[test]
+    fn analyzes_matching_sidecar_without_modifying_original(){
+        let (audio,root)=fixture("valid",r#"{"segments":[{"id":"s1","start":0.0,"end":1.5,"text":"Opening"},{"id":"s2","start":1.5,"end":3.0,"text":"Main story"}]}"#);
+        let sidecar=audio.with_extension("json");
+        let before=fs::read(&sidecar).unwrap();
+        let result=analyze_narration_json(&audio,3.0,&[]);
+        assert_eq!(result.status,"Completed");
+        assert_eq!(result.segment_count,2);
+        assert_eq!(result.caption_count,2);
+        assert!(result.has_segment_ids);
+        assert_eq!(fs::read(&sidecar).unwrap(),before);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn extracts_only_existing_media_groups_and_maps_them_to_segments(){
+        let (audio,root)=fixture("keywords",r#"{"segments":[{"id":"s1","start":0.0,"end":1.5,"text":"Jalen Hurts leads the Eagles."},{"id":"s2","start":1.5,"end":3.0,"text":"The quarterback celebrates."}]}"#);
+        let groups=vec!["Jalen Hurts".to_owned(),"Eagles".to_owned(),"Kansas City Chiefs".to_owned()];
+        let result=analyze_narration_json(&audio,3.0,&groups);
+        assert_eq!(result.status,"Completed");
+        assert_eq!(result.segments[0].keywords,vec!["Jalen Hurts".to_owned(),"Eagles".to_owned()]);
+        assert!(result.segments[1].keywords.is_empty());
+        assert_eq!(result.master_keywords.len(),2);
+        assert!(result.master_keywords.iter().all(|item|item.frequency==1));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn normalizes_common_spelling_variants_and_initials(){
+        assert!(caption_matches_group("Jalen Hurts is back","Jalen Hurts"));
+        assert!(caption_matches_group("The Philadelphia Eagles won","Philadelphia Eagles"));
+        assert!(caption_matches_group("The Fildelphia Eagles won","Philadelphia Eagles"));
+        assert!(caption_matches_group("The NFL season begins","National Football League"));
+        assert!(!caption_matches_group("The quarterback won","Jalen Hurts"));
+    }
+    #[test]
+    fn reports_invalid_timestamp_and_missing_sidecar(){
+        let (audio,root)=fixture("invalid",r#"{"segments":[{"id":1,"start":2.0,"end":1.0,"text":"Bad"}]}"#);
+        let result=analyze_narration_json(&audio,3.0,&[]);
+        assert_eq!(result.status,"Failed");
+        assert!(result.error.unwrap().contains("timestamps"));
+        fs::remove_file(audio.with_extension("json")).unwrap();
+        let missing=analyze_narration_json(&audio,3.0,&[]);
+        assert_eq!(missing.status,"Failed");
+        assert!(missing.error.unwrap().contains("not found"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+#[cfg(test)]
 mod planning_settings_tests {
     use super::*;
     #[test]
@@ -1312,3 +2239,5 @@ mod planning_settings_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+

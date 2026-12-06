@@ -17,6 +17,8 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         cls.studio = (SRC / "studio.rs").read_text(encoding="utf-8")
         cls.lib = (SRC / "lib.rs").read_text(encoding="utf-8")
         cls.builder_home = (SRC / "studio/c_builder_home.rs").read_text(encoding="utf-8")
+        cls.intelligence = (SRC / "c_builder_intelligence.rs").read_text(encoding="utf-8")
+        cls.headless = (SRC / "c_builder_headless.rs").read_text(encoding="utf-8")
 
     def test_c_builder_remains_home_only_and_keeps_output_actions(self):
         self.assertIn("CBuilderPane {", self.home)
@@ -62,7 +64,10 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("enabled: !root.busy && root.entry.selected", self.selection)
         self.assertIn("Editor.cb-overall-video-ratio-changed(value)", self.home)
         self.assertIn("editor.on_cb_overall_video_ratio_changed", self.lib)
-        self.assertEqual(self.lib.count("profile.overall_video_percent=Some("), 2)
+        ratio = self.lib.split("editor.on_cb_overall_video_ratio_changed", 1)[1].split("editor.on_cb_videos_toggled", 1)[0]
+        self.assertIn("profile.overall_video_percent=Some(percent)", ratio)
+        self.assertIn("studio.c_builder.profile_json=", ratio)
+        self.assertIn("profile.overall_video_percent.get_or_insert", self.intelligence)
 
     def test_compact_planning_form_is_wired_to_backend(self):
         for label in (
@@ -97,8 +102,11 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('Editor.cb-import-intro-folder()', self.home)
         self.assertIn('KeywordGrid {entries:root.intro-videos', self.selection)
         self.assertIn('Equalize Intro Videos', self.selection)
-        self.assertIn('c_builder::plan_profile_with_intro', self.lib)
-        self.assertIn('finish_libraries', self.lib)
+        for adapter in (self.lib, self.headless):
+            self.assertIn('c_builder_intelligence::plan_profile', adapter)
+            self.assertIn('c_builder_intelligence::prepare_profile', adapter)
+        self.assertIn('crate::c_builder::plan_profile_with_intro', self.intelligence)
+        self.assertIn('finish_all_libraries', self.lib)
         self.assertIn('c-builder-intro-cache.json', self.lib)
         self.assertIn('profile.intro_selection.get_or_insert_with', self.studio)
 
@@ -129,7 +137,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('root.plan-intro > 0',self.pane)
         self.assertIn('open:Editor.cb-preview-open',self.home)
         self.assertIn('c_builder::preview_range_with_project_intro',self.lib)
-        self.assertIn('c_builder::build_native_project_with_intro',self.lib)
+        self.assertIn('c_builder::build_native_project_with_music',self.lib)
         self.assertIn('key==studio.c_builder.preview_plan_key',self.lib)
         self.assertIn('studio.builder_preview_close()',self.lib)
 
@@ -160,35 +168,52 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('project-intro-available:Editor.cb-project-intro-available', self.home)
         self.assertIn('set_cb_project_intro_available', self.studio)
 
-    def test_keyword_reset_only_after_verified_archive(self):
+    def test_keyword_preservation_only_after_verified_archive(self):
         finished = self.builder_home.split("pub fn builder_archive_finished", 1)[1].split("pub fn builder_retry_used", 1)[0]
         success, failure = finished.split("match finish.result", 1)[1].split("Err(error)=>", 1)
-        self.assertIn("reset_keyword_selections_after_build()", success)
-        self.assertNotIn("reset_keyword_selections_after_build()", failure)
+        self.assertIn("preserve_keyword_selections_after_build()", success)
+        self.assertNotIn("preserve_keyword_selections_after_build()", failure)
         self.assertIn("remembered_keyword_weight(video,keyword)", self.studio)
         self.assertIn("forget_keyword_weight(video, keyword)", self.studio)
         self.assertIn('" saved"', self.selection)
         self.assertIn("enabled: !root.busy && root.entry.selected", self.selection)
 
+    def test_music_controls_and_shared_preview_assembly_are_wired(self):
+        fingerprint = self.builder_home.split("let fingerprint =", 1)[1].split("Ok(Reply::Document", 1)[0]
+        self.assertIn('"musicSettings": state.music_settings', fingerprint)
+        self.assertIn('"musicSource": &music_source', fingerprint)
+        self.assertIn('spec.get("musicSettings")', self.builder_home)
+        self.assertIn("self.c_builder.music_settings=previous_music", self.builder_home.replace(" ", ""))
+        self.assertIn("c_builder::build_native_project_with_music", self.lib)
+        self.assertIn("c_builder::write_native_with_music_and_sidecars", self.headless)
+        self.assertIn("Shared music changed; inspect again", self.headless)
+
     def test_generation_does_not_publish_detailed_plan_preview(self):
-        preview = self.lib.split("editor.on_cb_plan_profile(", 1)[1].split("editor.on_cb_generate_project(", 1)[0]
+        preview_callback = self.lib.split("editor.on_cb_plan_profile(", 1)[1].split("editor.on_cb_preview_toggle(", 1)[0]
+        preview = self.lib.split("pub(crate) fn c_builder_preview_request(", 1)[1].split("pub(crate) fn c_builder_generate(", 1)[0]
         callback = self.lib.split("editor.on_cb_generate_project(", 1)[1].split("// ── the bin", 1)[0]
+        self.assertIn("c_builder_preview_request(&mut studio,", preview_callback)
         self.assertIn("c_builder_generate(&mut studio,", callback)
-        generate = self.lib.split("pub(crate) fn c_builder_generate(", 1)[1].split("fn check_cb_libraries(", 1)[0]
         self.assertIn("studio.c_builder.preview=summary", preview)
         self.assertIn("studio.c_builder.preview_shots=shots", preview)
+        self.assertIn('action=="reroll"', preview)
+        generate = self.lib.split("pub(crate) fn c_builder_generate(", 1)[1].split("fn check_cb_libraries(", 1)[0]
         self.assertLess(generate.index("studio.c_builder.preview.clear()"), generate.index("host::spawn("))
         self.assertLess(generate.index("studio.c_builder.preview_shots.clear()"), generate.index("host::spawn("))
         self.assertNotIn("studio.c_builder.preview=", generate)
+        self.assertIn("finish_all_libraries", generate)
+        self.assertIn("pending.supporting.as_ref()", generate)
         self.assertIn("studio.builder_archive_finished(pending,finish)", generate)
 
     def test_legacy_and_generation_paths_use_canonical_shares(self):
         self.assertIn("if let Some(selection)=profile.media_selection.as_mut(){selection.normalize();}", self.lib)
-        self.assertIn("profile.media_selection.get_or_insert_with(Default::default).normalize();", self.lib)
+        self.assertIn('profile.media_selection.as_mut().expect("selection prepared").normalize()', self.intelligence)
         self.assertIn("studio.builder_archive_finished(pending,finish)", self.lib)
         self.assertIn("studio.c_builder.effective_name()", self.lib)
-        self.assertIn("studio.c_builder.profile_json = encoded.clone()", self.lib)
+        self.assertIn("studio.c_builder.profile_json=encoded.clone()", self.lib.replace(" ", ""))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+

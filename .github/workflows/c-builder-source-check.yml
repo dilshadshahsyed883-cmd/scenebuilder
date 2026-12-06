@@ -1,6 +1,9 @@
 name: C Builder source verification (no EXE)
 
 on:
+  push:
+    branches:
+      - supporting-clips
   workflow_dispatch:
     inputs:
       native_only:
@@ -34,8 +37,8 @@ jobs:
       - name: Select source checks from changed paths
         id: scope
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
@@ -56,6 +59,7 @@ jobs:
           from pathlib import Path
           root = Path('upstream/src/crates/concat')
           engine = (root/'src/c_builder.rs').read_text()
+          intelligence = (root/'src/c_builder_intelligence.rs').read_text()
           lib = (root/'src/lib.rs').read_text()
           studio = (root/'src/studio.rs').read_text()
           ui = (root/'ui/workspace/c-builder.slint').read_text()
@@ -68,15 +72,27 @@ jobs:
                      'read_cache(', 'save_cache(', 'doc::to_document(', 'doc::from_document(',
                      'load_project_intro', 'project_intro_slug', 'write_native_with_project_intro_and_sidecars',
                      'preview_range_with_project_intro', 'scan_intro_root',
-                     'native_project_reopens_and_original_media_is_not_moved'],
+                     'native_project_reopens_and_original_media_is_not_moved',
+                     'shared_background_music_path', 'load_shared_background_music',
+                     'add_background_music', 'supporting_music_duck_intervals',
+                     'write_native_with_music_and_sidecars', 'analyze_narration_segments(',
+                     'merge_manual_keyword_overrides(', 'manual_image_overrides', 'manual_video_overrides',
+                     'manual_videos_enabled', 'preserve_keyword_selections_after_build'],
+            intelligence: ['pub fn load_for_audio(', 'pub fn caption_matches_group(', 'automatic_selection(', 'has_segment_ids'],
             lib: ['mod c_builder;', 'editor.on_cb_import_folder', 'editor.on_cb_refresh_folder',
                   'editor.on_cb_choose_narration', 'editor.on_cb_generate_project', 'c_builder_scan',
-                  'c_builder_load_project_intro', 'c_builder_project_intro_available'],
-            studio: ['pub c_builder:', 'set_cb_media_folder(', 'set_cb_scan_done(', 'set_cb_project_intro_available('],
-            ui: ['Media Library', 'Timeline Builder', 'Generate Native Concat Timeline', 'project-intro-available'],
+                  'c_builder_load_project_intro', 'c_builder_project_intro_available',
+                  'c_builder_load_shared_music', 'on_cb_music_settings_changed',
+                  'c_builder_intelligence::load_for_audio', 'analyze_narration_segments('],
+            studio: ['pub c_builder:', 'set_cb_media_folder(', 'set_cb_scan_done(', 'set_cb_project_intro_available(', 'set_cb_music_enabled(',
+                      'set_cb_music_normal_volume(', 'set_cb_music_supporting_volume('],
+            ui: ['Media Library', 'Timeline Builder', 'Generate Native Concat Timeline', 'project-intro-available',
+                 'Background Music', 'Apply Music Settings'],
             home: ['CBuilderPane', 'Editor.cb-import-folder()', 'Editor.cb-generate-project(',
-                   'project-intro-available:Editor.cb-project-intro-available'],
-            editor: ['callback cb-import-folder()', 'callback cb-generate-project(', 'cb-project-intro-available'],
+                   'project-intro-available:Editor.cb-project-intro-available',
+                   'music-enabled:Editor.cb-music-enabled', 'Editor.cb-music-settings-changed('],
+            editor: ['callback cb-import-folder()', 'callback cb-generate-project(', 'cb-project-intro-available', 'cb-music-enabled', 'cb-music-normal-volume',
+                     'cb-music-supporting-volume', 'cb-music-settings-changed'],
             seat: ['Editor.cb-import-folder()', 'Editor.cb-generate-project('],
           }
           for content, needles in required.items():
@@ -95,7 +111,7 @@ jobs:
 
   rust-and-slint-typecheck:
     needs: syntax-and-contract
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.full_native_check == true && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
+    if: always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_native_check == true)) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -116,7 +132,7 @@ jobs:
       - name: Validate selected native stages
         id: native
         env:
-          NATIVE_STAGES: ${{ inputs.native_stages }}
+          NATIVE_STAGES: ${{ inputs.native_stages || 'compile,mcp,builder,features,gui' }}
         run: |
           python3 - <<'PY'
           import os
@@ -184,6 +200,7 @@ jobs:
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 video_only_intro_exact_boundary_and_remaining_ratio
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder::tests
+          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder_intelligence::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::bulk_presets::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::backdrop::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 presets::tests

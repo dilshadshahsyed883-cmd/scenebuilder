@@ -126,6 +126,16 @@ export component CBuilderPane inherits VerticalLayout {
     out property <string> draft-profile: root.edited-profile;
     property <string> edited-profile: root.profile == "" ? "{\"version\":1,\"name\":\"Video-Heavy Opening\",\"curve\":[{\"at\":0,\"video\":0.65},{\"at\":0.25,\"video\":0.45},{\"at\":0.75,\"video\":0.2},{\"at\":1,\"video\":0.05}],\"imageSeconds\":[3,5],\"videoSeconds\":[2.5,4],\"maxVideos\":2,\"maxImages\":0,\"cooldown\":3,\"allowRepeats\":true,\"ratioBySeconds\":true,\"seed\":1}" : root.profile;
     in property <float> narration-duration;
+    in property <bool> music-enabled:true;
+    in property <float> music-normal-volume:15;
+    in property <float> music-supporting-volume:5;
+    property <bool> tune-music-enabled:root.music-enabled;
+    property <float> tune-music-normal:root.music-normal-volume;
+    property <float> tune-music-supporting:root.music-supporting-volume;
+    changed music-enabled => { root.tune-music-enabled = root.music-enabled; }
+    changed music-normal-volume => { root.tune-music-normal = root.music-normal-volume; }
+    changed music-supporting-volume => { root.tune-music-supporting = root.music-supporting-volume; }
+    callback music-settings-changed(enabled:bool, normal-volume:float, supporting-volume:float);
 
     callback import-folder();
     callback refresh-folder();
@@ -296,6 +306,23 @@ export component CBuilderPane inherits VerticalLayout {
             Rectangle { horizontal-stretch: 1; }
         }
         Text { text: "Apply settings before previewing. Applied settings are remembered; overall video ratio and keyword shares are controlled from Media Selection.";
+            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+
+        Rectangle { height: 1px; background: Theme.line; }
+        Text { text: "Background Music"; color: Theme.fg; font-weight: Theme.weight-title; }
+        HorizontalLayout {
+            spacing: 10px;
+            Button { label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
+                enabled: !root.busy; clicked => { root.tune-music-enabled = !root.tune-music-enabled; } }
+            Param { label: "Normal volume"; value <=> root.tune-music-normal; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; }
+            Param { label: "During supporting clips"; value <=> root.tune-music-supporting; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; }
+        }
+        HorizontalLayout {
+            Button { label: "Apply Music Settings"; enabled: !root.busy;
+                clicked => { root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, root.tune-music-supporting); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Text { text: "One shared music.mp3 is loaded automatically from Scene builder/music. Ducking transitions are automatic.";
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
 
         Rectangle { height: 1px; background: Theme.line; }

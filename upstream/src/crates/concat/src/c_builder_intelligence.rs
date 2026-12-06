@@ -1,0 +1,756 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Narration-aware keyword matching and shot alignment for C Builder.
+//! Matching is deliberately constrained to keyword groups already present in
+//! the scanned media library; transcript text can never create a media group.
+use crate::c_builder::{Asset, Shot};
+use concat_project::planning::{KeywordSelection, MediaSelection, Profile};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher},
+    fs,
+    hash::{Hash, Hasher},
+    path::Path,
+};
+
+#[derive(Clone, Debug)]
+pub struct TranscriptSegment {
+    pub id: String,
+    pub has_source_id: bool,
+    pub start_us: u64,
+    pub end_us: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct NarrationAnalysis {
+    pub segments: Vec<TranscriptSegment>,
+    pub context: String,
+    pub signature: String,
+    pub has_segment_ids: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SegmentKeywords {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub groups: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct KeywordAlignment {
+    pub segments: Vec<SegmentKeywords>,
+    pub image_scores: BTreeMap<String, u64>,
+    pub video_scores: BTreeMap<String, u64>,
+    pub matched_groups: usize,
+}
+
+fn time_us(row: &Value, seconds_key: &str, millis_key: &str, duration_us: u64) -> Option<u64> {
+    if let Some(value) = row.get(millis_key).and_then(Value::as_f64).filter(|value| value.is_finite() && *value >= 0.0) {
+        return (value <= duration_us as f64 / 1000.0 + 1.0)
+            .then(|| (value * 1000.0).round().min(duration_us as f64) as u64);
+    }
+    let seconds = row.get(seconds_key)?.as_f64()?;
+    (seconds.is_finite() && seconds >= 0.0 && seconds * 1_000_000.0 <= duration_us as f64 + 1000.0)
+        .then(|| (seconds * 1_000_000.0).round().min(duration_us as f64) as u64)
+}
+
+fn transcript_rows(value: &Value) -> Option<&Vec<Value>> {
+    value.get("segments").and_then(Value::as_array)
+        .or_else(|| value.get("cues").and_then(Value::as_array))
+        .or_else(|| value.get("sourceSegments").and_then(Value::as_array))
+        .or_else(|| value.as_array())
+}
+
+/// Read the audio's same-stem JSON sidecar. A missing sidecar is normal and
+/// leaves the existing non-intelligent C Builder workflow unchanged.
+/// Canonical parser and validator for every C Builder narration-JSON consumer.
+/// The sidecar is optional; when present, every row must pass the same validation.
+pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<NarrationAnalysis>, String> {
+    if !duration_seconds.is_finite() || duration_seconds <= 0.0 || duration_seconds > 86_400.0 {
+        return Err("Narration duration is outside the supported range".into());
+    }
+    let json_path = audio.with_extension("json");
+    let metadata = match fs::symlink_metadata(&json_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not inspect narration JSON: {error}")),
+        Ok(metadata) => metadata,
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("Narration JSON must be a regular file beside its audio".into());
+    }
+    if metadata.len() > 16 * 1024 * 1024 {
+        return Err("Narration JSON exceeds the 16 MiB processing limit".into());
+    }
+    let bytes = fs::read(&json_path).map_err(|error| format!("Could not read narration JSON: {error}"))?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Narration JSON is invalid: {error}"))?;
+    let duration_us = (duration_seconds * 1_000_000.0).round() as u64;
+    let rows = transcript_rows(&value).ok_or("Narration JSON contains no segments, cues or sourceSegments")?;
+    if rows.is_empty() || rows.len() > 100_000 {
+        return Err("Narration JSON has an invalid segment count".into());
+    }
+    let mut segments = Vec::with_capacity(rows.len());
+    let mut previous_start = 0_u64;
+    let mut previous_end = 0_u64;
+    let mut has_segment_ids = true;
+    for (index, row) in rows.iter().enumerate() {
+        let text = row.get("text").or_else(|| row.get("caption")).or_else(|| row.get("content"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty() && text.len() <= 8192)
+            .ok_or_else(|| format!("Segment {index} has missing, empty or oversized caption text"))?;
+        let start_us = time_us(row, "start", "startMs", duration_us)
+            .ok_or_else(|| format!("Segment {index} has an invalid start timestamp"))?;
+        let end_us = time_us(row, "end", "endMs", duration_us)
+            .ok_or_else(|| format!("Segment {index} has an invalid end timestamp"))?;
+        if end_us <= start_us || start_us < previous_start || end_us < previous_end {
+            return Err(format!("Segment {index} has invalid, unordered or reversed timestamps"));
+        }
+        let source_id = row.get("id").or_else(|| row.get("segmentId"))
+            .map(|value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()))
+            .filter(|id| !id.trim().is_empty());
+        if source_id.is_none() { has_segment_ids = false; }
+        segments.push(TranscriptSegment {
+            id: source_id.clone().unwrap_or_else(|| format!("segment-{}", index + 1)),
+            has_source_id: source_id.is_some(),
+            start_us, end_us, text: text.to_owned(),
+        });
+        previous_start = start_us;
+        previous_end = end_us;
+    }
+    let context = ["title", "topic", "subject", "description"]
+        .iter().filter_map(|key| value.get(*key).and_then(Value::as_str))
+        .collect::<Vec<_>>().join(" ");
+    let context = context.chars().take(8192).collect::<String>();
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Ok(Some(NarrationAnalysis {
+        segments, context, signature: format!("{:016x}", hasher.finish()), has_segment_ids,
+    }))
+}
+
+fn tokens(input: &str) -> Vec<String> {
+    let mut output = Vec::new();
+    let mut word = String::new();
+    for character in input.chars().flat_map(char::to_lowercase) {
+        if character.is_alphanumeric() {
+            word.push(character);
+        } else if !word.is_empty() {
+            output.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() { output.push(word); }
+    output
+}
+
+fn edit_distance_within(left: &str, right: &str, limit: usize) -> bool {
+    if left == right { return true; }
+    if left.chars().count().abs_diff(right.chars().count()) > limit { return false; }
+    let a: Vec<char> = left.chars().collect();
+    let b: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        current[0] = i + 1;
+        let mut row_min = current[0];
+        for (j, cb) in b.iter().enumerate() {
+            current[j + 1] = (previous[j + 1] + 1)
+                .min(current[j] + 1)
+                .min(previous[j] + usize::from(ca != cb));
+            row_min = row_min.min(current[j + 1]);
+        }
+        if row_min > limit { return false; }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()] <= limit
+}
+
+fn phonetic_code(word: &str) -> String {
+    let mut chars = word.chars().filter(|character| character.is_ascii_alphabetic());
+    let Some(first) = chars.next() else { return String::new(); };
+    let mut code = String::new();
+    code.push(first.to_ascii_uppercase());
+    let mut previous = match first.to_ascii_lowercase() {
+        'b'|'f'|'p'|'v' => 1, 'c'|'g'|'j'|'k'|'q'|'s'|'x'|'z' => 2,
+        'd'|'t' => 3, 'l' => 4, 'm'|'n' => 5, 'r' => 6, _ => 0,
+    };
+    for character in chars {
+        let digit = match character.to_ascii_lowercase() {
+            'b'|'f'|'p'|'v' => 1, 'c'|'g'|'j'|'k'|'q'|'s'|'x'|'z' => 2,
+            'd'|'t' => 3, 'l' => 4, 'm'|'n' => 5, 'r' => 6, _ => 0,
+        };
+        if digit != 0 && digit != previous {
+            code.push(char::from_digit(digit, 10).unwrap_or('0'));
+        }
+        previous = digit;
+        if code.len() == 4 { break; }
+    }
+    while code.len() < 4 { code.push('0'); }
+    code
+}
+
+fn token_matches(keyword: &str, caption: &str) -> bool {
+    if keyword == caption { return true; }
+    let keyword_len = keyword.chars().count();
+    let caption_len = caption.chars().count();
+    if keyword_len.min(caption_len) < 4 { return false; }
+    let limit = if keyword_len.max(caption_len) >= 9 { 2 } else { 1 };
+    edit_distance_within(keyword, caption, limit)
+        || (keyword_len >= 5 && caption_len >= 5 && phonetic_code(keyword) == phonetic_code(caption))
+}
+
+fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
+    let phrase = tokens(keyword);
+    if phrase.is_empty() || caption.is_empty() { return 0; }
+    // Match acronyms (e.g. NFL) against the initials of an existing multi-word media group.
+    if phrase.len() >= 2 {
+        let acronym = phrase.iter().filter_map(|word| word.chars().next()).collect::<String>();
+        if acronym.len() >= 2 && caption.iter().any(|word| *word == acronym) {
+            return 1;
+        }
+    }
+    let mut count = 0u64;
+    for start in 0..caption.len() {
+        let mut cursor = start;
+        let mut matched = true;
+        for word in &phrase {
+            let end = (cursor + 3).min(caption.len());
+            if let Some(found) = (cursor..end).find(|index| token_matches(word, &caption[*index])) {
+                cursor = found + 1;
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            count += 1;
+            continue;
+        }
+    }
+    if count > 0 { return count; }
+    // A distinctive final name is a useful alias ("Eagles" for
+    // "Philadelphia Eagles", or a surname for a full name).
+    if phrase.len() > 1 {
+        if let Some(last) = phrase.last().filter(|word| word.chars().count() >= 5) {
+            return caption.iter().filter(|word| token_matches(last, word)).count() as u64;
+        }
+    }
+    0
+}
+
+/// Shared matcher used by JSON analysis and weighted media alignment.
+pub fn caption_matches_group(caption: &str, group: &str) -> bool {
+    occurrence_count(group, &tokens(caption)) > 0
+}
+
+fn emphasis(text: &str) -> bool {
+    let words = tokens(text);
+    const EMPHASIS: &[&str] = &[
+        "important", "importance", "key", "main", "major", "central", "crucial",
+        "significant", "decisive", "decision", "announced", "revealed", "controversy",
+        "turning", "reason", "because", "breakthrough",
+    ];
+    words.iter().any(|word| EMPHASIS.contains(&word.as_str()))
+}
+
+pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAlignment {
+    let mut groups = BTreeMap::<String, (bool, bool)>::new();
+    for asset in assets {
+        let entry = groups.entry(asset.keyword.clone()).or_default();
+        if asset.kind == "image" { entry.0 = true; }
+        if asset.kind == "video" { entry.1 = true; }
+    }
+    let mut alignment = KeywordAlignment::default();
+    let mut quarters = BTreeMap::<String, BTreeSet<u8>>::new();
+    let mut coverage = BTreeMap::<String, u64>::new();
+    let mut mentions = BTreeMap::<String, u64>::new();
+    let mut emphasized = BTreeMap::<String, u64>::new();
+    let context_tokens = tokens(&analysis.context);
+    let duration = analysis.segments.last().map_or(1, |segment| segment.end_us.max(1));
+    for segment in &analysis.segments {
+        let caption = tokens(&segment.text);
+        let mut matched = SegmentKeywords {
+            start_us: segment.start_us,
+            end_us: segment.end_us,
+            groups: BTreeSet::new(),
+        };
+        for keyword in groups.keys() {
+            let count = occurrence_count(keyword, &caption);
+            if count == 0 { continue; }
+            matched.groups.insert(keyword.clone());
+            *coverage.entry(keyword.clone()).or_default() += 1;
+            *mentions.entry(keyword.clone()).or_default() += count;
+            let quarter = ((segment.start_us.saturating_mul(4) / duration).min(3)) as u8;
+            quarters.entry(keyword.clone()).or_default().insert(quarter);
+            if emphasis(&segment.text) {
+                *emphasized.entry(keyword.clone()).or_default() += 1;
+            }
+        }
+        alignment.segments.push(matched);
+    }
+    for (keyword, (has_images, has_videos)) in groups {
+        let frequency = mentions.get(&keyword).copied().unwrap_or(0);
+        if frequency == 0 { continue; }
+        let coverage_score = coverage.get(&keyword).copied().unwrap_or(0);
+        let spread = quarters.get(&keyword).map_or(0, |set| set.len() as u64);
+        let emphasis_score = emphasized.get(&keyword).copied().unwrap_or(0);
+        let story_context_score = occurrence_count(&keyword, &context_tokens).saturating_mul(5);
+        // Frequency + coverage + spread + contextual emphasis + story metadata.
+        let score = frequency.saturating_mul(2)
+            .saturating_add(coverage_score.saturating_mul(3))
+            .saturating_add(spread.saturating_mul(2))
+            .saturating_add(emphasis_score.saturating_mul(2))
+            .saturating_add(story_context_score)
+            .max(1);
+        if has_images { alignment.image_scores.insert(keyword.clone(), score); }
+        if has_videos { alignment.video_scores.insert(keyword, score); }
+    }
+    alignment.matched_groups = alignment.image_scores.keys().chain(alignment.video_scores.keys())
+        .collect::<BTreeSet<_>>().len();
+    alignment
+}
+
+fn percentages(scores: &BTreeMap<String, u64>) -> BTreeMap<String, u32> {
+    if scores.is_empty() { return BTreeMap::new(); }
+    let total: u128 = scores.values().map(|score| *score as u128).sum();
+    if total == 0 { return BTreeMap::new(); }
+    let mut rows: Vec<(String, u32, u128)> = scores.iter().map(|(name, score)| {
+        let numerator = *score as u128 * 100;
+        (name.clone(), (numerator / total) as u32, numerator % total)
+    }).collect();
+    let allocated: u32 = rows.iter().map(|row| row.1).sum();
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|a, b| rows[*b].2.cmp(&rows[*a].2).then_with(|| rows[*a].0.cmp(&rows[*b].0)));
+    for index in order.into_iter().take((100 - allocated) as usize) { rows[index].1 += 1; }
+    rows.into_iter().map(|(name, weight, _)| (name, weight)).collect()
+}
+
+pub fn automatic_selection(alignment: &KeywordAlignment, videos_enabled: bool) -> MediaSelection {
+    let mut selection = MediaSelection { videos_enabled, ..Default::default() };
+    for (keyword, weight) in percentages(&alignment.image_scores) {
+        selection.images.insert(keyword, KeywordSelection { selected: true, weight });
+    }
+    for (keyword, weight) in percentages(&alignment.video_scores) {
+        selection.videos.insert(keyword, KeywordSelection { selected: true, weight });
+    }
+    selection.normalize();
+    selection
+}
+
+/// Prepare the same authored profile for Home, Live MCP and Headless MCP.
+/// A present selection is explicit (including unchecked groups), so automatic
+/// matching may initialize a missing selection but must never replace one.
+pub fn prepare_profile(
+    profile: &mut Profile,
+    assets: &[Asset],
+    analysis: Option<&NarrationAnalysis>,
+    fallback_video_percent: u32,
+) -> Result<Option<KeywordAlignment>, String> {
+    profile.validate()?;
+    let alignment = analysis.map(|analysis| match_assets(analysis, assets));
+    if profile.media_selection.is_none() {
+        profile.media_selection = Some(match alignment.as_ref() {
+            Some(alignment) => automatic_selection(alignment, !alignment.video_scores.is_empty()),
+            None => MediaSelection::default(),
+        });
+    }
+    profile.media_selection.as_mut().expect("selection prepared").normalize();
+    if let Some(selection) = profile.intro_selection.as_mut() { selection.normalize(); }
+    // Store the authored percentage even while videos are disabled. The planner
+    // applies the temporary zero-video constraint without erasing this setting.
+    profile.overall_video_percent.get_or_insert(fallback_video_percent.min(100));
+    profile.validate()?;
+    Ok(alignment)
+}
+
+/// All adapters share source selection, deterministic alignment and reporting.
+/// Alignment changes visuals only; narration and shot boundaries stay intact.
+pub fn plan_profile(
+    assets: &[Asset],
+    intro_assets: Option<&[Asset]>,
+    duration: f64,
+    image_weights: &str,
+    video_weights: &str,
+    profile: &Profile,
+    alignment: Option<&KeywordAlignment>,
+) -> Result<(Vec<Shot>, String), String> {
+    let mut effective = profile.clone();
+    if effective.media_selection.as_ref().is_some_and(|selection| !selection.videos_enabled) {
+        effective.overall_video_percent = Some(0);
+    }
+    let (mut shots, mut summary) = crate::c_builder::plan_profile_with_intro(
+        assets, intro_assets, duration, image_weights, video_weights, &effective,
+    )?;
+    if let Some(alignment) = alignment {
+        let count = align_shots(&mut shots, assets, intro_assets, alignment, &effective);
+        if count > 0 { summary.push_str(&format!("\nNarration-aligned shots: {count}")); }
+    }
+    Ok((shots, summary))
+}
+
+/// Reassign only the visual source of each already-planned shot. Shot timing,
+/// image/video mix, duration settings and the native timeline engine remain
+/// owned by the existing planner. Intro-library clips are never replaced.
+pub fn align_shots(
+    shots: &mut [Shot],
+    assets: &[Asset],
+    intro_assets: Option<&[Asset]>,
+    alignment: &KeywordAlignment,
+    profile: &Profile,
+) -> usize {
+    let Some(selection) = profile.media_selection.as_ref() else { return 0; };
+    let mut aligned = 0usize;
+    // Reserve every planned video, including future shots and pinned/intro shots.
+    // Counts also preserve any explicit repeats already present in the plan.
+    let mut video_usage = BTreeMap::<String, usize>::new();
+    for shot in shots.iter().filter(|shot| shot.asset.kind == "video") {
+        *video_usage.entry(shot.asset.path.clone()).or_default() += 1;
+    }
+    for (shot_index, shot) in shots.iter_mut().enumerate() {
+        if profile.pins.iter().any(|pin| pin.start_us < shot.end_us()
+            && pin.start_us.saturating_add(pin.duration_us) > shot.start_us) {
+            continue;
+        }
+        if intro_assets.is_some_and(|pool| pool.iter().any(|asset| asset.path == shot.asset.path)) {
+            continue;
+        }
+        let midpoint = shot.start_us.saturating_add(shot.duration_us / 2);
+        let Some(segment) = alignment.segments.iter().find(|segment| {
+            midpoint >= segment.start_us && midpoint < segment.end_us
+        }) else { continue; };
+        let is_video = shot.asset.kind == "video";
+        if is_video && !selection.videos_enabled { continue; }
+        let selected = if is_video { &selection.videos } else { &selection.images };
+        let mut candidates: Vec<(&String, u32, Vec<&Asset>)> = Vec::new();
+        for keyword in &segment.groups {
+            let Some(row) = selected.get(keyword).filter(|row| row.selected && row.weight > 0) else { continue; };
+            let pool: Vec<&Asset> = assets.iter().filter(|asset| {
+                asset.keyword == *keyword && (asset.kind == "video") == is_video
+                    && (!is_video || asset.path == shot.asset.path || !video_usage.contains_key(&asset.path))
+                    && (!is_video || asset.duration.is_some_and(|duration| {
+                        duration.is_finite() && duration * 1_000_000.0 + 1.0 >= shot.duration_us as f64
+                    }))
+            }).collect();
+            if !pool.is_empty() { candidates.push((keyword, row.weight, pool)); }
+        }
+        let total: u64 = candidates.iter().map(|candidate| candidate.1 as u64).sum();
+        if total == 0 { continue; }
+        let mut roll = profile.seed.wrapping_add((shot_index as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15)) % total;
+        let mut chosen = None;
+        for candidate in &candidates {
+            if roll < candidate.1 as u64 { chosen = Some(candidate); break; }
+            roll -= candidate.1 as u64;
+        }
+        let Some((_, _, pool)) = chosen else { continue; };
+        let asset_index = (profile.seed.wrapping_add(shot_index as u64 * 17) as usize) % pool.len();
+        let asset = (*pool[asset_index]).clone();
+        if is_video {
+            let source_us = (asset.duration.unwrap_or(0.0) * 1_000_000.0).round() as u64;
+            let max_trim = source_us.saturating_sub(shot.duration_us);
+            shot.trim_us = if max_trim == 0 { 0 } else {
+                profile.seed.wrapping_add(shot_index as u64 * 7919) % (max_trim + 1)
+            };
+        } else {
+            shot.trim_us = 0;
+        }
+        if is_video && asset.path != shot.asset.path {
+            let count = video_usage.get_mut(&shot.asset.path).expect("planned video reserved");
+            *count -= 1;
+            if *count == 0 { video_usage.remove(&shot.asset.path); }
+            *video_usage.entry(asset.path.clone()).or_default() += 1;
+        }
+        shot.asset = asset;
+        aligned += 1;
+    }
+    aligned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn asset(path:&str,keyword:&str,kind:&str,duration:Option<f64>)->Asset{
+        Asset{path:path.into(),keyword:keyword.into(),kind:kind.into(),size:100,modified_ns:1,
+            duration,width:Some(1920),height:Some(1080),frame_rate:None,frame_rate_fraction:None,
+            video_codec:None,audio_codec:None,has_audio:kind=="video",used_count:0}
+    }
+    fn parity_analysis() -> NarrationAnalysis {
+        NarrationAnalysis {
+            segments: vec![
+                TranscriptSegment { id:"eagles".into(), has_source_id:true,
+                    start_us:0, end_us:10_000_000, text:"Philadelphia Eagles".into() },
+                TranscriptSegment { id:"cowboys".into(), has_source_id:true,
+                    start_us:10_000_000, end_us:20_000_000, text:"Dallas Cowboys".into() },
+            ],
+            context:String::new(), signature:"parity".into(), has_segment_ids:true,
+        }
+    }
+    #[test]
+    fn shared_preparation_initializes_only_available_matches_and_preserves_explicit_choices() {
+        let assets=vec![asset("e.jpg","Philadelphia Eagles","image",None),
+            asset("c.jpg","Dallas Cowboys","image",None),asset("p.jpg","Packers","image",None)];
+        let analysis=parity_analysis();
+        let mut profile=Profile::default();
+        let alignment=prepare_profile(&mut profile,&assets,Some(&analysis),30).unwrap().unwrap();
+        assert_eq!(alignment.matched_groups,2);
+        let selection=profile.media_selection.as_ref().unwrap();
+        assert_eq!(selection.images.len(),2);
+        assert_eq!(selection.images.values().map(|row|row.weight).sum::<u32>(),100);
+        assert!(!selection.images.contains_key("Packers"));
+
+        let selection=profile.media_selection.as_mut().unwrap();
+        selection.images.insert("Philadelphia Eagles".into(),KeywordSelection{selected:false,weight:0});
+        selection.images.insert("Dallas Cowboys".into(),KeywordSelection{selected:true,weight:100});
+        profile.overall_video_percent=Some(67);
+        profile.seed=91;
+        let before=serde_json::to_value(&profile).unwrap();
+        prepare_profile(&mut profile,&assets,Some(&analysis),12).unwrap();
+        assert_eq!(serde_json::to_value(&profile).unwrap(),before);
+    }
+    #[test]
+    fn shared_planning_aligns_visuals_without_changing_timing_or_authored_video_percentage() {
+        let assets=vec![asset("e.jpg","Philadelphia Eagles","image",None),
+            asset("c.jpg","Dallas Cowboys","image",None)];
+        let analysis=parity_analysis();
+        let mut profile=Profile::default();
+        profile.image_seconds=[5.0,5.0];
+        profile.cooldown=0;
+        profile.overall_video_percent=Some(67);
+        let alignment=prepare_profile(&mut profile,&assets,Some(&analysis),30).unwrap();
+        let mut effective=profile.clone();
+        effective.overall_video_percent=Some(0);
+        let (unaligned,_)=crate::c_builder::plan_profile_with_intro(&assets,None,20.0,"","",&effective).unwrap();
+        let (shots,_)=plan_profile(&assets,None,20.0,"","",&profile,alignment.as_ref()).unwrap();
+        assert_eq!(shots.iter().map(|shot|(shot.start_us,shot.duration_us)).collect::<Vec<_>>(),
+            unaligned.iter().map(|shot|(shot.start_us,shot.duration_us)).collect::<Vec<_>>());
+        assert_eq!(shots.last().unwrap().end_us(),20_000_000);
+        for shot in &shots {
+            assert_eq!(shot.asset.keyword,if shot.start_us<10_000_000 {"Philadelphia Eagles"} else {"Dallas Cowboys"});
+        }
+        assert_eq!(profile.overall_video_percent,Some(67));
+        assert_eq!(profile.curve.len(),4);
+        let (again,_)=plan_profile(&assets,None,20.0,"","",&profile,alignment.as_ref()).unwrap();
+        assert_eq!(shots.iter().map(|shot|&shot.asset.path).collect::<Vec<_>>(),
+            again.iter().map(|shot|&shot.asset.path).collect::<Vec<_>>());
+    }
+    #[test]
+    fn live_manual_selection_survives_later_automatic_matching_and_build_completion() {
+        let assets=vec![asset("e.jpg","Philadelphia Eagles","image",None),
+            asset("c.jpg","Dallas Cowboys","image",None)];
+        let analysis=parity_analysis();
+        let mut profile=Profile::default();
+        prepare_profile(&mut profile,&assets,Some(&analysis),30).unwrap();
+        let selection=profile.media_selection.as_mut().unwrap();
+        selection.images.insert("Philadelphia Eagles".into(),KeywordSelection{selected:false,weight:0});
+        selection.images.insert("Dallas Cowboys".into(),KeywordSelection{selected:true,weight:100});
+        profile.overall_video_percent=Some(67);
+        let mut state=crate::c_builder::State {
+            assets,narration_analysis:Some(analysis),
+            profile_json:serde_json::to_string(&profile).unwrap(),..Default::default()
+        };
+        state.remember_manual_selection(profile.media_selection.as_ref().unwrap());
+        state.apply_narration_intelligence().unwrap();
+        state.preserve_keyword_selections_after_build().unwrap();
+        let restored=Profile::from_json(&state.profile_json).unwrap();
+        assert_eq!(restored.media_selection,profile.media_selection);
+        assert_eq!(restored.overall_video_percent,Some(67));
+    }
+    #[test]
+    fn canonical_parser_accepts_supported_roots_and_preserves_ids() {
+        let root=std::env::temp_dir().join(format!("cb-json-{}",std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let audio=root.join("narration.mp3");
+        let sidecar=audio.with_extension("json");
+        fs::write(&sidecar,serde_json::json!({
+            "title":"Eagles season",
+            "sourceSegments":[
+                {"segmentId":"clip-01","startMs":0,"endMs":1500,"content":"The Fildelphia Eagles"},
+                {"id":"clip-02","start":1.5,"end":3.0,"text":"The NFL season"}
+            ]
+        }).to_string()).unwrap();
+        let parsed=load_for_audio(&audio,3.0).unwrap().unwrap();
+        assert_eq!(parsed.segments.len(),2);
+        assert_eq!(parsed.segments[0].id,"clip-01");
+        assert_eq!(parsed.segments[1].id,"clip-02");
+        assert!(parsed.has_segment_ids);
+        assert!(caption_matches_group(&parsed.segments[0].text,"Philadelphia Eagles"));
+        assert!(caption_matches_group(&parsed.segments[1].text,"National Football League"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn canonical_parser_rejects_any_invalid_row_instead_of_skipping_it() {
+        let root=std::env::temp_dir().join(format!("cb-json-invalid-{}",std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let audio=root.join("narration.wav");
+        fs::write(audio.with_extension("json"),serde_json::json!({
+            "segments":[
+                {"id":"good","start":0.0,"end":1.0,"text":"valid caption"},
+                {"id":"bad","start":1.0,"end":2.0,"text":" "}
+            ]
+        }).to_string()).unwrap();
+        let error=load_for_audio(&audio,3.0).unwrap_err();
+        assert!(error.contains("missing, empty or oversized"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn punctuation_and_spelling_normalization_share_one_matcher() {
+        assert!(caption_matches_group("THE Fildelphia-Eagles!", "Philadelphia Eagles"));
+        assert!(caption_matches_group("NFL", "National Football League"));
+        assert!(!caption_matches_group("the quarterback", "Jalen Hurts"));
+    }
+    #[test]
+    fn matches_only_existing_groups_at_segment_level(){
+        let analysis=NarrationAnalysis{
+            segments:vec![
+                TranscriptSegment{id:"one".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Jalen Hurts leads the Eagles".into()},
+                TranscriptSegment{id:"two".into(),has_source_id:true,start_us:5_000_000,end_us:10_000_000,text:"The quarterback celebrates".into()},
+            ],context:String::new(),signature:"test".into(),has_segment_ids:true
+        };
+        let assets=vec![asset("/jalen.jpg","Jalen Hurts","image",None),asset("/eagles.mp4","Eagles","video",Some(8.0)),
+            asset("/chiefs.jpg","Kansas City Chiefs","image",None)];
+        let result=match_assets(&analysis,&assets);
+        assert!(result.segments[0].groups.contains("Jalen Hurts"));
+        assert!(result.segments[0].groups.contains("Eagles"));
+        assert!(result.segments[1].groups.is_empty());
+        assert!(!result.image_scores.contains_key("Kansas City Chiefs"));
+    }
+    #[test]
+    fn recognizes_phonetic_variants_and_acronyms_without_creating_groups(){
+        let analysis=NarrationAnalysis{
+            segments:vec![
+                TranscriptSegment{id:"one".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"The Fildelphia Eagles met the NFL".into()},
+             ],context:String::new(),signature:"test".into(),has_segment_ids:true
+        };
+        let assets=vec![asset("/philly.jpg","Philadelphia Eagles","image",None),
+            asset("/league.jpg","National Football League","image",None),
+            asset("/other.jpg","Kansas City Chiefs","image",None)];
+        let result=match_assets(&analysis,&assets);
+        assert!(result.segments[0].groups.contains("Philadelphia Eagles"));
+        assert!(result.segments[0].groups.contains("National Football League"));
+        assert!(!result.segments[0].groups.contains("Kansas City Chiefs"));
+    }
+    #[test]
+    fn automatic_selection_allocates_images_and_videos_separately_to_one_hundred(){
+        let mut alignment=KeywordAlignment::default();
+        alignment.image_scores=BTreeMap::from([("A".into(),3),("B".into(),1)]);
+        alignment.video_scores=BTreeMap::from([("A".into(),1),("C".into(),3)]);
+        let selection=automatic_selection(&alignment,true);
+        assert_eq!(selection.images.values().map(|row|row.weight).sum::<u32>(),100);
+        assert_eq!(selection.videos.values().map(|row|row.weight).sum::<u32>(),100);
+        assert!(selection.images.values().all(|row|row.selected));
+        assert!(selection.videos.values().all(|row|row.selected));
+    }
+    #[test]
+    fn automatic_percentages_are_deterministic_and_sum_to_one_hundred() {
+        let scores=BTreeMap::from([("A".to_owned(),1),("B".to_owned(),2),("C".to_owned(),3)]);
+        let first=percentages(&scores);
+        let second=percentages(&scores);
+        assert_eq!(first,second);
+        assert_eq!(first,BTreeMap::from([("A".to_owned(),17),("B".to_owned(),33),("C".to_owned(),50)]));
+        assert_eq!(first.values().sum::<u32>(),100);
+    }
+    #[test]
+    fn alignment_respects_manual_deselection_and_video_enable_switch(){
+        let alignment=KeywordAlignment{
+            segments:vec![SegmentKeywords{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
+            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
+        };
+        let source=asset("/generic.mp4","Generic","video",Some(10.0));
+        let relevant=asset("/jalen.mp4","Jalen Hurts","video",Some(10.0));
+        let assets=vec![source.clone(),relevant];
+        let mut shots=vec![Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,trim_us:0}];
+        let mut profile=Profile::default();
+        let mut selection=MediaSelection::default();
+        selection.videos_enabled=true;
+        selection.videos.insert("Jalen Hurts".into(),KeywordSelection{selected:false,weight:0});
+        profile.media_selection=Some(selection);
+        assert_eq!(align_shots(&mut shots,&assets,None,&alignment,&profile),0);
+        profile.media_selection.as_mut().unwrap().videos.get_mut("Jalen Hurts").unwrap().selected=true;
+        profile.media_selection.as_mut().unwrap().videos_enabled=false;
+        assert_eq!(align_shots(&mut shots,&assets,None,&alignment,&profile),0);
+        assert_eq!(shots[0].asset.keyword,"Generic");
+    }
+    #[test]
+    fn alignment_reserves_future_videos_and_never_reuses_replacements() {
+        let a = asset("/a.mp4", "Generic", "video", Some(10.0));
+        let b = asset("/b.mp4", "Eagles", "video", Some(10.0));
+        let c = asset("/c.mp4", "Generic", "video", Some(10.0));
+        let d = asset("/d.mp4", "Eagles", "video", Some(10.0));
+        let assets = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+        let mut shots = vec![
+            Shot { asset:a, start_us:0, duration_us:4_000_000, trim_us:0 },
+            Shot { asset:c, start_us:4_000_000, duration_us:4_000_000, trim_us:0 },
+            Shot { asset:b, start_us:8_000_000, duration_us:4_000_000, trim_us:0 },
+        ];
+        let alignment = KeywordAlignment {
+            segments: vec![SegmentKeywords { start_us:0, end_us:8_000_000,
+                groups:BTreeSet::from(["Eagles".to_owned()]) }],
+            ..Default::default()
+        };
+        let mut profile = Profile::default();
+        let mut selection = MediaSelection::default();
+        selection.videos_enabled = true;
+        selection.videos.insert("Eagles".into(), KeywordSelection { selected:true, weight:100 });
+        profile.media_selection = Some(selection);
+        assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
+        assert_eq!(shots[0].asset.path, d.path);
+        assert_eq!(shots[1].asset.path, "/c.mp4");
+        assert_eq!(shots[2].asset.path, "/b.mp4");
+        assert_eq!(shots.iter().map(|shot| &shot.asset.path).collect::<BTreeSet<_>>().len(), 3);
+        assert_eq!(shots[2].end_us(), 12_000_000);
+    }
+    #[test]
+    fn alignment_skips_video_sources_shorter_than_planned_shot(){
+        let alignment=KeywordAlignment{
+            segments:vec![SegmentKeywords{start_us:0,end_us:8_000_000,groups:BTreeSet::from(["Eagles".to_owned()])}],
+            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
+        };
+        let source=asset("/generic.mp4","Generic","video",Some(10.0));
+        let short=asset("/eagles-short.mp4","Eagles","video",Some(2.0));
+        let assets=vec![source.clone(),short];
+        let mut shots=vec![Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,trim_us:0}];
+        let mut profile=Profile::default();
+        let mut selection=MediaSelection::default();selection.videos_enabled=true;
+        selection.videos.insert("Eagles".into(),KeywordSelection{selected:true,weight:100});
+        profile.media_selection=Some(selection);
+        assert_eq!(align_shots(&mut shots,&assets,None,&alignment,&profile),0);
+        assert_eq!(shots[0].asset.keyword,"Generic");
+    }
+    #[test]
+    fn alignment_never_replaces_project_intro_assets(){
+        let alignment=KeywordAlignment{
+            segments:vec![SegmentKeywords{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
+            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
+        };
+        let intro=asset("/intro.mp4","Intro","video",Some(8.0));
+        let relevant=asset("/jalen.mp4","Jalen Hurts","video",Some(8.0));
+        let assets=vec![relevant];
+        let mut shots=vec![Shot{asset:intro.clone(),start_us:0,duration_us:4_000_000,trim_us:0}];
+        let mut profile=Profile::default();let mut selection=MediaSelection::default();selection.videos_enabled=true;
+        selection.videos.insert("Jalen Hurts".into(),KeywordSelection{selected:true,weight:100});profile.media_selection=Some(selection);
+        assert_eq!(align_shots(&mut shots,&assets,Some(&[intro.clone()]),&alignment,&profile),0);
+        assert_eq!(shots[0].asset.path,intro.path);
+    }
+    #[test]
+    fn alignment_keeps_shots_outside_relevant_segment_unchanged(){
+        let analysis=NarrationAnalysis{
+            segments:vec![TranscriptSegment{id:"one".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Jalen Hurts".into()}],
+            context:String::new(),signature:"test".into(),has_segment_ids:true
+        };
+        let source=asset("/generic.jpg","Generic","image",None);
+        let relevant=asset("/jalen.jpg","Jalen Hurts","image",None);
+        let assets=vec![source.clone(),relevant];
+        let alignment=match_assets(&analysis,&assets);
+        let mut shots=vec![
+            Shot{asset:source.clone(),start_us:0,duration_us:4_000_000,trim_us:0},
+            Shot{asset:source.clone(),start_us:6_000_000,duration_us:2_000_000,trim_us:0},
+        ];
+        let mut profile=Profile::default();
+        profile.media_selection=Some(automatic_selection(&alignment,false));
+        let changed=align_shots(&mut shots,&assets,None,&alignment,&profile);
+        assert_eq!(changed,1);
+        assert_eq!(shots[0].asset.keyword,"Jalen Hurts");
+        assert_eq!(shots[1].asset.keyword,"Generic");
+    }
+}
+

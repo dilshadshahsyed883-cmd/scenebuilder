@@ -11400,6 +11400,9 @@ impl Studio {
         editor.set_cb_busy(self.c_builder.scanning);
         editor.set_cb_project_name(self.c_builder.project_name.as_str().into());
         editor.set_cb_project_intro_available(self.c_builder.project_intro_available);
+        editor.set_cb_music_enabled(self.c_builder.music_settings.enabled);
+        editor.set_cb_music_normal_volume((self.c_builder.music_settings.normal_volume * 100.0) as f32);
+        editor.set_cb_music_supporting_volume((self.c_builder.music_settings.supporting_volume * 100.0) as f32);
         editor.set_cb_name_overridden(self.c_builder.name_overridden);
         editor.set_cb_name_preview(self.c_builder.naming_preview().into());
         let selection_profile=self.c_builder_profile("").unwrap_or_default();
@@ -11429,7 +11432,7 @@ impl Studio {
         editor.set_cb_video_keywords(models.cb_video_keywords.clone().into());
         editor.set_cb_image_selection_summary(image_summary.into());editor.set_cb_video_selection_summary(video_summary.into());
         editor.set_cb_videos_enabled(selection_profile.media_selection.as_ref().is_some_and(|s|s.videos_enabled));
-        editor.set_cb_overall_video_ratio(self.prefs.c_builder_video_ratio.unwrap_or(30).min(100) as f32);
+        editor.set_cb_overall_video_ratio(selection_profile.overall_video_percent.or(self.prefs.c_builder_video_ratio).unwrap_or(30).min(100) as f32);
         editor.set_keys_undo(hint("undo").into());
         editor.set_keys_redo(hint("redo").into());
         editor.set_keys_split(hint("split").into());
@@ -14326,8 +14329,7 @@ impl Studio {
     /// A row of a bin card's menu, for the media it was opened on.
     fn c_builder_profile(&self,json:&str)->Result<concat_project::planning::Profile,String> {
         let source=if json.trim().is_empty(){self.c_builder.profile_json.as_str()}else{json};
-        let mut p=if source.trim().is_empty(){Default::default()}else{concat_project::planning::Profile::from_json(source)?};
-        crate::c_builder::simplify_planning(&mut p);Ok(p)
+        if source.trim().is_empty(){Ok(Default::default())}else{concat_project::planning::Profile::from_json(source)}
     }
     pub fn set_c_builder_keyword(&mut self,json:&str,video:bool,keyword:&str,selected:bool,weight:i32) {
         if self.c_builder.scanning{return;}
@@ -14336,7 +14338,14 @@ impl Studio {
         }
         let mut profile=match self.c_builder_profile(json){Ok(p)=>p,Err(e)=>{self.notify(&e,true);return;}};
         let selection=profile.media_selection.get_or_insert_with(Default::default);
-        selection.change_keyword(video,keyword,selected,weight.clamp(0,100) as u32);
+        let normalized_weight=weight.clamp(0,100) as u32;
+        selection.change_keyword(video,keyword,selected,normalized_weight);
+        // change_keyword redistributes the full 100% budget among peers.
+        // Persist the whole resulting allocation, not only the slider's row.
+        let rows=if video{&selection.videos}else{&selection.images};
+        let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
+        overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+        // A deliberate user edit takes precedence over any later background scan completion.
         if !selected { self.c_builder.forget_keyword_weight(video, keyword); }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
@@ -14345,7 +14354,11 @@ impl Studio {
     pub fn equalize_c_builder_keywords(&mut self,json:&str,video:bool) {
         if self.c_builder.scanning{return;}
         let mut profile=match self.c_builder_profile(json){Ok(p)=>p,Err(e)=>{self.notify(&e,true);return;}};
-        profile.media_selection.get_or_insert_with(Default::default).equalize(video);
+        let selection=profile.media_selection.get_or_insert_with(Default::default);
+        selection.equalize(video);
+        let rows=if video{&selection.videos}else{&selection.images};
+        let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
+        overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
@@ -14386,6 +14399,7 @@ impl Studio {
         let selection=profile.media_selection.get_or_insert_with(Default::default);
         selection.normalize();
         selection.videos_enabled=on;
+        self.c_builder.manual_videos_enabled=Some(on);
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
@@ -15883,3 +15897,4 @@ mod tests {
         }
     }
 }
+

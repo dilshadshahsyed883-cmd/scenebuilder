@@ -104,6 +104,10 @@ export global Editor {
     callback cb-clear-intro-folder();
     callback cb-intro-keyword-changed(json:string,keyword:string,selected:bool,weight:int);
     callback cb-equalize-intro-keywords(json:string);
+    in-out property <bool> cb-music-enabled:true;
+    in-out property <float> cb-music-normal-volume:15;
+    in-out property <float> cb-music-supporting-volume:5;
+    callback cb-music-settings-changed(enabled:bool, normal-volume:float, supporting-volume:float);
     in-out property <string> cb-narration;
     in-out property <float> cb-duration;
     in-out property <string> cb-status;
