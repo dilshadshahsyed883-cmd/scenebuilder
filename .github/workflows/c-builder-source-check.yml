@@ -206,7 +206,7 @@ jobs:
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --lib
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib host::live_access_tests
-      - name: Run native C Builder mixed-media and bulk editor regression tests
+      - name: Run native C Builder mixed-media regression tests
         if: steps.native.outputs.builder == 'true'
         working-directory: upstream/src
         run: |
@@ -215,6 +215,10 @@ jobs:
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder_intelligence::tests
+      - name: Additional bulk editor regressions
+        if: steps.native.outputs.builder == 'true' && inputs.targeted_only != true
+        working-directory: upstream/src
+        run: |
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::bulk_presets::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::backdrop::tests
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 presets::tests
