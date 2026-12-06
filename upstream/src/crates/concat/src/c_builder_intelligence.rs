@@ -244,7 +244,8 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         if has_images { alignment.image_scores.insert(keyword.clone(), score); }
         if has_videos { alignment.video_scores.insert(keyword, score); }
     }
-    alignment.matched_groups = alignment.image_scores.len().max(alignment.video_scores.len());
+    alignment.matched_groups = alignment.image_scores.keys().chain(alignment.video_scores.keys())
+        .collect::<BTreeSet<_>>().len();
     alignment
 }
 
