@@ -517,98 +517,44 @@ pub struct NarrationJsonAnalysis {
     pub segments:Vec<NarrationKeywordSegment>,
     pub error:Option<String>,
 }
-fn keyword_normalize(value:&str)->String{
-    value.chars().flat_map(char::to_lowercase).map(|c|if c.is_alphanumeric(){c}else{' '})
-        .collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
-}
-fn edit_distance(a:&str,b:&str)->usize{
-    let mut row=(0..=b.chars().count()).collect::<Vec<_>>();
-    for (i,ca) in a.chars().enumerate(){
-        let mut diagonal=row[0];row[0]=i+1;
-        for (j,cb) in b.chars().enumerate(){
-            let old=row[j+1];row[j+1]=(row[j+1]+1).min(row[j]+1).min(diagonal+usize::from(ca!=cb));diagonal=old;
-        }
-    } row[b.chars().count()]
-}
-fn phonetic_code(word:&str)->String{
-    let mut chars=word.chars().filter(|c|c.is_ascii_alphabetic());
-    let Some(first)=chars.next() else{return String::new()};
-    let mut code=String::new();code.push(first.to_ascii_uppercase());
-    let mut previous=match first.to_ascii_lowercase(){'b'|'f'|'p'|'v'=>1,'c'|'g'|'j'|'k'|'q'|'s'|'x'|'z'=>2,'d'|'t'=>3,'l'=>4,'m'|'n'=>5,'r'=>6,_=>0};
-    for ch in chars{
-        let digit=match ch.to_ascii_lowercase(){'b'|'f'|'p'|'v'=>1,'c'|'g'|'j'|'k'|'q'|'s'|'x'|'z'=>2,'d'|'t'=>3,'l'=>4,'m'|'n'=>5,'r'=>6,_=>0};
-        if digit!=0&&digit!=previous{code.push(char::from_digit(digit,10).unwrap());}
-        previous=digit;
-        if code.len()==4{break;}
-    }
-    while code.len()<4{code.push('0');}code
-}
-fn abbreviation_matches(caption_words:&[&str],group_words:&[&str])->bool{
-    if group_words.len()<2||caption_words.len()<2{return false;}
-    let acronym=group_words.iter().filter_map(|w|w.chars().next()).collect::<String>();
-    let initials=caption_words.iter().map(|w|w.chars().next().unwrap_or_default()).collect::<String>();
-    caption_words.iter().any(|w|*w==acronym)
-        || (acronym.len()>=2&&initials.contains(&acronym))
-}
-fn caption_matches_group(caption:&str,group:&str)->bool{
-    let c=keyword_normalize(caption);let g=keyword_normalize(group);
-    if c.is_empty()||g.is_empty(){return false;}
-    let words=c.split_whitespace().collect::<Vec<_>>();
-    let parts=g.split_whitespace().collect::<Vec<_>>();
-    if parts.is_empty(){return false;}
-    if words.windows(parts.len()).any(|w|w.iter().zip(parts.iter()).all(|(a,b)|a==b)){return true;}
-    if abbreviation_matches(&words,&parts){return true;}
-    if parts.len()==1&&parts[0].len()>=5{
-        return words.iter().any(|word|{
-            if word.len()<5{return false;}
-            let limit=if parts[0].len()>=8{2}else{1};
-            edit_distance(word,parts[0])<=limit||phonetic_code(word)==phonetic_code(parts[0])
-        });
-    }
-    false
+fn caption_matches_group(caption:&str,group:&str)->bool {
+    crate::c_builder_intelligence::caption_matches_group(caption,group)
 }
 pub fn analyze_narration_json(audio:&Path,duration:f64,available_groups:&[String])->NarrationJsonAnalysis{
     let json_path=audio.with_extension("json");
     let mut result=NarrationJsonAnalysis{status:"Failed".into(),json_path:json_path.to_string_lossy().into_owned(),..Default::default()};
-    let run=(||->Result<(),String>{
-        if !duration.is_finite()||duration<=0.0{return Err("Narration duration is invalid".into());}
-        let metadata=fs::symlink_metadata(&json_path).map_err(|e|format!("Matching narration JSON not found: {e}"))?;
-        if metadata.file_type().is_symlink()||!metadata.is_file(){return Err("Matching narration JSON must be a regular file".into());}
-        let bytes=fs::read(&json_path).map_err(|e|format!("Could not read narration JSON: {e}"))?;
-        let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|format!("Narration JSON is invalid: {e}"))?;
-        let segments=value.get("segments").and_then(serde_json::Value::as_array)
-            .or_else(||value.get("cues").and_then(serde_json::Value::as_array))
-            .or_else(||value.as_array()).ok_or("Narration JSON has no segments/cues array")?;
-        if segments.is_empty(){return Err("Narration JSON contains no caption segments".into());}
-        let mut previous_start=0.0f64;let mut previous_end=0.0f64;
-        let mut ids=true;
-        for (index,row) in segments.iter().enumerate(){
-            let time=|seconds:&str,millis:&str|row.get(seconds).and_then(serde_json::Value::as_f64)
-                .or_else(||row.get(millis).and_then(serde_json::Value::as_f64).map(|v|v/1000.0));
-            let start=time("start","startMs").ok_or_else(||format!("Segment {index} has no start timestamp"))?;
-            let end=time("end","endMs").ok_or_else(||format!("Segment {index} has no end timestamp"))?;
-            if !start.is_finite()||!end.is_finite()||start<0.0||end<=start||start<previous_start||end<previous_end||end>duration+0.25{
-                return Err(format!("Segment {index} has invalid, unordered or out-of-range timestamps"));
+    match crate::c_builder_intelligence::load_for_audio(audio,duration) {
+        Ok(Some(parsed)) => {
+            for segment in &parsed.segments {
+                let keywords=available_groups.iter()
+                    .filter(|group|crate::c_builder_intelligence::caption_matches_group(&segment.text,group))
+                    .cloned().collect::<Vec<_>>();
+                result.segments.push(NarrationKeywordSegment {
+                    id:segment.id.clone(),
+                    start:segment.start_us as f64/1_000_000.0,
+                    end:segment.end_us as f64/1_000_000.0,
+                    caption:segment.text.clone(),
+                    keywords:keywords.clone(),
+                });
+                for keyword in keywords {
+                    if let Some(existing)=result.master_keywords.iter_mut().find(|item|item.keyword==keyword) {
+                        existing.frequency+=1;
+                        existing.segment_ids.push(segment.id.clone());
+                    } else {
+                        result.master_keywords.push(NarrationKeyword {
+                            keyword,frequency:1,segment_ids:vec![segment.id.clone()],
+                        });
+                    }
+                }
             }
-            let segment_id=row.get("id").or_else(||row.get("segmentId")).map(|v|v.as_str().map(str::to_owned).unwrap_or_else(||v.to_string()));
-            if segment_id.is_none(){ids=false;}
-            let caption=row.get("text").or_else(||row.get("caption")).or_else(||row.get("content"))
-                .and_then(serde_json::Value::as_str).unwrap_or("");
-            if caption.trim().is_empty(){return Err(format!("Segment {index} has no caption text"));}
-            let id=segment_id.unwrap_or_else(||format!("segment-{}",index+1));
-            let keywords=available_groups.iter().filter(|group|caption_matches_group(caption,group))
-                .cloned().collect::<Vec<_>>();
-            result.segments.push(NarrationKeywordSegment{id:id.clone(),start,end,caption:caption.to_owned(),keywords:keywords.clone()});
-            for keyword in keywords{
-                if let Some(existing)=result.master_keywords.iter_mut().find(|item|item.keyword==keyword){
-                    existing.frequency+=1;existing.segment_ids.push(id.clone());
-                }else{result.master_keywords.push(NarrationKeyword{keyword,frequency:1,segment_ids:vec![id.clone()]});}
-            }
-            result.caption_count+=1;previous_start=start;previous_end=end;
+            result.segment_count=parsed.segments.len();
+            result.caption_count=parsed.segments.len();
+            result.has_segment_ids=parsed.has_segment_ids;
+            result.status="Completed".into();
         }
-        result.segment_count=segments.len();result.has_segment_ids=ids;Ok(())
-    })();
-    match run{Ok(())=>result.status="Completed".into(),Err(error)=>{result.status="Failed".into();result.error=Some(error);}}
+        Ok(None)=>result.error=Some("Matching narration JSON not found".into()),
+        Err(error)=>result.error=Some(error),
+    }
     result
 }
 pub fn narration_seconds(path: &Path) -> Result<f64, String> {
