@@ -365,7 +365,7 @@ impl Snapshot {
             let r=c_builder::scan(root,&scratch.0.join("supporting.json"),|_,_|{})?;
             (r.assets,r.failures.len())
         }else{(Vec::new(),0)};
-        let supporting_assigned=validate_supporting_json(&transcript(&json_path)?.0,duration,supporting.as_deref(),&supporting_assets)?;
+        let supporting_assigned=validate_supporting_json(&transcript,duration,supporting.as_deref(),&supporting_assets)?;
         let protected=existing_sources(&desktop)?;
         normal.assets.retain(|a|!protected.contains(Path::new(&a.path)));
         intros.retain(|a|!protected.contains(Path::new(&a.path)));
