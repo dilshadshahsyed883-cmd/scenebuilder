@@ -627,6 +627,26 @@ fn direct_child_file(parent: &Path, name: &str, required: bool) -> Result<Option
     }
     Ok(Some(actual))
 }
+/// Locate the one shared background-music file at
+/// Desktop/Scene builder/music/music.mp3. Absence is intentionally non-fatal.
+pub fn shared_music_folder(desktop: &Path) -> Result<Option<PathBuf>, String> {
+    let desktop = match desktop.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let Some(library) = direct_child_dir(&desktop, "Scene builder")? else { return Ok(None); };
+    direct_child_dir(&library, "music")
+}
+pub fn shared_background_music_path(desktop: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(folder) = shared_music_folder(desktop)? else { return Ok(None); };
+    direct_child_file(&folder, "music.mp3", false)
+}
+pub fn load_shared_background_music(desktop: &Path) -> Result<Option<IntroAudio>, String> {
+    shared_background_music_path(desktop)?
+        .map(|path| probe_intro_audio(&path))
+        .transpose()
+}
 pub fn project_intro_slug(project_name: &str) -> String {
     let mut slug = String::new();
     let mut separator = false;
@@ -980,6 +1000,38 @@ mod tests {
         let metadata=fs::metadata(path).unwrap();
         IntroAudio {path:path.canonicalize().unwrap().to_string_lossy().into_owned(),duration,
             size:metadata.len(),modified_ns:stamp(&metadata),audio_codec:Some("aac".into())}
+    }
+    #[test]
+    fn shared_music_is_optional_and_uses_one_exact_shared_location() {
+        let desktop=std::env::temp_dir().join(format!("c-builder-shared-music-{}",random_seed()));
+        assert_eq!(shared_background_music_path(&desktop).unwrap(),None);
+        let folder=desktop.join("Scene builder").join("music");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(shared_background_music_path(&desktop).unwrap(),None);
+        let music=folder.join("music.mp3");
+        fs::write(&music,b"placeholder").unwrap();
+        assert_eq!(shared_background_music_path(&desktop).unwrap(),Some(music.canonicalize().unwrap()));
+        fs::remove_file(&music).unwrap();
+        fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn shared_music_rejects_symlinked_music_folder_and_file() {
+        #[cfg(unix)] {
+            use std::os::unix::fs::symlink;
+            let desktop=std::env::temp_dir().join(format!("c-builder-shared-music-link-{}",random_seed()));
+            let external=desktop.join("external");
+            fs::create_dir_all(&external).unwrap();
+            let library=desktop.join("Scene builder");
+            fs::create_dir_all(&library).unwrap();
+            symlink(&external,library.join("music")).unwrap();
+            assert!(shared_background_music_path(&desktop).is_err());
+            fs::remove_file(library.join("music")).unwrap();
+            let folder=library.join("music");fs::create_dir_all(&folder).unwrap();
+            let outside=external.join("music.mp3");fs::write(&outside,b"placeholder").unwrap();
+            symlink(&outside,folder.join("music.mp3")).unwrap();
+            assert!(shared_background_music_path(&desktop).is_err());
+            fs::remove_dir_all(&desktop).unwrap();
+        }
     }
     #[test]
     fn project_intro_slug_is_lowercase_and_project_specific() {
