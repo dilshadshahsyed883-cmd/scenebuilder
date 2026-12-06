@@ -4,6 +4,20 @@ on:
   push:
     branches:
       - supporting-clips
+  workflow_call:
+    inputs:
+      native_only:
+        type: boolean
+        default: false
+      native_stages:
+        type: string
+        default: 'compile,mcp,builder'
+      full_native_check:
+        type: boolean
+        default: true
+      targeted_only:
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       native_only:
@@ -106,12 +120,12 @@ jobs:
       - name: Validate C Builder linked sliders and planning form contracts
         run: python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
       - name: Validate Animations tab and Captions UI source contracts
-        if: steps.scope.outputs.ui_only != 'true' || steps.scope.outputs.animation == 'true'
+        if: inputs.targeted_only != true && (steps.scope.outputs.ui_only != 'true' || steps.scope.outputs.animation == 'true')
         run: python3 upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
 
   rust-and-slint-typecheck:
     needs: syntax-and-contract
-    if: always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_native_check == true)) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
+    if: always() && (github.event_name == 'push' || inputs.full_native_check == true) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
