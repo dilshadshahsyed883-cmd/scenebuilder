@@ -123,6 +123,21 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
     }
     Ok(rows.len())
 }
+
+fn supporting_placements(value:&Value,folder:Option<&Path>,assets:&[Asset])->Result<Vec<c_builder::SupportingPlacement>,String>{
+ let Some(rows)=value.get("supportingClips").and_then(Value::as_array) else{return Ok(Vec::new())};
+ if rows.is_empty(){return Ok(Vec::new());} let folder=folder.ok_or("Supporting folder missing")?;
+ let segments=value.get("segments").and_then(Value::as_array).or_else(||value.get("cues").and_then(Value::as_array)).or_else(||value.as_array()).ok_or("Transcript segments missing")?;
+ let mut out=Vec::new(); for row in rows{
+  let name=row["mediaFilename"].as_str().ok_or("mediaFilename missing")?;
+  let asset=assets.iter().find(|a|Path::new(&a.path).strip_prefix(folder).ok().is_some_and(|p|p.to_string_lossy().replace('\\',"/").eq_ignore_ascii_case(name))).ok_or("Supporting asset missing")?.clone();
+  let start=row["sourceStartSeconds"].as_f64().ok_or("sourceStartSeconds missing")?;
+  let end=row["sourceEndSeconds"].as_f64().ok_or("sourceEndSeconds missing")?;
+  let index=row["placement"]["segmentIndex"].as_u64().ok_or("segmentIndex missing")? as usize;
+  let seg=&segments[index];let anchor=seg["end"].as_f64().or_else(||seg["endMs"].as_f64().map(|v|v/1000.0)).ok_or("Segment end missing")?;
+  out.push(c_builder::SupportingPlacement{asset,media_filename:name.into(),source_start_us:(start*1e6).round() as u64,source_end_us:(end*1e6).round() as u64,segment_index:index,anchor_us:(anchor*1e6).round() as u64});
+ } Ok(out)
+}
 fn stories(dir:&Path)->Result<Vec<String>,String>{
     let mut result=Vec::new();
     for e in fs::read_dir(dir).map_err(err)? {
@@ -396,63 +411,46 @@ impl Snapshot {
     }
     pub fn generate(&self,revision:&str,seconds:u32,ids:&[usize],profile:Option<Profile>)->Result<Value,String>{
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
-        if self.narration.canonicalize().map_err(err)?!=self.narration || file_stamp(&self.narration)?!=self.audio_stamp
-            || self.json_path.canonicalize().map_err(err)?!=self.json_path || transcript(&self.json_path)?.1!=self.transcript_hash {
-            return Err("Narration changed; inspect again".into());
-        }
-        for a in &self.assets{assert_asset(a,&self.media)?;}
-        if let Some(root)=&self.intro{for a in &self.intros{assert_asset(a,root)?;}}
+        if self.narration.canonicalize().map_err(err)?!=self.narration||file_stamp(&self.narration)?!=self.audio_stamp
+            ||self.json_path.canonicalize().map_err(err)?!=self.json_path||transcript(&self.json_path)?.1!=self.transcript_hash{return Err("Narration changed; inspect again".into());}
+        for a in &self.assets{assert_asset(a,&self.media)?;} if let Some(root)=&self.intro{for a in &self.intros{assert_asset(a,root)?;}}
         if let Some(root)=&self.supporting{for a in &self.supporting_assets{assert_asset(a,root)?;}}
-        if validate_supporting_json(&transcript(&self.json_path)?.0,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned {
-            return Err("Supporting placement JSON changed; inspect again".into());
-        }
+        let (value,hash)=transcript(&self.json_path)?;if hash!=self.transcript_hash{return Err("Narration JSON changed; inspect again".into());}
+        if validate_supporting_json(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned{return Err("Supporting JSON changed; inspect again".into());}
         let (p,selected)=intro_plan(profile.unwrap_or_else(||self.profile.clone()),self.duration,seconds,ids,&self.intros)?;
-        let (shots,summary)=c_builder::plan_profile_with_intro(&self.assets,Some(&selected),self.duration,"","",&p)?;
-        verify_pools(&shots,p.video_intro_seconds,&selected,&self.assets)?;
-        let protected=existing_sources(&self.desktop)?;
-        if shots.iter().any(|s|protected.contains(Path::new(&s.asset.path))){
-            return Err("Existing project now references a selected source; inspect again".into());
-        }
-        let library=direct_dir(&self.desktop,"Scene builder")?;
-        let output=library.join("Projects");
+        let (base,base_summary)=c_builder::plan_profile_with_intro(&self.assets,Some(&selected),self.duration,"","",&p)?;
+        verify_pools(&base,p.video_intro_seconds,&selected,&self.assets)?;
+        let placements=supporting_placements(&value,self.supporting.as_deref(),&self.supporting_assets)?;
+        let assembly=if placements.is_empty(){None}else{Some(c_builder::assemble_supporting_clips(&base,self.duration,&placements)?)};
+        let shots=assembly.as_ref().map(|a|a.shots.as_slice()).unwrap_or(base.as_slice());
+        let summary=assembly.as_ref().map_or(base_summary.clone(),|a|format!("{base_summary}\nSupporting clips: {}; added {:.2}s; main section {:.2}s.",a.placements.len(),a.supporting_duration_us() as f64/1e6,a.total_duration_us as f64/1e6));
+        let protected=existing_sources(&self.desktop)?;if shots.iter().any(|s|protected.contains(Path::new(&s.asset.path))){return Err("Selected media is already used by another project".into());}
+        let library=direct_dir(&self.desktop,"Scene builder")?;let output=library.join("Projects");
         match fs::create_dir(&output){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
         let output=direct_dir(&library,"Projects")?;
-        let json_name="narration.captions.json";
-        let (value,hash)=transcript(&self.json_path)?;
-        if hash!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
-        let prepared=PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,
-            input:self.json_path.clone(),transcript_hash:hash};
+        let prepared=PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,input:self.json_path.clone(),transcript_hash:hash};
         let source_clip_id=c_builder::main_narration_clip_id(shots.len(),self.project_intro.as_ref());
-        let project=c_builder::write_native_with_project_intro_and_sidecars(&shots,&self.narration,self.duration,&output,&self.story,Some(&p),
-            self.project_intro.as_ref(),|folder|prepared.write(&self.narration,folder,&source_clip_id))?;
-        // Use the same journaled relocation as GUI C Builder. Only actual
-        // selected visual sources are consumed; narration remains in place.
-        // Each pool is independently recoverable, and a failed second pool
-        // must not conceal a successful first pool.
-        let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path))
-            .filter(|p|p.starts_with(&self.media)).collect::<BTreeSet<_>>().into_iter().collect();
-        let intro:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path))
-            .filter(|p|self.intro.as_ref().is_some_and(|root|p.starts_with(root)))
-            .collect::<BTreeSet<_>>().into_iter().collect();
-        let mut moved=0usize;
-        let archive=(||->Result<(),String>{
-            if !normal.is_empty(){
-                moved+=crate::c_builder_used::relocate_used(&self.media,&project,&normal)?.entries.len();
-            }
-            if let Some(root)=self.intro.as_ref().filter(|_|!intro.is_empty()){
-                moved+=crate::c_builder_used::relocate_used(root,&project,&intro)?.entries.len();
-            }
-            Ok(())
-        })();
-        let archived=archive.is_ok()&&moved==normal.len()+intro.len();
-        Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":source_clip_id,
-            "narrationJson":json_name,"narrationJsonError":Value::Null,
-            "projectIntroSeconds":self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),
-            "introSeconds":p.video_intro_seconds,
-            "introFallback":seconds>0&&p.video_intro_seconds==0,"durationSeconds":self.duration,
-            "shotCount":shots.len(),"summary":summary,"verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,
-            "usedMediaExpectedCount":normal.len()+intro.len(),"usedMediaError":archive.err()}))
+        let total=self.duration+assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6);
+        let project=c_builder::write_native_with_supporting_and_sidecars(shots,&self.narration,total,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),
+            |folder|prepared.write(&self.narration,folder,&source_clip_id))?;
+        let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|p.starts_with(&self.media)).collect::<BTreeSet<_>>().into_iter().collect();
+        let intro:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.intro.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
+        let support:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.supporting.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
+        let mut moved=0usize;let archive=(||->Result<(),String>{
+            if !normal.is_empty(){moved+=crate::c_builder_used::relocate_used(&self.media,&project,&normal)?.entries.len();}
+            if let Some(r)=self.intro.as_ref().filter(|_|!intro.is_empty()){moved+=crate::c_builder_used::relocate_used(r,&project,&intro)?.entries.len();}
+            if let Some(r)=self.supporting.as_ref().filter(|_|!support.is_empty()){moved+=crate::c_builder_used::relocate_used(r,&project,&support)?.entries.len();}
+            Ok(())})();
+        let expected=normal.len()+intro.len()+support.len();let archived=archive.is_ok()&&moved==expected;
+        Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":source_clip_id,"narrationJson":"narration.captions.json",
+            "narrationJsonError":Value::Null,"projectIntroSeconds":self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),
+            "introSeconds":p.video_intro_seconds,"introFallback":seconds>0&&p.video_intro_seconds==0,
+            "durationSeconds":total+self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),"narrationDurationSeconds":self.duration,
+            "supportingDurationSeconds":assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6),
+            "supportingClipCount":assembly.as_ref().map_or(0,|a|a.placements.len()),"shotCount":shots.len(),"summary":summary,
+            "verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,"usedMediaExpectedCount":expected,"usedMediaError":archive.err()}))
     }
+
 }
 fn intro_plan(mut p:Profile,duration:f64,seconds:u32,ids:&[usize],pool:&[Asset])->Result<(Profile,Vec<Asset>),String>{
     if f64::from(seconds)>(duration/3.0).floor(){return Err("Intro exceeds one third of narration".into());}
