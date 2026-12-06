@@ -1727,6 +1727,37 @@ pub struct State {
     /// C Builder's new-project background music controls.
     pub music_settings: BackgroundMusicSettings,
 }
+fn merge_manual_keyword_overrides(
+    automatic:&mut BTreeMap<String,concat_project::planning::KeywordSelection>,
+    manual:&BTreeMap<String,concat_project::planning::KeywordSelection>,
+)->Result<(),String>{
+    use concat_project::planning::KeywordSelection;
+    if manual.is_empty(){return Ok(());}
+    let fixed_total:u32=manual.values().filter(|row|row.selected).map(|row|row.weight).sum();
+    if fixed_total>100{return Err("Manual keyword percentages exceed the 100% budget".into());}
+    let mut weighted=automatic.iter().filter(|(keyword,row)|row.selected&&row.weight>0&&!manual.contains_key(*keyword))
+        .map(|(keyword,row)|(keyword.clone(),row.weight)).collect::<Vec<_>>();
+    for (keyword,row) in manual { automatic.insert(keyword.clone(),row.clone()); }
+    let budget=100-fixed_total;
+    let total:u128=weighted.iter().map(|(_,weight)|*weight as u128).sum();
+    if weighted.is_empty()||total==0{return Ok(());}
+    let mut allocated=0_u32;
+    let mut shares=weighted.iter().map(|(keyword,weight)|{
+        let numerator=budget as u128*(*weight as u128);
+        let base=(numerator/total) as u32;
+        allocated+=base;
+        (keyword.clone(),base,numerator%total)
+    }).collect::<Vec<_>>();
+    let mut order=(0..shares.len()).collect::<Vec<_>>();
+    order.sort_by(|a,b|shares[*b].2.cmp(&shares[*a].2).then_with(||shares[*a].0.cmp(&shares[*b].0)));
+    for index in order.into_iter().take((budget-allocated) as usize){shares[index].1+=1;}
+    for (keyword,weight,_) in shares {
+        automatic.insert(keyword,KeywordSelection{selected:true,weight});
+    }
+    weighted.clear();
+    Ok(())
+}
+
 impl State {
     pub fn apply_intro_report(&mut self, report: ScanReport) {
         let mut totals = BTreeMap::<String, usize>::new();
@@ -1766,12 +1797,8 @@ impl State {
             .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled);
         let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
         // Automatic percentages are defaults; explicit user choices always win.
-        for (keyword, override_row) in &self.manual_image_overrides {
-            selection.images.insert(keyword.clone(), override_row.clone());
-        }
-        for (keyword, override_row) in &self.manual_video_overrides {
-            selection.videos.insert(keyword.clone(), override_row.clone());
-        }
+        merge_manual_keyword_overrides(&mut selection.images,&self.manual_image_overrides)?;
+        merge_manual_keyword_overrides(&mut selection.videos,&self.manual_video_overrides)?;
         let matched = alignment.matched_groups;
         let mut profile = current;
         profile.media_selection = Some(selection);
