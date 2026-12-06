@@ -14400,7 +14400,6 @@ impl Studio {
         let selection=profile.media_selection.get_or_insert_with(Default::default);
         selection.normalize();
         selection.videos_enabled=on;
-        self.c_builder.auto_selection_applied=true;
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
