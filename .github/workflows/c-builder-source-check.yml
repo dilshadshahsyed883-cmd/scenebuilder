@@ -1,6 +1,9 @@
 name: C Builder source verification (no EXE)
 
 on:
+  push:
+    branches:
+      - supporting-clips
   workflow_dispatch:
     inputs:
       native_only:
@@ -34,8 +37,8 @@ jobs:
       - name: Select source checks from changed paths
         id: scope
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
         with:
@@ -108,7 +111,7 @@ jobs:
 
   rust-and-slint-typecheck:
     needs: syntax-and-contract
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.full_native_check == true && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
+    if: always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_native_check == true)) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -129,7 +132,7 @@ jobs:
       - name: Validate selected native stages
         id: native
         env:
-          NATIVE_STAGES: ${{ inputs.native_stages }}
+          NATIVE_STAGES: ${{ inputs.native_stages || 'compile,mcp,builder,features,gui' }}
         run: |
           python3 - <<'PY'
           import os
