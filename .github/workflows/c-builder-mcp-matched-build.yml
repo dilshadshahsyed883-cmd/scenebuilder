@@ -1,0 +1,78 @@
+name: C Builder and MCP verification then matched build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/c-builder-mcp-matched-build.yml']
+permissions:
+  contents: read
+  actions: read
+  packages: write
+concurrency:
+  group: concat-windows-main
+  cancel-in-progress: false
+jobs:
+  verify:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/c-builder-source-check.yml
+    with:
+      native_only: false
+      native_stages: compile,mcp,builder
+      full_native_check: true
+      targeted_only: true
+  native-editor-windows:
+    needs: [verify]
+    uses: ./.github/workflows/concat-windows-exe-engine.yml
+    with:
+      build_gpu: true
+      exe_only: false
+
+  gpu-image:
+    name: Build matching GPU image
+    needs: [native-editor-windows]
+    if: needs.native-editor-windows.outputs.matching == 'true' && needs.native-editor-windows.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/concat-salad-candidate.yml
+    with:
+      from_windows: true
+
+  matching-artifacts:
+    name: Mandatory exact-SHA EXE and GPU compatibility
+    needs: [native-editor-windows, gpu-image]
+    if: always() && needs.native-editor-windows.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require successful Windows package and GPU image
+        env:
+          NATIVE_RESULT: ${{ needs.native-editor-windows.result }}
+          GPU_RESULT: ${{ needs.gpu-image.result }}
+        run: |
+          set -euo pipefail
+          test "$NATIVE_RESULT" = success
+          test "$GPU_RESULT" = success
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: SceneBuilder-Windows-compatibility-metadata
+          path: windows-metadata
+      - uses: actions/download-artifact@v4
+        with:
+          name: SceneBuilder-Salad-image-reference
+          path: gpu-metadata
+      - name: Require matching GPU smoke, immutable digest and render contract
+        run: python3 tools/verify_matching_release.py windows-metadata/release-metadata.json gpu-metadata/image-reference.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SceneBuilder-matching-compatibility
+          path: matching-release.json
+          if-no-files-found: error
+          retention-days: 3
