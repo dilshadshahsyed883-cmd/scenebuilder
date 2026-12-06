@@ -156,6 +156,8 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('c_builder_project_intro_available', self.lib)
         self.assertIn('project_intro.as_ref()', self.lib)
         self.assertIn('project-intro-available', self.pane)
+        self.assertIn('cb-project-intro-available', self.editor)
+        self.assertIn('project-intro-available:Editor.cb-project-intro-available', self.home)
         self.assertIn('set_cb_project_intro_available', self.studio)
 
     def test_keyword_reset_only_after_verified_archive(self):

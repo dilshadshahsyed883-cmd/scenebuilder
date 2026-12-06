@@ -164,6 +164,9 @@ pub fn scan_intro_root(folder: &Path, cache_path: &Path, progress: impl FnMut(us
 }
 fn scan_filtered(folder: &Path, cache_path: &Path, mut progress: impl FnMut(usize, usize), videos_only:bool, direct_only:bool) -> Result<ScanReport, String> {
     let root = folder.canonicalize().map_err(|e| e.to_string())?;
+    if !direct_only && is_project_intro_path(&root) {
+        return Err("Project-specific intro folders cannot be scanned as shared intro libraries".into());
+    }
     let excluded=crate::c_builder_used::excluded_paths(&root)?;
     let collected=if direct_only{collect_direct(&root)?}else{collect(&root)?};
     let files:Vec<_>=collected.into_iter().filter(|p|!excluded.contains(p) && (!videos_only || matches!(p.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase().as_str(),"mp4"|"m4v"|"mov"|"mkv"|"webm"|"avi"))).collect();

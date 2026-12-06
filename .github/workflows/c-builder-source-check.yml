@@ -74,8 +74,9 @@ jobs:
                   'c_builder_load_project_intro', 'c_builder_project_intro_available'],
             studio: ['pub c_builder:', 'set_cb_media_folder(', 'set_cb_scan_done(', 'set_cb_project_intro_available('],
             ui: ['Media Library', 'Timeline Builder', 'Generate Native Concat Timeline', 'project-intro-available'],
-            home: ['CBuilderPane', 'Editor.cb-import-folder()', 'Editor.cb-generate-project('],
-            editor: ['callback cb-import-folder()', 'callback cb-generate-project('],
+            home: ['CBuilderPane', 'Editor.cb-import-folder()', 'Editor.cb-generate-project(',
+                   'project-intro-available:Editor.cb-project-intro-available'],
+            editor: ['callback cb-import-folder()', 'callback cb-generate-project(', 'cb-project-intro-available'],
             seat: ['Editor.cb-import-folder()', 'Editor.cb-generate-project('],
           }
           for content, needles in required.items():
