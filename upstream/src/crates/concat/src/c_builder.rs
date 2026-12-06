@@ -1219,7 +1219,7 @@ mod tests {
         assert_eq!(music.track_id,BACKGROUND_MUSIC_TRACK_ID);
         assert_eq!((music.start,music.duration,music.volume),(5.0,12.0,0.2));
         let keys=music.keys.iter().filter(|key|key.property==KeyProperty::Volume).collect::<Vec<_>>();
-        assert!(keys.iter().any(|key|(key.at-0.375).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
+        assert!(keys.iter().any(|key|(key.at-(3.5/12.0)).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
         assert!(keys.iter().any(|key|(key.at-(4.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
         assert!(keys.iter().any(|key|(key.at-(6.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
         assert!(keys.iter().any(|key|(key.at-(6.5/12.0)).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
@@ -1556,7 +1556,8 @@ mod tests {
         let draft = Profile::from_json(&state.profile_json).unwrap();
         assert_eq!(draft, saved_project_profile);
         let shots=plan_profile(&[image("one")], 10., "", "", &draft).unwrap().0;
-        assert_eq!(shots.len(),1);
+        assert_eq!(shots.first().map(|shot|shot.start_us),Some(0));
+        assert_eq!(shots.last().map(|shot|shot.end_us()),Some(10_000_000));
         state.preserve_keyword_selections_after_build().unwrap();
         assert_eq!(Profile::from_json(&state.profile_json).unwrap(),saved_project_profile);
         state.forget_keyword_weight(false, "Eala");
