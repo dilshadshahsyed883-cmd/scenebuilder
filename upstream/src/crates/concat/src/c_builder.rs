@@ -1458,7 +1458,7 @@ mod tests {
         selection.videos.insert("Other".into(), KeywordSelection { selected: false, weight: 0 });
         let saved_project_profile = profile.clone();
         let mut state = State { profile_json: serde_json::to_string(&profile).unwrap(), ..Default::default() };
-        state.reset_keyword_selections_after_build().unwrap();
+        state.preserve_keyword_selections_after_build().unwrap();
         assert_eq!(state.remembered_keyword_weight(false, "Eala"), 40);
         assert_eq!(state.remembered_keyword_weight(false, "Osaka"), 60);
         assert_eq!(state.remembered_keyword_weight(true, "Eala"), 100);
@@ -1467,7 +1467,7 @@ mod tests {
         assert_eq!(draft, saved_project_profile);
         let shots=plan_profile(&[image("one")], 10., "", "", &draft).unwrap().0;
         assert_eq!(shots.len(),1);
-        state.reset_keyword_selections_after_build().unwrap();
+        state.preserve_keyword_selections_after_build().unwrap();
         assert_eq!(Profile::from_json(&state.profile_json).unwrap(),saved_project_profile);
         state.forget_keyword_weight(false, "Eala");
         assert_eq!(state.remembered_keyword_weight(false, "Eala"), 0);
@@ -1519,7 +1519,7 @@ mod tests {
         assert_eq!(selected["Jalen Hurts"],KeywordSelection{selected:true,weight:35});
         assert_eq!(selected["Eagles"],KeywordSelection{selected:true,weight:65});
         assert_eq!(selected["Chiefs"],KeywordSelection{selected:false,weight:0});
-        state.reset_keyword_selections_after_build().unwrap();
+        state.preserve_keyword_selections_after_build().unwrap();
         let regenerated=Profile::from_json(&state.profile_json).unwrap();
         let regenerated_selection=regenerated.media_selection.unwrap();
         let rows=&regenerated_selection.images;
@@ -1892,7 +1892,7 @@ impl State {
 
     /// Keep automatic percentages and manual overrides intact after generation.
     /// Used-media archival changes inventory, not the user's next-run selection policy.
-    pub fn reset_keyword_selections_after_build(&mut self) -> Result<(), String> {
+    pub fn preserve_keyword_selections_after_build(&mut self) -> Result<(), String> {
         let mut profile = if self.profile_json.trim().is_empty() {
             concat_project::planning::Profile::default()
         } else {
