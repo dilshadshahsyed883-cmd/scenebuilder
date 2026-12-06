@@ -492,6 +492,15 @@ mod tests {
         assert!(selection.videos.values().all(|row|row.selected));
     }
     #[test]
+    fn automatic_percentages_are_deterministic_and_sum_to_one_hundred() {
+        let scores=BTreeMap::from([("A".to_owned(),1),("B".to_owned(),2),("C".to_owned(),3)]);
+        let first=percentages(&scores);
+        let second=percentages(&scores);
+        assert_eq!(first,second);
+        assert_eq!(first,BTreeMap::from([("A".to_owned(),17),("B".to_owned(),33),("C".to_owned(),50)]));
+        assert_eq!(first.values().sum::<u32>(),100);
+    }
+    #[test]
     fn alignment_respects_manual_deselection_and_video_enable_switch(){
         let alignment=KeywordAlignment{
             segments:vec![AlignedSegment{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
