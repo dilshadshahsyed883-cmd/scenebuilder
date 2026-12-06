@@ -14347,7 +14347,6 @@ impl Studio {
         let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
         overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
         // A deliberate user edit takes precedence over any later background scan completion.
-        self.c_builder.auto_selection_applied=true;
         if !selected { self.c_builder.forget_keyword_weight(video, keyword); }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
