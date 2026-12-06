@@ -504,16 +504,42 @@ fn edit_distance(a:&str,b:&str)->usize{
         }
     } row[b.chars().count()]
 }
+fn phonetic_code(word:&str)->String{
+    let mut chars=word.chars().filter(|c|c.is_ascii_alphabetic());
+    let Some(first)=chars.next() else{return String::new()};
+    let mut code=String::new();code.push(first.to_ascii_uppercase());
+    let mut previous=match first.to_ascii_lowercase(){'b'|'f'|'p'|'v'=>1,'c'|'g'|'j'|'k'|'q'|'s'|'x'|'z'=>2,'d'|'t'=>3,'l'=>4,'m'|'n'=>5,'r'=>6,_=>0};
+    for ch in chars{
+        let digit=match ch.to_ascii_lowercase(){'b'|'f'|'p'|'v'=>1,'c'|'g'|'j'|'k'|'q'|'s'|'x'|'z'=>2,'d'|'t'=>3,'l'=>4,'m'|'n'=>5,'r'=>6,_=>0};
+        if digit!=0&&digit!=previous{code.push(char::from_digit(digit,10).unwrap());}
+        previous=digit;
+        if code.len()==4{break;}
+    }
+    while code.len()<4{code.push('0');}code
+}
+fn abbreviation_matches(caption_words:&[&str],group_words:&[&str])->bool{
+    if group_words.len()<2||caption_words.len()<2{return false;}
+    let acronym=group_words.iter().filter_map(|w|w.chars().next()).collect::<String>();
+    let initials=caption_words.iter().map(|w|w.chars().next().unwrap_or_default()).collect::<String>();
+    caption_words.iter().any(|w|*w==acronym)
+        || (acronym.len()>=2&&initials.contains(&acronym))
+}
 fn caption_matches_group(caption:&str,group:&str)->bool{
     let c=keyword_normalize(caption);let g=keyword_normalize(group);
     if c.is_empty()||g.is_empty(){return false;}
-    if c.split_whitespace().collect::<Vec<_>>().windows(g.split_whitespace().count()).any(|w|w.join(" ")==g){return true;}
     let words=c.split_whitespace().collect::<Vec<_>>();
     let parts=g.split_whitespace().collect::<Vec<_>>();
-    parts.len()==1&&parts[0].len()>=5&&words.iter().any(|w|{
-        let limit=if parts[0].len()>=8{2}else{1};
-        edit_distance(w,parts[0])<=limit
-    })
+    if parts.is_empty(){return false;}
+    if words.windows(parts.len()).any(|w|w.iter().zip(parts.iter()).all(|(a,b)|a==b)){return true;}
+    if abbreviation_matches(&words,&parts){return true;}
+    if parts.len()==1&&parts[0].len()>=5{
+        return words.iter().any(|word|{
+            if word.len()<5{return false;}
+            let limit=if parts[0].len()>=8{2}else{1};
+            edit_distance(word,parts[0])<=limit||phonetic_code(word)==phonetic_code(parts[0])
+        });
+    }
+    false
 }
 pub fn analyze_narration_json(audio:&Path,duration:f64,available_groups:&[String])->NarrationJsonAnalysis{
     let json_path=audio.with_extension("json");
@@ -1559,6 +1585,14 @@ mod narration_json_analysis_tests {
         assert_eq!(result.master_keywords.len(),2);
         assert!(result.master_keywords.iter().all(|item|item.frequency==1));
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn normalizes_common_spelling_variants_and_initials(){
+        assert!(caption_matches_group("Jalen Hurts is back","Jalen Hurts"));
+        assert!(caption_matches_group("The Philadelphia Eagles won","Philadelphia Eagles"));
+        assert!(caption_matches_group("The Fildelphia Eagles won","Philadelphia Eagles"));
+        assert!(caption_matches_group("The NFL season begins","National Football League"));
+        assert!(!caption_matches_group("The quarterback won","Jalen Hurts"));
     }
     #[test]
     fn reports_invalid_timestamp_and_missing_sidecar(){
