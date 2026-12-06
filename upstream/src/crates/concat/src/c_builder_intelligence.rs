@@ -148,16 +148,50 @@ fn edit_distance_within(left: &str, right: &str, limit: usize) -> bool {
     previous[b.len()] <= limit
 }
 
+fn phonetic_code(word: &str) -> String {
+    let mut chars = word.chars().filter(|character| character.is_ascii_alphabetic());
+    let Some(first) = chars.next() else { return String::new(); };
+    let mut code = String::new();
+    code.push(first.to_ascii_uppercase());
+    let mut previous = match first.to_ascii_lowercase() {
+        'b'|'f'|'p'|'v' => 1, 'c'|'g'|'j'|'k'|'q'|'s'|'x'|'z' => 2,
+        'd'|'t' => 3, 'l' => 4, 'm'|'n' => 5, 'r' => 6, _ => 0,
+    };
+    for character in chars {
+        let digit = match character.to_ascii_lowercase() {
+            'b'|'f'|'p'|'v' => 1, 'c'|'g'|'j'|'k'|'q'|'s'|'x'|'z' => 2,
+            'd'|'t' => 3, 'l' => 4, 'm'|'n' => 5, 'r' => 6, _ => 0,
+        };
+        if digit != 0 && digit != previous {
+            code.push(char::from_digit(digit, 10).unwrap_or('0'));
+        }
+        previous = digit;
+        if code.len() == 4 { break; }
+    }
+    while code.len() < 4 { code.push('0'); }
+    code
+}
+
 fn token_matches(keyword: &str, caption: &str) -> bool {
     if keyword == caption { return true; }
-    if keyword.chars().count().min(caption.chars().count()) < 4 { return false; }
-    let limit = if keyword.chars().count().max(caption.chars().count()) >= 9 { 2 } else { 1 };
+    let keyword_len = keyword.chars().count();
+    let caption_len = caption.chars().count();
+    if keyword_len.min(caption_len) < 4 { return false; }
+    let limit = if keyword_len.max(caption_len) >= 9 { 2 } else { 1 };
     edit_distance_within(keyword, caption, limit)
+        || (keyword_len >= 5 && caption_len >= 5 && phonetic_code(keyword) == phonetic_code(caption))
 }
 
 fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
     let phrase = tokens(keyword);
     if phrase.is_empty() || caption.is_empty() { return 0; }
+    // Match acronyms (e.g. NFL) against the initials of an existing multi-word media group.
+    if phrase.len() >= 2 {
+        let acronym = phrase.iter().filter_map(|word| word.chars().next()).collect::<String>();
+        if acronym.len() >= 2 && caption.iter().any(|word| *word == acronym) {
+            return 1;
+        }
+    }
     let mut count = 0u64;
     for start in 0..caption.len() {
         let mut cursor = start;
@@ -364,6 +398,21 @@ mod tests {
         assert!(result.segments[0].groups.contains("Eagles"));
         assert!(result.segments[1].groups.is_empty());
         assert!(!result.image_scores.contains_key("Kansas City Chiefs"));
+    }
+    #[test]
+    fn recognizes_phonetic_variants_and_acronyms_without_creating_groups(){
+        let analysis=NarrationAnalysis{
+            segments:vec![
+                TranscriptSegment{start_us:0,end_us:5_000_000,text:"The Fildelphia Eagles met the NFL".into()},
+            ],context:String::new(),signature:"test".into()
+        };
+        let assets=vec![asset("/philly.jpg","Philadelphia Eagles","image",None),
+            asset("/league.jpg","National Football League","image",None),
+            asset("/other.jpg","Kansas City Chiefs","image",None)];
+        let result=match_assets(&analysis,&assets);
+        assert!(result.segments[0].groups.contains("Philadelphia Eagles"));
+        assert!(result.segments[0].groups.contains("National Football League"));
+        assert!(!result.segments[0].groups.contains("Kansas City Chiefs"));
     }
     #[test]
     fn automatic_selection_allocates_images_and_videos_separately_to_one_hundred(){
