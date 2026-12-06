@@ -949,7 +949,8 @@ where F:FnOnce(&Path)->Result<(),String>{
 pub fn write_native_with_supporting_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
     profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,sidecars:F)->Result<PathBuf,String>
 where F:FnOnce(&Path)->Result<(),String>{
-    write_native_with_music_and_sidecars(shots,narration,duration,parent,name,profile,intro,supporting,None,BackgroundMusicSettings::default(),sidecars)
+    let music=match dirs::desktop_dir(){Some(desktop)=>load_shared_background_music(&desktop)?,None=>None};
+    write_native_with_music_and_sidecars(shots,narration,duration,parent,name,profile,intro,supporting,music.as_ref(),BackgroundMusicSettings::default(),sidecars)
 }
 pub fn write_native_with_music_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
     profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
