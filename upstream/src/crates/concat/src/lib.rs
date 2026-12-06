@@ -3841,6 +3841,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     if output.as_os_str().is_empty(){studio.notify("Choose an output folder",true);return false;}
     let audio = std::path::PathBuf::from(studio.c_builder.narration.clone());
     let assets = studio.c_builder.assets.clone();
+    let music_settings = studio.c_builder.music_settings;
     if !name.trim().is_empty() && name!=studio.c_builder.project_name {
         studio.c_builder.edit_project_name(name);
         studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
