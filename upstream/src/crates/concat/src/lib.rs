@@ -3808,7 +3808,7 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
     }
     if let Some(selection)=profile.media_selection.as_mut(){selection.normalize();}
     let encoded=serde_json::to_string_pretty(&profile).unwrap_or_default();
-    studio.c_builder.profile_json=encoded.clone();
+    studio.c_builder.profile_json = encoded.clone();
     studio.c_builder.narration_alignment=alignment.clone();
     let Some(duration)=studio.c_builder.duration else {studio.notify("Select narration first",true);return false;};
     let assets=studio.c_builder.assets.clone();

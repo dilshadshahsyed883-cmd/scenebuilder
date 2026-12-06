@@ -251,6 +251,7 @@ impl Studio {
             }
             _ => Err(invalid("Unsupported builder action")),
         }
-    }}
+    }
+}
 
 
