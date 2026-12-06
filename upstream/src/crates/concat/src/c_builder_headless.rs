@@ -301,8 +301,9 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  }
 
 pub struct Snapshot {
-    desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>, narration:PathBuf,
-    json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
+    desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>,
+    supporting:Option<PathBuf>, supporting_assets:Vec<Asset>, supporting_assigned:usize,
+    narration:PathBuf, json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
     duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
 }
@@ -330,6 +331,7 @@ impl Snapshot {
         let normalization=normalized["normalization"].clone();
         let opening=opening(&normalized,duration)?;
         let project_intro=c_builder::load_project_intro(&desktop,&story)?;
+        let supporting=supporting_folder(&library,&story)?;
         let intro=match fs::symlink_metadata(library.join("intro")) {
             Ok(_)=>Some(direct_dir(&library,"intro")?),
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
@@ -341,23 +343,30 @@ impl Snapshot {
             let r=c_builder::scan_intro_root(root,&scratch.0.join("intro.json"),|_,_|{})?;
             (r.assets, r.failures.len())
         }else{(Vec::new(),0)};
+        let (supporting_assets,supporting_failures)=if let Some(root)=&supporting {
+            let r=c_builder::scan(root,&scratch.0.join("supporting.json"),|_,_|{})?;
+            (r.assets,r.failures.len())
+        }else{(Vec::new(),0)};
+        let supporting_assigned=validate_supporting_json(&transcript(&json_path)?.0,duration,supporting.as_deref(),&supporting_assets)?;
         let protected=existing_sources(&desktop)?;
         normal.assets.retain(|a|!protected.contains(Path::new(&a.path)));
         intros.retain(|a|!protected.contains(Path::new(&a.path)));
         if normal.assets.is_empty(){return Err("No unused visuals in clips; existing project sources are protected".into());}
         for a in &normal.assets{assert_asset(a,&media)?;}
         if let Some(root)=&intro{for a in &intros{assert_asset(a,root)?;}}
+        if let Some(root)=&supporting{for a in &supporting_assets{assert_asset(a,root)?;}}
         let project_intro_revision=project_intro.as_ref().map(|intro|json!({
             "video":[&intro.video.path,intro.video.size,intro.video.modified_ns],
             "narration":intro.narration.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns])),
             "music":intro.music.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns]))
         }));
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
-            story,audio_stamp,transcript_hash,&normal.assets,&intros,project_intro_revision,c_builder::random_seed()
+            story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,project_intro_revision,c_builder::random_seed()
         ])).map_err(err)?));
         let profile=Profile::default();
-        let s=Self{desktop,media,intro,project_intro,narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
-            assets:normal.assets,intros,revision,failures:failures+normal.failures.len(),profile};
+        let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
+            narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
+            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile};
         let page=s.page(0)?;Ok((Some(s),page))
     }
     pub fn story(&self)->&str{&self.story}
@@ -368,7 +377,13 @@ impl Snapshot {
             "keyword":a.keyword,"durationSeconds":a.duration
         })).collect();
         let next=offset+rows.len();
+        let supporting_rows=self.supporting.as_ref()
+            .map(|root|supporting_inventory(&self.supporting_assets,root)).unwrap_or_default();
         Ok(json!({"revision":self.revision,"story":self.story,"durationSeconds":self.duration,
+            "supportingFolder":self.supporting,"supportingClips":supporting_rows,
+            "supportingCount":self.supporting_assets.len(),"assignedSupportingClipCount":self.supporting_assigned,
+            "supportingImages":self.supporting_assets.iter().filter(|a|a.kind=="image").count(),
+            "supportingVideos":self.supporting_assets.iter().filter(|a|a.kind=="video").count(),
             "maxIntroSeconds":(self.duration/3.0).floor(),"opening":self.opening,
             "normalization":self.normalization,"timelineGenerationReady":true,
             "projectIntro":self.project_intro.as_ref().map(|intro|json!({
@@ -387,6 +402,10 @@ impl Snapshot {
         }
         for a in &self.assets{assert_asset(a,&self.media)?;}
         if let Some(root)=&self.intro{for a in &self.intros{assert_asset(a,root)?;}}
+        if let Some(root)=&self.supporting{for a in &self.supporting_assets{assert_asset(a,root)?;}}
+        if validate_supporting_json(&transcript(&self.json_path)?.0,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned {
+            return Err("Supporting placement JSON changed; inspect again".into());
+        }
         let (p,selected)=intro_plan(profile.unwrap_or_else(||self.profile.clone()),self.duration,seconds,ids,&self.intros)?;
         let (shots,summary)=c_builder::plan_profile_with_intro(&self.assets,Some(&selected),self.duration,"","",&p)?;
         verify_pools(&shots,p.video_intro_seconds,&selected,&self.assets)?;
