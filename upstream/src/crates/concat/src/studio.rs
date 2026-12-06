@@ -11400,6 +11400,9 @@ impl Studio {
         editor.set_cb_busy(self.c_builder.scanning);
         editor.set_cb_project_name(self.c_builder.project_name.as_str().into());
         editor.set_cb_project_intro_available(self.c_builder.project_intro_available);
+        editor.set_cb_music_enabled(self.c_builder.music_settings.enabled);
+        editor.set_cb_music_normal_volume((self.c_builder.music_settings.normal_volume * 100.0) as f32);
+        editor.set_cb_music_supporting_volume((self.c_builder.music_settings.supporting_volume * 100.0) as f32);
         editor.set_cb_name_overridden(self.c_builder.name_overridden);
         editor.set_cb_name_preview(self.c_builder.naming_preview().into());
         let selection_profile=self.c_builder_profile("").unwrap_or_default();
