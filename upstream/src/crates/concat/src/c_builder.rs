@@ -1762,8 +1762,8 @@ impl State {
         } else {
             concat_project::planning::Profile::from_json(&self.profile_json)?
         };
-        let videos_enabled = current.media_selection.as_ref().is_some_and(|selection| selection.videos_enabled)
-            || !alignment.video_scores.is_empty();
+        let videos_enabled = current.media_selection.as_ref()
+            .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled);
         let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
         // Automatic percentages are defaults; explicit user choices always win.
         for (keyword, override_row) in &self.manual_image_overrides {
