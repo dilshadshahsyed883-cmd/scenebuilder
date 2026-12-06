@@ -102,6 +102,7 @@ pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<Narr
     let context = ["title", "topic", "subject", "description"]
         .iter().filter_map(|key| value.get(*key).and_then(Value::as_str))
         .collect::<Vec<_>>().join(" ");
+    let context = context.chars().take(8192).collect::<String>();
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
     Ok(Some(NarrationAnalysis {
@@ -208,6 +209,7 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let mut coverage = BTreeMap::<String, u64>::new();
     let mut mentions = BTreeMap::<String, u64>::new();
     let mut emphasized = BTreeMap::<String, u64>::new();
+    let context_tokens = tokens(&analysis.context);
     let duration = analysis.segments.last().map_or(1, |segment| segment.end_us.max(1));
     for segment in &analysis.segments {
         let caption = tokens(&segment.text);
@@ -236,11 +238,13 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         let coverage_score = coverage.get(&keyword).copied().unwrap_or(0);
         let spread = quarters.get(&keyword).map_or(0, |set| set.len() as u64);
         let emphasis_score = emphasized.get(&keyword).copied().unwrap_or(0);
-        // Frequency + coverage across the story + spread + contextual emphasis.
+        let story_context_score = occurrence_count(&keyword, &context_tokens).saturating_mul(5);
+        // Frequency + coverage + spread + contextual emphasis + story metadata.
         let score = frequency.saturating_mul(2)
             .saturating_add(coverage_score.saturating_mul(3))
             .saturating_add(spread.saturating_mul(2))
             .saturating_add(emphasis_score.saturating_mul(2))
+            .saturating_add(story_context_score)
             .max(1);
         if has_images { alignment.image_scores.insert(keyword.clone(), score); }
         if has_videos { alignment.video_scores.insert(keyword, score); }
