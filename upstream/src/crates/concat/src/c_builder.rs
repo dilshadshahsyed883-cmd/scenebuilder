@@ -1474,6 +1474,23 @@ mod tests {
         assert_eq!(state.remembered_keyword_weight(true, "Eala"), 100);
     }
     #[test]
+    fn manual_percentage_overrides_keep_exact_values_and_allocate_only_the_remainder() {
+        use concat_project::planning::KeywordSelection;
+        let mut automatic=BTreeMap::from([
+            ("A".into(),KeywordSelection{selected:true,weight:60}),
+            ("B".into(),KeywordSelection{selected:true,weight:40}),
+        ]);
+        let manual=BTreeMap::from([
+            ("A".into(),KeywordSelection{selected:true,weight:35}),
+            ("C".into(),KeywordSelection{selected:false,weight:0}),
+        ]);
+        merge_manual_keyword_overrides(&mut automatic,&manual).unwrap();
+        assert_eq!(automatic["A"],KeywordSelection{selected:true,weight:35});
+        assert_eq!(automatic["B"],KeywordSelection{selected:true,weight:65});
+        assert_eq!(automatic["C"],KeywordSelection{selected:false,weight:0});
+        assert_eq!(automatic.values().filter(|row|row.selected).map(|row|row.weight).sum::<u32>(),100);
+    }
+    #[test]
     fn narration_auto_percentages_are_overlaid_by_manual_selections_and_survive_build() {
         use concat_project::planning::{KeywordSelection,Profile};
         let analysis=crate::c_builder_intelligence::NarrationAnalysis {
