@@ -1782,6 +1782,8 @@ pub struct State {
     /// Explicit user edits take precedence over every narration-derived refresh.
     pub manual_image_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
     pub manual_video_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    /// Explicit video-enable preference; None means infer from available matches.
+    pub manual_videos_enabled: Option<bool>,
     pub preview: String,
     pub preview_shots: Vec<Shot>,
     pub preview_plan_key:String,
@@ -1859,8 +1861,11 @@ impl State {
         } else {
             concat_project::planning::Profile::from_json(&self.profile_json)?
         };
-        let videos_enabled = current.media_selection.as_ref()
-            .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled);
+        let videos_enabled = self.manual_videos_enabled.unwrap_or_else(|| {
+            current.media_selection.as_ref()
+                .filter(|selection| !selection.videos.is_empty())
+                .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled)
+        });
         let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
         // Automatic percentages are defaults; explicit user choices always win.
         merge_manual_keyword_overrides(&mut selection.images,&self.manual_image_overrides)?;
