@@ -1,0 +1,106 @@
+name: Automatic test workflow history retention
+
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview deletions without deleting anything
+        type: boolean
+        default: true
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: automatic-test-history-retention
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - name: Remove expired completed test runs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import subprocess
+          import time
+
+          # Explicit allowlist: never include EXE, GPU, deploy, release,
+          # resumable orchestrator, or mixed verification/build workflows.
+          workflows = (
+              "c-builder-source-check.yml",
+              "concat-complete-verification.yml",
+              "concat-groq-desktop-source.yml",
+              "concat-groq-mcp-source.yml",
+              "concat-groq-targeted.yml",
+              "concat-home-project-management-tests.yml",
+              "concat-mcp-source.yml",
+              "concat-offline-zip-tests.yml",
+              "concat-render-two-regressions.yml",
+              "concat-transition-sfx-regression.yml",
+              "concat-windows-regression.yml",
+          )
+          days = {"success": 7, "failure": 7, "cancelled": 1}
+          now = dt.datetime.now(dt.timezone.utc)
+          base = "repos/" + os.environ["REPO"] + "/actions"
+          dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
+          candidates = {}
+          for workflow in workflows:
+              # Fetch all pages before deleting so page offsets cannot shift.
+              raw = subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp",
+                   f"{base}/workflows/{workflow}/runs?per_page=100"],
+                  text=True,
+              )
+              for page in json.loads(raw):
+                  for run in page["workflow_runs"]:
+                      if run["status"] != "completed":
+                          continue
+                      conclusion = run.get("conclusion")
+                      if conclusion not in days:
+                          continue
+                      updated = dt.datetime.fromisoformat(
+                          run["updated_at"].replace("Z", "+00:00"))
+                      if now - updated >= dt.timedelta(days=days[conclusion]):
+                          candidates[run["id"]] = (workflow, conclusion)
+
+          print(f"Eligible test runs: {len(candidates)}; dry run: {dry_run}")
+          failures = []
+          deleted = 0
+          for run_id, (workflow, conclusion) in candidates.items():
+              print(f"{'Would delete' if dry_run else 'Deleting'} {run_id}: {workflow} ({conclusion})", flush=True)
+              if dry_run:
+                  continue
+              # Recheck status and age in case a run was rerun after listing.
+              endpoint = f"{base}/runs/{run_id}"
+              try:
+                  current = json.loads(subprocess.check_output(
+                      ["gh", "api", endpoint], text=True))
+                  updated = dt.datetime.fromisoformat(
+                      current["updated_at"].replace("Z", "+00:00"))
+                  current_conclusion = current.get("conclusion")
+                  if (current["status"] != "completed"
+                      or current_conclusion not in days
+                      or now - updated < dt.timedelta(days=days[current_conclusion])):
+                      continue
+                  subprocess.run(["gh", "api", "--method", "DELETE", endpoint], check=True)
+                  deleted += 1
+                  time.sleep(1)
+              except subprocess.CalledProcessError:
+                  failures.append(run_id)
+          print(f"Deleted: {deleted}; errors: {len(failures)}")
+          if failures:
+              raise SystemExit(f"Failed run IDs: {failures}")
+          PY
