@@ -14360,7 +14360,6 @@ impl Studio {
         let rows=if video{&selection.videos}else{&selection.images};
         let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
         overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
-        self.c_builder.auto_selection_applied=true;
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
