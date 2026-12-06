@@ -1438,7 +1438,10 @@ mod tests {
             ("c_builder_status", json!({})),
             ("c_builder_execute", json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})),
             ("c_builder_cancel", json!({"expectedRevision":"r"})),
-            ("c_builder_plan", json!({"path":"/tmp/Cut","profile":{}})),
+            ("c_builder_preview", json!({"expectedRevision":"r","profile":{},"mode":"preview"})),
+            ("c_builder_retry_used", json!({"expectedRevision":"r","confirmArchiveUsed":true})),
+            ("c_builder_open_generated", json!({"expectedRevision":"r","confirm":true})),
+            ("c_builder_plan", json!({"expectedRevision":"r","profile":{}})),
             ("project_get", json!({ "path": "/tmp/Cut" })),
             (
                 "project_set_video",
