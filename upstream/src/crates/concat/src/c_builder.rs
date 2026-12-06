@@ -789,7 +789,10 @@ pub fn supporting_music_duck_intervals(plan: Option<&SupportingAssembly>) -> Vec
     intervals
 }
 
-/// Add one shared background-music clip on T4, after the intro and across the
+/// C Builder background music uses a dedicated track below narration and intro audio.
+const BACKGROUND_MUSIC_TRACK_ID: &str = "T5";
+
+/// Add one shared background-music clip on T5, after the intro and across the
 /// complete expanded narration timeline. Ducking keyframes affect this clip only.
 pub fn add_background_music(
     project: &mut Project,
@@ -804,7 +807,7 @@ pub fn add_background_music(
         "enabled": settings.enabled,
         "normalVolume": settings.normal_volume,
         "supportingVolume": settings.supporting_volume,
-        "trackId": "T5",
+        "trackId": BACKGROUND_MUSIC_TRACK_ID,
         "mediaPath": audio.map(|item| item.path.as_str())
     }));
     if !settings.enabled { return Ok(false); }
@@ -834,13 +837,13 @@ pub fn add_background_music(
     }
     let media_id = format!("m{}", project.media.len() + 1);
     project.media.push(intro_audio_item(audio, media_id.clone()));
-    if project.active().track("T5").is_none() {
-        project.active_mut().tracks.push(Track { id: "T5".into(), ..Track::default() });
+    if project.active().track(BACKGROUND_MUSIC_TRACK_ID).is_none() {
+        project.active_mut().tracks.push(Track { id: BACKGROUND_MUSIC_TRACK_ID.into(), ..Track::default() });
     }
     let clip_id = format!("c{}", project.active().clips.iter()
         .filter_map(|clip| clip.id.strip_prefix('c').and_then(|n| n.parse::<usize>().ok()))
         .max().unwrap_or(0) + 1);
-    let mut clip = Clip::blank(clip_id, "T5", ClipKind::Audio, "music.mp3", intro_duration, narration_timeline_duration);
+    let mut clip = Clip::blank(clip_id, BACKGROUND_MUSIC_TRACK_ID, ClipKind::Audio, "music.mp3", intro_duration, narration_timeline_duration);
     clip.media_id = media_id;
     clip.volume = settings.normal_volume;
     const RAMP_SECONDS: f64 = 0.5;
@@ -1165,18 +1168,20 @@ mod tests {
         assert!(add_background_music(&mut project,Some(&audio),5.0,12.0,Some(&plan),settings).unwrap());
         let timeline=project.active();
         let music=timeline.clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
-        assert_eq!(music.track_id,"T5");
+        assert_eq!(music.track_id,BACKGROUND_MUSIC_TRACK_ID);
         assert_eq!((music.start,music.duration,music.volume),(5.0,12.0,0.2));
         let keys=music.keys.iter().filter(|key|key.property==KeyProperty::Volume).collect::<Vec<_>>();
         assert!(keys.iter().any(|key|(key.at-0.375).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
         assert!(keys.iter().any(|key|(key.at-(4.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
         assert!(keys.iter().any(|key|(key.at-(6.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
         assert!(keys.iter().any(|key|(key.at-(6.5/12.0)).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
-        assert!(project.extra.contains_key("cBuilderBackgroundMusic"));
+        let music_metadata=&project.extra["cBuilderBackgroundMusic"];
+        assert_eq!(music_metadata["trackId"].as_str(),Some(music.track_id.as_str()));
+        assert_eq!(music_metadata["mediaPath"].as_str(),Some(path.canonicalize().unwrap().to_string_lossy().as_ref()));
         let document=doc::to_document(&DocumentSettings{name:"Music test".into(),width:1920,height:1080,rate_num:30,rate_den:1},&project);
         let reopened=doc::from_document(&document).expect("music project must round-trip");
         let reopened_music=reopened.active().clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
-        assert_eq!(reopened_music.track_id,"T5");
+        assert_eq!(reopened_music.track_id,BACKGROUND_MUSIC_TRACK_ID);
         assert_eq!(reopened_music.keys,music.keys);
         assert_eq!(reopened_music.start,music.start);
         fs::remove_dir_all(&desktop).unwrap();
