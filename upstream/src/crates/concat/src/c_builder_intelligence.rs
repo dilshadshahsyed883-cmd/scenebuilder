@@ -14,6 +14,8 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub struct TranscriptSegment {
+    pub id: String,
+    pub has_source_id: bool,
     pub start_us: u64,
     pub end_us: u64,
     pub text: String,
@@ -24,6 +26,7 @@ pub struct NarrationAnalysis {
     pub segments: Vec<TranscriptSegment>,
     pub context: String,
     pub signature: String,
+    pub has_segment_ids: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,6 +63,8 @@ fn transcript_rows(value: &Value) -> Option<&Vec<Value>> {
 
 /// Read the audio's same-stem JSON sidecar. A missing sidecar is normal and
 /// leaves the existing non-intelligent C Builder workflow unchanged.
+/// Canonical parser and validator for every C Builder narration-JSON consumer.
+/// The sidecar is optional; when present, every row must pass the same validation.
 pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<NarrationAnalysis>, String> {
     if !duration_seconds.is_finite() || duration_seconds <= 0.0 || duration_seconds > 86_400.0 {
         return Err("Narration duration is outside the supported range".into());
@@ -80,25 +85,38 @@ pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<Narr
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Narration JSON is invalid: {error}"))?;
     let duration_us = (duration_seconds * 1_000_000.0).round() as u64;
-    let rows = transcript_rows(&value).ok_or("Narration JSON contains no segments or cues")?;
+    let rows = transcript_rows(&value).ok_or("Narration JSON contains no segments, cues or sourceSegments")?;
     if rows.is_empty() || rows.len() > 100_000 {
         return Err("Narration JSON has an invalid segment count".into());
     }
     let mut segments = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Some(text) = row.get("text").or_else(|| row.get("caption")).or_else(|| row.get("content"))
-            .and_then(Value::as_str).filter(|text| !text.trim().is_empty() && text.len() <= 8192) else { continue; };
-        let start_us = time_us(row, "start", "startMs", duration_us).ok_or("Narration segment has an invalid start time")?;
-        let end_us = time_us(row, "end", "endMs", duration_us).ok_or("Narration segment has an invalid end time")?;
-        if end_us <= start_us {
-            return Err("Narration JSON contains a zero-length or reversed segment".into());
+    let mut previous_start = 0_u64;
+    let mut previous_end = 0_u64;
+    let mut has_segment_ids = true;
+    for (index, row) in rows.iter().enumerate() {
+        let text = row.get("text").or_else(|| row.get("caption")).or_else(|| row.get("content"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty() && text.len() <= 8192)
+            .ok_or_else(|| format!("Segment {index} has missing, empty or oversized caption text"))?;
+        let start_us = time_us(row, "start", "startMs", duration_us)
+            .ok_or_else(|| format!("Segment {index} has an invalid start timestamp"))?;
+        let end_us = time_us(row, "end", "endMs", duration_us)
+            .ok_or_else(|| format!("Segment {index} has an invalid end timestamp"))?;
+        if end_us <= start_us || start_us < previous_start || end_us < previous_end {
+            return Err(format!("Segment {index} has invalid, unordered or reversed timestamps"));
         }
-        segments.push(TranscriptSegment { start_us, end_us, text: text.to_owned() });
+        let source_id = row.get("id").or_else(|| row.get("segmentId"))
+            .map(|value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()))
+            .filter(|id| !id.trim().is_empty());
+        if source_id.is_none() { has_segment_ids = false; }
+        segments.push(TranscriptSegment {
+            id: source_id.clone().unwrap_or_else(|| format!("segment-{}", index + 1)),
+            has_source_id: source_id.is_some(),
+            start_us, end_us, text: text.to_owned(),
+        });
+        previous_start = start_us;
+        previous_end = end_us;
     }
-    if segments.is_empty() {
-        return Err("Narration JSON contains no usable caption text".into());
-    }
-    segments.sort_by_key(|segment| (segment.start_us, segment.end_us));
     let context = ["title", "topic", "subject", "description"]
         .iter().filter_map(|key| value.get(*key).and_then(Value::as_str))
         .collect::<Vec<_>>().join(" ");
@@ -106,9 +124,7 @@ pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<Narr
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
     Ok(Some(NarrationAnalysis {
-        segments,
-        context,
-        signature: format!("{:016x}", hasher.finish()),
+        segments, context, signature: format!("{:016x}", hasher.finish()), has_segment_ids,
     }))
 }
 
@@ -219,6 +235,11 @@ fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
         }
     }
     0
+}
+
+/// Shared matcher used by JSON analysis and weighted media alignment.
+pub fn caption_matches_group(caption: &str, group: &str) -> bool {
+    occurrence_count(group, &tokens(caption)) > 0
 }
 
 fn emphasis(text: &str) -> bool {
