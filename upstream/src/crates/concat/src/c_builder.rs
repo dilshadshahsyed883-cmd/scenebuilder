@@ -1203,6 +1203,12 @@ mod tests {
         assert!(keys.iter().any(|key|(key.at-(6.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
         assert!(keys.iter().any(|key|(key.at-(6.5/12.0)).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
         assert!(project.extra.contains_key("cBuilderBackgroundMusic"));
+        let document=doc::to_document(&DocumentSettings{name:"Music test".into(),width:1920,height:1080,rate_num:30,rate_den:1},&project);
+        let reopened=doc::from_document(&document).expect("music project must round-trip");
+        let reopened_music=reopened.active().clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
+        assert_eq!(reopened_music.track_id,"T5");
+        assert_eq!(reopened_music.keys,music.keys);
+        assert_eq!(reopened_music.start,music.start);
         fs::remove_dir_all(&desktop).unwrap();
     }
     #[test]
