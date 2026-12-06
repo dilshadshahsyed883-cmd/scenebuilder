@@ -1601,6 +1601,8 @@ pub struct State {
     pub narration_alignment: Option<crate::c_builder_intelligence::KeywordAlignment>,
     /// Prevent background refreshes from overwriting the user's manual selection.
     pub auto_selection_applied: bool,
+    /// C Builder's new-project background music controls.
+    pub music_settings: BackgroundMusicSettings,
 }
 impl State {
     pub fn apply_intro_report(&mut self, report: ScanReport) {
