@@ -52,6 +52,8 @@ jobs:
           required=false
           if [[ "$EXE_ONLY" == "true" ]]; then
             required=false
+          elif [[ "$BUILD_GPU" == "true" ]]; then
+            required=true
           elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
             required="$BUILD_GPU"
           elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
