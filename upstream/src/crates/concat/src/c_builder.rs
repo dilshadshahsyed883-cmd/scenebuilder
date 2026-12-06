@@ -38,7 +38,6 @@ pub struct IntroAudio {
     pub modified_ns: u64,
     pub audio_codec: Option<String>,
 }
-#[derive(Clone, Debug)]
 /// C Builder background-music settings. Volumes are linear gains in 0..=1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -61,6 +60,7 @@ impl BackgroundMusicSettings {
         Ok(self)
     }
 }
+#[derive(Clone, Debug)]
 pub struct ProjectIntro {
     pub folder: String,
     pub video: Asset,
