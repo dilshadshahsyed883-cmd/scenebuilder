@@ -520,42 +520,54 @@ pub struct NarrationJsonAnalysis {
 fn caption_matches_group(caption:&str,group:&str)->bool {
     crate::c_builder_intelligence::caption_matches_group(caption,group)
 }
-pub fn analyze_narration_json(audio:&Path,duration:f64,available_groups:&[String])->NarrationJsonAnalysis{
-    let json_path=audio.with_extension("json");
-    let mut result=NarrationJsonAnalysis{status:"Failed".into(),json_path:json_path.to_string_lossy().into_owned(),..Default::default()};
-    match crate::c_builder_intelligence::load_for_audio(audio,duration) {
-        Ok(Some(parsed)) => {
-            for segment in &parsed.segments {
-                let keywords=available_groups.iter()
-                    .filter(|group|crate::c_builder_intelligence::caption_matches_group(&segment.text,group))
-                    .cloned().collect::<Vec<_>>();
-                result.segments.push(NarrationKeywordSegment {
-                    id:segment.id.clone(),
-                    start:segment.start_us as f64/1_000_000.0,
-                    end:segment.end_us as f64/1_000_000.0,
-                    caption:segment.text.clone(),
-                    keywords:keywords.clone(),
+pub fn analyze_narration_segments(
+    audio:&Path,
+    parsed:Option<&crate::c_builder_intelligence::NarrationAnalysis>,
+    error:Option<String>,
+    available_groups:&[String],
+)->NarrationJsonAnalysis {
+    let mut result=NarrationJsonAnalysis {
+        status:"Failed".into(),
+        json_path:audio.with_extension("json").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let Some(parsed)=parsed else {
+        result.error=Some(error.unwrap_or_else(||"Matching narration JSON not found".into()));
+        return result;
+    };
+    for segment in &parsed.segments {
+        let keywords=available_groups.iter()
+            .filter(|group|crate::c_builder_intelligence::caption_matches_group(&segment.text,group))
+            .cloned().collect::<Vec<_>>();
+        result.segments.push(NarrationKeywordSegment {
+            id:segment.id.clone(),
+            start:segment.start_us as f64/1_000_000.0,
+            end:segment.end_us as f64/1_000_000.0,
+            caption:segment.text.clone(),
+            keywords:keywords.clone(),
+        });
+        for keyword in keywords {
+            if let Some(existing)=result.master_keywords.iter_mut().find(|item|item.keyword==keyword) {
+                existing.frequency+=1;
+                existing.segment_ids.push(segment.id.clone());
+            } else {
+                result.master_keywords.push(NarrationKeyword {
+                    keyword,frequency:1,segment_ids:vec![segment.id.clone()],
                 });
-                for keyword in keywords {
-                    if let Some(existing)=result.master_keywords.iter_mut().find(|item|item.keyword==keyword) {
-                        existing.frequency+=1;
-                        existing.segment_ids.push(segment.id.clone());
-                    } else {
-                        result.master_keywords.push(NarrationKeyword {
-                            keyword,frequency:1,segment_ids:vec![segment.id.clone()],
-                        });
-                    }
-                }
             }
-            result.segment_count=parsed.segments.len();
-            result.caption_count=parsed.segments.len();
-            result.has_segment_ids=parsed.has_segment_ids;
-            result.status="Completed".into();
         }
-        Ok(None)=>result.error=Some("Matching narration JSON not found".into()),
-        Err(error)=>result.error=Some(error),
     }
+    result.segment_count=parsed.segments.len();
+    result.caption_count=parsed.segments.len();
+    result.has_segment_ids=parsed.has_segment_ids;
+    result.status="Completed".into();
     result
+}
+pub fn analyze_narration_json(audio:&Path,duration:f64,available_groups:&[String])->NarrationJsonAnalysis {
+    match crate::c_builder_intelligence::load_for_audio(audio,duration) {
+        Ok(parsed)=>analyze_narration_segments(audio,parsed.as_ref(),None,available_groups),
+        Err(error)=>analyze_narration_segments(audio,None,Some(error),available_groups),
+    }
 }
 pub fn narration_seconds(path: &Path) -> Result<f64, String> {
     let summary = media::probe(&path.to_string_lossy())?;
