@@ -463,6 +463,52 @@ pub fn validate_supporting_assembly(plan:&SupportingAssembly)->Result<(),String>
     }
     Ok(())
 }
+
+/// Read-only validation and structural analysis of the narration sidecar.
+/// The original JSON is never rewritten by this function.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct NarrationJsonAnalysis {
+    pub status:String,
+    pub json_path:String,
+    pub segment_count:usize,
+    pub caption_count:usize,
+    pub has_segment_ids:bool,
+    pub error:Option<String>,
+}
+pub fn analyze_narration_json(audio:&Path,duration:f64)->NarrationJsonAnalysis{
+    let json_path=audio.with_extension("json");
+    let mut result=NarrationJsonAnalysis{status:"Failed".into(),json_path:json_path.to_string_lossy().into_owned(),..Default::default()};
+    let run=(||->Result<(),String>{
+        if !duration.is_finite()||duration<=0.0{return Err("Narration duration is invalid".into());}
+        let metadata=fs::symlink_metadata(&json_path).map_err(|e|format!("Matching narration JSON not found: {e}"))?;
+        if metadata.file_type().is_symlink()||!metadata.is_file(){return Err("Matching narration JSON must be a regular file".into());}
+        let bytes=fs::read(&json_path).map_err(|e|format!("Could not read narration JSON: {e}"))?;
+        let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|format!("Narration JSON is invalid: {e}"))?;
+        let segments=value.get("segments").and_then(serde_json::Value::as_array)
+            .or_else(||value.get("cues").and_then(serde_json::Value::as_array))
+            .or_else(||value.as_array()).ok_or("Narration JSON has no segments/cues array")?;
+        if segments.is_empty(){return Err("Narration JSON contains no caption segments".into());}
+        let mut previous_start=0.0f64;let mut previous_end=0.0f64;
+        let mut ids=true;
+        for (index,row) in segments.iter().enumerate(){
+            let time=|seconds:&str,millis:&str|row.get(seconds).and_then(serde_json::Value::as_f64)
+                .or_else(||row.get(millis).and_then(serde_json::Value::as_f64).map(|v|v/1000.0));
+            let start=time("start","startMs").ok_or_else(||format!("Segment {index} has no start timestamp"))?;
+            let end=time("end","endMs").ok_or_else(||format!("Segment {index} has no end timestamp"))?;
+            if !start.is_finite()||!end.is_finite()||start<0.0||end<=start||start<previous_start||end<previous_end||end>duration+0.25{
+                return Err(format!("Segment {index} has invalid, unordered or out-of-range timestamps"));
+            }
+            if row.get("id").is_none()&&row.get("segmentId").is_none(){ids=false;}
+            let caption=row.get("text").or_else(||row.get("caption")).or_else(||row.get("content"))
+                .and_then(serde_json::Value::as_str).unwrap_or("");
+            if caption.trim().is_empty(){return Err(format!("Segment {index} has no caption text"));}
+            result.caption_count+=1;previous_start=start;previous_end=end;
+        }
+        result.segment_count=segments.len();result.has_segment_ids=ids;Ok(())
+    })();
+    match run{Ok(())=>result.status="Completed".into(),Err(error)=>{result.status="Failed".into();result.error=Some(error);}}
+    result
+}
 pub fn narration_seconds(path: &Path) -> Result<f64, String> {
     let summary = media::probe(&path.to_string_lossy())?;
     if summary.kind != MediaKind::Audio { return Err("Please select an audio narration".into()); }
