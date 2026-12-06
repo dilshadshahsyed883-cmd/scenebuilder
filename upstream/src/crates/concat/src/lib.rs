@@ -1320,7 +1320,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 host::spawn(
                     move || {
                         let duration = c_builder::narration_seconds(&path)?;
-                        let analysis = c_builder::analyze_narration_json(&path,duration);
+                        let groups=studio.c_builder.assets.iter().map(|asset|asset.keyword.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+                        let analysis = c_builder::analyze_narration_json(&path,duration,&groups);
                         Ok::<_, String>((path, duration, analysis))
                     },
                     |studio, _, _, outcome| {
