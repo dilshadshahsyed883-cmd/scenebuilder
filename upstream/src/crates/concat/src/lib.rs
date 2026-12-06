@@ -35,6 +35,7 @@ mod ui {
 mod batch_volume;
 mod chips;
 mod c_builder;
+mod c_builder_intelligence;
 mod c_builder_used;#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod c_builder_headless;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1316,25 +1317,54 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 let Some(path) = paths.into_iter().next() else { return; };
                 if studio.c_builder.scanning { return; }
                 studio.c_builder.scanning = true;
+                studio.c_builder.narration_analysis = None;
+                studio.c_builder.narration_alignment = None;
+                studio.c_builder.auto_selection_applied = false;
                 studio.c_builder.status = "Processing narration and matching JSON...".into();
                 let groups=studio.c_builder.assets.iter().map(|asset|asset.keyword.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
                 host::spawn(
                     move || {
                         let duration = c_builder::narration_seconds(&path)?;
                         let analysis = c_builder::analyze_narration_json(&path,duration,&groups);
-                        Ok::<_, String>((path, duration, analysis))
+                        let intelligence = if analysis.status == "Completed" {
+                            c_builder_intelligence::load_for_audio(&path,duration)
+                        } else {
+                            Err(analysis.error.clone().unwrap_or_else(||"Narration JSON validation failed".into()))
+                        };
+                        Ok::<_, String>((path, duration, analysis, intelligence))
                     },
                     |studio, _, _, outcome| {
                         studio.c_builder.scanning = false;
                         match outcome {
-                            Ok((path, duration, analysis)) => {
+                            Ok((path, duration, analysis, intelligence)) => {
                                 studio.c_builder.choose_narration_name(&path);
                                 studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
                                 studio.c_builder.narration = path.to_string_lossy().into_owned();
                                 studio.c_builder.duration = Some(duration);
                                 studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();
+                                let intelligence_status = match intelligence {
+                                    Ok(Some(parsed)) => {
+                                        studio.c_builder.narration_analysis = Some(parsed);
+                                        if studio.c_builder.assets.is_empty() {
+                                            "JSON processed; keyword matching will finish when the media library is ready.".to_owned()
+                                        } else {
+                                            match studio.c_builder.apply_narration_intelligence() {
+                                                Ok(count) => format!("{count} available keyword groups auto-selected."),
+                                                Err(error) => {
+                                                    studio.notify(&format!("Narration keyword selection failed: {error}"),true);
+                                                    format!("Keyword selection failed: {error}")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Ok(None) => "No matching JSON sidecar; normal media selection remains available.".to_owned(),
+                                    Err(error) => {
+                                        studio.notify(&format!("Narration JSON could not be prepared for media matching: {error}"),true);
+                                        format!("JSON media matching unavailable: {error}")
+                                    }
+                                };
                                 if analysis.status=="Completed" {
-                                    studio.c_builder.status = format!("Narration ready: {duration:.2}s · JSON Completed · {} segments · {} captions{}",
+                                    studio.c_builder.status = format!("Narration ready: {duration:.2}s · JSON Completed · {} segments · {} captions{} · {intelligence_status}",
                                         analysis.segment_count,analysis.caption_count,
                                         if analysis.has_segment_ids{" · segment IDs verified"}else{" · segment IDs missing"});
                                 } else {
@@ -1442,14 +1472,26 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let iw = images.to_string(); let vw = videos.to_string();
         let narration=studio.c_builder.narration.clone();
         let project_name=studio.c_builder.effective_name();
-        let key=c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile);
+        let alignment=studio.c_builder.narration_alignment.clone();
+        let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
+        let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature);
         let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()&&action!="reroll")
             .then(||(studio.c_builder.preview_shots.clone(),studio.c_builder.preview.clone()));
         let playback=matches!(action.as_str(),"intro"|"video");
         let intro_only=action=="intro";
         studio.c_builder.scanning = true;
         host::spawn(move || {
-            let (shots,summary)=match cached{Some(plan)=>plan,None=>c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile)?};
+            let (shots,summary)=match cached {
+                Some(plan)=>plan,
+                None=>{
+                    let (mut shots,mut summary)=c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile)?;
+                    if let Some(alignment)=alignment.as_ref() {
+                        let aligned=c_builder_intelligence::align_shots(&mut shots,&assets,intro_assets.as_deref(),alignment,&profile);
+                        if aligned>0 {summary.push_str(&format!("\nNarration-aligned shots: {aligned}"));}
+                    }
+                    (shots,summary)
+                }
+            };
             let prepared=if playback{
                 let project_intro=c_builder_load_project_intro(&project_name)?;
                 let intro_seconds=project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration);
@@ -3703,6 +3745,10 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
     if studio.c_builder.scanning || studio.cb_pending_used.is_some() { return; }
     if let Err(e)=check_cb_libraries(&folder,&std::path::PathBuf::from(&studio.c_builder.intro_folder)){studio.c_builder.assets.clear();studio.c_builder.intro_assets.clear();studio.notify(&e,true);return;}
     let folder_label = folder.to_string_lossy().into_owned();
+    if !studio.c_builder.folder.eq_ignore_ascii_case(&folder_label) {
+        studio.c_builder.auto_selection_applied = false;
+        studio.c_builder.narration_alignment = None;
+    }
     studio.c_builder.folder = folder_label.clone();
     studio.c_builder.assets.clear();
     studio.c_builder.keyword_summary.clear();
@@ -3740,10 +3786,17 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
                     studio.c_builder.removed = report.removed;
                     studio.c_builder.scan_done = studio.c_builder.assets.len() + report.failures.len();
                     studio.c_builder.scan_total = studio.c_builder.scan_done;
+                    let auto_selected = if studio.c_builder.narration_analysis.is_some() {
+                        match studio.c_builder.apply_narration_intelligence() {
+                            Ok(count) => Some(count),
+                            Err(error) => { studio.notify(&format!("Narration keyword selection: {error}"), true); None }
+                        }
+                    } else { None };
                     studio.c_builder.status = format!(
-                        "Library ready: {} images, {} videos; {} probed, {} cached, {} removed, {} errors",
+                        "Library ready: {} images, {} videos; {} probed, {} cached, {} removed, {} errors{}",
                         studio.c_builder.images(), studio.c_builder.videos(), report.probed,
                         report.reused, report.removed, report.failures.len(),
+                        auto_selected.map_or_else(String::new, |count| format!("; {count} narration-matched groups auto-selected")),
                     );
                     if let Some(error) = report.failures.first() {
                         studio.notify(&format!("Media import: {error}"), true);
@@ -3793,7 +3846,9 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let intro_cache=studio.host.dirs.data.join("c-builder-intro-cache.json");
     if profile.video_intro_seconds>0{if let Err(e)=check_cb_libraries(&library,&intro_library){studio.notify(&e,true);return false;}}
     let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));studio.cb_generation_cancel=Some(cancel.clone());
-    let key=c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&studio.c_builder.narration,&image_weights,&video_weights,&profile);
+    let alignment=studio.c_builder.narration_alignment.clone();
+    let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
+    let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&studio.c_builder.narration,&image_weights,&video_weights,&profile),alignment_signature);
     let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()).then(||studio.c_builder.preview_shots.clone());
     // Reuse the reviewed plan if its exact planning inputs still match.
     studio.c_builder.preview_plan_key.clear();
@@ -3806,7 +3861,16 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
         move || {
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             std::fs::create_dir_all(&output).map_err(|e|format!("Could not create output folder: {e}"))?;
-            let shots=match cached{Some(shots)=>shots,None=>c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&image_weights,&video_weights,&profile)?.0};
+            let shots=match cached {
+                Some(shots)=>shots,
+                None=>{
+                    let (mut shots,_)=c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&image_weights,&video_weights,&profile)?;
+                    if let Some(alignment)=alignment.as_ref() {
+                        c_builder_intelligence::align_shots(&mut shots,&assets,intro_assets.as_deref(),alignment,&profile);
+                    }
+                    shots
+                }
+            };
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             let project_intro=c_builder_load_project_intro(&project_intro_name)?;
             let narration_clip_id=c_builder::main_narration_clip_id(shots.len(),project_intro.as_ref());
