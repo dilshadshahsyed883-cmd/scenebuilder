@@ -467,15 +467,55 @@ pub fn validate_supporting_assembly(plan:&SupportingAssembly)->Result<(),String>
 /// Read-only validation and structural analysis of the narration sidecar.
 /// The original JSON is never rewritten by this function.
 #[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct NarrationKeywordSegment {
+    pub id:String,
+    pub start:f64,
+    pub end:f64,
+    pub caption:String,
+    pub keywords:Vec<String>,
+}
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct NarrationKeyword {
+    pub keyword:String,
+    pub frequency:usize,
+    pub segment_ids:Vec<String>,
+}
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct NarrationJsonAnalysis {
     pub status:String,
     pub json_path:String,
     pub segment_count:usize,
     pub caption_count:usize,
     pub has_segment_ids:bool,
+    pub master_keywords:Vec<NarrationKeyword>,
+    pub segments:Vec<NarrationKeywordSegment>,
     pub error:Option<String>,
 }
-pub fn analyze_narration_json(audio:&Path,duration:f64)->NarrationJsonAnalysis{
+fn keyword_normalize(value:&str)->String{
+    value.chars().flat_map(char::to_lowercase).map(|c|if c.is_alphanumeric(){c}else{' '})
+        .collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn edit_distance(a:&str,b:&str)->usize{
+    let mut row=(0..=b.chars().count()).collect::<Vec<_>>();
+    for (i,ca) in a.chars().enumerate(){
+        let mut diagonal=row[0];row[0]=i+1;
+        for (j,cb) in b.chars().enumerate(){
+            let old=row[j+1];row[j+1]=(row[j+1]+1).min(row[j]+1).min(diagonal+usize::from(ca!=cb));diagonal=old;
+        }
+    } row[b.chars().count()]
+}
+fn caption_matches_group(caption:&str,group:&str)->bool{
+    let c=keyword_normalize(caption);let g=keyword_normalize(group);
+    if c.is_empty()||g.is_empty(){return false;}
+    if c.split_whitespace().collect::<Vec<_>>().windows(g.split_whitespace().count()).any(|w|w.join(" ")==g){return true;}
+    let words=c.split_whitespace().collect::<Vec<_>>();
+    let parts=g.split_whitespace().collect::<Vec<_>>();
+    parts.len()==1&&parts[0].len()>=5&&words.iter().any(|w|{
+        let limit=if parts[0].len()>=8{2}else{1};
+        edit_distance(w,parts[0])<=limit
+    })
+}
+pub fn analyze_narration_json(audio:&Path,duration:f64,available_groups:&[String])->NarrationJsonAnalysis{
     let json_path=audio.with_extension("json");
     let mut result=NarrationJsonAnalysis{status:"Failed".into(),json_path:json_path.to_string_lossy().into_owned(),..Default::default()};
     let run=(||->Result<(),String>{
@@ -498,10 +538,20 @@ pub fn analyze_narration_json(audio:&Path,duration:f64)->NarrationJsonAnalysis{
             if !start.is_finite()||!end.is_finite()||start<0.0||end<=start||start<previous_start||end<previous_end||end>duration+0.25{
                 return Err(format!("Segment {index} has invalid, unordered or out-of-range timestamps"));
             }
-            if row.get("id").is_none()&&row.get("segmentId").is_none(){ids=false;}
+            let segment_id=row.get("id").or_else(||row.get("segmentId")).map(|v|v.as_str().map(str::to_owned).unwrap_or_else(||v.to_string()));
+            if segment_id.is_none(){ids=false;}
             let caption=row.get("text").or_else(||row.get("caption")).or_else(||row.get("content"))
                 .and_then(serde_json::Value::as_str).unwrap_or("");
             if caption.trim().is_empty(){return Err(format!("Segment {index} has no caption text"));}
+            let id=segment_id.unwrap_or_else(||format!("segment-{}",index+1));
+            let keywords=available_groups.iter().filter(|group|caption_matches_group(caption,group))
+                .cloned().collect::<Vec<_>>();
+            result.segments.push(NarrationKeywordSegment{id:id.clone(),start,end,caption:caption.to_owned(),keywords:keywords.clone()});
+            for keyword in keywords{
+                if let Some(existing)=result.master_keywords.iter_mut().find(|item|item.keyword==keyword){
+                    existing.frequency+=1;existing.segment_ids.push(id.clone());
+                }else{result.master_keywords.push(NarrationKeyword{keyword,frequency:1,segment_ids:vec![id.clone()]});}
+            }
             result.caption_count+=1;previous_start=start;previous_end=end;
         }
         result.segment_count=segments.len();result.has_segment_ids=ids;Ok(())
