@@ -42,8 +42,9 @@ pub struct KeywordAlignment {
 }
 
 fn time_us(row: &Value, seconds_key: &str, millis_key: &str, duration_us: u64) -> Option<u64> {
-    if let Some(value) = row.get(millis_key).and_then(Value::as_u64) {
-        return (value <= duration_us / 1000 + 1).then_some(value.saturating_mul(1000).min(duration_us));
+    if let Some(value) = row.get(millis_key).and_then(Value::as_f64).filter(|value| value.is_finite() && *value >= 0.0) {
+        return (value <= duration_us as f64 / 1000.0 + 1.0)
+            .then(|| (value * 1000.0).round().min(duration_us as f64) as u64);
     }
     let seconds = row.get(seconds_key)?.as_f64()?;
     (seconds.is_finite() && seconds >= 0.0 && seconds * 1_000_000.0 <= duration_us as f64 + 1000.0)
@@ -85,8 +86,8 @@ pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<Narr
     }
     let mut segments = Vec::with_capacity(rows.len());
     for row in rows {
-        let Some(text) = row.get("text").and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty() && text.len() <= 8192) else { continue; };
+        let Some(text) = row.get("text").or_else(|| row.get("caption")).or_else(|| row.get("content"))
+            .and_then(Value::as_str).filter(|text| !text.trim().is_empty() && text.len() <= 8192) else { continue; };
         let start_us = time_us(row, "start", "startMs", duration_us).ok_or("Narration segment has an invalid start time")?;
         let end_us = time_us(row, "end", "endMs", duration_us).ok_or("Narration segment has an invalid end time")?;
         if end_us <= start_us {
