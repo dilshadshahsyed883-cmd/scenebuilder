@@ -1395,7 +1395,7 @@ mod tests {
         assert!(plan_profile_with_intro(&[normal],Some(&[]),30.,"","",&p).is_ok());
     }
     #[test]
-    fn successful_build_reset_keeps_preferences_but_excludes_every_keyword() {
+    fn successful_build_preserves_automatic_and_manual_keyword_percentages() {
         use concat_project::planning::{KeywordSelection, Profile};
         let mut profile = Profile::default();
         profile.seed = 42;
@@ -1414,19 +1414,49 @@ mod tests {
         assert_eq!(state.remembered_keyword_weight(true, "Eala"), 100);
         assert_eq!(state.remembered_keyword_weight(true, "Other"), 0);
         let draft = Profile::from_json(&state.profile_json).unwrap();
-        let mut expected = saved_project_profile.clone();
-        let empty = expected.media_selection.as_mut().unwrap();
-        empty.images.clear();
-        empty.videos.clear();
-        assert_eq!(draft, expected);
-        let error = plan_profile(&[image("one")], 10., "", "", &draft).err().unwrap();
-        assert!(error.contains("Select at least one"));
+        assert_eq!(draft, saved_project_profile);
+        let shots=plan_profile(&[image("one")], 10., "", "", &draft).unwrap().0;
+        assert_eq!(shots.len(),1);
         state.reset_keyword_selections_after_build().unwrap();
-        assert_eq!(state.remembered_keyword_weight(false, "Eala"), 40);
+        assert_eq!(Profile::from_json(&state.profile_json).unwrap(),saved_project_profile);
         state.forget_keyword_weight(false, "Eala");
         assert_eq!(state.remembered_keyword_weight(false, "Eala"), 0);
         assert_eq!(state.remembered_keyword_weight(true, "Eala"), 100);
-        assert!(saved_project_profile.media_selection.unwrap().images["Eala"].selected);
+    }
+    #[test]
+    fn narration_auto_percentages_are_overlaid_by_manual_selections_and_survive_build() {
+        use concat_project::planning::{KeywordSelection,Profile};
+        let analysis=crate::c_builder_intelligence::NarrationAnalysis {
+            segments:vec![crate::c_builder_intelligence::TranscriptSegment {
+                id:"s1".into(),has_source_id:true,start_us:0,end_us:5_000_000,text:"Jalen Hurts".into()
+            }],
+            context:String::new(),signature:"fixture".into(),has_segment_ids:true,
+        };
+        let mut state=State {
+            assets:vec![image("jalen"),image("eagles"),image("chiefs")],
+            narration_analysis:Some(analysis),
+            manual_image_overrides:BTreeMap::from([
+                ("Jalen Hurts".into(),KeywordSelection{selected:true,weight:35}),
+                ("Eagles".into(),KeywordSelection{selected:true,weight:65}),
+                ("Chiefs".into(),KeywordSelection{selected:false,weight:0}),
+            ]),
+            ..Default::default()
+        };
+        state.assets[0].keyword="Jalen Hurts".into();
+        state.assets[1].keyword="Eagles".into();
+        state.assets[2].keyword="Chiefs".into();
+        assert_eq!(state.apply_narration_intelligence().unwrap(),1);
+        let profile=Profile::from_json(&state.profile_json).unwrap();
+        let selected=&profile.media_selection.unwrap().images;
+        assert_eq!(selected["Jalen Hurts"],KeywordSelection{selected:true,weight:35});
+        assert_eq!(selected["Eagles"],KeywordSelection{selected:true,weight:65});
+        assert_eq!(selected["Chiefs"],KeywordSelection{selected:false,weight:0});
+        state.reset_keyword_selections_after_build().unwrap();
+        let regenerated=Profile::from_json(&state.profile_json).unwrap();
+        let rows=&regenerated.media_selection.unwrap().images;
+        assert_eq!(rows["Jalen Hurts"],KeywordSelection{selected:true,weight:35});
+        assert_eq!(rows["Eagles"],KeywordSelection{selected:true,weight:65});
+        assert_eq!(rows["Chiefs"],KeywordSelection{selected:false,weight:0});
     }
     #[test]
     fn keyword_suffixes_preserve_base() {
