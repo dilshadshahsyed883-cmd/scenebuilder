@@ -106,7 +106,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
             self.assertIn('c_builder_intelligence::plan_profile', adapter)
             self.assertIn('c_builder_intelligence::prepare_profile', adapter)
         self.assertIn('crate::c_builder::plan_profile_with_intro', self.intelligence)
-        self.assertIn('finish_libraries', self.lib)
+        self.assertIn('finish_all_libraries', self.lib)
         self.assertIn('c-builder-intro-cache.json', self.lib)
         self.assertIn('profile.intro_selection.get_or_insert_with', self.studio)
 
@@ -189,15 +189,20 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("Shared music changed; inspect again", self.headless)
 
     def test_generation_does_not_publish_detailed_plan_preview(self):
-        preview = self.lib.split("editor.on_cb_plan_profile(", 1)[1].split("editor.on_cb_generate_project(", 1)[0]
+        preview_callback = self.lib.split("editor.on_cb_plan_profile(", 1)[1].split("editor.on_cb_preview_toggle(", 1)[0]
+        preview = self.lib.split("pub(crate) fn c_builder_preview_request(", 1)[1].split("pub(crate) fn c_builder_generate(", 1)[0]
         callback = self.lib.split("editor.on_cb_generate_project(", 1)[1].split("// ── the bin", 1)[0]
+        self.assertIn("c_builder_preview_request(&mut studio,", preview_callback)
         self.assertIn("c_builder_generate(&mut studio,", callback)
-        generate = self.lib.split("pub(crate) fn c_builder_generate(", 1)[1].split("fn check_cb_libraries(", 1)[0]
         self.assertIn("studio.c_builder.preview=summary", preview)
         self.assertIn("studio.c_builder.preview_shots=shots", preview)
+        self.assertIn('action=="reroll"', preview)
+        generate = self.lib.split("pub(crate) fn c_builder_generate(", 1)[1].split("fn check_cb_libraries(", 1)[0]
         self.assertLess(generate.index("studio.c_builder.preview.clear()"), generate.index("host::spawn("))
         self.assertLess(generate.index("studio.c_builder.preview_shots.clear()"), generate.index("host::spawn("))
         self.assertNotIn("studio.c_builder.preview=", generate)
+        self.assertIn("finish_all_libraries", generate)
+        self.assertIn("pending.supporting.as_ref()", generate)
         self.assertIn("studio.builder_archive_finished(pending,finish)", generate)
 
     def test_legacy_and_generation_paths_use_canonical_shares(self):

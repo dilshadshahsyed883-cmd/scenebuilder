@@ -460,12 +460,19 @@ impl Snapshot {
         let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|p.starts_with(&self.media)).collect::<BTreeSet<_>>().into_iter().collect();
         let intro:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.intro.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
         let support:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.supporting.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
-        let mut moved=0usize;let archive=(||->Result<(),String>{
-            if !normal.is_empty(){moved+=crate::c_builder_used::relocate_used(&self.media,&project,&normal)?.entries.len();}
-            if let Some(r)=self.intro.as_ref().filter(|_|!intro.is_empty()){moved+=crate::c_builder_used::relocate_used(r,&project,&intro)?.entries.len();}
-            if let Some(r)=self.supporting.as_ref().filter(|_|!support.is_empty()){moved+=crate::c_builder_used::relocate_used(r,&project,&support)?.entries.len();}
-            Ok(())})();
-        let expected=normal.len()+intro.len()+support.len();let archived=archive.is_ok()&&moved==expected;
+        let expected=normal.len()+intro.len()+support.len();
+        let archive_cache=Scratch::create()?;
+        let intro_job=self.intro.as_ref().filter(|_|!intro.is_empty())
+            .map(|root|(root.clone(),intro.clone(),archive_cache.0.join("intro-cache.json")));
+        let supporting_job=self.supporting.as_ref().filter(|_|!support.is_empty())
+            .map(|root|(root.clone(),support.clone(),archive_cache.0.join("supporting-cache.json")));
+        let finish=crate::c_builder_used::finish_all_libraries(
+            &self.media,&project,&normal,&archive_cache.0.join("normal-cache.json"),
+            intro_job.as_ref(),supporting_job.as_ref(),&std::sync::atomic::AtomicBool::new(false));
+        let archive_error=finish.result.as_ref().err().cloned();
+        let moved=finish.result.as_ref().map_or(0,|report|report.entries.len()+report.already_archived);
+        let archived=archive_error.is_none()&&moved==expected;
+        let used_media_error=archive_error.or(finish.cache_warning);
         Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":source_clip_id,"narrationJson":"narration.captions.json",
             "musicSettings":music_settings,"musicSource":self.music_source,"musicAdded":music_settings.enabled&&music.is_some(),
             "narrationJsonError":Value::Null,"projectIntroSeconds":self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),
@@ -473,10 +480,20 @@ impl Snapshot {
             "durationSeconds":total+self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),"narrationDurationSeconds":self.duration,
             "supportingDurationSeconds":assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6),
             "supportingClipCount":assembly.as_ref().map_or(0,|a|a.placements.len()),"shotCount":shots.len(),"summary":summary,
-            "verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,"usedMediaExpectedCount":expected,"usedMediaError":archive.err()}))
+            "verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,"usedMediaExpectedCount":expected,"usedMediaError":used_media_error}))
     }
 
 }
+/// Resolve the narration-specific Supporting clips folder using the same
+/// safe case-insensitive library discovery as the native planner.
+pub(crate) fn supporting_library_for_audio(media_folder:&Path,narration:&Path)->Result<Option<PathBuf>,String>{
+    let media=media_folder.canonicalize().map_err(err)?;
+    let library=media.parent().ok_or("Media folder has no library parent")?;
+    let story=narration.file_stem().and_then(|s|s.to_str())
+        .ok_or("Narration filename has no valid project name")?;
+    supporting_folder(library,story)
+}
+
 /// Build the same narration-anchored supporting assembly for the interactive C Builder.
  /// The media folder is normally Scene builder/clips; supporting media lives beside it
  /// in Scene builder/Supporting clips/<narration-stem>/.
@@ -486,11 +503,7 @@ impl Snapshot {
      duration: f64,
      main_shots: &[Shot],
  ) -> Result<Option<c_builder::SupportingAssembly>, String> {
-     let media = media_folder.canonicalize().map_err(err)?;
-     let library = media.parent().ok_or("Media folder has no library parent")?;
-     let story = narration.file_stem().and_then(|s| s.to_str())
-         .ok_or("Narration filename has no valid project name")?;
-     let Some(folder) = supporting_folder(library, story)? else { return Ok(None); };
+     let Some(folder) = supporting_library_for_audio(media_folder,narration)? else { return Ok(None); };
      let json_path = narration.with_extension("json");
      let (value, _) = transcript(&json_path)?;
      let scratch = Scratch::create()?;

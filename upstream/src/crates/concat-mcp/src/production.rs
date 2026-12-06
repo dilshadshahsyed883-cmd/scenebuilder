@@ -22,7 +22,7 @@ mod narration_page;
 pub use narration_page::page as narration_page;
 #[path="narration_sync.rs"]
 mod narration_sync;
-fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel")}
+fn builder_home_action(name:&str)->bool{matches!(name,"c_builder_status"|"c_builder_execute"|"c_builder_cancel"|"c_builder_plan"|"c_builder_preview"|"c_builder_retry_used"|"c_builder_open_generated")}
 fn project_home_action(name:&str)->bool{matches!(name,"project_home_list"|"project_home_open"|"project_home_create")}
 pub const MAX_BATCH_OPERATIONS: usize = 1024;
 pub const MAX_CANDIDATE_BYTES: usize = 64 * 1024 * 1024;
@@ -341,11 +341,33 @@ pub fn schema(name:&str)->Value{
             props["expectedRevision"]=json!({"type":"string","description":"builderRevision from c_builder_status."});
             required.push("expectedRevision");
         }
-        if name=="c_builder_execute" {
-            props["musicSettings"]=background_music_settings_schema();
-            props["profile"]=json!({"type":"object","description":"Complete native planning profile including keyword selection."});
-            props["confirmArchiveUsed"]=json!({"type":"boolean","enum":[true],"description":"Explicitly approve archiving used sources into used/."});
-            required.extend(["profile","confirmArchiveUsed"]);
+        match name {
+            "c_builder_execute" => {
+                props["musicSettings"]=background_music_settings_schema();
+                props["profile"]=json!({"type":"object","description":"Complete native planning profile including keyword selection."});
+                props["confirmArchiveUsed"]=json!({"type":"boolean","enum":[true],"description":"Explicitly approve archiving used sources into used/."});
+                required.extend(["profile","confirmArchiveUsed"]);
+            },
+            "c_builder_plan" => {
+                props["profile"]=json!({"type":"object","description":"Complete validated native planning profile including keyword selection."});
+                required.push("profile");
+            },
+            "c_builder_preview" => {
+                props["profile"]=json!({"type":"object","description":"Complete native planning profile."});
+                props["mode"]=json!({"type":"string","enum":["preview","reroll"]});
+                props["images"]=json!({"type":"string","maxLength":4096,"description":"Optional image keyword-weight JSON string from the current builder form."});
+                props["videos"]=json!({"type":"string","maxLength":4096,"description":"Optional video keyword-weight JSON string from the current builder form."});
+                required.extend(["profile","mode"]);
+            },
+            "c_builder_retry_used" => {
+                props["confirmArchiveUsed"]=json!({"type":"boolean","enum":[true],"description":"Explicitly approve retrying the used-media move transaction."});
+                required.push("confirmArchiveUsed");
+            },
+            "c_builder_open_generated" => {
+                props["confirm"]=json!({"type":"boolean","enum":[true],"description":"Explicitly approve opening the last generated project in the editor."});
+                required.push("confirm");
+            },
+            _ => {}
         }
         return json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     }
@@ -1356,15 +1378,28 @@ mod tests{
         assert_ne!(revision(&first),revision(&changed));
     }
     #[test]
-    fn builder_home_has_no_remote_path_and_requires_archive_approval() {
-        let schema=schema("c_builder_execute");
-        let check=|value:Value|crate::schema::check(&schema,&value,&schema,"builder");
-        assert!(check(json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})).is_ok());
-        assert!(check(json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":false})).is_err());
-        assert!(check(json!({"expectedRevision":"r","profile":{}})).is_err());
-        assert!(check(json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true,"path":"/tmp"})).is_err());
+    fn builder_home_actions_are_revision_bound_and_have_no_remote_path() {
+        let execute=schema("c_builder_execute");
+        let check=|contract:&Value,value:Value|crate::schema::check(contract,&value,contract,"builder");
+        assert!(check(&execute,json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})).is_ok());
+        assert!(check(&execute,json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":false})).is_err());
+        assert!(check(&execute,json!({"expectedRevision":"r","profile":{}})).is_err());
+        assert!(check(&execute,json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true,"path":"/tmp"})).is_err());
+        let plan=schema("c_builder_plan");
+        assert!(check(&plan,json!({"expectedRevision":"r","profile":{}})).is_ok());
+        let preview=schema("c_builder_preview");
+        assert!(check(&preview,json!({"expectedRevision":"r","profile":{},"mode":"reroll"})).is_ok());
+        assert!(check(&preview,json!({"expectedRevision":"r","profile":{},"mode":"export"})).is_err());
+        let retry=schema("c_builder_retry_used");
+        assert!(check(&retry,json!({"expectedRevision":"r","confirmArchiveUsed":true})).is_ok());
+        assert!(check(&retry,json!({"expectedRevision":"r","confirmArchiveUsed":false})).is_err());
+        let open=schema("c_builder_open_generated");
+        assert!(check(&open,json!({"expectedRevision":"r","confirm":true})).is_ok());
+        assert!(check(&open,json!({"expectedRevision":"r","confirm":false})).is_err());
         assert!(matches!(build_request("c_builder_status",json!({})).unwrap(),Request::LiveInspect{path,action,..} if path=="c-builder-home" && action=="c_builder_status"));
         assert!(matches!(build_request("c_builder_execute",json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})).unwrap(),Request::LiveBulk{path,spec} if path=="c-builder-home" && spec["action"]=="c_builder_execute"));
+        assert!(matches!(build_request("c_builder_plan",json!({"expectedRevision":"r","profile":{}})).unwrap(),Request::LiveBulk{path,spec} if path=="c-builder-home" && spec["action"]=="c_builder_plan"));
+        assert!(matches!(build_request("c_builder_preview",json!({"expectedRevision":"r","profile":{},"mode":"preview"})).unwrap(),Request::LiveBulk{path,spec} if path=="c-builder-home" && spec["action"]=="c_builder_preview"));
     }
     #[test]
     fn production_reads_exclude_companions_and_bound_results(){

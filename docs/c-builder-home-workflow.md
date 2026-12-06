@@ -16,7 +16,7 @@ Preview Plan, Preview Intro, Preview Video, Reroll share one deterministic plan 
 
 ## Shared-folder headless generation
 
-Start the desktop executable with `--mcp headless`. No Home window or open project is needed. `c_builder_headless_inspect` resolves the OS Desktop folder, matches `Alexa Media/Narration/<story>.mp3` and `<story>.json`, reads timestamped opening cues and returns paginated video candidates from `Alexa Media/intro`. ChatGPT chooses exact candidate IDs and a contextual integer intro length (at most one third of narration). Use `c_builder_headless_generate` with the revision, IDs, duration and confirmation. Empty selection or zero duration disables intro; invalid or insufficient selected sources return a clear error. The native C Builder planner and document writer generate a verified 1080p/30 project in `Desktop/Concat`; body uses only `Alexa Media/clips`. This new headless workflow intentionally retains all shared originals; existing GUI archive behavior is unchanged. No external transcription or inference API, GPU render, or GUI launch is required. The standalone MCP binary does not include the desktop adapter; use the packaged desktop executable. 
+Start the desktop executable with `--mcp headless`. No Home window or open project is needed. `c_builder_headless_inspect` resolves the OS Desktop folder, matches `Alexa Media/Narration/<story>.mp3` and `<story>.json`, reads timestamped opening cues and returns paginated video candidates from `Alexa Media/intro`. ChatGPT chooses exact candidate IDs and a contextual integer intro length (at most one third of narration). Use `c_builder_headless_generate` with the revision, IDs, duration and confirmation. Empty selection or zero duration disables intro; invalid or insufficient selected sources return a clear error. The native C Builder planner and document writer generate a verified 1080p/30 project in `Desktop/Concat`; body uses only `Alexa Media/clips`. The same journaled used-media transaction archives consumed main, intro and supporting sources into their respective used/<Project Name>/ folders; narration and unused sources remain. A failed library move is reported as incomplete and its journal preserves recovery state. No external transcription or inference API, GPU render, or GUI launch is required. The standalone MCP binary does not include the desktop adapter; use the packaged desktop executable. 
 
 
 ## Project-specific intro media
@@ -30,6 +30,19 @@ The intro video occupies the opening of the native timeline. Its original audio 
 Every main visual and the complete original main narration are shifted by the exact probed intro-video duration. The main narration keeps its original duration and its timestamp sidecar remains bound to the same source clip ID. The final timeline length is `intro duration + main narration duration`. Project-specific intro files stay in their project folder and are not moved into the general `used/` archive.
 
 The general media scanner excludes the `Scene builder/intro/` tree. The legacy optional Intro Clips Library can still supply its own video-only planning prefix, but it cannot be pointed at a project-specific intro folder. The headless adapter scans only legacy shared intro videos placed directly in the intro root; project-named subfolders are resolved separately for their own story and never appear in another project's candidate list.
+
+## Live C Builder Home MCP actions
+
+All Live actions require the current builderRevision returned by c_builder_status; stale revisions are refused. The actions operate on the open C Builder Home state and do not require a dummy editor project.
+
+- c_builder_plan validates and saves the supplied complete planning profile and its manual keyword selections without generating a project.
+- c_builder_preview uses mode: preview to build/reuse the current plan or mode: reroll to persist a new seed and rebuild it. c_builder_status reports previewReady and previewSummary.
+- c_builder_execute generates and saves the native project, then archives consumed main, intro and Supporting clips sources through the same journaled multi-library transaction.
+- c_builder_retry_used retries a pending archive transaction after explicit approval. Already completed libraries are verified and not moved twice.
+- c_builder_open_generated opens the last generated project only after used-media archival is complete and explicitly confirmed.
+- c_builder_cancel requests cancellation of an active generation or archival retry; it does not delete an already saved project.
+
+The generated project is registered in recent projects whether archival succeeds or remains pending. A pending archive keeps the project path and per-library sources available for retry; the original narration and unused sources are never archived.
 
 ## Music controls and preview parity
 

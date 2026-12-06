@@ -1465,75 +1465,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         studio.set_c_builder_videos_enabled(&json,on);
     }));
     editor.on_cb_plan_profile(on_window!(|studio, json: SharedString, images: SharedString, videos: SharedString, action: SharedString| {
-        if studio.c_builder.scanning{return;}
-        let action=action.to_string();
-        if !matches!(action.as_str(),"preview"|"reroll"|"intro"|"video"){return;}
-        if studio.c_builder.duration.is_none(){studio.notify("Select narration first",true);return;}
-        let mut profile=match concat_project::planning::Profile::from_json(&json){Ok(p)=>p,Err(e)=>{studio.notify(&e,true);return;}};
-        let alignment=match c_builder_intelligence::prepare_profile(&mut profile,&studio.c_builder.assets,
-            studio.c_builder.narration_analysis.as_ref(),studio.prefs.c_builder_video_ratio.unwrap_or(30)) {
-            Ok(alignment)=>alignment, Err(error)=>{studio.notify(&error,true);return;}
-        };
-        if action=="reroll"{
-            profile.seed=c_builder::random_seed();
-            if let Err(e)=c_builder::save_planning_settings(&studio.host.dirs.config,&profile){studio.notify(&format!("Planning seed not saved: {e}"),true);return;}
-        }
-        if let Some(selection)=profile.media_selection.as_mut(){selection.normalize();}
-        let encoded=serde_json::to_string_pretty(&profile).unwrap_or_default();
-        studio.c_builder.profile_json = encoded.clone();
-        let Some(duration) = studio.c_builder.duration else { studio.notify("Select narration first", true); return; };
-        let assets = studio.c_builder.assets.clone();
-        let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
-        let iw = images.to_string(); let vw = videos.to_string();
-        let narration=studio.c_builder.narration.clone();
-        let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
-        let project_name=studio.c_builder.effective_name();
-        let music_settings=studio.c_builder.music_settings;
-        let music_source=c_builder_music_source();
-        let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
-        let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature);
-        let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()&&action!="reroll")
-            .then(||(studio.c_builder.preview_shots.clone(),studio.c_builder.preview.clone()));
-        let playback=matches!(action.as_str(),"intro"|"video");
-        let intro_only=action=="intro";
-        studio.c_builder.scanning = true;
-        host::spawn(move || {
-            let (shots,mut summary)=match cached {
-                Some(plan)=>plan,
-                None=>{
-                    c_builder_intelligence::plan_profile(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile,alignment.as_ref())?
-                }
-            };
-            let supporting=c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots)?;
-            let final_shots=supporting.as_ref().map(|plan|plan.shots.as_slice()).unwrap_or(shots.as_slice());
-            if let Some(plan)=supporting.as_ref(){
-                summary.push_str(&format!("\nSupporting clips: {}; added {:.2}s; expanded timeline {:.2}s.",
-                    plan.placements.len(),plan.supporting_duration_us() as f64/1e6,plan.total_duration_us as f64/1e6));
-            }
-            let prepared=if playback{
-                let project_intro=c_builder_load_project_intro(&project_name)?;
-                let intro_seconds=project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration);
-                let (start,base_end)=c_builder::preview_range_with_project_intro(duration,profile.video_intro_seconds,intro_only,intro_seconds)?;
-                let end=if intro_only{base_end}else{base_end+supporting.as_ref().map_or(0.0,|plan|plan.supporting_duration_us() as f64/1e6)};
-                let music=if music_settings.enabled{c_builder_load_shared_music()?}else{None};
-                if music_settings.enabled && c_builder_music_source()!=music_source {
-                    return Err("Shared music changed while preparing preview; preview again".into());
-                }
-                let project=c_builder::build_native_project_with_music(final_shots,std::path::Path::new(&narration),duration,"Preview",Some(&profile),project_intro.as_ref(),supporting.as_ref(),music.as_ref(),music_settings)?;
-                let clips=std::sync::Arc::new(concat_export::flatten::flatten_timeline(&project,None));
-                Some((clips,start,end,intro_only))
-            }else{None};
-            Ok::<_,String>((shots,summary,key,prepared))
-        }, |studio, _, _, result| {
-            studio.c_builder.scanning = false;
-            match result {
-                Ok((shots,summary,key,prepared))=>{
-                    studio.c_builder.preview_shots=shots;studio.c_builder.preview=summary;studio.c_builder.preview_plan_key=key;
-                    if let Some((clips,start,end,intro_only))=prepared{studio.builder_start_preview(clips,start,end,intro_only);}
-                },
-                Err(e)=>{studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();studio.c_builder.preview=format!("Plan rejected: {e}");studio.notify(&e,true);}
-            }
-        });
+        c_builder_preview_request(&mut studio,&json,&images,&videos,&action);
     }));
     editor.on_cb_preview_toggle(on_window!(|studio|{studio.builder_preview_toggle();}));
     editor.on_cb_preview_seek(on_window!(|studio,seconds:f32|{studio.builder_preview_seek(f64::from(seconds));}));
@@ -3859,6 +3791,81 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
     );
 }
 
+/// Shared native preview/reroll planner used by the GUI and Live MCP.
+pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,images:&str,videos:&str,action:&str)->bool {
+    if studio.c_builder.scanning || !matches!(action,"preview"|"reroll"|"intro"|"video"){return false;}
+    if studio.c_builder.duration.is_none(){studio.notify("Select narration first",true);return false;}
+    let mut profile=match concat_project::planning::Profile::from_json(profile_json){Ok(p)=>p,Err(e)=>{studio.notify(&e,true);return false;}};
+    let alignment=match c_builder_intelligence::prepare_profile(&mut profile,&studio.c_builder.assets,
+        studio.c_builder.narration_analysis.as_ref(),studio.prefs.c_builder_video_ratio.unwrap_or(30)) {
+        Ok(alignment)=>alignment,Err(error)=>{studio.notify(&error,true);return false;}
+    };
+    if action=="reroll"{
+        profile.seed=c_builder::random_seed();
+        if let Err(e)=c_builder::save_planning_settings(&studio.host.dirs.config,&profile){
+            studio.notify(&format!("Planning seed not saved: {e}"),true);return false;
+        }
+    }
+    if let Some(selection)=profile.media_selection.as_mut(){selection.normalize();}
+    let encoded=serde_json::to_string_pretty(&profile).unwrap_or_default();
+    studio.c_builder.profile_json=encoded.clone();
+    studio.c_builder.narration_alignment=alignment.clone();
+    let Some(duration)=studio.c_builder.duration else {studio.notify("Select narration first",true);return false;};
+    let assets=studio.c_builder.assets.clone();
+    let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
+    let iw=images.to_owned();let vw=videos.to_owned();
+    let narration=studio.c_builder.narration.clone();
+    let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
+    let project_name=studio.c_builder.effective_name().to_owned();
+    let music_settings=studio.c_builder.music_settings;
+    let music_source=c_builder_music_source();
+    let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|a|a.signature.clone()).unwrap_or_default();
+    let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature);
+    let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()&&action!="reroll")
+        .then(||(studio.c_builder.preview_shots.clone(),studio.c_builder.preview.clone()));
+    let playback=matches!(action,"intro"|"video");
+    let intro_only=action=="intro";
+    studio.c_builder.scanning=true;
+    host::spawn(move||{
+        let (shots,mut summary)=match cached{
+            Some(plan)=>plan,
+            None=>c_builder_intelligence::plan_profile(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile,alignment.as_ref())?,
+        };
+        let supporting=c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots)?;
+        let final_shots=supporting.as_ref().map(|plan|plan.shots.as_slice()).unwrap_or(shots.as_slice());
+        if let Some(plan)=supporting.as_ref(){
+            summary.push_str(&format!("\nSupporting clips: {}; added {:.2}s; expanded timeline {:.2}s.",
+                plan.placements.len(),plan.supporting_duration_us() as f64/1e6,plan.total_duration_us as f64/1e6));
+        }
+        let prepared=if playback{
+            let project_intro=c_builder_load_project_intro(&project_name)?;
+            let intro_seconds=project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration);
+            let (start,base_end)=c_builder::preview_range_with_project_intro(duration,profile.video_intro_seconds,intro_only,intro_seconds)?;
+            let end=if intro_only{base_end}else{base_end+supporting.as_ref().map_or(0.0,|plan|plan.supporting_duration_us() as f64/1e6)};
+            let music=if music_settings.enabled{c_builder_load_shared_music()?}else{None};
+            if music_settings.enabled&&c_builder_music_source()!=music_source{return Err("Shared music changed while preparing preview; preview again".into());}
+            let project=c_builder::build_native_project_with_music(final_shots,std::path::Path::new(&narration),duration,
+                "Preview",Some(&profile),project_intro.as_ref(),supporting.as_ref(),music.as_ref(),music_settings)?;
+            let clips=std::sync::Arc::new(concat_export::flatten::flatten_timeline(&project,None));
+            Some((clips,start,end,intro_only))
+        }else{None};
+        Ok::<_,String>((shots,summary,key,prepared))
+    },|studio,_,_,result|{
+        studio.c_builder.scanning=false;
+        match result{
+            Ok((shots,summary,key,prepared))=>{
+                studio.c_builder.preview_shots=shots;studio.c_builder.preview=summary;studio.c_builder.preview_plan_key=key;
+                if let Some((clips,start,end,intro_only))=prepared{studio.builder_start_preview(clips,start,end,intro_only);}
+            },
+            Err(error)=>{
+                studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();
+                studio.c_builder.preview=format!("Plan rejected: {error}");studio.notify(&error,true);
+            }
+        }
+    });
+    true
+}
+
 /// Start the exact native generation and used-media transaction from either UI or live MCP.
 pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, videos: &str, profile_json: &str) -> bool {
     if studio.c_builder.scanning || studio.c_builder.intro_scanning { return false; }
@@ -3892,6 +3899,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
         studio.notify("Video-only intro cannot exceed one third of narration duration",true);return false;
     }
     let cache_path = studio.host.dirs.data.join("c-builder-media-cache.json");
+    let supporting_cache_path=studio.host.dirs.data.join("c-builder-supporting-cache.json");
     let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
     let intro_library=std::path::PathBuf::from(&studio.c_builder.intro_folder);
     let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
@@ -3964,8 +3972,16 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             let normal_used=normal_used.into_iter().filter(|p|std::path::Path::new(p).starts_with(&library)).collect::<Vec<_>>();
             let sources=normal_used.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
             let intro=(!intro_used.is_empty()).then(||(intro_library,intro_used.into_iter().map(std::path::PathBuf::from).collect(),intro_cache));
-            let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro};
-            let finish=c_builder_used::finish_libraries(&pending.library,&pending.project,&pending.sources,&pending.cache,pending.intro.as_ref(),&cancel);
+            let supporting_sources=supporting.as_ref().map(|plan|plan.placements.iter().map(|placement|std::path::PathBuf::from(&placement.asset.path))
+                .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()).unwrap_or_default();
+            let supporting=if supporting_sources.is_empty(){None}else{
+                let root=c_builder_headless::supporting_library_for_audio(&library,&audio)?
+                    .ok_or("Supporting clips folder disappeared before used-media archival")?;
+                Some((root,supporting_sources,supporting_cache_path))
+            };
+            let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro,supporting};
+            let finish=c_builder_used::finish_all_libraries(&pending.library,&pending.project,&pending.sources,&pending.cache,
+                pending.intro.as_ref(),pending.supporting.as_ref(),&cancel);
             Ok::<_, String>((pending,finish))
         },
         |studio, _, _, result| {
