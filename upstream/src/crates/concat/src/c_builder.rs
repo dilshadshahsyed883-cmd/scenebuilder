@@ -712,116 +712,101 @@ pub fn build_native_project(shots:&[Shot],narration:&Path,duration:f64,name:&str
 }
 pub fn build_native_project_with_intro(shots:&[Shot],narration:&Path,duration:f64,name:&str,
     profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>)->Result<Project,String>{
-    validate(shots,(duration*1e6).round() as u64)?;
+    build_native_project_with_supporting(shots,narration,duration,name,profile,intro,None)
+}
+pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,duration:f64,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,
+    supporting:Option<&SupportingAssembly>)->Result<Project,String>{
+    if let Some(plan)=supporting{
+        if (plan.narration_duration_us as f64/1e6-duration).abs()>0.001{return Err("Supporting plan narration duration changed".into());}
+        validate_supporting_assembly(plan)?;
+    }else{validate(shots,(duration*1e6).round() as u64)?;}
     if let Some(profile)=profile{profile.validate()?;}
     let intro_duration=intro.map_or(0.0,ProjectIntro::duration);
-    if !intro_duration.is_finite() || intro_duration < 0.0 {
-        return Err("Invalid project intro duration".into());
-    }
-    let mut project = Project::new();
-    if let Some(profile)=profile {project.extra.insert("cBuilderPlanning".into(),serde_json::to_value(profile).map_err(|e|e.to_string())?);}
-    let mut intro_video_id=None;
-    let mut intro_narration_id=None;
-    let mut intro_music_id=None;
-    if let Some(intro)=intro {
+    if !intro_duration.is_finite()||intro_duration<0.0{return Err("Invalid project intro duration".into());}
+    let visual_shots=supporting.map(|p|p.shots.as_slice()).unwrap_or(shots);
+    let mut project=Project::new();
+    if let Some(profile)=profile{project.extra.insert("cBuilderPlanning".into(),serde_json::to_value(profile).map_err(|e|e.to_string())?);}
+    let(mut intro_video_id,mut intro_narration_id,mut intro_music_id)=(None,None,None);
+    if let Some(intro)=intro{
         let folder=Path::new(&intro.folder).canonicalize().map_err(|e|e.to_string())?;
-        if folder!=Path::new(&intro.folder) || !folder.is_dir() {
-            return Err("Project intro folder changed after discovery".into());
-        }
-        if intro_duration<=0.0 {return Err("Project intro video has no valid duration".into());}
+        if folder!=Path::new(&intro.folder)||!folder.is_dir(){return Err("Project intro folder changed after discovery".into());}
+        if intro_duration<=0.0{return Err("Project intro video has no valid duration".into());}
         let video_path=verify_intro_file(&intro.video.path,&folder,intro.video.size,intro.video.modified_ns)?;
-        let video_id=format!("m{}",project.media.len()+1);
-        project.media.push(media_item(&intro.video,video_id.clone()));
-        intro_video_id=Some(video_id);
-        if let Some(audio)=&intro.narration {
-            if !audio.duration.is_finite() || audio.duration<=0.0 || audio.duration>intro_duration+0.1 {
-                return Err("Intro narration must finish within the intro video duration".into());
-            }
+        let id=format!("m{}",project.media.len()+1);project.media.push(media_item(&intro.video,id.clone()));intro_video_id=Some(id);
+        if let Some(audio)=&intro.narration{
+            if !audio.duration.is_finite()||audio.duration<=0.0||audio.duration>intro_duration+0.1{return Err("Intro narration must finish within intro video duration".into());}
             verify_intro_file(&audio.path,&folder,audio.size,audio.modified_ns)?;
-            let id=format!("m{}",project.media.len()+1);
-            project.media.push(intro_audio_item(audio,id.clone()));
-            intro_narration_id=Some(id);
+            let id=format!("m{}",project.media.len()+1);project.media.push(intro_audio_item(audio,id.clone()));intro_narration_id=Some(id);
         }
-        if let Some(audio)=&intro.music {
-            if !audio.duration.is_finite() || audio.duration<=0.0 {
-                return Err("Intro music has no valid duration".into());
-            }
+        if let Some(audio)=&intro.music{
+            if !audio.duration.is_finite()||audio.duration<=0.0{return Err("Intro music has no valid duration".into());}
             verify_intro_file(&audio.path,&folder,audio.size,audio.modified_ns)?;
-            let id=format!("m{}",project.media.len()+1);
-            project.media.push(intro_audio_item(audio,id.clone()));
-            intro_music_id=Some(id);
+            let id=format!("m{}",project.media.len()+1);project.media.push(intro_audio_item(audio,id.clone()));intro_music_id=Some(id);
         }
-        if shots.iter().any(|shot| shot.asset.path==video_path.to_string_lossy().as_ref()
-            || intro.narration.as_ref().is_some_and(|audio|shot.asset.path==audio.path)
-            || intro.music.as_ref().is_some_and(|audio|shot.asset.path==audio.path)) {
+        if visual_shots.iter().any(|shot|shot.asset.path==video_path.to_string_lossy().as_ref()
+            ||intro.narration.as_ref().is_some_and(|a|shot.asset.path==a.path)
+            ||intro.music.as_ref().is_some_and(|a|shot.asset.path==a.path)){
             return Err("Project intro media cannot also be selected as main documentary media".into());
         }
     }
-    let mut media_ids: HashMap<String, String> = HashMap::new();
-    for shot in shots {
-        let source = Path::new(&shot.asset.path);
-        let metadata = fs::metadata(source)
-            .map_err(|_| format!("Missing source: {}", shot.asset.path))?;
-        if metadata.len() != shot.asset.size || stamp(&metadata) != shot.asset.modified_ns {
-            return Err(format!("Media changed since scanning; refresh library: {}", shot.asset.path));
-        }
-        if !media_ids.contains_key(&shot.asset.path) {
-            let id = format!("m{}", project.media.len() + 1);
-            project.media.push(media_item(&shot.asset, id.clone()));
-            media_ids.insert(shot.asset.path.clone(), id);
+    let supporting_paths:HashSet<String>=supporting.map(|p|p.placements.iter().map(|x|x.asset.path.clone()).collect()).unwrap_or_default();
+    let mut media_ids:HashMap<String,String>=HashMap::new();
+    for shot in visual_shots{
+        let source=Path::new(&shot.asset.path);
+        let metadata=fs::metadata(source).map_err(|_|format!("Missing source: {}",shot.asset.path))?;
+        if metadata.len()!=shot.asset.size||stamp(&metadata)!=shot.asset.modified_ns{return Err(format!("Media changed since scanning: {}",shot.asset.path));}
+        if !media_ids.contains_key(&shot.asset.path){
+            let id=format!("m{}",project.media.len()+1);project.media.push(media_item(&shot.asset,id.clone()));media_ids.insert(shot.asset.path.clone(),id);
         }
     }
-    let audio_path = narration.canonicalize().map_err(|e| e.to_string())?;
-    let audio_name = audio_path.to_string_lossy().into_owned();
-    let audio_id = format!("m{}", project.media.len() + 1);
-    project.media.push(MediaItem {
-        id: audio_id.clone(), path: audio_name.clone(),
-        name: audio_path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        duration: Some(duration), kind: MediaKind::Audio,
-        audio_codec: None,
-        has_audio: true, ..MediaItem::default()
-    });
-    let timeline = project.active_mut();
-    timeline.name = name.to_owned();
+    let audio_path=narration.canonicalize().map_err(|e|e.to_string())?;
+    let audio_name=audio_path.to_string_lossy().into_owned();
+    let audio_id=format!("m{}",project.media.len()+1);
+    project.media.push(MediaItem{id:audio_id.clone(),path:audio_name.clone(),
+        name:audio_path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        duration:Some(duration),kind:MediaKind::Audio,audio_codec:None,has_audio:true,..MediaItem::default()});
+    let timeline=project.active_mut();timeline.name=name.to_owned();
     let mut clip_number=1usize;
-    if let Some(intro)=intro {
+    if let Some(intro)=intro{
         let mut video=Clip::blank(format!("c{clip_number}"),"T1",ClipKind::Video,"intro clips.mp4",0.0,intro_duration);
         video.media_id=intro_video_id.expect("intro video media was added");
-        // Keep embedded intro audio unless the dedicated intro voice replaces it.
-        if intro.narration.is_some() {video.muted=Some(true);video.volume=0.0;}
-        timeline.clips.push(Arc::new(video));
-        clip_number+=1;
-        if let (Some(audio),Some(media_id))=(&intro.narration,intro_narration_id) {
+        if intro.narration.is_some(){video.muted=Some(true);video.volume=0.0;}
+        timeline.clips.push(Arc::new(video));clip_number+=1;
+        if let(Some(audio),Some(id))=(&intro.narration,intro_narration_id){
             let mut voice=Clip::blank(format!("c{clip_number}"),"T2",ClipKind::Audio,"intro narration.mp3",0.0,audio.duration.min(intro_duration));
-            voice.media_id=media_id;
-            timeline.clips.push(Arc::new(voice));
-            clip_number+=1;
+            voice.media_id=id;timeline.clips.push(Arc::new(voice));clip_number+=1;
         }
-        if let (Some(audio),Some(media_id))=(&intro.music,intro_music_id) {
+        if let(Some(audio),Some(id))=(&intro.music,intro_music_id){
             let mut music=Clip::blank(format!("c{clip_number}"),"T4",ClipKind::Audio,"intro music.mp3",0.0,audio.duration.min(intro_duration));
-            music.media_id=media_id;
-            timeline.clips.push(Arc::new(music));
-            clip_number+=1;
+            music.media_id=id;timeline.clips.push(Arc::new(music));clip_number+=1;
         }
     }
-    for shot in shots {
-        let is_image = shot.asset.kind == "image";
-        let mut clip = Clip::blank(format!("c{clip_number}"),
-            "T1",
-            if is_image { ClipKind::Image } else { ClipKind::Video },
+    for shot in visual_shots{
+        let image=shot.asset.kind=="image";
+        let mut clip=Clip::blank(format!("c{clip_number}"),"T1",
+            if image{ClipKind::Image}else{ClipKind::Video},
             Path::new(&shot.asset.path).file_name().unwrap_or_default().to_string_lossy(),
-            intro_duration + shot.start_us as f64 / 1e6, shot.duration_us as f64 / 1e6);
-        clip.media_id = media_ids[&shot.asset.path].clone();
-        clip.source_start = shot.trim_us as f64 / 1e6;
-        if !is_image { clip.muted = Some(true); clip.volume = 0.0; }
-        timeline.clips.push(Arc::new(clip));
-        clip_number+=1;
+            intro_duration+shot.start_us as f64/1e6,shot.duration_us as f64/1e6);
+        clip.media_id=media_ids[&shot.asset.path].clone();clip.source_start=shot.trim_us as f64/1e6;
+        // Ordinary documentary visuals stay muted as before. Supporting clips
+        // retain their embedded source audio, matching the established T1 workflow.
+        if !image&&!supporting_paths.contains(&shot.asset.path){clip.muted=Some(true);clip.volume=0.0;}
+        timeline.clips.push(Arc::new(clip));clip_number+=1;
     }
-    let mut voice = Clip::blank(format!("c{clip_number}"), "T3",
-        ClipKind::Audio, audio_path.file_name().unwrap_or_default().to_string_lossy(),
-        intro_duration, duration);
-    voice.media_id = audio_id;
-    timeline.clips.push(Arc::new(voice));
+    if let Some(plan)=supporting{
+        for part in &plan.narration_parts{
+            let mut voice=Clip::blank(format!("c{clip_number}"),"T3",ClipKind::Audio,
+                audio_path.file_name().unwrap_or_default().to_string_lossy(),
+                intro_duration+part.timeline_start_us as f64/1e6,part.duration_us as f64/1e6);
+            voice.media_id=audio_id.clone();voice.source_start=part.source_start_us as f64/1e6;
+            timeline.clips.push(Arc::new(voice));clip_number+=1;
+        }
+    }else{
+        let mut voice=Clip::blank(format!("c{clip_number}"),"T3",ClipKind::Audio,
+            audio_path.file_name().unwrap_or_default().to_string_lossy(),intro_duration,duration);
+        voice.media_id=audio_id;timeline.clips.push(Arc::new(voice));
+    }
     Ok(project)
 }
 /// Key includes every deterministic planning input and inventory, not just the seed.
