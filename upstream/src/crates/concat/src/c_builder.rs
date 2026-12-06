@@ -805,7 +805,7 @@ pub fn supporting_music_duck_intervals(plan: Option<&SupportingAssembly>) -> Vec
 /// C Builder background music uses a dedicated track below narration and intro audio.
 const BACKGROUND_MUSIC_TRACK_ID: &str = "T5";
 
-/// Add one shared background-music clip on T5, after the intro and across the
+/// Add source-bounded shared background-music repeats on T5, after the intro and across the
 /// complete expanded narration timeline. Ducking keyframes affect this clip only.
 pub fn add_background_music(
     project: &mut Project,
@@ -853,12 +853,9 @@ pub fn add_background_music(
     if project.active().track(BACKGROUND_MUSIC_TRACK_ID).is_none() {
         project.active_mut().tracks.push(Track { id: BACKGROUND_MUSIC_TRACK_ID.into(), ..Track::default() });
     }
-    let clip_id = format!("c{}", project.active().clips.iter()
+    let mut clip_number = project.active().clips.iter()
         .filter_map(|clip| clip.id.strip_prefix('c').and_then(|n| n.parse::<usize>().ok()))
-        .max().unwrap_or(0) + 1);
-    let mut clip = Clip::blank(clip_id, BACKGROUND_MUSIC_TRACK_ID, ClipKind::Audio, "music.mp3", intro_duration, narration_timeline_duration);
-    clip.media_id = media_id;
-    clip.volume = settings.normal_volume;
+        .max().unwrap_or(0) + 1;
     const RAMP_SECONDS: f64 = 0.5;
     let mut keys: Vec<(f64, f64)> = vec![(0.0, settings.normal_volume), (1.0, settings.normal_volume)];
     for (start_us, end_us) in supporting_music_duck_intervals(supporting) {
@@ -883,10 +880,38 @@ pub fn add_background_music(
         }
         compact.push(key);
     }
-    clip.keys = compact.into_iter().map(|(at,value)| ClipKey {
-        property: KeyProperty::Volume, at: at.clamp(0.0,1.0), value, ease: KeyEase::LINEAR
-    }).collect();
-    project.active_mut().clips.push(Arc::new(clip));
+    // Split the global envelope at source-repeat boundaries, interpolating
+    // boundary gains so ducking remains continuous across adjacent clips.
+    let gain_at = |at: f64| -> f64 {
+        let i = compact.partition_point(|key| key.0 < at);
+        if i == 0 { return compact[0].1; }
+        if i == compact.len() { return compact[i - 1].1; }
+        let (x0, y0) = compact[i - 1];
+        let (x1, y1) = compact[i];
+        y0 + (y1 - y0) * ((at - x0) / (x1 - x0))
+    };
+    let mut offset = 0.0;
+    while offset < narration_timeline_duration {
+        let duration = audio.duration.min(narration_timeline_duration - offset);
+        let next = offset + duration;
+        if next <= offset { return Err("Background music repeat cannot advance timeline".into()); }
+        let lo = offset / narration_timeline_duration;
+        let hi = next / narration_timeline_duration;
+        let mut clip = Clip::blank(format!("c{clip_number}"), BACKGROUND_MUSIC_TRACK_ID,
+            ClipKind::Audio, "music.mp3", intro_duration + offset, duration);
+        clip.media_id = media_id.clone();
+        clip.volume = settings.normal_volume;
+        let mut local = vec![(0.0, gain_at(lo))];
+        local.extend(compact.iter().filter(|key| key.0 > lo && key.0 < hi)
+            .map(|&(at, value)| ((at - lo) / (hi - lo), value)));
+        local.push((1.0, gain_at(hi)));
+        clip.keys = local.into_iter().map(|(at, value)| ClipKey {
+            property: KeyProperty::Volume, at: at.clamp(0.0, 1.0), value, ease: KeyEase::LINEAR
+        }).collect();
+        project.active_mut().clips.push(Arc::new(clip));
+        clip_number += 1;
+        offset = next;
+    }
     Ok(true)
 }
 pub fn main_narration_clip_id(shot_count: usize, intro: Option<&ProjectIntro>) -> String {
@@ -1194,6 +1219,24 @@ mod tests {
             assert!(shared_background_music_path(&desktop).is_err());
             fs::remove_dir_all(&desktop).unwrap();
         }
+    }
+    #[test]
+    fn background_music_repeats_and_trims_to_narration_end() {
+        let desktop = std::env::temp_dir().join(format!("c-builder-music-repeat-{}", random_seed()));
+        let folder = desktop.join("Scene builder").join("music");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("music.mp3");
+        fs::write(&path, b"fixture").unwrap();
+        let audio = fixture_audio(&path, 4.0);
+        let mut project = Project::new();
+        assert!(add_background_music(&mut project, Some(&audio), 5.0, 10.0, None,
+            BackgroundMusicSettings::default()).unwrap());
+        let clips = project.active().clips.iter().filter(|c| c.track_id == BACKGROUND_MUSIC_TRACK_ID)
+            .collect::<Vec<_>>();
+        assert_eq!(clips.iter().map(|c| (c.start, c.duration)).collect::<Vec<_>>(),
+            vec![(5.0, 4.0), (9.0, 4.0), (13.0, 2.0)]);
+        assert!(clips.iter().all(|c| c.media_id == clips[0].media_id));
+        fs::remove_dir_all(&desktop).unwrap();
     }
     #[test]
     fn background_music_is_separate_after_intro_and_ducks_only_its_own_clip() {
