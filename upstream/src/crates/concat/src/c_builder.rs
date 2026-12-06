@@ -842,6 +842,13 @@ pub fn add_background_music(
     settings: BackgroundMusicSettings,
 ) -> Result<bool, String> {
     let settings = settings.validate()?;
+    project.extra.insert("cBuilderBackgroundMusic".into(), serde_json::json!({
+        "enabled": settings.enabled,
+        "normalVolume": settings.normal_volume,
+        "supportingVolume": settings.supporting_volume,
+        "trackId": "T5",
+        "mediaPath": audio.map(|item| item.path.as_str())
+    }));
     if !settings.enabled { return Ok(false); }
     let Some(audio) = audio else { return Ok(false); };
     if !intro_duration.is_finite() || intro_duration < 0.0
@@ -905,13 +912,6 @@ pub fn add_background_music(
     clip.keys = compact.into_iter().map(|(at,value)| ClipKey {
         property: KeyProperty::Volume, at: at.clamp(0.0,1.0), value, ease: KeyEase::LINEAR
     }).collect();
-    project.extra.insert("cBuilderBackgroundMusic".into(), serde_json::json!({
-        "enabled": settings.enabled,
-        "normalVolume": settings.normal_volume,
-        "supportingVolume": settings.supporting_volume,
-        "trackId": "T4",
-        "mediaPath": audio.path
-    }));
     project.active_mut().clips.push(Arc::new(clip));
     Ok(true)
 }
