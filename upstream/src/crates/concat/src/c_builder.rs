@@ -1682,6 +1682,9 @@ pub struct State {
     // Session-local preferences are separate from active planner weights.
     pub remembered_image_weights: BTreeMap<String, u32>,
     pub remembered_video_weights: BTreeMap<String, u32>,
+    /// Explicit user edits take precedence over every narration-derived refresh.
+    pub manual_image_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    pub manual_video_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
     pub preview: String,
     pub preview_shots: Vec<Shot>,
     pub preview_plan_key:String,
@@ -1731,7 +1734,14 @@ impl State {
         };
         let videos_enabled = current.media_selection.as_ref().is_some_and(|selection| selection.videos_enabled)
             || !alignment.video_scores.is_empty();
-        let selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
+        let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
+        // Automatic percentages are defaults; explicit user choices always win.
+        for (keyword, override_row) in &self.manual_image_overrides {
+            selection.images.insert(keyword.clone(), override_row.clone());
+        }
+        for (keyword, override_row) in &self.manual_video_overrides {
+            selection.videos.insert(keyword.clone(), override_row.clone());
+        }
         let matched = alignment.matched_groups;
         let mut profile = current;
         profile.media_selection = Some(selection);
@@ -1750,8 +1760,8 @@ impl State {
         weights.remove(keyword);
     }
 
-    /// Clear only the active keyword choices after a verified generation.
-    /// The completed project's profile is already saved; this changes only the next draft.
+    /// Keep automatic percentages and manual overrides intact after generation.
+    /// Used-media archival changes inventory, not the user's next-run selection policy.
     pub fn reset_keyword_selections_after_build(&mut self) -> Result<(), String> {
         let mut profile = if self.profile_json.trim().is_empty() {
             concat_project::planning::Profile::default()
@@ -1760,37 +1770,24 @@ impl State {
         };
         let selection = profile.media_selection.get_or_insert_with(Default::default);
         selection.normalize();
-        let images = std::mem::take(&mut selection.images);
-        let videos = std::mem::take(&mut selection.videos);
-        if let Some(intro)=profile.intro_selection.as_mut(){intro.normalize();self.remembered_intro_weights.extend(std::mem::take(&mut intro.videos).into_iter().filter(|(_,row)|row.selected).map(|(k,row)|(k,row.weight)));}
-        let encoded = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
-        self.remembered_image_weights.extend(images.into_iter().filter(|(_, row)| row.selected).map(|(key, row)| (key, row.weight)));
-        self.remembered_video_weights.extend(videos.into_iter().filter(|(_, row)| row.selected).map(|(key, row)| (key, row.weight)));
-        self.profile_json = encoded;
-        self.preview_shots.clear();
-        Ok(())
-    }
-
-    pub fn choose_narration_name(&mut self,path:&Path) {
-        let next=concat_project::naming::audio_stem(path);
-        if !self.name_overridden || self.project_name.trim().is_empty() {self.project_name=next.clone();}
-        self.auto_name=next;
-    }
-    pub fn edit_project_name(&mut self,name:&str){self.project_name=name.to_owned();self.name_overridden=true;}
-    pub fn reset_project_name(&mut self){self.project_name=self.auto_name.clone();self.name_overridden=false;}
-    pub fn effective_name(&self)->String {concat_project::naming::basename(if self.project_name.trim().is_empty(){&self.auto_name}else{&self.project_name})}
-    pub fn naming_preview(&self)->String {let name=self.effective_name();format!("Project: {name} · ZIP: {} · MP4: {} (duplicate names receive a numbered suffix)",concat_project::naming::zip_name(&name),concat_project::naming::mp4_name(&name))}
-
-    pub fn images(&self) -> usize { self.assets.iter().filter(|a| a.kind == "image").count() }
-    pub fn videos(&self) -> usize { self.assets.iter().filter(|a| a.kind == "video").count() }
-    pub fn keywords(&self) -> String {
-        let mut totals: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        for a in &self.assets {
-            let count = totals.entry(a.keyword.clone()).or_default();
-            if a.kind == "image" { count.0 += 1; } else { count.1 += 1; }
+        for (keyword, row) in &selection.images {
+            self.remembered_image_weights.insert(keyword.clone(), row.weight);
         }
-        totals.into_iter().map(|(k, (i, v))| format!("{k}: {i} images, {v} videos"))
-            .collect::<Vec<_>>().join("\n")
+        for (keyword, row) in &selection.videos {
+            self.remembered_video_weights.insert(keyword.clone(), row.weight);
+        }
+        if let Some(intro)=profile.intro_selection.as_mut() {
+            intro.normalize();
+            for (keyword,row) in &intro.videos {
+                self.remembered_intro_weights.insert(keyword.clone(),row.weight);
+            }
+        }
+        self.profile_json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
+        self.preview_shots.clear();
+        self.preview.clear();
+        self.preview_plan_key.clear();
+        self.auto_selection_applied = true;
+        Ok(())
     }
 }
 
