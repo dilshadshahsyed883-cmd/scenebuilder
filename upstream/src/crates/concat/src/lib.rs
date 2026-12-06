@@ -1468,6 +1468,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         profile.media_selection.get_or_insert_with(Default::default).normalize();
         profile.overall_video_percent=Some(if profile.media_selection.as_ref().is_some_and(|s|s.videos_enabled){studio.prefs.c_builder_video_ratio.unwrap_or(30).min(100)}else{0});
         let assets = studio.c_builder.assets.clone();
+    let music_settings = studio.c_builder.music_settings;
         let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
         let iw = images.to_string(); let vw = videos.to_string();
         let narration=studio.c_builder.narration.clone();
@@ -1521,6 +1522,13 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             c_builder_generate(&mut studio, &name, &images, &videos, &profile_json);
         }
     ));
+    editor.on_cb_music_settings_changed(on_window!(|studio, enabled:bool, normal:f32, supporting:f32| {
+        studio.c_builder.music_settings = c_builder::BackgroundMusicSettings {
+            enabled,
+            normal_volume: f64::from(normal).clamp(0.0,100.0)/100.0,
+            supporting_volume: f64::from(supporting).clamp(0.0,100.0)/100.0,
+        };
+    }));
 
     // ── the bin ──
     editor.on_media_filter_changed(on_window!(|state, filter: MediaFilter| {
@@ -3890,7 +3898,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             let prepared = c_builder_headless::PreparedNarration::optional_for_audio(&audio,duration)?;
             let folder = c_builder::write_native_with_music_and_sidecars(&shots, &audio, duration, &output,
                 &project_name, Some(&profile), project_intro.as_ref(), None, background_music.as_ref(),
-                c_builder::BackgroundMusicSettings::default(), |folder| {
+                music_settings, |folder| {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if let Some(prepared)=prepared {
                         prepared.write(&audio,folder,&narration_clip_id)?;
