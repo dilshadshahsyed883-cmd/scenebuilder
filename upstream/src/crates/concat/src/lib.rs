@@ -1316,22 +1316,31 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 let Some(path) = paths.into_iter().next() else { return; };
                 if studio.c_builder.scanning { return; }
                 studio.c_builder.scanning = true;
-                studio.c_builder.status = "Reading narration duration...".into();
+                studio.c_builder.status = "Processing narration and matching JSON...".into();
                 host::spawn(
                     move || {
                         let duration = c_builder::narration_seconds(&path)?;
-                        Ok::<_, String>((path, duration))
+                        let analysis = c_builder::analyze_narration_json(&path,duration);
+                        Ok::<_, String>((path, duration, analysis))
                     },
                     |studio, _, _, outcome| {
                         studio.c_builder.scanning = false;
                         match outcome {
-                            Ok((path, duration)) => {
+                            Ok((path, duration, analysis)) => {
                                 studio.c_builder.choose_narration_name(&path);
                                 studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
                                 studio.c_builder.narration = path.to_string_lossy().into_owned();
                                 studio.c_builder.duration = Some(duration);
                                 studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();
-                                studio.c_builder.status = format!("Narration ready: {duration:.2}s");
+                                if analysis.status=="Completed" {
+                                    studio.c_builder.status = format!("Narration ready: {duration:.2}s · JSON Completed · {} segments · {} captions{}",
+                                        analysis.segment_count,analysis.caption_count,
+                                        if analysis.has_segment_ids{" · segment IDs verified"}else{" · segment IDs missing"});
+                                } else {
+                                    let error=analysis.error.unwrap_or_else(||"Unknown narration JSON error".into());
+                                    studio.c_builder.status=format!("Narration ready: {duration:.2}s · JSON Failed: {error}");
+                                    studio.notify(&format!("Narration JSON processing failed: {error}"),true);
+                                }
                             }
                             Err(error) => {
                                 studio.c_builder.status = format!("Narration error: {error}");
