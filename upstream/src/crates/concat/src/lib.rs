@@ -1468,10 +1468,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         profile.media_selection.get_or_insert_with(Default::default).normalize();
         profile.overall_video_percent=Some(if profile.media_selection.as_ref().is_some_and(|s|s.videos_enabled){studio.prefs.c_builder_video_ratio.unwrap_or(30).min(100)}else{0});
         let assets = studio.c_builder.assets.clone();
-    let music_settings = studio.c_builder.music_settings;
         let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
         let iw = images.to_string(); let vw = videos.to_string();
         let narration=studio.c_builder.narration.clone();
+        let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
         let project_name=studio.c_builder.effective_name();
         let alignment=studio.c_builder.narration_alignment.clone();
         let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
@@ -1482,7 +1482,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let intro_only=action=="intro";
         studio.c_builder.scanning = true;
         host::spawn(move || {
-            let (shots,summary)=match cached {
+            let (shots,mut summary)=match cached {
                 Some(plan)=>plan,
                 None=>{
                     let (mut shots,mut summary)=c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile)?;
@@ -1493,11 +1493,18 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                     (shots,summary)
                 }
             };
+            let supporting=c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots)?;
+            let final_shots=supporting.as_ref().map(|plan|plan.shots.as_slice()).unwrap_or(shots.as_slice());
+            if let Some(plan)=supporting.as_ref(){
+                summary.push_str(&format!("\nSupporting clips: {}; added {:.2}s; expanded timeline {:.2}s.",
+                    plan.placements.len(),plan.supporting_duration_us() as f64/1e6,plan.total_duration_us as f64/1e6));
+            }
             let prepared=if playback{
                 let project_intro=c_builder_load_project_intro(&project_name)?;
                 let intro_seconds=project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration);
-                let (start,end)=c_builder::preview_range_with_project_intro(duration,profile.video_intro_seconds,intro_only,intro_seconds)?;
-                let project=c_builder::build_native_project_with_intro(&shots,std::path::Path::new(&narration),duration,"Preview",Some(&profile),project_intro.as_ref())?;
+                let (start,base_end)=c_builder::preview_range_with_project_intro(duration,profile.video_intro_seconds,intro_only,intro_seconds)?;
+                let end=if intro_only{base_end}else{base_end+supporting.as_ref().map_or(0.0,|plan|plan.supporting_duration_us() as f64/1e6)};
+                let project=c_builder::build_native_project_with_supporting(final_shots,std::path::Path::new(&narration),duration,"Preview",Some(&profile),project_intro.as_ref(),supporting.as_ref())?;
                 let clips=std::sync::Arc::new(concat_export::flatten::flatten_timeline(&project,None));
                 Some((clips,start,end,intro_only))
             }else{None};
