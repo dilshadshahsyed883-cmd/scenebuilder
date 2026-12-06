@@ -2027,7 +2027,7 @@ mod narration_json_analysis_tests {
     #[test]
     fn reports_invalid_timestamp_and_missing_sidecar(){
         let (audio,root)=fixture("invalid",r#"{"segments":[{"id":1,"start":2.0,"end":1.0,"text":"Bad"}]}"#);
-        let result=analyze_narration_json(&audio,3.0);
+        let result=analyze_narration_json(&audio,3.0,&[]);
         assert_eq!(result.status,"Failed");
         assert!(result.error.unwrap().contains("timestamps"));
         fs::remove_file(audio.with_extension("json")).unwrap();
