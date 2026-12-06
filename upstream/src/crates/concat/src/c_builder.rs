@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use concat_host::media;
 use concat_project::doc::{self, DocumentSettings};
-use concat_project::model::{Clip, ClipKey, ClipKind, KeyEase, KeyProperty, MediaItem, MediaKind, Project};
+use concat_project::model::{Clip, ClipKey, ClipKind, KeyEase, KeyProperty, MediaItem, MediaKind, Project, Track};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Asset {
@@ -852,6 +852,7 @@ pub fn add_background_music(
     }
     let actual = source.canonicalize().map_err(|e| e.to_string())?;
     if actual != source || source.file_name().map_or(true,|name| !name.to_string_lossy().eq_ignore_ascii_case("music.mp3"))
+        || source.parent().map_or(true,|folder| !folder.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("music")))
         || source.parent().and_then(Path::parent).map_or(true,|parent| !parent.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Scene builder"))) {
         return Err("Background music must remain at Scene builder/music/music.mp3".into());
     }
@@ -864,10 +865,13 @@ pub fn add_background_music(
     }
     let media_id = format!("m{}", project.media.len() + 1);
     project.media.push(intro_audio_item(audio, media_id.clone()));
+    if project.active().track("T5").is_none() {
+        project.active_mut().tracks.push(Track { id: "T5".into(), ..Track::default() });
+    }
     let clip_id = format!("c{}", project.active().clips.iter()
         .filter_map(|clip| clip.id.strip_prefix('c').and_then(|n| n.parse::<usize>().ok()))
         .max().unwrap_or(0) + 1);
-    let mut clip = Clip::blank(clip_id, "T4", ClipKind::Audio, "music.mp3", intro_duration, narration_timeline_duration);
+    let mut clip = Clip::blank(clip_id, "T5", ClipKind::Audio, "music.mp3", intro_duration, narration_timeline_duration);
     clip.media_id = media_id;
     clip.volume = settings.normal_volume;
     const RAMP_SECONDS: f64 = 0.5;
@@ -947,7 +951,7 @@ pub fn write_native_with_music_and_sidecars<F>(shots:&[Shot],narration:&Path,dur
 where F:FnOnce(&Path)->Result<(),String>{
     if let Some(profile)=profile {profile.validate()?;}
     let base_name=concat_project::naming::basename(name);
-    let total = (duration * 1_000_000.0).round() as u64;
+    let total = supporting.map_or((duration * 1_000_000.0).round() as u64, |plan| plan.total_duration_us);
     if let Some(plan)=supporting { if plan.total_duration_us != total { return Err("Expanded duration differs from assembled timeline".into()); } validate_supporting_assembly(plan)?; } else { validate(shots,total)?; }
     let mut chosen=None;
     for n in 1..10000 {
@@ -1191,7 +1195,7 @@ mod tests {
         assert!(add_background_music(&mut project,Some(&audio),5.0,12.0,Some(&plan),settings).unwrap());
         let timeline=project.active();
         let music=timeline.clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
-        assert_eq!(music.track_id,"T4");
+        assert_eq!(music.track_id,"T5");
         assert_eq!((music.start,music.duration,music.volume),(5.0,12.0,0.2));
         let keys=music.keys.iter().filter(|key|key.property==KeyProperty::Volume).collect::<Vec<_>>();
         assert!(keys.iter().any(|key|(key.at-0.375).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
