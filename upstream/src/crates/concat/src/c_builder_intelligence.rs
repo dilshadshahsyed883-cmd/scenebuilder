@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Narration-aware keyword matching and shot alignment for C Builder.
+//! Matching is deliberately constrained to keyword groups already present in
+//! the scanned media library; transcript text can never create a media group.
+use crate::c_builder::{Asset, Shot};
+use concat_project::planning::{KeywordSelection, MediaSelection, Profile};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher},
+    fs,
+    hash::{Hash, Hasher},
+    path::Path,
+};
+
+#[derive(Clone, Debug)]
+pub struct TranscriptSegment {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct NarrationAnalysis {
+    pub segments: Vec<TranscriptSegment>,
+    pub context: String,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SegmentKeywords {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub groups: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct KeywordAlignment {
+    pub segments: Vec<SegmentKeywords>,
+    pub image_scores: BTreeMap<String, u64>,
+    pub video_scores: BTreeMap<String, u64>,
+    pub matched_groups: usize,
+}
+
+fn time_us(row: &Value, seconds_key: &str, millis_key: &str, duration_us: u64) -> Option<u64> {
+    if let Some(value) = row.get(millis_key).and_then(Value::as_u64) {
+        return (value <= duration_us / 1000 + 1).then_some(value.saturating_mul(1000).min(duration_us));
+    }
+    let seconds = row.get(seconds_key)?.as_f64()?;
+    (seconds.is_finite() && seconds >= 0.0 && seconds * 1_000_000.0 <= duration_us as f64 + 1000.0)
+        .then(|| (seconds * 1_000_000.0).round().min(duration_us as f64) as u64)
+}
+
+fn transcript_rows(value: &Value) -> Option<&Vec<Value>> {
+    value.get("segments").and_then(Value::as_array)
+        .or_else(|| value.get("cues").and_then(Value::as_array))
+        .or_else(|| value.get("sourceSegments").and_then(Value::as_array))
+        .or_else(|| value.as_array())
+}
+
+/// Read the audio's same-stem JSON sidecar. A missing sidecar is normal and
+/// leaves the existing non-intelligent C Builder workflow unchanged.
+pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<NarrationAnalysis>, String> {
+    if !duration_seconds.is_finite() || duration_seconds <= 0.0 || duration_seconds > 86_400.0 {
+        return Err("Narration duration is outside the supported range".into());
+    }
+    let json_path = audio.with_extension("json");
+    let metadata = match fs::symlink_metadata(&json_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not inspect narration JSON: {error}")),
+        Ok(metadata) => metadata,
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("Narration JSON must be a regular file beside its audio".into());
+    }
+    if metadata.len() > 16 * 1024 * 1024 {
+        return Err("Narration JSON exceeds the 16 MiB processing limit".into());
+    }
+    let bytes = fs::read(&json_path).map_err(|error| format!("Could not read narration JSON: {error}"))?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Narration JSON is invalid: {error}"))?;
+    let duration_us = (duration_seconds * 1_000_000.0).round() as u64;
+    let rows = transcript_rows(&value).ok_or("Narration JSON contains no segments or cues")?;
+    if rows.is_empty() || rows.len() > 100_000 {
+        return Err("Narration JSON has an invalid segment count".into());
+    }
+    let mut segments = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(text) = row.get("text").and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty() && text.len() <= 8192) else { continue; };
+        let start_us = time_us(row, "start", "startMs", duration_us).ok_or("Narration segment has an invalid start time")?;
+        let end_us = time_us(row, "end", "endMs", duration_us).ok_or("Narration segment has an invalid end time")?;
+        if end_us <= start_us {
+            return Err("Narration JSON contains a zero-length or reversed segment".into());
+        }
+        segments.push(TranscriptSegment { start_us, end_us, text: text.to_owned() });
+    }
+    if segments.is_empty() {
+        return Err("Narration JSON contains no usable caption text".into());
+    }
+    segments.sort_by_key(|segment| (segment.start_us, segment.end_us));
+    let context = ["title", "topic", "subject", "description"]
+        .iter().filter_map(|key| value.get(*key).and_then(Value::as_str))
+        .collect::<Vec<_>>().join(" ");
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Ok(Some(NarrationAnalysis {
+        segments,
+        context,
+        signature: format!("{:016x}", hasher.finish()),
+    }))
+}
+
+fn tokens(input: &str) -> Vec<String> {
+    let mut output = Vec::new();
+    let mut word = String::new();
+    for character in input.chars().flat_map(char::to_lowercase) {
+        if character.is_alphanumeric() {
+            word.push(character);
+        } else if !word.is_empty() {
+            output.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() { output.push(word); }
+    output
+}
+
+fn edit_distance_within(left: &str, right: &str, limit: usize) -> bool {
+    if left == right { return true; }
+    if left.chars().count().abs_diff(right.chars().count()) > limit { return false; }
+    let a: Vec<char> = left.chars().collect();
+    let b: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        current[0] = i + 1;
+        let mut row_min = current[0];
+        for (j, cb) in b.iter().enumerate() {
+            current[j + 1] = (previous[j + 1] + 1)
+                .min(current[j] + 1)
+                .min(previous[j] + usize::from(ca != cb));
+            row_min = row_min.min(current[j + 1]);
+        }
+        if row_min > limit { return false; }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()] <= limit
+}
+
+fn token_matches(keyword: &str, caption: &str) -> bool {
+    if keyword == caption { return true; }
+    if keyword.chars().count().min(caption.chars().count()) < 4 { return false; }
+    let limit = if keyword.chars().count().max(caption.chars().count()) >= 9 { 2 } else { 1 };
+    edit_distance_within(keyword, caption, limit)
+}
+
+fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
+    let phrase = tokens(keyword);
+    if phrase.is_empty() || caption.is_empty() { return 0; }
+    let mut count = 0u64;
+    for start in 0..caption.len() {
+        let mut cursor = start;
+        let mut matched = true;
+        for word in &phrase {
+            let end = (cursor + 3).min(caption.len());
+            if let Some(found) = (cursor..end).find(|index| token_matches(word, &caption[*index])) {
+                cursor = found + 1;
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            count += 1;
+            continue;
+        }
+    }
+    if count > 0 { return count; }
+    // A distinctive final name is a useful alias ("Eagles" for
+    // "Philadelphia Eagles", or a surname for a full name).
+    if phrase.len() > 1 {
+        if let Some(last) = phrase.last().filter(|word| word.chars().count() >= 5) {
+            return caption.iter().filter(|word| token_matches(last, word)).count() as u64;
+        }
+    }
+    0
+}
+
+fn emphasis(text: &str) -> bool {
+    let words = tokens(text);
+    const EMPHASIS: &[&str] = &[
+        "important", "importance", "key", "main", "major", "central", "crucial",
+        "significant", "decisive", "decision", "announced", "revealed", "controversy",
+        "turning", "reason", "because", "breakthrough",
+    ];
+    words.iter().any(|word| EMPHASIS.contains(&word.as_str()))
+}
+
+pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAlignment {
+    let mut groups = BTreeMap::<String, (bool, bool)>::new();
+    for asset in assets {
+        let entry = groups.entry(asset.keyword.clone()).or_default();
+        if asset.kind == "image" { entry.0 = true; }
+        if asset.kind == "video" { entry.1 = true; }
+    }
+    let mut alignment = KeywordAlignment::default();
+    let mut quarters = BTreeMap::<String, BTreeSet<u8>>::new();
+    let mut coverage = BTreeMap::<String, u64>::new();
+    let mut mentions = BTreeMap::<String, u64>::new();
+    let mut emphasized = BTreeMap::<String, u64>::new();
+    let duration = analysis.segments.last().map_or(1, |segment| segment.end_us.max(1));
+    for segment in &analysis.segments {
+        let caption = tokens(&segment.text);
+        let mut matched = SegmentKeywords {
+            start_us: segment.start_us,
+            end_us: segment.end_us,
+            groups: BTreeSet::new(),
+        };
+        for keyword in groups.keys() {
+            let count = occurrence_count(keyword, &caption);
+            if count == 0 { continue; }
+            matched.groups.insert(keyword.clone());
+            *coverage.entry(keyword.clone()).or_default() += 1;
+            *mentions.entry(keyword.clone()).or_default() += count;
+            let quarter = ((segment.start_us.saturating_mul(4) / duration).min(3)) as u8;
+            quarters.entry(keyword.clone()).or_default().insert(quarter);
+            if emphasis(&segment.text) {
+                *emphasized.entry(keyword.clone()).or_default() += 1;
+            }
+        }
+        alignment.segments.push(matched);
+    }
+    for (keyword, (has_images, has_videos)) in groups {
+        let frequency = mentions.get(&keyword).copied().unwrap_or(0);
+        if frequency == 0 { continue; }
+        let coverage_score = coverage.get(&keyword).copied().unwrap_or(0);
+        let spread = quarters.get(&keyword).map_or(0, |set| set.len() as u64);
+        let emphasis_score = emphasized.get(&keyword).copied().unwrap_or(0);
+        // Frequency + coverage across the story + spread + contextual emphasis.
+        let score = frequency.saturating_mul(2)
+            .saturating_add(coverage_score.saturating_mul(3))
+            .saturating_add(spread.saturating_mul(2))
+            .saturating_add(emphasis_score.saturating_mul(2))
+            .max(1);
+        if has_images { alignment.image_scores.insert(keyword.clone(), score); }
+        if has_videos { alignment.video_scores.insert(keyword, score); }
+    }
+    alignment.matched_groups = alignment.image_scores.len().max(alignment.video_scores.len());
+    alignment
+}
+
+fn percentages(scores: &BTreeMap<String, u64>) -> BTreeMap<String, u32> {
+    if scores.is_empty() { return BTreeMap::new(); }
+    let total: u128 = scores.values().map(|score| *score as u128).sum();
+    if total == 0 { return BTreeMap::new(); }
+    let mut rows: Vec<(String, u32, u128)> = scores.iter().map(|(name, score)| {
+        let numerator = *score as u128 * 100;
+        (name.clone(), (numerator / total) as u32, numerator % total)
+    }).collect();
+    let allocated: u32 = rows.iter().map(|row| row.1).sum();
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|a, b| rows[*b].2.cmp(&rows[*a].2).then_with(|| rows[*a].0.cmp(&rows[*b].0)));
+    for index in order.into_iter().take((100 - allocated) as usize) { rows[index].1 += 1; }
+    rows.into_iter().map(|(name, weight, _)| (name, weight)).collect()
+}
+
+pub fn automatic_selection(alignment: &KeywordAlignment, videos_enabled: bool) -> MediaSelection {
+    let mut selection = MediaSelection { videos_enabled, ..Default::default() };
+    for (keyword, weight) in percentages(&alignment.image_scores) {
+        selection.images.insert(keyword, KeywordSelection { selected: true, weight });
+    }
+    for (keyword, weight) in percentages(&alignment.video_scores) {
+        selection.videos.insert(keyword, KeywordSelection { selected: true, weight });
+    }
+    selection.normalize();
+    selection
+}
+
+/// Reassign only the visual source of each already-planned shot. Shot timing,
+/// image/video mix, duration settings and the native timeline engine remain
+/// owned by the existing planner. Intro-library clips are never replaced.
+pub fn align_shots(
+    shots: &mut [Shot],
+    assets: &[Asset],
+    intro_assets: Option<&[Asset]>,
+    alignment: &KeywordAlignment,
+    profile: &Profile,
+) -> usize {
+    let Some(selection) = profile.media_selection.as_ref() else { return 0; };
+    let mut aligned = 0usize;
+    for (shot_index, shot) in shots.iter_mut().enumerate() {
+        if intro_assets.is_some_and(|pool| pool.iter().any(|asset| asset.path == shot.asset.path)) {
+            continue;
+        }
+        let midpoint = shot.start_us.saturating_add(shot.duration_us / 2);
+        let Some(segment) = alignment.segments.iter().find(|segment| {
+            midpoint >= segment.start_us && midpoint < segment.end_us
+        }) else { continue; };
+        let is_video = shot.asset.kind == "video";
+        if is_video && !selection.videos_enabled { continue; }
+        let selected = if is_video { &selection.videos } else { &selection.images };
+        let mut candidates: Vec<(&String, u32, Vec<&Asset>)> = Vec::new();
+        for keyword in &segment.groups {
+            let Some(row) = selected.get(keyword).filter(|row| row.selected && row.weight > 0) else { continue; };
+            let pool: Vec<&Asset> = assets.iter().filter(|asset| {
+                asset.keyword == *keyword && (asset.kind == "video") == is_video
+                    && (!is_video || asset.duration.is_some_and(|duration| {
+                        duration.is_finite() && duration * 1_000_000.0 + 1.0 >= shot.duration_us as f64
+                    }))
+            }).collect();
+            if !pool.is_empty() { candidates.push((keyword, row.weight, pool)); }
+        }
+        let total: u64 = candidates.iter().map(|candidate| candidate.1 as u64).sum();
+        if total == 0 { continue; }
+        let mut roll = profile.seed.wrapping_add((shot_index as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15)) % total;
+        let mut chosen = None;
+        for candidate in &candidates {
+            if roll < candidate.1 as u64 { chosen = Some(candidate); break; }
+            roll -= candidate.1 as u64;
+        }
+        let Some((_, _, pool)) = chosen else { continue; };
+        let asset_index = (profile.seed.wrapping_add(shot_index as u64 * 17) as usize) % pool.len();
+        let asset = (*pool[asset_index]).clone();
+        if is_video {
+            let source_us = (asset.duration.unwrap_or(0.0) * 1_000_000.0).round() as u64;
+            let max_trim = source_us.saturating_sub(shot.duration_us);
+            shot.trim_us = if max_trim == 0 { 0 } else {
+                profile.seed.wrapping_add(shot_index as u64 * 7919) % (max_trim + 1)
+            };
+        } else {
+            shot.trim_us = 0;
+        }
+        shot.asset = asset;
+        aligned += 1;
+    }
+    aligned
+}
