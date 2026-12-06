@@ -343,9 +343,9 @@ impl Snapshot {
         let audio_stamp=file_stamp(&narration)?;
         let duration=c_builder::narration_seconds(&narration)?;
         if duration>86400.0 {return Err("Narration exceeds 24 hours".into());}
-        let (transcript,transcript_hash)=transcript(&json_path)?;
+        let (transcript_value,transcript_hash)=transcript(&json_path)?;
         // Validate every cue and word before announcing timeline readiness.
-        let normalized=portable_narration(transcript,duration)?;
+        let normalized=portable_narration(transcript_value,duration)?;
         let normalization=normalized["normalization"].clone();
         let opening=opening(&normalized,duration)?;
         let project_intro=c_builder::load_project_intro(&desktop,&story)?;
@@ -365,7 +365,7 @@ impl Snapshot {
             let r=c_builder::scan(root,&scratch.0.join("supporting.json"),|_,_|{})?;
             (r.assets,r.failures.len())
         }else{(Vec::new(),0)};
-        let supporting_assigned=validate_supporting_json(&transcript,duration,supporting.as_deref(),&supporting_assets)?;
+        let supporting_assigned=validate_supporting_json(&transcript(&json_path)?.0,duration,supporting.as_deref(),&supporting_assets)?;
         let protected=existing_sources(&desktop)?;
         normal.assets.retain(|a|!protected.contains(Path::new(&a.path)));
         intros.retain(|a|!protected.contains(Path::new(&a.path)));
