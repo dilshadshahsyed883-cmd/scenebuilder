@@ -1316,6 +1316,16 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             |studio, _, _, paths| {
                 let Some(path) = paths.into_iter().next() else { return; };
                 if studio.c_builder.scanning { return; }
+                let selected_path=path.to_string_lossy().into_owned();
+                if !studio.c_builder.narration.eq_ignore_ascii_case(&selected_path) {
+                    studio.c_builder.manual_image_overrides.clear();
+                    studio.c_builder.manual_video_overrides.clear();
+                    studio.c_builder.manual_videos_enabled=None;
+                    if let Ok(mut profile)=concat_project::planning::Profile::from_json(&studio.c_builder.profile_json) {
+                        profile.media_selection=None;
+                        studio.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+                    }
+                }
                 studio.c_builder.scanning = true;
                 studio.c_builder.narration_analysis = None;
                 studio.c_builder.narration_alignment = None;
