@@ -405,6 +405,51 @@ mod tests {
             video_codec:None,audio_codec:None,has_audio:kind=="video",used_count:0}
     }
     #[test]
+    fn canonical_parser_accepts_supported_roots_and_preserves_ids() {
+        let root=std::env::temp_dir().join(format!("cb-json-{}",std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let audio=root.join("narration.mp3");
+        let sidecar=audio.with_extension("json");
+        fs::write(&sidecar,serde_json::json!({
+            "title":"Eagles season",
+            "sourceSegments":[
+                {"segmentId":"clip-01","startMs":0,"endMs":1500,"content":"The Fildelphia Eagles"},
+                {"id":"clip-02","start":1.5,"end":3.0,"text":"The NFL season"}
+            ]
+        }).to_string()).unwrap();
+        let parsed=load_for_audio(&audio,3.0).unwrap().unwrap();
+        assert_eq!(parsed.segments.len(),2);
+        assert_eq!(parsed.segments[0].id,"clip-01");
+        assert_eq!(parsed.segments[1].id,"clip-02");
+        assert!(parsed.has_segment_ids);
+        assert!(caption_matches_group(&parsed.segments[0].text,"Philadelphia Eagles"));
+        assert!(caption_matches_group(&parsed.segments[1].text,"National Football League"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn canonical_parser_rejects_any_invalid_row_instead_of_skipping_it() {
+        let root=std::env::temp_dir().join(format!("cb-json-invalid-{}",std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let audio=root.join("narration.wav");
+        fs::write(audio.with_extension("json"),serde_json::json!({
+            "segments":[
+                {"id":"good","start":0.0,"end":1.0,"text":"valid caption"},
+                {"id":"bad","start":1.0,"end":2.0,"text":" "}
+            ]
+        }).to_string()).unwrap();
+        let error=load_for_audio(&audio,3.0).unwrap_err();
+        assert!(error.contains("missing, empty or oversized"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn punctuation_and_spelling_normalization_share_one_matcher() {
+        assert!(caption_matches_group("THE Fildelphia-Eagles!", "Philadelphia Eagles"));
+        assert!(caption_matches_group("NFL", "National Football League"));
+        assert!(!caption_matches_group("the quarterback", "Jalen Hurts"));
+    }
+    #[test]
     fn matches_only_existing_groups_at_segment_level(){
         let analysis=NarrationAnalysis{
             segments:vec![
