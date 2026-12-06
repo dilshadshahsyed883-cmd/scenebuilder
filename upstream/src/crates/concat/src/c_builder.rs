@@ -939,6 +939,12 @@ where F:FnOnce(&Path)->Result<(),String>{
 pub fn write_native_with_supporting_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
     profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,sidecars:F)->Result<PathBuf,String>
 where F:FnOnce(&Path)->Result<(),String>{
+    write_native_with_music_and_sidecars(shots,narration,duration,parent,name,profile,intro,supporting,None,BackgroundMusicSettings::default(),sidecars)
+}
+pub fn write_native_with_music_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
+    music:Option<&IntroAudio>,music_settings:BackgroundMusicSettings,sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
     if let Some(profile)=profile {profile.validate()?;}
     let base_name=concat_project::naming::basename(name);
     let total = (duration * 1_000_000.0).round() as u64;
@@ -955,7 +961,9 @@ where F:FnOnce(&Path)->Result<(),String>{
     }
     let (root,name)=chosen.ok_or("Too many project name collisions")?;
     let outcome = (|| -> Result<(), String> {
-        let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);\n        let project=build_native_project_with_supporting(shots,narration,source_duration,&name,profile,intro,supporting)?;
+        let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);\n        let mut project=build_native_project_with_supporting(shots,narration,source_duration,&name,profile,intro,supporting)?;
+        let music_timeline_duration=supporting.map_or(duration,|plan|plan.total_duration_us as f64/1e6);
+        add_background_music(&mut project,music,intro.map_or(0.0,ProjectIntro::duration),music_timeline_duration,supporting,music_settings)?;
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
         };
