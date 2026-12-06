@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use concat_host::media;
 use concat_project::doc::{self, DocumentSettings};
-use concat_project::model::{Clip, ClipKind, MediaItem, MediaKind, Project};
+use concat_project::model::{Clip, ClipKey, ClipKind, KeyEase, KeyProperty, MediaItem, MediaKind, Project};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Asset {
@@ -39,6 +39,28 @@ pub struct IntroAudio {
     pub audio_codec: Option<String>,
 }
 #[derive(Clone, Debug)]
+/// C Builder background-music settings. Volumes are linear gains in 0..=1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BackgroundMusicSettings {
+    pub enabled: bool,
+    pub normal_volume: f64,
+    pub supporting_volume: f64,
+}
+impl Default for BackgroundMusicSettings {
+    fn default() -> Self {
+        Self { enabled: true, normal_volume: 0.15, supporting_volume: 0.05 }
+    }
+}
+impl BackgroundMusicSettings {
+    pub fn validate(self) -> Result<Self, String> {
+        if !self.normal_volume.is_finite() || !(0.0..=1.0).contains(&self.normal_volume)
+            || !self.supporting_volume.is_finite() || !(0.0..=1.0).contains(&self.supporting_volume) {
+            return Err("Background music volumes must be between 0 and 100 percent".into());
+        }
+        Ok(self)
+    }
+}
 pub struct ProjectIntro {
     pub folder: String,
     pub video: Asset,
@@ -777,6 +799,113 @@ fn intro_audio_item(asset: &IntroAudio, id: String) -> MediaItem {
         has_audio: true,
         ..MediaItem::default()
     }
+}
+/// Convert supporting placements from narration-source time to expanded timeline time.
+/// Consecutive placements at one anchor are kept contiguous and are ducked as one interval.
+pub fn supporting_music_duck_intervals(plan: Option<&SupportingAssembly>) -> Vec<(u64, u64)> {
+    let Some(plan) = plan else { return Vec::new(); };
+    let mut placements = plan.placements.iter().collect::<Vec<_>>();
+    placements.sort_by_key(|p| (p.anchor_us, p.segment_index, p.media_filename.as_str()));
+    let mut added = 0_u64;
+    let mut intervals: Vec<(u64, u64)> = Vec::new();
+    for placement in placements {
+        let start = placement.anchor_us.saturating_add(added);
+        let end = start.saturating_add(placement.duration_us());
+        if end > start {
+            if let Some(last) = intervals.last_mut() {
+                if start <= last.1.saturating_add(500_000) {
+                    last.1 = last.1.max(end);
+                } else {
+                    intervals.push((start, end));
+                }
+            } else {
+                intervals.push((start, end));
+            }
+        }
+        added = added.saturating_add(placement.duration_us());
+    }
+    intervals
+}
+
+/// Add one shared background-music clip on T4, after the intro and across the
+/// complete expanded narration timeline. Ducking keyframes affect this clip only.
+pub fn add_background_music(
+    project: &mut Project,
+    audio: Option<&IntroAudio>,
+    intro_duration: f64,
+    narration_timeline_duration: f64,
+    supporting: Option<&SupportingAssembly>,
+    settings: BackgroundMusicSettings,
+) -> Result<bool, String> {
+    let settings = settings.validate()?;
+    if !settings.enabled { return Ok(false); }
+    let Some(audio) = audio else { return Ok(false); };
+    if !intro_duration.is_finite() || intro_duration < 0.0
+        || !narration_timeline_duration.is_finite() || narration_timeline_duration <= 0.0 {
+        return Err("Invalid background music timeline boundaries".into());
+    }
+    let source = Path::new(&audio.path);
+    let metadata = fs::symlink_metadata(source).map_err(|e| format!("Background music is unavailable: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file()
+        || metadata.len() != audio.size || stamp(&metadata) != audio.modified_ns {
+        return Err("Shared background music changed after discovery".into());
+    }
+    let actual = source.canonicalize().map_err(|e| e.to_string())?;
+    if actual != source || source.file_name().is_none_or(|name| !name.to_string_lossy().eq_ignore_ascii_case("music.mp3"))
+        || source.parent().and_then(Path::parent).is_none_or(|parent| !parent.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Scene builder"))) {
+        return Err("Background music must remain at Scene builder/music/music.mp3".into());
+    }
+    if !audio.duration.is_finite() || audio.duration <= 0.0 {
+        return Err("Shared background music has no valid duration".into());
+    }
+    let total_end = intro_duration + narration_timeline_duration;
+    if !total_end.is_finite() || total_end <= intro_duration {
+        return Err("Invalid background music end boundary".into());
+    }
+    let media_id = format!("m{}", project.media.len() + 1);
+    project.media.push(intro_audio_item(audio, media_id.clone()));
+    let clip_id = format!("c{}", project.active().clips.iter()
+        .filter_map(|clip| clip.id.strip_prefix('c').and_then(|n| n.parse::<usize>().ok()))
+        .max().unwrap_or(0) + 1);
+    let mut clip = Clip::blank(clip_id, "T4", ClipKind::Audio, "music.mp3", intro_duration, narration_timeline_duration);
+    clip.media_id = media_id;
+    clip.volume = settings.normal_volume;
+    const RAMP_SECONDS: f64 = 0.5;
+    let mut keys: Vec<(f64, f64)> = vec![(0.0, settings.normal_volume), (1.0, settings.normal_volume)];
+    for (start_us, end_us) in supporting_music_duck_intervals(supporting) {
+        let start = start_us as f64 / 1_000_000.0;
+        let end = end_us as f64 / 1_000_000.0;
+        let down_at = (start - RAMP_SECONDS).max(0.0).min(narration_timeline_duration);
+        let low_at = start.max(0.0).min(narration_timeline_duration);
+        let high_at = end.max(0.0).min(narration_timeline_duration);
+        let up_at = (end + RAMP_SECONDS).max(0.0).min(narration_timeline_duration);
+        if down_at <= narration_timeline_duration {
+            keys.push((down_at / narration_timeline_duration, settings.normal_volume));
+            keys.push((low_at / narration_timeline_duration, settings.supporting_volume));
+            keys.push((high_at / narration_timeline_duration, settings.supporting_volume));
+            keys.push((up_at / narration_timeline_duration, settings.normal_volume));
+        }
+    }
+    keys.sort_by(|a,b| a.0.total_cmp(&b.0));
+    let mut compact: Vec<(f64,f64)> = Vec::new();
+    for key in keys {
+        if let Some(last) = compact.last_mut() {
+            if (last.0-key.0).abs() < 0.000_001 { last.1=key.1; continue; }
+        }
+        compact.push(key);
+    }
+    clip.keys = compact.into_iter().map(|(at,value)| ClipKey {
+        property: KeyProperty::Volume, at: at.clamp(0.0,1.0), value, ease: KeyEase::LINEAR
+    }).collect();
+    project.extra.insert("cBuilderBackgroundMusic".into(), serde_json::json!({
+        "enabled": settings.enabled,
+        "normalVolume": settings.normal_volume,
+        "supportingVolume": settings.supporting_volume,
+        "trackId": "T4",
+        "mediaPath": audio.path
+    }));
+    project.active_mut().clips.push(Arc::new(clip));
+    Ok(true)
 }
 pub fn main_narration_clip_id(shot_count: usize, intro: Option<&ProjectIntro>) -> String {
     format!("c{}", shot_count + intro.map_or(0, ProjectIntro::clip_count) + 1)
