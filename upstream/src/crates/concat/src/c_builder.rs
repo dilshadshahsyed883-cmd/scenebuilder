@@ -1923,6 +1923,53 @@ fn merge_manual_keyword_overrides(
 }
 
 impl State {
+    /// Use the selected narration stem as the default project name unless the
+    /// user has explicitly overridden it.
+    pub fn choose_narration_name(&mut self, narration: &Path) {
+        let Some(stem) = narration.file_stem().and_then(|value| value.to_str())
+            .map(str::trim).filter(|value| !value.is_empty()) else { return; };
+        self.auto_name = concat_project::naming::basename(stem);
+        if !self.name_overridden {
+            self.project_name = self.auto_name.clone();
+        }
+    }
+
+    /// An edited name remains authoritative when a different narration is selected.
+    pub fn edit_project_name(&mut self, name: &str) {
+        let name = concat_project::naming::basename(name.trim());
+        if name.is_empty() {
+            self.project_name.clear();
+            self.name_overridden = false;
+        } else {
+            self.project_name = name;
+            self.name_overridden = true;
+        }
+    }
+
+    /// Restore the latest narration-derived name.
+    pub fn reset_project_name(&mut self) {
+        self.name_overridden = false;
+        self.project_name = self.auto_name.clone();
+    }
+
+    pub fn effective_name(&self) -> &str {
+        if self.name_overridden && !self.project_name.is_empty() {
+            &self.project_name
+        } else if !self.auto_name.is_empty() {
+            &self.auto_name
+        } else if !self.project_name.is_empty() {
+            &self.project_name
+        } else {
+            "Untitled project"
+        }
+    }
+
+    /// Preview the two output names generated from the same project stem.
+    pub fn naming_preview(&self) -> String {
+        let name = self.effective_name();
+        format!("{name}.zip · {name}.mp4")
+    }
+
     /// Explicit MCP selections have the same precedence as GUI checkbox/slider
     /// edits when a later narration or library refresh initializes defaults.
     pub fn remember_manual_selection(&mut self, selection: &concat_project::planning::MediaSelection) {
