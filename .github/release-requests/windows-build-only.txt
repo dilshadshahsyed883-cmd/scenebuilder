@@ -7,3 +7,5 @@ Package SceneBuilder.exe; run targeted regressions and executable smoke checks. 
 2026-12-02: Owner explicitly requests independent Windows EXE and GPU candidate builds in parallel from the same main revision, incorporating MCP discovery scalability and NVDEC recovery. Each marker triggers its respective standalone workflow; no duplicate chained GPU build, release tag or deployment.
 
 2026-12-05: Owner requests artifact-only Windows x64 EXE rebuild from corrected main after fixing Rust compilation errors E0605 and E0599. No GPU image, tag, release or deployment.
+
+2026-12-07: Owner requests immediate Windows EXE-only build from main, superseding queued matched verification/build. No separate regression suite, GPU build, release or deployment.
