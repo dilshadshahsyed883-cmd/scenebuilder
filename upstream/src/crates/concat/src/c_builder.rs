@@ -439,7 +439,7 @@ pub fn assemble_supporting_clips(main_shots:&[Shot],duration:f64,placements:&[Su
     let(mut source_cursor,mut timeline_cursor,mut index)=(0_u64,0_u64,0_usize);
     while index<ordered.len(){
         let anchor=ordered[index].anchor_us;
-        if anchor==0||anchor>narration_duration_us||anchor<source_cursor{return Err("Supporting clip anchor is outside or out of order on narration timeline".into());}
+        if anchor>narration_duration_us||anchor<source_cursor{return Err("Supporting clip anchor is outside or out of order on narration timeline".into());}
         let part_start=timeline_cursor;
         append_main_visual_range(main_shots,source_cursor,anchor,&mut timeline_cursor,&mut shots)?;
         if anchor>source_cursor{narration_parts.push(NarrationPart{source_start_us:source_cursor,timeline_start_us:part_start,duration_us:anchor-source_cursor});}
@@ -469,6 +469,10 @@ pub fn assemble_supporting_clips(main_shots:&[Shot],duration:f64,placements:&[Su
 pub fn validate_supporting_assembly(plan:&SupportingAssembly)->Result<(),String>{
     validate(&plan.shots,plan.total_duration_us)?;
     let(mut source_cursor,mut timeline_cursor,mut pi)=(0_u64,0_u64,0_usize);
+    while pi<plan.placements.len()&&plan.placements[pi].anchor_us==source_cursor {
+        timeline_cursor=timeline_cursor.checked_add(plan.placements[pi].duration_us()).ok_or("Supporting duration overflow")?;
+        pi+=1;
+    }
     for part in &plan.narration_parts{
         if part.source_start_us!=source_cursor||part.duration_us==0||part.timeline_start_us!=timeline_cursor{
             return Err("Narration parts contain a gap, overlap or invalid placement".into());
@@ -1218,6 +1222,17 @@ mod tests {
         assert_eq!(reopened_music.keys,music.keys);
         assert_eq!(reopened_music.start,music.start);
         fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn supporting_music_ducking_covers_clips_at_narration_start_and_end() {
+        let main=vec![Shot{asset:image("body"),start_us:0,duration_us:10_000_000,trim_us:0}];
+        let placements=vec![
+            SupportingPlacement{asset:image("start"),media_filename:"start.jpg".into(),source_start_us:0,source_end_us:1_000_000,segment_index:0,anchor_us:0},
+            SupportingPlacement{asset:image("end"),media_filename:"end.jpg".into(),source_start_us:0,source_end_us:2_000_000,segment_index:1,anchor_us:10_000_000},
+        ];
+        let plan=assemble_supporting_clips(&main,10.0,&placements).unwrap();
+        assert_eq!(plan.total_duration_us,13_000_000);
+        assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(0,1_000_000),(12_000_000,14_000_000)]);
     }
     #[test]
     fn adjacent_supporting_clips_produce_one_continuous_duck() {
