@@ -1330,6 +1330,12 @@ pub struct State {
     pub preview: String,
     pub preview_shots: Vec<Shot>,
     pub preview_plan_key:String,
+    /// Parsed same-stem narration JSON; loaded asynchronously when audio is selected.
+    pub narration_analysis: Option<crate::c_builder_intelligence::NarrationAnalysis>,
+    /// Per-segment matches against the currently scanned media keyword groups.
+    pub narration_alignment: Option<crate::c_builder_intelligence::KeywordAlignment>,
+    /// Prevent background refreshes from overwriting the user's manual selection.
+    pub auto_selection_applied: bool,
 }
 impl State {
     pub fn apply_intro_report(&mut self, report: ScanReport) {
@@ -1349,6 +1355,37 @@ impl State {
     pub fn remembered_keyword_weight(&self, video: bool, keyword: &str) -> u32 {
         let weights = if video { &self.remembered_video_weights } else { &self.remembered_image_weights };
         weights.get(keyword).copied().unwrap_or(0)
+    }
+
+    /// Apply the narration-derived initial selection once media groups are known.
+    /// Later manual checkbox/slider edits are never overwritten by background work.
+    pub fn apply_narration_intelligence(&mut self) -> Result<usize, String> {
+        if self.auto_selection_applied || self.assets.is_empty() {
+            return Ok(0);
+        }
+        let Some(analysis) = self.narration_analysis.as_ref() else {
+            return Ok(0);
+        };
+        let alignment = crate::c_builder_intelligence::match_assets(analysis, &self.assets);
+        let current = if self.profile_json.trim().is_empty() {
+            concat_project::planning::Profile::default()
+        } else {
+            concat_project::planning::Profile::from_json(&self.profile_json)?
+        };
+        let videos_enabled = current.media_selection.as_ref().is_some_and(|selection| selection.videos_enabled)
+            || !alignment.video_scores.is_empty();
+        let selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
+        let matched = alignment.matched_groups;
+        let mut profile = current;
+        profile.media_selection = Some(selection);
+        profile.media_selection.as_mut().expect("selection inserted").normalize();
+        self.profile_json = serde_json::to_string_pretty(&profile).map_err(|error| error.to_string())?;
+        self.narration_alignment = Some(alignment);
+        self.auto_selection_applied = true;
+        self.preview.clear();
+        self.preview_shots.clear();
+        self.preview_plan_key.clear();
+        Ok(matched)
     }
 
     pub fn forget_keyword_weight(&mut self, video: bool, keyword: &str) {
