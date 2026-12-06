@@ -1325,11 +1325,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 host::spawn(
                     move || {
                         let duration = c_builder::narration_seconds(&path)?;
-                        let analysis = c_builder::analyze_narration_json(&path,duration,&groups);
-                        let intelligence = if analysis.status == "Completed" {
-                            c_builder_intelligence::load_for_audio(&path,duration)
-                        } else {
-                            Err(analysis.error.clone().unwrap_or_else(||"Narration JSON validation failed".into()))
+                        let intelligence = c_builder_intelligence::load_for_audio(&path,duration);
+                        let analysis = match &intelligence {
+                            Ok(parsed) => c_builder::analyze_narration_segments(&path,parsed.as_ref(),None,&groups),
+                            Err(error) => c_builder::analyze_narration_segments(&path,None,Some(error.clone()),&groups),
                         };
                         Ok::<_, String>((path, duration, analysis, intelligence))
                     },
