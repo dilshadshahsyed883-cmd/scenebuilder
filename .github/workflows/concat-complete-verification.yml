@@ -100,3 +100,4 @@ jobs:
 # Full verification trigger: validate latest main after MCP recipe fixture correction.
 # Full verification trigger: validate latest main with synchronized Cargo.lock.
 # Full verification trigger: validate latest main after worker contract regression fixes.
+# Main verification trigger for supporting-clips merge 4289dee6caf798ab48773e525b5bb39546f767a7
