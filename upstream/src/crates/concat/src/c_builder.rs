@@ -1800,12 +1800,12 @@ fn merge_manual_keyword_overrides(
 )->Result<(),String>{
     use concat_project::planning::KeywordSelection;
     if manual.is_empty(){return Ok(());}
-    let fixed_total:u32=manual.values().filter(|row|row.selected).map(|row|row.weight).sum();
+    let fixed_total:u64=manual.values().filter(|row|row.selected).map(|row|row.weight as u64).sum();
     if fixed_total>100{return Err("Manual keyword percentages exceed the 100% budget".into());}
     let weighted=automatic.iter().filter(|(keyword,row)|row.selected&&row.weight>0&&!manual.contains_key(*keyword))
         .map(|(keyword,row)|(keyword.clone(),row.weight)).collect::<Vec<_>>();
     for (keyword,row) in manual { automatic.insert(keyword.clone(),row.clone()); }
-    let budget=100-fixed_total;
+    let budget=100-fixed_total as u32;
     let total:u128=weighted.iter().map(|(_,weight)|*weight as u128).sum();
     if weighted.is_empty()||total==0{return Ok(());}
     let mut allocated=0_u32;
