@@ -1735,7 +1735,7 @@ fn merge_manual_keyword_overrides(
     if manual.is_empty(){return Ok(());}
     let fixed_total:u32=manual.values().filter(|row|row.selected).map(|row|row.weight).sum();
     if fixed_total>100{return Err("Manual keyword percentages exceed the 100% budget".into());}
-    let mut weighted=automatic.iter().filter(|(keyword,row)|row.selected&&row.weight>0&&!manual.contains_key(*keyword))
+    let weighted=automatic.iter().filter(|(keyword,row)|row.selected&&row.weight>0&&!manual.contains_key(*keyword))
         .map(|(keyword,row)|(keyword.clone(),row.weight)).collect::<Vec<_>>();
     for (keyword,row) in manual { automatic.insert(keyword.clone(),row.clone()); }
     let budget=100-fixed_total;
@@ -1754,7 +1754,6 @@ fn merge_manual_keyword_overrides(
     for (keyword,weight,_) in shares {
         automatic.insert(keyword,KeywordSelection{selected:true,weight});
     }
-    weighted.clear();
     Ok(())
 }
 
