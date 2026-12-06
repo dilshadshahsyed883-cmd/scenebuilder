@@ -1528,7 +1528,8 @@ mod tests {
             ("A".into(),KeywordSelection{selected:true,weight:35}),
             ("C".into(),KeywordSelection{selected:false,weight:0}),
         ]);
-        merge_manual_keyword_overrides(&mut automatic,&manual).unwrap();
+        let available=BTreeSet::from(["A".to_owned(),"B".to_owned(),"C".to_owned()]);
+        merge_manual_keyword_overrides(&mut automatic,&manual,&available).unwrap();
         assert_eq!(automatic["A"],KeywordSelection{selected:true,weight:35});
         assert_eq!(automatic["B"],KeywordSelection{selected:true,weight:65});
         assert_eq!(automatic["C"],KeywordSelection{selected:false,weight:0});
@@ -1845,14 +1846,17 @@ pub struct State {
 fn merge_manual_keyword_overrides(
     automatic:&mut BTreeMap<String,concat_project::planning::KeywordSelection>,
     manual:&BTreeMap<String,concat_project::planning::KeywordSelection>,
+    available:&BTreeSet<String>,
 )->Result<(),String>{
     use concat_project::planning::KeywordSelection;
-    if manual.is_empty(){return Ok(());}
-    let fixed_total:u64=manual.values().filter(|row|row.selected).map(|row|row.weight as u64).sum();
+    let applicable=manual.iter().filter(|(keyword,_)|available.contains(*keyword))
+        .map(|(keyword,row)|(keyword.clone(),row.clone())).collect::<BTreeMap<_,_>>();
+    if applicable.is_empty(){return Ok(());}
+    let fixed_total:u64=applicable.values().filter(|row|row.selected).map(|row|row.weight as u64).sum();
     if fixed_total>100{return Err("Manual keyword percentages exceed the 100% budget".into());}
-    let weighted=automatic.iter().filter(|(keyword,row)|row.selected&&row.weight>0&&!manual.contains_key(*keyword))
+    let weighted=automatic.iter().filter(|(keyword,row)|row.selected&&row.weight>0&&!applicable.contains_key(*keyword))
         .map(|(keyword,row)|(keyword.clone(),row.weight)).collect::<Vec<_>>();
-    for (keyword,row) in manual { automatic.insert(keyword.clone(),row.clone()); }
+    for (keyword,row) in &applicable { automatic.insert(keyword.clone(),row.clone()); }
     let budget=100-fixed_total as u32;
     let total:u128=weighted.iter().map(|(_,weight)|*weight as u128).sum();
     if weighted.is_empty()||total==0{return Ok(());}
@@ -1914,8 +1918,12 @@ impl State {
         });
         let mut selection = crate::c_builder_intelligence::automatic_selection(&alignment, videos_enabled);
         // Automatic percentages are defaults; explicit user choices always win.
-        merge_manual_keyword_overrides(&mut selection.images,&self.manual_image_overrides)?;
-        merge_manual_keyword_overrides(&mut selection.videos,&self.manual_video_overrides)?;
+        let available_images=self.assets.iter().filter(|asset|asset.kind=="image")
+            .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        let available_videos=self.assets.iter().filter(|asset|asset.kind=="video")
+            .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        merge_manual_keyword_overrides(&mut selection.images,&self.manual_image_overrides,&available_images)?;
+        merge_manual_keyword_overrides(&mut selection.videos,&self.manual_video_overrides,&available_videos)?;
         let matched = alignment.matched_groups;
         let mut profile = current;
         profile.media_selection = Some(selection);
