@@ -1437,6 +1437,44 @@ pub fn save_planning_settings(config:&Path,p:&concat_project::planning::Profile)
 }
 
 #[cfg(test)]
+mod narration_json_analysis_tests {
+    use super::*;
+    fn fixture(name:&str,json:&str)->(PathBuf,PathBuf){
+        let root=std::env::temp_dir().join(format!("cb-narration-analysis-{}-{name}",random_seed()));
+        fs::create_dir_all(&root).unwrap();
+        let audio=root.join("story.mp3");
+        fs::write(&audio,b"not probed by this test").unwrap();
+        let sidecar=audio.with_extension("json");
+        fs::write(&sidecar,json).unwrap();
+        (audio,root)
+    }
+    #[test]
+    fn analyzes_matching_sidecar_without_modifying_original(){
+        let (audio,root)=fixture("valid",r#"{"segments":[{"id":"s1","start":0.0,"end":1.5,"text":"Opening"},{"id":"s2","start":1.5,"end":3.0,"text":"Main story"}]}"#);
+        let sidecar=audio.with_extension("json");
+        let before=fs::read(&sidecar).unwrap();
+        let result=analyze_narration_json(&audio,3.0);
+        assert_eq!(result.status,"Completed");
+        assert_eq!(result.segment_count,2);
+        assert_eq!(result.caption_count,2);
+        assert!(result.has_segment_ids);
+        assert_eq!(fs::read(&sidecar).unwrap(),before);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn reports_invalid_timestamp_and_missing_sidecar(){
+        let (audio,root)=fixture("invalid",r#"{"segments":[{"id":1,"start":2.0,"end":1.0,"text":"Bad"}]}"#);
+        let result=analyze_narration_json(&audio,3.0);
+        assert_eq!(result.status,"Failed");
+        assert!(result.error.unwrap().contains("timestamps"));
+        fs::remove_file(audio.with_extension("json")).unwrap();
+        let missing=analyze_narration_json(&audio,3.0);
+        assert_eq!(missing.status,"Failed");
+        assert!(missing.error.unwrap().contains("not found"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+#[cfg(test)]
 mod planning_settings_tests {
     use super::*;
     #[test]
