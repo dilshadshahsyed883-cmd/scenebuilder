@@ -2031,7 +2031,7 @@ mod narration_json_analysis_tests {
         assert_eq!(result.status,"Failed");
         assert!(result.error.unwrap().contains("timestamps"));
         fs::remove_file(audio.with_extension("json")).unwrap();
-        let missing=analyze_narration_json(&audio,3.0);
+        let missing=analyze_narration_json(&audio,3.0,&[]);
         assert_eq!(missing.status,"Failed");
         assert!(missing.error.unwrap().contains("not found"));
         fs::remove_dir_all(root).unwrap();
