@@ -11432,7 +11432,7 @@ impl Studio {
         editor.set_cb_video_keywords(models.cb_video_keywords.clone().into());
         editor.set_cb_image_selection_summary(image_summary.into());editor.set_cb_video_selection_summary(video_summary.into());
         editor.set_cb_videos_enabled(selection_profile.media_selection.as_ref().is_some_and(|s|s.videos_enabled));
-        editor.set_cb_overall_video_ratio(self.prefs.c_builder_video_ratio.unwrap_or(30).min(100) as f32);
+        editor.set_cb_overall_video_ratio(selection_profile.overall_video_percent.or(self.prefs.c_builder_video_ratio).unwrap_or(30).min(100) as f32);
         editor.set_keys_undo(hint("undo").into());
         editor.set_keys_redo(hint("redo").into());
         editor.set_keys_split(hint("split").into());
@@ -14329,8 +14329,7 @@ impl Studio {
     /// A row of a bin card's menu, for the media it was opened on.
     fn c_builder_profile(&self,json:&str)->Result<concat_project::planning::Profile,String> {
         let source=if json.trim().is_empty(){self.c_builder.profile_json.as_str()}else{json};
-        let mut p=if source.trim().is_empty(){Default::default()}else{concat_project::planning::Profile::from_json(source)?};
-        crate::c_builder::simplify_planning(&mut p);Ok(p)
+        if source.trim().is_empty(){Ok(Default::default())}else{concat_project::planning::Profile::from_json(source)}
     }
     pub fn set_c_builder_keyword(&mut self,json:&str,video:bool,keyword:&str,selected:bool,weight:i32) {
         if self.c_builder.scanning{return;}
@@ -15898,3 +15897,4 @@ mod tests {
         }
     }
 }
+

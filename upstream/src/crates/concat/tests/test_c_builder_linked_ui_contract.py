@@ -17,6 +17,8 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         cls.studio = (SRC / "studio.rs").read_text(encoding="utf-8")
         cls.lib = (SRC / "lib.rs").read_text(encoding="utf-8")
         cls.builder_home = (SRC / "studio/c_builder_home.rs").read_text(encoding="utf-8")
+        cls.intelligence = (SRC / "c_builder_intelligence.rs").read_text(encoding="utf-8")
+        cls.headless = (SRC / "c_builder_headless.rs").read_text(encoding="utf-8")
 
     def test_c_builder_remains_home_only_and_keeps_output_actions(self):
         self.assertIn("CBuilderPane {", self.home)
@@ -62,7 +64,10 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("enabled: !root.busy && root.entry.selected", self.selection)
         self.assertIn("Editor.cb-overall-video-ratio-changed(value)", self.home)
         self.assertIn("editor.on_cb_overall_video_ratio_changed", self.lib)
-        self.assertEqual(self.lib.count("profile.overall_video_percent=Some("), 2)
+        ratio = self.lib.split("editor.on_cb_overall_video_ratio_changed", 1)[1].split("editor.on_cb_videos_toggled", 1)[0]
+        self.assertIn("profile.overall_video_percent=Some(percent)", ratio)
+        self.assertIn("studio.c_builder.profile_json=", ratio)
+        self.assertIn("profile.overall_video_percent.get_or_insert", self.intelligence)
 
     def test_compact_planning_form_is_wired_to_backend(self):
         for label in (
@@ -97,7 +102,10 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('Editor.cb-import-intro-folder()', self.home)
         self.assertIn('KeywordGrid {entries:root.intro-videos', self.selection)
         self.assertIn('Equalize Intro Videos', self.selection)
-        self.assertIn('c_builder::plan_profile_with_intro', self.lib)
+        for adapter in (self.lib, self.headless):
+            self.assertIn('c_builder_intelligence::plan_profile', adapter)
+            self.assertIn('c_builder_intelligence::prepare_profile', adapter)
+        self.assertIn('crate::c_builder::plan_profile_with_intro', self.intelligence)
         self.assertIn('finish_libraries', self.lib)
         self.assertIn('c-builder-intro-cache.json', self.lib)
         self.assertIn('profile.intro_selection.get_or_insert_with', self.studio)
@@ -160,11 +168,11 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('project-intro-available:Editor.cb-project-intro-available', self.home)
         self.assertIn('set_cb_project_intro_available', self.studio)
 
-    def test_keyword_reset_only_after_verified_archive(self):
+    def test_keyword_preservation_only_after_verified_archive(self):
         finished = self.builder_home.split("pub fn builder_archive_finished", 1)[1].split("pub fn builder_retry_used", 1)[0]
         success, failure = finished.split("match finish.result", 1)[1].split("Err(error)=>", 1)
-        self.assertIn("reset_keyword_selections_after_build()", success)
-        self.assertNotIn("reset_keyword_selections_after_build()", failure)
+        self.assertIn("preserve_keyword_selections_after_build()", success)
+        self.assertNotIn("preserve_keyword_selections_after_build()", failure)
         self.assertIn("remembered_keyword_weight(video,keyword)", self.studio)
         self.assertIn("forget_keyword_weight(video, keyword)", self.studio)
         self.assertIn('" saved"', self.selection)
@@ -184,7 +192,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
 
     def test_legacy_and_generation_paths_use_canonical_shares(self):
         self.assertIn("if let Some(selection)=profile.media_selection.as_mut(){selection.normalize();}", self.lib)
-        self.assertIn("profile.media_selection.get_or_insert_with(Default::default).normalize();", self.lib)
+        self.assertIn('profile.media_selection.as_mut().expect("selection prepared").normalize()', self.intelligence)
         self.assertIn("studio.builder_archive_finished(pending,finish)", self.lib)
         self.assertIn("studio.c_builder.effective_name()", self.lib)
         self.assertIn("studio.c_builder.profile_json = encoded.clone()", self.lib)
@@ -192,3 +200,4 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

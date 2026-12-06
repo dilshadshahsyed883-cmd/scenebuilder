@@ -322,6 +322,7 @@ pub struct Snapshot {
     narration:PathBuf, json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
     duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
+    analysis:Option<crate::c_builder_intelligence::NarrationAnalysis>,
 }
 impl Snapshot {
     pub fn inspect(desktop:&Path,story:Option<&str>)->Result<(Option<Self>,Value),String>{
@@ -379,10 +380,12 @@ impl Snapshot {
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
             story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,project_intro_revision,c_builder::random_seed()
         ])).map_err(err)?));
-        let profile=Profile::default();
+        let analysis=crate::c_builder_intelligence::load_for_audio(&narration,duration)?;
+        let mut profile=Profile::default();
+        crate::c_builder_intelligence::prepare_profile(&mut profile,&normal.assets,analysis.as_ref(),30)?;
         let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
-            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile};
+            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,analysis};
         let page=s.page(0)?;Ok((Some(s),page))
     }
     pub fn story(&self)->&str{&self.story}
@@ -418,8 +421,10 @@ impl Snapshot {
         if let Some(root)=&self.supporting{for a in &self.supporting_assets{assert_asset(a,root)?;}}
         let (value,hash)=transcript(&self.json_path)?;if hash!=self.transcript_hash{return Err("Narration JSON changed; inspect again".into());}
         if validate_supporting_json(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned{return Err("Supporting JSON changed; inspect again".into());}
-        let (p,selected)=intro_plan(profile.unwrap_or_else(||self.profile.clone()),self.duration,seconds,ids,&self.intros)?;
-        let (base,base_summary)=c_builder::plan_profile_with_intro(&self.assets,Some(&selected),self.duration,"","",&p)?;
+        let mut p=profile.unwrap_or_else(||self.profile.clone());
+        let alignment=crate::c_builder_intelligence::prepare_profile(&mut p,&self.assets,self.analysis.as_ref(),30)?;
+        let (p,selected)=intro_plan(p,self.duration,seconds,ids,&self.intros)?;
+        let (base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
         verify_pools(&base,p.video_intro_seconds,&selected,&self.assets)?;
         let placements=supporting_placements(&value,self.supporting.as_deref(),&self.supporting_assets)?;
         let assembly=if placements.is_empty(){None}else{Some(c_builder::assemble_supporting_clips(&base,self.duration,&placements)?)};
@@ -433,7 +438,14 @@ impl Snapshot {
         let source_clip_id=c_builder::main_narration_clip_id(shots.len(),self.project_intro.as_ref());
         let total=self.duration+assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6);
         let project=c_builder::write_native_with_supporting_and_sidecars(shots,&self.narration,total,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),
-            |folder|prepared.write(&self.narration,folder,&source_clip_id))?;
+            |folder|{
+                prepared.write(&self.narration,folder,&source_clip_id)?;
+                use std::io::Write;
+                let mut file=fs::OpenOptions::new().write(true).create_new(true)
+                    .open(folder.join("planning-profile.json")).map_err(err)?;
+                file.write_all(&serde_json::to_vec_pretty(&p).map_err(err)?)
+                    .and_then(|_|file.sync_all()).map_err(err)
+            })?;
         let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|p.starts_with(&self.media)).collect::<BTreeSet<_>>().into_iter().collect();
         let intro:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.intro.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
         let support:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.supporting.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
@@ -562,3 +574,4 @@ mod tests{
         assert!(!story_name("../other"));
     }
 }
+

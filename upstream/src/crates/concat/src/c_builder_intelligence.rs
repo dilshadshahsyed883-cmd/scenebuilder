@@ -336,6 +336,57 @@ pub fn automatic_selection(alignment: &KeywordAlignment, videos_enabled: bool) -
     selection
 }
 
+/// Prepare the same authored profile for Home, Live MCP and Headless MCP.
+/// A present selection is explicit (including unchecked groups), so automatic
+/// matching may initialize a missing selection but must never replace one.
+pub fn prepare_profile(
+    profile: &mut Profile,
+    assets: &[Asset],
+    analysis: Option<&NarrationAnalysis>,
+    fallback_video_percent: u32,
+) -> Result<Option<KeywordAlignment>, String> {
+    profile.validate()?;
+    let alignment = analysis.map(|analysis| match_assets(analysis, assets));
+    if profile.media_selection.is_none() {
+        profile.media_selection = Some(match alignment.as_ref() {
+            Some(alignment) => automatic_selection(alignment, !alignment.video_scores.is_empty()),
+            None => MediaSelection::default(),
+        });
+    }
+    profile.media_selection.as_mut().expect("selection prepared").normalize();
+    if let Some(selection) = profile.intro_selection.as_mut() { selection.normalize(); }
+    // Store the authored percentage even while videos are disabled. The planner
+    // applies the temporary zero-video constraint without erasing this setting.
+    profile.overall_video_percent.get_or_insert(fallback_video_percent.min(100));
+    profile.validate()?;
+    Ok(alignment)
+}
+
+/// All adapters share source selection, deterministic alignment and reporting.
+/// Alignment changes visuals only; narration and shot boundaries stay intact.
+pub fn plan_profile(
+    assets: &[Asset],
+    intro_assets: Option<&[Asset]>,
+    duration: f64,
+    image_weights: &str,
+    video_weights: &str,
+    profile: &Profile,
+    alignment: Option<&KeywordAlignment>,
+) -> Result<(Vec<Shot>, String), String> {
+    let mut effective = profile.clone();
+    if effective.media_selection.as_ref().is_some_and(|selection| !selection.videos_enabled) {
+        effective.overall_video_percent = Some(0);
+    }
+    let (mut shots, mut summary) = crate::c_builder::plan_profile_with_intro(
+        assets, intro_assets, duration, image_weights, video_weights, &effective,
+    )?;
+    if let Some(alignment) = alignment {
+        let count = align_shots(&mut shots, assets, intro_assets, alignment, &effective);
+        if count > 0 { summary.push_str(&format!("\nNarration-aligned shots: {count}")); }
+    }
+    Ok((shots, summary))
+}
+
 /// Reassign only the visual source of each already-planned shot. Shot timing,
 /// image/video mix, duration settings and the native timeline engine remain
 /// owned by the existing planner. Intro-library clips are never replaced.
@@ -349,6 +400,10 @@ pub fn align_shots(
     let Some(selection) = profile.media_selection.as_ref() else { return 0; };
     let mut aligned = 0usize;
     for (shot_index, shot) in shots.iter_mut().enumerate() {
+        if profile.pins.iter().any(|pin| pin.start_us < shot.end_us()
+            && pin.start_us.saturating_add(pin.duration_us) > shot.start_us) {
+            continue;
+        }
         if intro_assets.is_some_and(|pool| pool.iter().any(|asset| asset.path == shot.asset.path)) {
             continue;
         }
@@ -403,6 +458,87 @@ mod tests {
         Asset{path:path.into(),keyword:keyword.into(),kind:kind.into(),size:100,modified_ns:1,
             duration,width:Some(1920),height:Some(1080),frame_rate:None,frame_rate_fraction:None,
             video_codec:None,audio_codec:None,has_audio:kind=="video",used_count:0}
+    }
+    fn parity_analysis() -> NarrationAnalysis {
+        NarrationAnalysis {
+            segments: vec![
+                TranscriptSegment { id:"eagles".into(), has_source_id:true,
+                    start_us:0, end_us:10_000_000, text:"Philadelphia Eagles".into() },
+                TranscriptSegment { id:"cowboys".into(), has_source_id:true,
+                    start_us:10_000_000, end_us:20_000_000, text:"Dallas Cowboys".into() },
+            ],
+            context:String::new(), signature:"parity".into(), has_segment_ids:true,
+        }
+    }
+    #[test]
+    fn shared_preparation_initializes_only_available_matches_and_preserves_explicit_choices() {
+        let assets=vec![asset("e.jpg","Philadelphia Eagles","image",None),
+            asset("c.jpg","Dallas Cowboys","image",None),asset("p.jpg","Packers","image",None)];
+        let analysis=parity_analysis();
+        let mut profile=Profile::default();
+        let alignment=prepare_profile(&mut profile,&assets,Some(&analysis),30).unwrap().unwrap();
+        assert_eq!(alignment.matched_groups,2);
+        let selection=profile.media_selection.as_ref().unwrap();
+        assert_eq!(selection.images.len(),2);
+        assert_eq!(selection.images.values().map(|row|row.weight).sum::<u32>(),100);
+        assert!(!selection.images.contains_key("Packers"));
+
+        let selection=profile.media_selection.as_mut().unwrap();
+        selection.images.insert("Philadelphia Eagles".into(),KeywordSelection{selected:false,weight:0});
+        selection.images.insert("Dallas Cowboys".into(),KeywordSelection{selected:true,weight:100});
+        profile.overall_video_percent=Some(67);
+        profile.seed=91;
+        let before=serde_json::to_value(&profile).unwrap();
+        prepare_profile(&mut profile,&assets,Some(&analysis),12).unwrap();
+        assert_eq!(serde_json::to_value(&profile).unwrap(),before);
+    }
+    #[test]
+    fn shared_planning_aligns_visuals_without_changing_timing_or_authored_video_percentage() {
+        let assets=vec![asset("e.jpg","Philadelphia Eagles","image",None),
+            asset("c.jpg","Dallas Cowboys","image",None)];
+        let analysis=parity_analysis();
+        let mut profile=Profile::default();
+        profile.image_seconds=[5.0,5.0];
+        profile.cooldown=0;
+        profile.overall_video_percent=Some(67);
+        let alignment=prepare_profile(&mut profile,&assets,Some(&analysis),30).unwrap();
+        let mut effective=profile.clone();
+        effective.overall_video_percent=Some(0);
+        let (unaligned,_)=crate::c_builder::plan_profile_with_intro(&assets,None,20.0,"","",&effective).unwrap();
+        let (shots,_)=plan_profile(&assets,None,20.0,"","",&profile,alignment.as_ref()).unwrap();
+        assert_eq!(shots.iter().map(|shot|(shot.start_us,shot.duration_us)).collect::<Vec<_>>(),
+            unaligned.iter().map(|shot|(shot.start_us,shot.duration_us)).collect::<Vec<_>>());
+        assert_eq!(shots.last().unwrap().end_us(),20_000_000);
+        for shot in &shots {
+            assert_eq!(shot.asset.keyword,if shot.start_us<10_000_000 {"Philadelphia Eagles"} else {"Dallas Cowboys"});
+        }
+        assert_eq!(profile.overall_video_percent,Some(67));
+        assert_eq!(profile.curve.len(),4);
+        let (again,_)=plan_profile(&assets,None,20.0,"","",&profile,alignment.as_ref()).unwrap();
+        assert_eq!(shots.iter().map(|shot|&shot.asset.path).collect::<Vec<_>>(),
+            again.iter().map(|shot|&shot.asset.path).collect::<Vec<_>>());
+    }
+    #[test]
+    fn live_manual_selection_survives_later_automatic_matching_and_build_completion() {
+        let assets=vec![asset("e.jpg","Philadelphia Eagles","image",None),
+            asset("c.jpg","Dallas Cowboys","image",None)];
+        let analysis=parity_analysis();
+        let mut profile=Profile::default();
+        prepare_profile(&mut profile,&assets,Some(&analysis),30).unwrap();
+        let selection=profile.media_selection.as_mut().unwrap();
+        selection.images.insert("Philadelphia Eagles".into(),KeywordSelection{selected:false,weight:0});
+        selection.images.insert("Dallas Cowboys".into(),KeywordSelection{selected:true,weight:100});
+        profile.overall_video_percent=Some(67);
+        let mut state=crate::c_builder::State {
+            assets,narration_analysis:Some(analysis),
+            profile_json:serde_json::to_string(&profile).unwrap(),..Default::default()
+        };
+        state.remember_manual_selection(profile.media_selection.as_ref().unwrap());
+        state.apply_narration_intelligence().unwrap();
+        state.preserve_keyword_selections_after_build().unwrap();
+        let restored=Profile::from_json(&state.profile_json).unwrap();
+        assert_eq!(restored.media_selection,profile.media_selection);
+        assert_eq!(restored.overall_video_percent,Some(67));
     }
     #[test]
     fn canonical_parser_accepts_supported_roots_and_preserves_ids() {
@@ -575,3 +711,4 @@ mod tests {
         assert_eq!(shots[1].asset.keyword,"Generic");
     }
 }
+

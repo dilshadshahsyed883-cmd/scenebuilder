@@ -131,7 +131,8 @@ impl Studio {
             "imageCount": state.images(), "videoCount": state.videos(),
             "introCount": state.intro_assets.len(), "keywords": &state.keyword_summary,
             "introKeywords": &state.intro_summary,
-            "overallVideoPercent": self.prefs.c_builder_video_ratio.unwrap_or(30).min(100),
+            "overallVideoPercent": profile["overallVideoPercent"].as_u64()
+                .unwrap_or(u64::from(self.prefs.c_builder_video_ratio.unwrap_or(30))).min(100),
         })))
     }
 
@@ -179,6 +180,10 @@ impl Studio {
         if !crate::c_builder_generate(self, "", "", "", &profile) {
             return Err(refused("Native builder did not accept generation; inspect GUI notification"));
         }
+        if let Some(selection) = parsed.media_selection.as_ref() {
+            self.c_builder.remember_manual_selection(selection);
+        }
         self.live_builder_status()
     }
 }
+

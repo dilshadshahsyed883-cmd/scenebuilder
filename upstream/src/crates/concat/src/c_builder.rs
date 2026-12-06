@@ -1877,6 +1877,16 @@ fn merge_manual_keyword_overrides(
 }
 
 impl State {
+    /// Explicit MCP selections have the same precedence as GUI checkbox/slider
+    /// edits when a later narration or library refresh initializes defaults.
+    pub fn remember_manual_selection(&mut self, selection: &concat_project::planning::MediaSelection) {
+        let mut selection = selection.clone();
+        selection.normalize();
+        self.manual_image_overrides = selection.images;
+        self.manual_video_overrides = selection.videos;
+        self.manual_videos_enabled = Some(selection.videos_enabled);
+    }
+
     pub fn apply_intro_report(&mut self, report: ScanReport) {
         let mut totals = BTreeMap::<String, usize>::new();
         for asset in &report.assets {
@@ -2082,3 +2092,4 @@ mod planning_settings_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+

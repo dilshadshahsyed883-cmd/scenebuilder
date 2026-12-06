@@ -1451,9 +1451,15 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     ));
     editor.on_cb_overall_video_ratio_changed(on_window!(|studio,value:i32| {
         if studio.c_builder.scanning{return;}
-        studio.prefs.c_builder_video_ratio=Some(value.clamp(0,100) as u32);
+        let percent=value.clamp(0,100) as u32;
+        let mut profile=match concat_project::planning::Profile::from_json(&studio.c_builder.profile_json) {
+            Ok(profile)=>profile, Err(error)=>{studio.notify(&error,true);return;}
+        };
+        profile.overall_video_percent=Some(percent);
+        studio.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+        studio.prefs.c_builder_video_ratio=Some(percent);
         studio.prefs.save(&studio.host.dirs);
-        studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();
+        studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();
     }));
     editor.on_cb_videos_toggled(on_window!(|studio,json:SharedString,on:bool| {
         studio.set_c_builder_videos_enabled(&json,on);
@@ -1464,8 +1470,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         if !matches!(action.as_str(),"preview"|"reroll"|"intro"|"video"){return;}
         if studio.c_builder.duration.is_none(){studio.notify("Select narration first",true);return;}
         let mut profile=match concat_project::planning::Profile::from_json(&json){Ok(p)=>p,Err(e)=>{studio.notify(&e,true);return;}};
-        c_builder::simplify_planning(&mut profile);
-        profile.video_intro_seconds=profile.video_intro_seconds.min((studio.c_builder.duration.unwrap_or(0.0)/3.0).floor() as u32);
+        let alignment=match c_builder_intelligence::prepare_profile(&mut profile,&studio.c_builder.assets,
+            studio.c_builder.narration_analysis.as_ref(),studio.prefs.c_builder_video_ratio.unwrap_or(30)) {
+            Ok(alignment)=>alignment, Err(error)=>{studio.notify(&error,true);return;}
+        };
         if action=="reroll"{
             profile.seed=c_builder::random_seed();
             if let Err(e)=c_builder::save_planning_settings(&studio.host.dirs.config,&profile){studio.notify(&format!("Planning seed not saved: {e}"),true);return;}
@@ -1474,15 +1482,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let encoded=serde_json::to_string_pretty(&profile).unwrap_or_default();
         studio.c_builder.profile_json = encoded.clone();
         let Some(duration) = studio.c_builder.duration else { studio.notify("Select narration first", true); return; };
-        profile.media_selection.get_or_insert_with(Default::default).normalize();
-        profile.overall_video_percent=Some(if profile.media_selection.as_ref().is_some_and(|s|s.videos_enabled){studio.prefs.c_builder_video_ratio.unwrap_or(30).min(100)}else{0});
         let assets = studio.c_builder.assets.clone();
         let intro_assets=(!studio.c_builder.intro_folder.is_empty()).then(||studio.c_builder.intro_assets.clone());
         let iw = images.to_string(); let vw = videos.to_string();
         let narration=studio.c_builder.narration.clone();
         let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
         let project_name=studio.c_builder.effective_name();
-        let alignment=studio.c_builder.narration_alignment.clone();
         let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
         let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature);
         let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()&&action!="reroll")
@@ -1494,12 +1499,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             let (shots,mut summary)=match cached {
                 Some(plan)=>plan,
                 None=>{
-                    let (mut shots,mut summary)=c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile)?;
-                    if let Some(alignment)=alignment.as_ref() {
-                        let aligned=c_builder_intelligence::align_shots(&mut shots,&assets,intro_assets.as_deref(),alignment,&profile);
-                        if aligned>0 {summary.push_str(&format!("\nNarration-aligned shots: {aligned}"));}
-                    }
-                    (shots,summary)
+                    c_builder_intelligence::plan_profile(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile,alignment.as_ref())?
                 }
             };
             let supporting=c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots)?;
@@ -3869,10 +3869,13 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let mut profile = match concat_project::planning::Profile::from_json(profile_json) {
         Ok(p) => p, Err(e) => { studio.notify(&e, true); return false; }
     };
-    c_builder::simplify_planning(&mut profile);
-    profile.video_intro_seconds=profile.video_intro_seconds.min((duration/3.0).floor() as u32);
-    profile.media_selection.get_or_insert_with(Default::default).normalize();
-    profile.overall_video_percent=Some(if profile.media_selection.as_ref().is_some_and(|s|s.videos_enabled){studio.prefs.c_builder_video_ratio.unwrap_or(30).min(100)}else{0});
+    let alignment=match c_builder_intelligence::prepare_profile(&mut profile,&assets,
+        studio.c_builder.narration_analysis.as_ref(),studio.prefs.c_builder_video_ratio.unwrap_or(30)) {
+        Ok(alignment)=>alignment, Err(error)=>{studio.notify(&error,true);return false;}
+    };
+    if f64::from(profile.video_intro_seconds)>(duration/3.0).floor() {
+        studio.notify("Video-only intro cannot exceed one third of narration duration",true);return false;
+    }
     let cache_path = studio.host.dirs.data.join("c-builder-media-cache.json");
     let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
     let intro_library=std::path::PathBuf::from(&studio.c_builder.intro_folder);
@@ -3880,7 +3883,13 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let intro_cache=studio.host.dirs.data.join("c-builder-intro-cache.json");
     if profile.video_intro_seconds>0{if let Err(e)=check_cb_libraries(&library,&intro_library){studio.notify(&e,true);return false;}}
     let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));studio.cb_generation_cancel=Some(cancel.clone());
-    let alignment=studio.c_builder.narration_alignment.clone();
+    // Keep the accepted normalized profile visible to GUI, MCP status and the
+    // post-build selection-preservation step. Never restore an older GUI profile.
+    studio.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+    studio.c_builder.narration_alignment=alignment.clone();
+    studio.c_builder.auto_selection_applied=true;
+    studio.prefs.c_builder_video_ratio=profile.overall_video_percent;
+    studio.prefs.save(&studio.host.dirs);
     let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
     let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&studio.c_builder.narration,&image_weights,&video_weights,&profile),alignment_signature);
     let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()).then(||studio.c_builder.preview_shots.clone());
@@ -3898,11 +3907,8 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             let shots=match cached {
                 Some(shots)=>shots,
                 None=>{
-                    let (mut shots,_)=c_builder::plan_profile_with_intro(&assets,intro_assets.as_deref(),duration,&image_weights,&video_weights,&profile)?;
-                    if let Some(alignment)=alignment.as_ref() {
-                        c_builder_intelligence::align_shots(&mut shots,&assets,intro_assets.as_deref(),alignment,&profile);
-                    }
-                    shots
+                    c_builder_intelligence::plan_profile(&assets,intro_assets.as_deref(),duration,
+                        &image_weights,&video_weights,&profile,alignment.as_ref())?.0
                 }
             };
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
@@ -3985,3 +3991,4 @@ fn c_builder_intro_scan(studio:&mut Studio,folder:std::path::PathBuf){
         }
     });
 }
+
