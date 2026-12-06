@@ -1187,6 +1187,51 @@ mod tests {
         fs::remove_dir_all(&desktop).unwrap();
     }
     #[test]
+    fn supporting_preview_and_generated_project_share_expanded_timing() {
+        let root=std::env::temp_dir().join(format!("c-builder-preview-parity-{}",random_seed()));
+        let music_folder=root.join("Scene builder").join("music");
+        fs::create_dir_all(&music_folder).unwrap();
+        let body_path=root.join("body.jpg");
+        let support_path=root.join("support.jpg");
+        let narration=root.join("narration.mp3");
+        let music_path=music_folder.join("music.mp3");
+        for path in [&body_path,&support_path,&narration,&music_path] { fs::write(path,b"fixture").unwrap(); }
+        let body=fixture_asset(&body_path,"image",None,false);
+        let support=fixture_asset(&support_path,"image",None,false);
+        let audio=fixture_audio(&music_path,30.0);
+        let main=vec![Shot{asset:body,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let placement=SupportingPlacement{
+            asset:support,media_filename:"support.jpg".into(),source_start_us:0,
+            source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000,
+        };
+        let assembly=assemble_supporting_clips(&main,10.0,&[placement]).unwrap();
+        let preview=build_native_project_with_supporting(
+            &assembly.shots,&narration,10.0,"Preview",None,None,Some(&assembly)
+        ).unwrap();
+        let mut generated=build_native_project_with_supporting(
+            &assembly.shots,&narration,10.0,"Generated",None,None,Some(&assembly)
+        ).unwrap();
+        let preview_clips=preview.active().clips.iter().map(|clip|
+            (clip.track_id.clone(),clip.start,clip.duration,clip.source_start)).collect::<Vec<_>>();
+        let settings=BackgroundMusicSettings{enabled:true,normal_volume:0.2,supporting_volume:0.04};
+        let expanded=assembly.total_duration_us as f64/1e6;
+        assert!(add_background_music(&mut generated,Some(&audio),0.0,expanded,Some(&assembly),settings).unwrap());
+        let generated_clips=generated.active().clips.iter()
+            .filter(|clip|clip.name!="music.mp3")
+            .map(|clip|(clip.track_id.clone(),clip.start,clip.duration,clip.source_start))
+            .collect::<Vec<_>>();
+        assert_eq!(preview_clips,generated_clips);
+        let preview_end=preview_range_with_project_intro(10.0,0,false,0.0).unwrap().1
+            +assembly.supporting_duration_us() as f64/1e6;
+        let generated_music=generated.active().clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
+        assert!((generated_music.start+generated_music.duration-preview_end).abs()<0.000001);
+        let visual_end=generated.active().clips.iter().map(|clip|clip.start+clip.duration)
+            .fold(0.0f64,f64::max);
+        assert!((visual_end-preview_end).abs()<0.000001);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn near_consecutive_supporting_clips_do_not_trigger_volume_bounce() {
         let plan=SupportingAssembly {
             shots:Vec::new(),narration_parts:Vec::new(),
