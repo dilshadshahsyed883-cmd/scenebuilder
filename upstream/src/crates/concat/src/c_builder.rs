@@ -851,8 +851,8 @@ pub fn add_background_music(
         return Err("Shared background music changed after discovery".into());
     }
     let actual = source.canonicalize().map_err(|e| e.to_string())?;
-    if actual != source || source.file_name().is_none_or(|name| !name.to_string_lossy().eq_ignore_ascii_case("music.mp3"))
-        || source.parent().and_then(Path::parent).is_none_or(|parent| !parent.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Scene builder"))) {
+    if actual != source || source.file_name().map_or(true,|name| !name.to_string_lossy().eq_ignore_ascii_case("music.mp3"))
+        || source.parent().and_then(Path::parent).map_or(true,|parent| !parent.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Scene builder"))) {
         return Err("Background music must remain at Scene builder/music/music.mp3".into());
     }
     if !audio.duration.is_finite() || audio.duration <= 0.0 {
@@ -1169,6 +1169,63 @@ mod tests {
             assert!(shared_background_music_path(&desktop).is_err());
             fs::remove_dir_all(&desktop).unwrap();
         }
+    }
+    #[test]
+    fn background_music_is_separate_after_intro_and_ducks_only_its_own_clip() {
+        let desktop=std::env::temp_dir().join(format!("c-builder-music-track-{}",random_seed()));
+        let folder=desktop.join("Scene builder").join("music");
+        fs::create_dir_all(&folder).unwrap();
+        let path=folder.join("music.mp3");
+        fs::write(&path,b"fixture").unwrap();
+        let audio=fixture_audio(&path,120.0);
+        let mut project=Project::new();
+        let plan=SupportingAssembly {
+            shots:Vec::new(), narration_parts:Vec::new(),
+            placements:vec![SupportingPlacement {
+                asset:image("supporting"), media_filename:"supporting.jpg".into(),
+                source_start_us:0, source_end_us:2_000_000, segment_index:0, anchor_us:4_000_000,
+            }],
+            narration_duration_us:10_000_000,total_duration_us:12_000_000,
+        };
+        let settings=BackgroundMusicSettings{enabled:true,normal_volume:0.2,supporting_volume:0.04};
+        assert!(add_background_music(&mut project,Some(&audio),5.0,12.0,Some(&plan),settings).unwrap());
+        let timeline=project.active();
+        let music=timeline.clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
+        assert_eq!(music.track_id,"T4");
+        assert_eq!((music.start,music.duration,music.volume),(5.0,12.0,0.2));
+        let keys=music.keys.iter().filter(|key|key.property==KeyProperty::Volume).collect::<Vec<_>>();
+        assert!(keys.iter().any(|key|(key.at-0.375).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
+        assert!(keys.iter().any(|key|(key.at-(4.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
+        assert!(keys.iter().any(|key|(key.at-(6.0/12.0)).abs()<0.000001 && (key.value-0.04).abs()<0.000001));
+        assert!(keys.iter().any(|key|(key.at-(6.5/12.0)).abs()<0.000001 && (key.value-0.2).abs()<0.000001));
+        assert!(project.extra.contains_key("cBuilderBackgroundMusic"));
+        fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn adjacent_supporting_clips_produce_one_continuous_duck() {
+        let plan=SupportingAssembly {
+            shots:Vec::new(),narration_parts:Vec::new(),
+            placements:vec![
+                SupportingPlacement{asset:image("one"),media_filename:"one.jpg".into(),source_start_us:0,source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000},
+                SupportingPlacement{asset:image("two"),media_filename:"two.jpg".into(),source_start_us:0,source_end_us:3_000_000,segment_index:1,anchor_us:4_000_000},
+            ],
+            narration_duration_us:10_000_000,total_duration_us:15_000_000,
+        };
+        assert_eq!(supporting_music_duck_intervals(Some(&plan)),vec![(4_000_000,9_000_000)]);
+    }
+    #[test]
+    fn disabled_or_missing_background_music_adds_no_track() {
+        let mut project=Project::new();
+        assert!(!add_background_music(&mut project,None,3.0,10.0,None,BackgroundMusicSettings::default()).unwrap());
+        assert!(project.active().clips.is_empty());
+        let root=std::env::temp_dir().join(format!("c-builder-music-disabled-{}",random_seed()));
+        let folder=root.join("Scene builder").join("music");fs::create_dir_all(&folder).unwrap();
+        let path=folder.join("music.mp3");fs::write(&path,b"fixture").unwrap();
+        let audio=fixture_audio(&path,20.0);
+        let disabled=BackgroundMusicSettings{enabled:false,..BackgroundMusicSettings::default()};
+        assert!(!add_background_music(&mut project,Some(&audio),3.0,10.0,None,disabled).unwrap());
+        assert!(project.active().clips.is_empty());
+        fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn project_intro_slug_is_lowercase_and_project_specific() {
