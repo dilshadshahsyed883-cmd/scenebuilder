@@ -192,7 +192,7 @@ impl Studio {
             }
             "c_builder_open_generated" => {
                 if spec["confirm"].as_bool()!=Some(true) {return Err(refused("Explicit confirmation is required to open the generated project"));}
-                let path=self.builder_open_generated_checked().map_err(|error|refused(&error))?;
+                let path=self.builder_open_generated_checked().map_err(|error|ApiError::new(ErrorCode::Refused,error))?;
                 return Ok(Reply::Document(serde_json::json!({"opened":true,"projectPath":path})));
             }
             _ => {}
@@ -214,6 +214,8 @@ impl Studio {
         let profile=serde_json::to_string_pretty(&parsed).unwrap_or_default();
         match action {
             "c_builder_plan" => {
+                crate::c_builder::save_planning_settings(&self.host.dirs.config,&parsed)
+                    .map_err(|error|ApiError::new(ErrorCode::Refused,error))?;
                 if let Some(selection)=parsed.media_selection.as_ref(){self.c_builder.remember_manual_selection(selection);}
                 self.c_builder.profile_json=profile;
                 self.c_builder.narration_alignment=alignment;
@@ -224,6 +226,7 @@ impl Studio {
                 self.live_builder_status()
             }
             "c_builder_preview" => {
+                if let Some(selection)=parsed.media_selection.as_ref(){self.c_builder.remember_manual_selection(selection);}
                 let mode=spec["mode"].as_str().ok_or_else(||invalid("Choose preview or reroll mode"))?;
                 if !matches!(mode,"preview"|"reroll"){return Err(invalid("Preview mode must be preview or reroll"));}
                 let images=spec["images"].as_str().unwrap_or("");
