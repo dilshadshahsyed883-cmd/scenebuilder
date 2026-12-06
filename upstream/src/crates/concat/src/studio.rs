@@ -14337,6 +14337,8 @@ impl Studio {
         let mut profile=match self.c_builder_profile(json){Ok(p)=>p,Err(e)=>{self.notify(&e,true);return;}};
         let selection=profile.media_selection.get_or_insert_with(Default::default);
         selection.change_keyword(video,keyword,selected,weight.clamp(0,100) as u32);
+        // A deliberate user edit takes precedence over any later background scan completion.
+        self.c_builder.auto_selection_applied=true;
         if !selected { self.c_builder.forget_keyword_weight(video, keyword); }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
@@ -14346,6 +14348,7 @@ impl Studio {
         if self.c_builder.scanning{return;}
         let mut profile=match self.c_builder_profile(json){Ok(p)=>p,Err(e)=>{self.notify(&e,true);return;}};
         profile.media_selection.get_or_insert_with(Default::default).equalize(video);
+        self.c_builder.auto_selection_applied=true;
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
@@ -14386,6 +14389,7 @@ impl Studio {
         let selection=profile.media_selection.get_or_insert_with(Default::default);
         selection.normalize();
         selection.videos_enabled=on;
+        self.c_builder.auto_selection_applied=true;
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
