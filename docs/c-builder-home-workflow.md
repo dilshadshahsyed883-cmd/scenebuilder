@@ -30,3 +30,19 @@ The intro video occupies the opening of the native timeline. Its original audio 
 Every main visual and the complete original main narration are shifted by the exact probed intro-video duration. The main narration keeps its original duration and its timestamp sidecar remains bound to the same source clip ID. The final timeline length is `intro duration + main narration duration`. Project-specific intro files stay in their project folder and are not moved into the general `used/` archive.
 
 The general media scanner excludes the `Scene builder/intro/` tree. The legacy optional Intro Clips Library can still supply its own video-only planning prefix, but it cannot be pointed at a project-specific intro folder. The headless adapter scans only legacy shared intro videos placed directly in the intro root; project-named subfolders are resolved separately for their own story and never appear in another project's candidate list.
+
+## Music controls and preview parity
+
+`c_builder_execute` and `c_builder_headless_generate` accept an optional `musicSettings` object:
+
+```json
+{"enabled": true, "normalVolume": 0.15, "supportingVolume": 0.05}
+```
+
+Both volumes are linear gains from 0 to 1 (0.15 means 15%). Supply all three fields when overriding settings. Omission preserves the current Home controls in Live mode; Headless defaults to enabled, 15% normal volume and 5% during supporting clips. Disabling music skips music probing. A missing shared `Desktop/Scene builder/music/music.mp3` remains non-fatal.
+
+Live `c_builder_status` and Headless inspection return `musicSettings` and `musicSource` (availability and file identity, or a discovery error). Live revisions include the current settings and source identity; Headless revisions include the inspected source identity and default settings. A changed source requires inspection again before generation. Existing required arguments, tool names and archive confirmation rules are unchanged.
+
+GUI playback preview and both generation paths share `build_native_project_with_music`. Music starts after the project-specific intro, spans the expanded narration/supporting timeline and receives the same supporting-clip ducking keyframes. The existing preview audio transport consumes the same native volume curves as export. No music-file picker or manual fade-duration controls are added.
+
+Verification for this change: source/diff review only; regression cases were added for schema bounds, music-source changes and preview versus saved-project timing/gains/keyframes. Compilation, automated tests and desktop listening remain pending the final verification run.

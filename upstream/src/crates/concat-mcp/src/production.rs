@@ -225,6 +225,14 @@ fn custom_text(c:&Value)->bool{
 }
 
 fn shared_builder_action(name:&str)->bool{matches!(name,"c_builder_headless_inspect"|"c_builder_headless_generate")}
+fn background_music_settings_schema()->Value{
+    json!({"type":"object","additionalProperties":false,
+        "description":"Shared music.mp3 controls. Volumes are linear gains: 0.15 means 15%. Missing music is optional. Omit musicSettings to use current GUI settings (Live) or enabled/15%/5% defaults (Headless).",
+        "properties":{"enabled":{"type":"boolean"},
+            "normalVolume":{"type":"number","minimum":0,"maximum":1},
+            "supportingVolume":{"type":"number","minimum":0,"maximum":1}},
+        "required":["enabled","normalVolume","supportingVolume"]})
+}
 fn animation_settings_schema()->Value {
     let n=|min:f64,max:f64|json!({"type":"number","minimum":min,"maximum":max});
     let anchor=json!({"type":"array","minItems":2,"maxItems":2,"items":n(-0.45,0.45)});
@@ -265,7 +273,7 @@ pub fn schema(name:&str)->Value{
         if name=="c_builder_headless_inspect" {
             return json!({"type":"object","properties":{"story":{"type":"string","description":"Exact MP3/JSON filename stem; omit if only one pair."},"offset":{"type":"integer","minimum":0}},"additionalProperties":false});
         }
-        return json!({"type":"object","properties":{"expectedRevision":{"type":"string"},"introSeconds":{"type":"integer","minimum":0},"introVideoIds":{"type":"array","maxItems":100,"items":{"type":"integer","minimum":0}},"confirm":{"type":"boolean","enum":[true]},"profile":{"type":"object","description":"Optional complete native profile; intro fields are replaced by this plan."}},"required":["expectedRevision","introSeconds","introVideoIds","confirm"],"additionalProperties":false});
+        return json!({"type":"object","properties":{"expectedRevision":{"type":"string"},"introSeconds":{"type":"integer","minimum":0},"introVideoIds":{"type":"array","maxItems":100,"items":{"type":"integer","minimum":0}},"confirm":{"type":"boolean","enum":[true]},"profile":{"type":"object","description":"Optional complete native profile; intro fields are replaced by this plan."},"musicSettings":background_music_settings_schema()},"required":["expectedRevision","introSeconds","introVideoIds","confirm"],"additionalProperties":false});
     }
     if narration_action(name) {
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
@@ -334,6 +342,7 @@ pub fn schema(name:&str)->Value{
             required.push("expectedRevision");
         }
         if name=="c_builder_execute" {
+            props["musicSettings"]=background_music_settings_schema();
             props["profile"]=json!({"type":"object","description":"Complete native planning profile including keyword selection."});
             props["confirmArchiveUsed"]=json!({"type":"boolean","enum":[true],"description":"Explicitly approve archiving used sources into used/."});
             required.extend(["profile","confirmArchiveUsed"]);
@@ -1322,6 +1331,31 @@ mod tests{
         assert!(matches!(build_request("project_home_open",json!({"path":"/p","confirm":true})).unwrap(),Request::LiveBulk{path,spec} if path=="project-home" && spec["action"]=="project_home_open"));
     }
     #[test]
+    fn builder_music_controls_share_one_bounded_optional_contract() {
+        for name in ["c_builder_execute","c_builder_headless_generate"] {
+            let contract=schema(name);
+            let mut args=if name=="c_builder_execute" {
+                json!({"expectedRevision":"r","profile":{},"confirmArchiveUsed":true})
+            }else{
+                json!({"expectedRevision":"r","introSeconds":0,"introVideoIds":[],"confirm":true})
+            };
+            assert!(crate::schema::check(&contract,&args,&contract,"builder").is_ok());
+            args["musicSettings"]=json!({"enabled":false,"normalVolume":0.2,"supportingVolume":0.03});
+            assert!(crate::schema::check(&contract,&args,&contract,"builder").is_ok());
+            args["musicSettings"]["normalVolume"]=json!(20);
+            assert!(crate::schema::check(&contract,&args,&contract,"builder").is_err());
+            args["musicSettings"]["normalVolume"]=json!(0.2);
+            args["musicSettings"]["extra"]=json!(true);
+            assert!(crate::schema::check(&contract,&args,&contract,"builder").is_err());
+            args["musicSettings"]=json!({"enabled":true});
+            assert!(crate::schema::check(&contract,&args,&contract,"builder").is_err());
+        }
+        let first=json!({"musicSettings":{"enabled":true,"normalVolume":0.2,"supportingVolume":0.03}});
+        let mut changed=first.clone();
+        changed["musicSettings"]["enabled"]=json!(false);
+        assert_ne!(revision(&first),revision(&changed));
+    }
+    #[test]
     fn builder_home_has_no_remote_path_and_requires_archive_approval() {
         let schema=schema("c_builder_execute");
         let check=|value:Value|crate::schema::check(&schema,&value,&schema,"builder");
@@ -1420,3 +1454,4 @@ mod tests{
         assert_eq!(result["missingTrackReferenceCount"],1);
     }
 }
+

@@ -323,6 +323,7 @@ pub struct Snapshot {
     duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
     analysis:Option<crate::c_builder_intelligence::NarrationAnalysis>,
+    music_source:Value,
 }
 impl Snapshot {
     pub fn inspect(desktop:&Path,story:Option<&str>)->Result<(Option<Self>,Value),String>{
@@ -377,15 +378,16 @@ impl Snapshot {
             "narration":intro.narration.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns])),
             "music":intro.music.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns]))
         }));
+        let music_source=c_builder::background_music_source(&desktop);
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
-            story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,project_intro_revision,c_builder::random_seed()
+            story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,project_intro_revision,&music_source,c_builder::BackgroundMusicSettings::default(),c_builder::random_seed()
         ])).map_err(err)?));
         let analysis=crate::c_builder_intelligence::load_for_audio(&narration,duration)?;
         let mut profile=Profile::default();
         crate::c_builder_intelligence::prepare_profile(&mut profile,&normal.assets,analysis.as_ref(),30)?;
         let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
-            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,analysis};
+            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,analysis,music_source};
         let page=s.page(0)?;Ok((Some(s),page))
     }
     pub fn story(&self)->&str{&self.story}
@@ -399,6 +401,7 @@ impl Snapshot {
         let supporting_rows=self.supporting.as_ref()
             .map(|root|supporting_inventory(&self.supporting_assets,root)).unwrap_or_default();
         Ok(json!({"revision":self.revision,"story":self.story,"durationSeconds":self.duration,
+            "musicSettings":c_builder::BackgroundMusicSettings::default(),"musicSource":self.music_source,
             "supportingFolder":self.supporting,"supportingClips":supporting_rows,
             "supportingCount":self.supporting_assets.len(),"assignedSupportingClipCount":self.supporting_assigned,
             "supportingImages":self.supporting_assets.iter().filter(|a|a.kind=="image").count(),
@@ -413,8 +416,12 @@ impl Snapshot {
             "normalVideos":self.assets.iter().filter(|a|a.kind=="video").count(),
             "probeFailures":self.failures,"profile":self.profile}))
     }
-    pub fn generate(&self,revision:&str,seconds:u32,ids:&[usize],profile:Option<Profile>)->Result<Value,String>{
+    pub fn generate(&self,revision:&str,seconds:u32,ids:&[usize],profile:Option<Profile>,music_settings:Option<c_builder::BackgroundMusicSettings>)->Result<Value,String>{
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
+        let music_settings=music_settings.unwrap_or_default().validate()?;
+        if c_builder::background_music_source(&self.desktop)!=self.music_source {
+            return Err("Shared music changed; inspect again".into());
+        }
         if self.narration.canonicalize().map_err(err)?!=self.narration||file_stamp(&self.narration)?!=self.audio_stamp
             ||self.json_path.canonicalize().map_err(err)?!=self.json_path||transcript(&self.json_path)?.1!=self.transcript_hash{return Err("Narration changed; inspect again".into());}
         for a in &self.assets{assert_asset(a,&self.media)?;} if let Some(root)=&self.intro{for a in &self.intros{assert_asset(a,root)?;}}
@@ -437,7 +444,11 @@ impl Snapshot {
         let prepared=PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,input:self.json_path.clone(),transcript_hash:hash};
         let source_clip_id=c_builder::main_narration_clip_id(shots.len(),self.project_intro.as_ref());
         let total=self.duration+assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6);
-        let project=c_builder::write_native_with_supporting_and_sidecars(shots,&self.narration,total,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),
+        let music=if music_settings.enabled{c_builder::load_shared_background_music(&self.desktop)?}else{None};
+        if music_settings.enabled && c_builder::background_music_source(&self.desktop)!=self.music_source {
+            return Err("Shared music changed while preparing generation; inspect again".into());
+        }
+        let project=c_builder::write_native_with_music_and_sidecars(shots,&self.narration,total,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),music.as_ref(),music_settings,
             |folder|{
                 prepared.write(&self.narration,folder,&source_clip_id)?;
                 use std::io::Write;
@@ -456,6 +467,7 @@ impl Snapshot {
             Ok(())})();
         let expected=normal.len()+intro.len()+support.len();let archived=archive.is_ok()&&moved==expected;
         Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":source_clip_id,"narrationJson":"narration.captions.json",
+            "musicSettings":music_settings,"musicSource":self.music_source,"musicAdded":music_settings.enabled&&music.is_some(),
             "narrationJsonError":Value::Null,"projectIntroSeconds":self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),
             "introSeconds":p.video_intro_seconds,"introFallback":seconds>0&&p.video_intro_seconds==0,
             "durationSeconds":total+self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),"narrationDurationSeconds":self.duration,
@@ -574,4 +586,5 @@ mod tests{
         assert!(!story_name("../other"));
     }
 }
+
 

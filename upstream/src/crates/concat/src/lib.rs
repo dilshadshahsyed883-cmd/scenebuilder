@@ -1488,6 +1488,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let narration=studio.c_builder.narration.clone();
         let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
         let project_name=studio.c_builder.effective_name();
+        let music_settings=studio.c_builder.music_settings;
+        let music_source=c_builder_music_source();
         let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|analysis|analysis.signature.clone()).unwrap_or_default();
         let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature);
         let cached=(!key.is_empty()&&key==studio.c_builder.preview_plan_key&&!studio.c_builder.preview_shots.is_empty()&&action!="reroll")
@@ -1513,7 +1515,11 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 let intro_seconds=project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration);
                 let (start,base_end)=c_builder::preview_range_with_project_intro(duration,profile.video_intro_seconds,intro_only,intro_seconds)?;
                 let end=if intro_only{base_end}else{base_end+supporting.as_ref().map_or(0.0,|plan|plan.supporting_duration_us() as f64/1e6)};
-                let project=c_builder::build_native_project_with_supporting(final_shots,std::path::Path::new(&narration),duration,"Preview",Some(&profile),project_intro.as_ref(),supporting.as_ref())?;
+                let music=if music_settings.enabled{c_builder_load_shared_music()?}else{None};
+                if music_settings.enabled && c_builder_music_source()!=music_source {
+                    return Err("Shared music changed while preparing preview; preview again".into());
+                }
+                let project=c_builder::build_native_project_with_music(final_shots,std::path::Path::new(&narration),duration,"Preview",Some(&profile),project_intro.as_ref(),supporting.as_ref(),music.as_ref(),music_settings)?;
                 let clips=std::sync::Arc::new(concat_export::flatten::flatten_timeline(&project,None));
                 Some((clips,start,end,intro_only))
             }else{None};
@@ -1539,6 +1545,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         }
     ));
     editor.on_cb_music_settings_changed(on_window!(|studio, enabled:bool, normal:f32, supporting:f32| {
+        if studio.c_builder.scanning || studio.c_builder.intro_scanning {return;}
         studio.c_builder.music_settings = c_builder::BackgroundMusicSettings {
             enabled,
             normal_volume: f64::from(normal).clamp(0.0,100.0)/100.0,
@@ -3766,6 +3773,13 @@ fn c_builder_load_shared_music()->Result<Option<c_builder::IntroAudio>,String>{
 #[cfg(any(target_os="android",target_os="ios"))]
 fn c_builder_load_shared_music()->Result<Option<c_builder::IntroAudio>,String>{Ok(None)}
 #[cfg(not(any(target_os="android",target_os="ios")))]
+fn c_builder_music_source()->serde_json::Value{
+    dirs::desktop_dir().map(|desktop|c_builder::background_music_source(&desktop))
+        .unwrap_or_else(||serde_json::json!({"available":false}))
+}
+#[cfg(any(target_os="android",target_os="ios"))]
+fn c_builder_music_source()->serde_json::Value{serde_json::json!({"available":false})}
+#[cfg(not(any(target_os="android",target_os="ios")))]
 fn c_builder_project_intro_available(name:&str)->bool{
     dirs::desktop_dir().is_some_and(|desktop|c_builder::project_intro_available(&desktop,name))
 }
@@ -3858,6 +3872,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let audio = std::path::PathBuf::from(studio.c_builder.narration.clone());
     let assets = studio.c_builder.assets.clone();
     let music_settings = studio.c_builder.music_settings;
+    let music_source=c_builder_music_source();
     if !name.trim().is_empty() && name!=studio.c_builder.project_name {
         studio.c_builder.edit_project_name(name);
         studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
@@ -3913,7 +3928,10 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             };
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             let project_intro=c_builder_load_project_intro(&project_intro_name)?;
-            let background_music=c_builder_load_shared_music()?;
+            let background_music=if music_settings.enabled{c_builder_load_shared_music()?}else{None};
+            if music_settings.enabled && c_builder_music_source()!=music_source {
+                return Err("Shared music changed while preparing generation; inspect the builder again".into());
+            }
             // Resolve the narration's same-stem Supporting clips folder and
             // assemble its placements against the already-planned main visuals.
             let supporting=c_builder_headless::assemble_gui_supporting(&library,&audio,duration,&shots)?;
@@ -3991,4 +4009,5 @@ fn c_builder_intro_scan(studio:&mut Studio,folder:std::path::PathBuf){
         }
     });
 }
+
 

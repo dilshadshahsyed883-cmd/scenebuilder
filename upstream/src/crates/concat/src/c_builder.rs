@@ -40,7 +40,7 @@ pub struct IntroAudio {
 }
 /// C Builder background-music settings. Volumes are linear gains in 0..=1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct BackgroundMusicSettings {
     pub enabled: bool,
     pub normal_volume: f64,
@@ -631,6 +631,19 @@ pub fn load_shared_background_music(desktop: &Path) -> Result<Option<IntroAudio>
         .map(|path| probe_intro_audio(&path))
         .transpose()
 }
+/// Lightweight source identity for MCP status/revision checks; never probes or
+/// decodes music on the UI thread. Errors remain visible without blocking Cancel.
+pub fn background_music_source(desktop: &Path) -> serde_json::Value {
+    let inspect = || -> Result<serde_json::Value, String> {
+        let Some(path) = shared_background_music_path(desktop)? else {
+            return Ok(serde_json::json!({"available":false}));
+        };
+        let metadata = fs::metadata(&path).map_err(|error|error.to_string())?;
+        Ok(serde_json::json!({"available":true,"path":path,
+            "size":metadata.len(),"modifiedNs":stamp(&metadata)}))
+    };
+    inspect().unwrap_or_else(|error|serde_json::json!({"available":false,"error":error}))
+}
 pub fn project_intro_slug(project_name: &str) -> String {
     let mut slug = String::new();
     let mut separator = false;
@@ -938,9 +951,7 @@ where F:FnOnce(&Path)->Result<(),String>{
     let (root,name)=chosen.ok_or("Too many project name collisions")?;
     let outcome = (|| -> Result<(), String> {
         let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);
-        let mut project=build_native_project_with_supporting(shots,narration,source_duration,&name,profile,intro,supporting)?;
-        let music_timeline_duration=supporting.map_or(duration,|plan|plan.total_duration_us as f64/1e6);
-        add_background_music(&mut project,music,intro.map_or(0.0,ProjectIntro::duration),music_timeline_duration,supporting,music_settings)?;
+        let project=build_native_project_with_music(shots,narration,source_duration,&name,profile,intro,supporting,music,music_settings)?;
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
         };
@@ -961,7 +972,18 @@ where F:FnOnce(&Path)->Result<(),String>{
     if outcome.is_err() { let _ = fs::remove_dir_all(&root); }
     outcome.map(|()| root)
 }
-/// Construct exactly the same native timeline for preview and save, with no filesystem writes.
+/// Complete native assembly shared by preview, GUI/Live save and Headless save.
+/// Resolves expanded narration timing once and applies the same music automation.
+pub fn build_native_project_with_music(shots:&[Shot],narration:&Path,duration:f64,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,
+    supporting:Option<&SupportingAssembly>,music:Option<&IntroAudio>,
+    music_settings:BackgroundMusicSettings)->Result<Project,String>{
+    let mut project=build_native_project_with_supporting(shots,narration,duration,name,profile,intro,supporting)?;
+    let expanded=supporting.map_or(duration,|plan|plan.total_duration_us as f64/1e6);
+    add_background_music(&mut project,music,intro.map_or(0.0,ProjectIntro::duration),expanded,supporting,music_settings)?;
+    Ok(project)
+}
+/// Construct the base native timeline without optional background music.
 pub fn build_native_project(shots:&[Shot],narration:&Path,duration:f64,name:&str,
     profile:Option<&concat_project::planning::Profile>)->Result<Project,String>{
     build_native_project_with_intro(shots,narration,duration,name,profile,None)
@@ -1116,6 +1138,32 @@ mod tests {
             size:metadata.len(),modified_ns:stamp(&metadata),audio_codec:Some("aac".into())}
     }
     #[test]
+    fn shared_music_source_identity_changes_when_file_appears_changes_or_disappears() {
+        let desktop=std::env::temp_dir().join(format!("c-builder-music-revision-{}",random_seed()));
+        let folder=desktop.join("Scene builder").join("music");
+        fs::create_dir_all(&folder).unwrap();
+        let absent=background_music_source(&desktop);
+        assert_eq!(absent["available"],false);
+        let file=folder.join("music.mp3");
+        fs::write(&file,b"one").unwrap();
+        let first=background_music_source(&desktop);
+        assert_eq!(first["available"],true);
+        assert_ne!(first,absent);
+        fs::write(&file,b"a different size").unwrap();
+        assert_ne!(background_music_source(&desktop),first);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(background_music_source(&desktop),absent);
+        fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn music_controls_reject_out_of_range_and_unknown_inputs() {
+        assert!(BackgroundMusicSettings{normal_volume:f64::NAN,..Default::default()}.validate().is_err());
+        assert!(BackgroundMusicSettings{supporting_volume:1.01,..Default::default()}.validate().is_err());
+        assert!(serde_json::from_value::<BackgroundMusicSettings>(serde_json::json!({"normalVolume":0.2,"unknown":true})).is_err());
+        let settings=BackgroundMusicSettings{enabled:false,normal_volume:0.7,supporting_volume:0.1};
+        assert_eq!(serde_json::from_value::<BackgroundMusicSettings>(serde_json::to_value(settings).unwrap()).unwrap(),settings);
+    }
+    #[test]
     fn shared_music_is_optional_and_uses_one_exact_shared_location() {
         let desktop=std::env::temp_dir().join(format!("c-builder-shared-music-{}",random_seed()));
         assert_eq!(shared_background_music_path(&desktop).unwrap(),None);
@@ -1205,22 +1253,20 @@ mod tests {
             source_end_us:2_000_000,segment_index:0,anchor_us:4_000_000,
         };
         let assembly=assemble_supporting_clips(&main,10.0,&[placement]).unwrap();
-        let preview=build_native_project_with_supporting(
-            &assembly.shots,&narration,10.0,"Preview",None,None,Some(&assembly)
-        ).unwrap();
-        let mut generated=build_native_project_with_supporting(
-            &assembly.shots,&narration,10.0,"Generated",None,None,Some(&assembly)
-        ).unwrap();
-        let preview_clips=preview.active().clips.iter().map(|clip|
-            (clip.track_id.clone(),clip.start,clip.duration,clip.source_start)).collect::<Vec<_>>();
         let settings=BackgroundMusicSettings{enabled:true,normal_volume:0.2,supporting_volume:0.04};
-        let expanded=assembly.total_duration_us as f64/1e6;
-        assert!(add_background_music(&mut generated,Some(&audio),0.0,expanded,Some(&assembly),settings).unwrap());
-        let generated_clips=generated.active().clips.iter()
-            .filter(|clip|clip.name!="music.mp3")
-            .map(|clip|(clip.track_id.clone(),clip.start,clip.duration,clip.source_start))
+        let preview=build_native_project_with_music(
+            &assembly.shots,&narration,10.0,"Preview",None,None,Some(&assembly),Some(&audio),settings
+        ).unwrap();
+        let output=write_native_with_music_and_sidecars(&assembly.shots,&narration,10.0,&root,
+            "Generated",None,None,Some(&assembly),Some(&audio),settings,|_|Ok(())).unwrap();
+        let document=serde_json::from_slice(&fs::read(output.join("concat.json")).unwrap()).unwrap();
+        let generated=doc::from_document(&document).unwrap();
+        let snapshot=|project:&Project|project.active().clips.iter().map(|clip|
+            (clip.track_id.clone(),clip.start,clip.duration,clip.source_start,clip.volume,clip.keys.clone()))
             .collect::<Vec<_>>();
-        assert_eq!(preview_clips,generated_clips);
+        assert_eq!(snapshot(&preview),snapshot(&generated));
+        assert_eq!(preview.extra["cBuilderBackgroundMusic"],generated.extra["cBuilderBackgroundMusic"]);
+        assert!(preview.active().clips.iter().any(|clip|clip.name=="music.mp3"));
         let preview_end=preview_range_with_project_intro(10.0,0,false,0.0).unwrap().1
             +assembly.supporting_duration_us() as f64/1e6;
         let generated_music=generated.active().clips.iter().find(|clip|clip.name=="music.mp3").unwrap();
@@ -2092,4 +2138,5 @@ mod planning_settings_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
 

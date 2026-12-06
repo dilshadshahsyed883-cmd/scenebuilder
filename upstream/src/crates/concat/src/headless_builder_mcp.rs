@@ -17,6 +17,7 @@ struct Inspect {story:Option<String>,#[serde(default)] offset:usize}
 struct Generate {
     expected_revision:String, intro_seconds:u32, intro_video_ids:Vec<usize>,
     confirm:bool, profile:Option<concat_project::planning::Profile>,
+    music_settings:Option<crate::c_builder::BackgroundMusicSettings>,
 }
 pub(crate) struct SharedBuilder {inner:Box<dyn Backend>, snapshot:Option<Snapshot>, narration:Option<LocalNarration>, groq:Option<GroqJob>, groq_terminal:Option<GroqTerminal>, #[cfg(windows)] zip:Option<ZipJob>}
 impl SharedBuilder {
@@ -50,7 +51,7 @@ impl SharedBuilder {
         if !args.confirm{return Err(ApiError::new(ErrorCode::Refused,"Confirm native project creation first"));}
         self.desktop()?;
         let s=self.snapshot.as_ref().ok_or_else(||ApiError::invalid("Inspect narration and intro inventory first"))?;
-        let result=s.generate(&args.expected_revision,args.intro_seconds,&args.intro_video_ids,args.profile).map_err(ApiError::failed)?;
+        let result=s.generate(&args.expected_revision,args.intro_seconds,&args.intro_video_ids,args.profile,args.music_settings).map_err(ApiError::failed)?;
         self.snapshot=None;Ok(result)
     }
 }
@@ -546,3 +547,4 @@ mod local_narration_tests{
         assert!(concat_speech::groq::import_transcript(&json!({"segments":[{"start":0,"end":0.7,"text":"one"},{"start":0.6,"end":0.9,"text":"two"}]}),1000).is_err());
     }
 }
+

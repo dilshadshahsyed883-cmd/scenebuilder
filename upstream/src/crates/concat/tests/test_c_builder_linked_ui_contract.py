@@ -137,7 +137,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('root.plan-intro > 0',self.pane)
         self.assertIn('open:Editor.cb-preview-open',self.home)
         self.assertIn('c_builder::preview_range_with_project_intro',self.lib)
-        self.assertIn('c_builder::build_native_project_with_intro',self.lib)
+        self.assertIn('c_builder::build_native_project_with_music',self.lib)
         self.assertIn('key==studio.c_builder.preview_plan_key',self.lib)
         self.assertIn('studio.builder_preview_close()',self.lib)
 
@@ -178,6 +178,16 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('" saved"', self.selection)
         self.assertIn("enabled: !root.busy && root.entry.selected", self.selection)
 
+    def test_music_controls_and_shared_preview_assembly_are_wired(self):
+        fingerprint = self.builder_home.split("let fingerprint =", 1)[1].split("Ok(Reply::Document", 1)[0]
+        self.assertIn('"musicSettings": state.music_settings', fingerprint)
+        self.assertIn('"musicSource": &music_source', fingerprint)
+        self.assertIn('spec.get("musicSettings")', self.builder_home)
+        self.assertIn("self.c_builder.music_settings = previous_music", self.builder_home)
+        self.assertIn("c_builder::build_native_project_with_music", self.lib)
+        self.assertIn("c_builder::write_native_with_music_and_sidecars", self.headless)
+        self.assertIn("Shared music changed; inspect again", self.headless)
+
     def test_generation_does_not_publish_detailed_plan_preview(self):
         preview = self.lib.split("editor.on_cb_plan_profile(", 1)[1].split("editor.on_cb_generate_project(", 1)[0]
         callback = self.lib.split("editor.on_cb_generate_project(", 1)[1].split("// ── the bin", 1)[0]
@@ -200,4 +210,5 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

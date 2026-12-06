@@ -106,12 +106,14 @@ impl Studio {
         }
         let state = &self.c_builder;
         let profile = serde_json::from_str::<serde_json::Value>(&state.profile_json).unwrap_or(serde_json::Value::Null);
+        let music_source = crate::c_builder_music_source();
         let fingerprint = serde_json::json!({
             "folder": &state.folder, "introFolder": &state.intro_folder,
             "assets": &state.assets, "introAssets": &state.intro_assets,
             "narration": &state.narration, "duration": state.duration,
             "profile": &state.profile_json, "projectName": state.effective_name(),
             "output": &self.cb_output_folder, "ratio": self.prefs.c_builder_video_ratio,
+            "musicSettings": state.music_settings, "musicSource": &music_source,
             "busy": state.scanning, "introBusy": state.intro_scanning,
             "generationActive": self.cb_generation_cancel.is_some(),
             "archivePending": self.cb_pending_used.is_some(),
@@ -125,6 +127,7 @@ impl Studio {
             "previewOpen": self.cb_playback_preview.is_some(),
             "generatedProject": &self.cb_generated_project,
             "status": &state.status, "profile": profile,
+            "musicSettings": state.music_settings, "musicSource": music_source,
             "narration": &state.narration, "durationSeconds": state.duration,
             "mediaFolder": &state.folder, "introFolder": &state.intro_folder,
             "outputFolder": &self.cb_output_folder, "projectName": state.effective_name(),
@@ -146,7 +149,7 @@ impl Studio {
         let action = spec["action"].as_str().ok_or_else(|| invalid("Missing builder action"))?;
         let fields = spec.as_object().ok_or_else(|| invalid("Expected builder operation object"))?;
         let allowed: &[&str] = match action {
-            "c_builder_execute" => &["action", "expectedRevision", "profile", "confirmArchiveUsed"],
+            "c_builder_execute" => &["action", "expectedRevision", "profile", "confirmArchiveUsed", "musicSettings"],
             "c_builder_cancel" => &["action", "expectedRevision"],
             _ => return Err(invalid("Unsupported builder action")),
         };
@@ -177,7 +180,14 @@ impl Studio {
         let profile = spec.get("profile").filter(|v| v.is_object()).ok_or_else(|| invalid("Supply the complete native planning profile"))?.to_string();
         let parsed = concat_project::planning::Profile::from_json(&profile).map_err(|e| ApiError::invalid(e.to_string()))?;
         if parsed.media_selection.is_none() { return Err(invalid("Profile must include native keyword selection")); }
+        let previous_music = self.c_builder.music_settings;
+        if let Some(value) = spec.get("musicSettings") {
+            let settings = serde_json::from_value::<crate::c_builder::BackgroundMusicSettings>(value.clone())
+                .map_err(|error|ApiError::invalid(error.to_string()))?;
+            self.c_builder.music_settings = settings.validate().map_err(ApiError::invalid)?;
+        }
         if !crate::c_builder_generate(self, "", "", "", &profile) {
+            self.c_builder.music_settings = previous_music;
             return Err(refused("Native builder did not accept generation; inspect GUI notification"));
         }
         if let Some(selection) = parsed.media_selection.as_ref() {
@@ -186,4 +196,5 @@ impl Studio {
         self.live_builder_status()
     }
 }
+
 
