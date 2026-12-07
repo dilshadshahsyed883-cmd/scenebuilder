@@ -1351,6 +1351,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                                 studio.c_builder.narration = path.to_string_lossy().into_owned();
                                 studio.c_builder.duration = Some(duration);
                                 studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();
+                                let no_sidecar = matches!(&intelligence, Ok(None));
                                 let intelligence_status = match intelligence {
                                     Ok(Some(parsed)) => {
                                         studio.c_builder.narration_analysis = Some(parsed);
@@ -1372,7 +1373,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                                         format!("JSON media matching unavailable: {error}")
                                     }
                                 };
-                                if analysis.status=="Completed" {
+                                if no_sidecar {
+                                    studio.c_builder.status = format!("Narration ready: {duration:.2}s · {intelligence_status}");
+                                } else if analysis.status=="Completed" {
                                     studio.c_builder.status = format!("Narration ready: {duration:.2}s · JSON Completed · {} segments · {} captions{} · {intelligence_status}",
                                         analysis.segment_count,analysis.caption_count,
                                         if analysis.has_segment_ids{" · segment IDs verified"}else{" · segment IDs missing"});
@@ -3724,10 +3727,9 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
     if studio.c_builder.scanning || studio.cb_pending_used.is_some() { return; }
     if let Err(e)=check_cb_libraries(&folder,&std::path::PathBuf::from(&studio.c_builder.intro_folder)){studio.c_builder.assets.clear();studio.c_builder.intro_assets.clear();studio.notify(&e,true);return;}
     let folder_label = folder.to_string_lossy().into_owned();
-    if !studio.c_builder.folder.eq_ignore_ascii_case(&folder_label) {
-        studio.c_builder.auto_selection_applied = false;
-        studio.c_builder.narration_alignment = None;
-    }
+    // Every scan may discover added/removed keyword groups, including a refresh
+    // of the same folder. Preserve manual overrides but invalidate stale matches.
+    studio.c_builder.invalidate_narration_matching();
     studio.c_builder.folder = folder_label.clone();
     studio.c_builder.assets.clear();
     studio.c_builder.keyword_summary.clear();
