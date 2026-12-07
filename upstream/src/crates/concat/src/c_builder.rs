@@ -121,7 +121,8 @@ pub fn load_project_intro_settings(config: &Path) -> Result<ProjectIntroSettings
     settings.validate()
 }
 pub fn project_intro_settings_saved(config: &Path) -> bool {
-    config.join(PROJECT_INTRO_SETTINGS_FILE).is_file()
+    let path=config.join(PROJECT_INTRO_SETTINGS_FILE);
+    path.is_file() || path.with_extension("backup").is_file()
 }
 pub fn save_project_intro_settings(config: &Path, settings: ProjectIntroSettings) -> Result<(), String> {
     let settings = settings.validate()?;
