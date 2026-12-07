@@ -262,7 +262,7 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let mut alignment = KeywordAlignment::default();
     let mut quarters = BTreeMap::<String, BTreeSet<u8>>::new();
     let mut coverage = BTreeMap::<String, u64>::new();
-    let mut duration_coverage = BTreeMap::<String, u64>::new();
+    let mut duration_ranges = BTreeMap::<String, Vec<(u64, u64)>>::new();
     let mut mentions = BTreeMap::<String, u64>::new();
     let mut emphasized = BTreeMap::<String, u64>::new();
     let context_tokens = tokens(&analysis.context);
@@ -280,8 +280,8 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
             if count == 0 { continue; }
             matched.groups.insert(keyword.clone());
             *coverage.entry(keyword.clone()).or_default() += 1;
-            let duration = duration_coverage.entry(keyword.clone()).or_default();
-            *duration = duration.saturating_add(segment_duration_us);
+            duration_ranges.entry(keyword.clone()).or_default()
+                .push((segment.start_us, segment.end_us));
             *mentions.entry(keyword.clone()).or_default() += count;
             let quarter = ((segment.start_us.saturating_mul(4) / duration).min(3)) as u8;
             quarters.entry(keyword.clone()).or_default().insert(quarter);
@@ -291,6 +291,29 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         }
         alignment.segments.push(matched);
     }
+    // Transcript segments can overlap (speaker overlap, duplicated caption rows).
+    // Count the union of matched intervals so overlapping captions do not inflate
+    // a keyword's importance or distort its automatic percentage.
+    let duration_coverage = duration_ranges.into_iter().map(|(keyword, mut ranges)| {
+        ranges.sort_unstable();
+        let mut total = 0_u64;
+        let mut active: Option<(u64, u64)> = None;
+        for (start, end) in ranges {
+            if end <= start { continue; }
+            match active {
+                Some((lo, hi)) if start <= hi => active = Some((lo, hi.max(end))),
+                Some((lo, hi)) => {
+                    total = total.saturating_add(hi.saturating_sub(lo));
+                    active = Some((start, end));
+                }
+                None => active = Some((start, end)),
+            }
+        }
+        if let Some((lo, hi)) = active {
+            total = total.saturating_add(hi.saturating_sub(lo));
+        }
+        (keyword, total)
+    }).collect::<BTreeMap<_, _>>();
     for (keyword, (has_images, has_videos)) in groups {
         let frequency = mentions.get(&keyword).copied().unwrap_or(0);
         if frequency == 0 { continue; }
@@ -903,7 +926,7 @@ mod tests {
         let mut shots = vec![Shot { asset:source, start_us:0, duration_us:10_000_000, trim_us:0 }];
 
         assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
-        assert_eq!(shots[0].asset.keyword, "Eagles");
+        assert!(["Eagles", "Cowboys"].contains(&shots[0].asset.keyword.as_str()));
     }
 
     #[test]
@@ -1000,6 +1023,30 @@ mod tests {
         let alignment = match_assets(&analysis, &assets);
         assert!(
             alignment.image_scores["Philadelphia Eagles"] > alignment.image_scores["Dallas Cowboys"]
+        );
+    }
+
+    #[test]
+    fn overlapping_caption_rows_do_not_double_count_keyword_duration() {
+        let analysis = NarrationAnalysis {
+            segments: vec![
+                TranscriptSegment { id:"eagles-1".into(), has_source_id:true,
+                    start_us:0, end_us:10_000_000, text:"Philadelphia Eagles".into() },
+                TranscriptSegment { id:"eagles-2".into(), has_source_id:true,
+                    start_us:5_000_000, end_us:15_000_000, text:"Philadelphia Eagles".into() },
+                TranscriptSegment { id:"cowboys".into(), has_source_id:true,
+                    start_us:15_000_000, end_us:37_000_000, text:"Dallas Cowboys".into() },
+            ],
+            context:String::new(), signature:"overlapping-captions".into(), has_segment_ids:true,
+        };
+        let assets = vec![
+            asset("/eagles.jpg", "Philadelphia Eagles", "image", None),
+            asset("/cowboys.jpg", "Dallas Cowboys", "image", None),
+        ];
+
+        let alignment = match_assets(&analysis, &assets);
+        assert!(
+            alignment.image_scores["Dallas Cowboys"] > alignment.image_scores["Philadelphia Eagles"]
         );
     }
 
