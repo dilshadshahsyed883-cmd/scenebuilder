@@ -2208,6 +2208,10 @@ pub struct State {
     pub auto_selection_applied: bool,
     /// C Builder's new-project background music controls.
     pub music_settings: BackgroundMusicSettings,
+    /// Whether the current Timeline Planning values were persisted successfully.
+    pub planning_settings_saved: bool,
+    /// Whether the current background music values were persisted successfully.
+    pub music_settings_saved: bool,
 }
 fn merge_manual_keyword_overrides(
     automatic:&mut BTreeMap<String,concat_project::planning::KeywordSelection>,

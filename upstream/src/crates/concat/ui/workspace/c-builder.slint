@@ -9,6 +9,7 @@ component CField inherits Rectangle {
     in property <string> placeholder;
     in-out property <string> value;
     callback edited(value:string);
+    callback committed(value:string);
     height: 32px;
     border-radius: Theme.r;
     border-width: 1px;
@@ -24,6 +25,8 @@ component CField inherits Rectangle {
         font-size: Theme.fs;
         text <=> root.value;
         edited=>{root.edited(self.text);}
+        accepted=>{root.committed(self.text);}
+        changed has-focus => { if (!self.has-focus) { root.committed(self.text); } }
     }
     if root.value == "" && !input.has-focus: Text {
         x: 8px;
@@ -38,9 +41,10 @@ component CField inherits Rectangle {
 component TuneField inherits VerticalLayout {
     in property <string> caption;
     in-out property <string> value;
+    callback committed(value:string);
     spacing: 3px;
     Text { text: root.caption; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-    CField { value <=> root.value; }
+    CField { value <=> root.value; committed(value)=>{root.committed(value);} }
 }
 
 export component CBuilderPane inherits VerticalLayout {
@@ -73,6 +77,8 @@ export component CBuilderPane inherits VerticalLayout {
     in property <bool> busy;
     in property <bool> generating;
     in property <string> profile;
+    in property <bool> planning-saved:false;
+    in property <bool> music-saved:false;
     in property <float> plan-opening:65;
     in property <float> plan-closing:5;
     in property <float> plan-intro:0;
@@ -240,40 +246,34 @@ export component CBuilderPane inherits VerticalLayout {
         Text { text: "Video distribution across timeline · %"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 16px;
-            Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; }
-            Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; }
-            Param { label: "Video-only intro (0 = off)"; value <=> root.tune-intro; rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps; enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0; horizontal-stretch:1; }
+            Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            Param { label: "Video-only intro (0 = off)"; value <=> root.tune-intro; rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps; enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, value, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
         }
         Text { text: "Shot duration range · seconds"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
         HorizontalLayout {
             spacing: 8px;
-            TuneField { max-width: 215px; caption: "Image min"; value <=> root.tune-image-min; }
-            TuneField { max-width: 215px; caption: "Image max"; value <=> root.tune-image-max; }
-            TuneField { max-width: 215px; caption: "Video min"; value <=> root.tune-video-min; }
-            TuneField { max-width: 215px; caption: "Video max"; value <=> root.tune-video-max; }
+            TuneField { max-width: 215px; caption: "Image min"; value <=> root.tune-image-min; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, value, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Image max"; value <=> root.tune-image-max; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, value, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Video min"; value <=> root.tune-video-min; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, value, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Video max"; value <=> root.tune-video-max; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, value, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
             Rectangle { horizontal-stretch: 1; }
         }
         Text { text: "Humanized sequence · 0 run limit = unlimited"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
         HorizontalLayout {
             spacing: 8px;
-            TuneField { max-width: 215px; caption: "Max video run"; value <=> root.tune-max-videos; }
-            TuneField { max-width: 215px; caption: "Max image run"; value <=> root.tune-max-images; }
-            TuneField { max-width: 215px; caption: "Repeat cooldown"; value <=> root.tune-cooldown; }
-            TuneField { max-width: 215px; caption: "Random seed"; value <=> root.tune-seed; }
+            TuneField { max-width: 215px; caption: "Max video run"; value <=> root.tune-max-videos; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, value, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Max image run"; value <=> root.tune-max-images; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, value, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Repeat cooldown"; value <=> root.tune-cooldown; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, value, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Random seed"; value <=> root.tune-seed; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, value); } }
             Rectangle { horizontal-stretch: 1; }
         }
         HorizontalLayout {
             spacing: 8px;
-            Button { label: "Apply Planning Settings"; primary: true; enabled: !root.busy;
-                clicked => {
-                    root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro,
-                        root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max,
-                        root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed);
-                }
-            }
+            Text { text: root.planning-saved ? "Saved" : ""; color: Theme.fg-muted; font-size: Theme.fs-sm; }
             Rectangle { horizontal-stretch: 1; }
         }
-        Text { text: "Apply settings before previewing. Applied settings are remembered; overall video ratio and keyword shares are controlled from Media Selection.";
+        Text { text: "Planning settings save automatically. Overall video ratio and keyword shares are controlled from Media Selection.";
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
 
         Rectangle { height: 1px; background: Theme.line; }
@@ -281,13 +281,12 @@ export component CBuilderPane inherits VerticalLayout {
         HorizontalLayout {
             spacing: 10px;
             Button { label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
-                enabled: !root.busy; clicked => { root.tune-music-enabled = !root.tune-music-enabled; } }
-            Param { label: "Normal volume"; value <=> root.tune-music-normal; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; }
-            Param { label: "During supporting clips"; value <=> root.tune-music-supporting; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; }
+                enabled: !root.busy; clicked => { root.tune-music-enabled = !root.tune-music-enabled; root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, root.tune-music-supporting); } }
+            Param { label: "Normal volume"; value <=> root.tune-music-normal; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; changed(value) => { root.music-settings-changed(root.tune-music-enabled, value, root.tune-music-supporting); } }
+            Param { label: "During supporting clips"; value <=> root.tune-music-supporting; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; changed(value) => { root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, value); } }
         }
         HorizontalLayout {
-            Button { label: "Apply Music Settings"; enabled: !root.busy;
-                clicked => { root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, root.tune-music-supporting); } }
+            Text { text: root.music-saved ? "Saved" : ""; color: Theme.fg-muted; font-size: Theme.fs-sm; }
             Rectangle { horizontal-stretch: 1; }
         }
         Text { text: "One shared music.mp3 is loaded automatically from Scene builder/music. Ducking transitions are automatic.";

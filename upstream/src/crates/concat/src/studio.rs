@@ -2441,6 +2441,10 @@ impl Studio {
         let cb_saved_name_overridden=prefs.c_builder_name_overridden&&!cb_saved_project_name.trim().is_empty();
         let cb_saved_name_status=if cb_saved_project_name.trim().is_empty(){String::new()}else{"Saved".to_owned()};
         let cb_saved_planning=serde_json::to_string_pretty(&crate::c_builder::load_planning_settings(&host.dirs.config)).unwrap_or_default();
+        let planning_path=host.dirs.config.join("c-builder-planning.json");
+        let cb_planning_settings_saved=planning_path.is_file()||planning_path.with_extension("json.backup").is_file();
+        let cb_saved_music_settings=prefs.c_builder_music_settings.clone().unwrap_or_default();
+        let cb_music_settings_saved=prefs.c_builder_music_settings.is_some();
         // Keep learned C Builder rules beside the shared media workspace so
         // the GUI and shared-folder MCP adapter use the same preferences.
         let cb_rules_directory=shared_workspace.as_deref().unwrap_or(&host.dirs.config);
@@ -2477,6 +2481,9 @@ impl Studio {
                 learned_image_rules:cb_intelligence_rules.images,
                 learned_video_rules:cb_intelligence_rules.videos,
                 learned_videos_enabled:cb_intelligence_rules.videos_enabled,
+                music_settings:cb_saved_music_settings,
+                planning_settings_saved:cb_planning_settings_saved,
+                music_settings_saved:cb_music_settings_saved,
                 ..Default::default()
             },
             peaks: HashMap::new(),
@@ -11430,6 +11437,8 @@ impl Studio {
         editor.set_cb_music_enabled(self.c_builder.music_settings.enabled);
         editor.set_cb_music_normal_volume((self.c_builder.music_settings.normal_volume * 100.0) as f32);
         editor.set_cb_music_supporting_volume((self.c_builder.music_settings.supporting_volume * 100.0) as f32);
+        editor.set_cb_planning_saved(self.c_builder.planning_settings_saved);
+        editor.set_cb_music_saved(self.c_builder.music_settings_saved);
         editor.set_cb_name_save_status(self.c_builder.name_save_status.clone().into());
         editor.set_cb_name_preview(self.c_builder.naming_preview().into());
         let selection_profile=self.c_builder_profile("").unwrap_or_default();

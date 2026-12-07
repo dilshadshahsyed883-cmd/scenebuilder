@@ -1410,6 +1410,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
          image_min:SharedString, image_max:SharedString, video_min:SharedString, video_max:SharedString,
          max_videos:SharedString, max_images:SharedString, cooldown:SharedString, seed:SharedString| {
             if studio.c_builder.scanning { return; }
+            studio.c_builder.planning_settings_saved=false;
             let mut profile=match concat_project::planning::Profile::from_json(&json) {
                 Ok(p)=>p,Err(e)=>{studio.notify(&e,true);return;}
             };
@@ -1448,7 +1449,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             })();
             if let Err(e)=result{studio.notify(&e,true);return;}
             if let Err(e)=c_builder::save_planning_settings(&studio.host.dirs.config,&profile){studio.notify(&format!("Planning settings not saved: {e}"),true);return;}
-            studio.c_builder.status="Planning settings applied and saved.".into();
+            studio.c_builder.planning_settings_saved=true;
             studio.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
             studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();
             studio.apply(concat_project::Command::SetPlanningProfile {
@@ -1485,11 +1486,23 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     ));
     editor.on_cb_music_settings_changed(on_window!(|studio, enabled:bool, normal:f32, supporting:f32| {
         if studio.c_builder.scanning || studio.c_builder.intro_scanning {return;}
-        studio.c_builder.music_settings = c_builder::BackgroundMusicSettings {
+        let settings=c_builder::BackgroundMusicSettings {
             enabled,
             normal_volume: f64::from(normal).clamp(0.0,100.0)/100.0,
             supporting_volume: f64::from(supporting).clamp(0.0,100.0)/100.0,
         };
+        let settings=match settings.validate() {
+            Ok(settings)=>settings,
+            Err(error)=>{studio.c_builder.music_settings_saved=false;studio.notify(&error,true);return;}
+        };
+        studio.c_builder.music_settings=settings;
+        studio.c_builder.music_settings_saved=false;
+        studio.prefs.c_builder_music_settings=Some(settings);
+        if let Err(error)=studio.prefs.save_checked(&studio.host.dirs) {
+            studio.notify(&format!("Music settings not saved: {error}"),true);
+            return;
+        }
+        studio.c_builder.music_settings_saved=true;
     }));
 
     // ── the bin ──

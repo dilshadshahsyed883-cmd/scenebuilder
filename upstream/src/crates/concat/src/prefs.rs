@@ -38,6 +38,8 @@ pub struct Preferences {
     pub c_builder_project_name: Option<String>,
     /// Whether the saved C Builder project name was manually overridden.
     pub c_builder_name_overridden: bool,
+    /// Last-used C Builder background music settings.
+    pub c_builder_music_settings: Option<crate::c_builder::BackgroundMusicSettings>,
     /// The accent, by the lower-cased name the theme lists it under —
     /// "lime", "sky", ... — or as "#rrggbb" for a colour picked by hand.
     /// `None`, or a name no longer on the list, is the first one, which is

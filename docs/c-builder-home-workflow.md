@@ -2,7 +2,7 @@
 
 The Home header, output actions and three tab buttons remain fixed outside the scroll viewport; only the selected tab's content scrolls. The media folder is remembered and refreshed on opening. The selected narration filename supplies the default project name; manual edits are automatically saved to application settings and restored on the next launch. Collision-safe project/ZIP/MP4 naming is retained.
 
-Timeline Planning has three sliders in one row: opening/ending video distribution and video-only intro duration (0 = off; max floor(narration seconds / 3)), four duration fields in one row and four sequence fields in one row. Apply validates and saves one configuration in the application config directory (c-builder-planning.json); Reroll persists the new seed. Named profiles, import/export, advanced JSON and storyboard pinning are removed from C Builder. The internal shared planner remains, using a linear distribution between endpoints. The overall video duration target and keyword shares remain in Media Selection; keyword shares are not global planning preferences.
+Timeline Planning has three sliders in one row: opening/ending video distribution and video-only intro duration (0 = off; max floor(narration seconds / 3)), four duration fields in one row and four sequence fields in one row. Valid slider changes and committed text-field edits are validated and auto-saved to the application config directory (c-builder-planning.json); the UI shows only a compact Saved label after successful persistence. Invalid values are rejected. Reroll persists the new seed. Named profiles, import/export, advanced JSON and storyboard pinning are removed from C Builder. The internal shared planner remains, using a linear distribution between endpoints. The overall video duration target and keyword shares remain in Media Selection; keyword shares are not global planning preferences.
 
 Independent 100% image/video keyword budgets redistribute on deselection; unchecked rows are zero and disabled. Actual video duration and target constraints are reported.
 
@@ -52,7 +52,7 @@ The generated project is registered in recent projects whether archival succeeds
 {"enabled": true, "normalVolume": 0.15, "supportingVolume": 0.05}
 ```
 
-Both volumes are linear gains from 0 to 1 (0.15 means 15%). Supply all three fields when overriding settings. Omission preserves the current Home controls in Live mode; Headless defaults to enabled, 15% normal volume and 5% during supporting clips. Disabling music skips music probing. A missing shared `Desktop/Scene builder/music/music.mp3` remains non-fatal.
+Both volumes are linear gains from 0 to 1 (0.15 means 15%). Supply all three fields when overriding settings. Omission preserves the current Home controls in Live mode; Headless defaults to enabled, 15% normal volume and 5% during supporting clips. GUI changes auto-save to application preferences, restore on restart and show a Saved label after persistence; no Apply button is required. Disabling music skips music probing. A missing shared `Desktop/Scene builder/music/music.mp3` remains non-fatal.
 
 Live `c_builder_status` and Headless inspection return `musicSettings` and `musicSource` (availability and file identity, or a discovery error). Live revisions include the current settings and source identity; Headless revisions include the inspected source identity and default settings. A changed source requires inspection again before generation. Existing required arguments, tool names and archive confirmation rules are unchanged.
 
