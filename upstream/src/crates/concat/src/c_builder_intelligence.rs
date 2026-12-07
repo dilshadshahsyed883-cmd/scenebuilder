@@ -499,6 +499,9 @@ pub fn plan_profile(
             "\nVideo repeats unavoidable: {unavoidable_repeats} shots have no unused same-keyword clip long enough."
         ));
     }
+    // Revalidate after every intelligence rewrite. Matching may change media
+    // and trims, but must never damage exact timeline coverage or source bounds.
+    crate::c_builder::validate(&shots,(duration*1_000_000.0).round() as u64)?;
     Ok((shots, summary))
 }
 
