@@ -160,15 +160,17 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
     def test_project_specific_intro_media_isolated_and_audio_is_conditional(self):
         engine = (SRC / "c_builder.rs").read_text(encoding="utf-8")
         for value in (
-            'project_intro_slug', '"Scene builder"', '"intro"', '"intro clips.mp4"',
-            '"intro narration.mp3"', '"intro music.mp3"', 'load_project_intro',
-            'scan_intro_root', 'scan_project_intro', 'project_intro_folder_in_root',
-            'project_intro_available_in_root', 'is_project_intro_path', 'main_narration_clip_id',
-            'preview_range_with_project_intro', 'write_native_with_project_intro_and_sidecars',
-            'video.muted=Some(true)', '"T2"', '"T4"',
+            'project_intro_slug', '"Scene builder"', '"intro"', '"intro narration.mp3"',
+            '"intro music.mp3"', 'c-builder-intro-settings.json', 'ProjectIntroSettings',
+            'min_clip_seconds: 2.0', 'max_clip_seconds: 4.0', 'plan_project_intro_clips',
+            'load_project_intro', 'scan_intro_root', 'scan_project_intro',
+            'project_intro_folder_in_root', 'project_intro_available_in_root',
+            'is_project_intro_path', 'main_narration_clip_id', 'preview_range_with_project_intro',
+            'write_native_with_project_intro_and_sidecars', 'video.muted=Some(true)', '"T2"', '"T4"',
         ):
             self.assertIn(value, engine)
-        self.assertIn('c_builder_load_project_intro(&intro_library,&project_intro_name)', self.lib)
+        self.assertNotIn('direct_child_file(folder, "intro clips.mp4"', engine)
+        self.assertIn('c_builder_load_project_intro(&intro_library,&project_intro_name,intro_settings)', self.lib)
         self.assertIn('c_builder_project_intro_available(&root,&project_name)', self.lib)
         self.assertIn('intro off', self.lib.lower())
         finish_intro = self.used.split("fn finish_kind(", 1)[1].split("pub fn finish_libraries", 1)[0]
@@ -176,6 +178,12 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertNotIn("scan_intro(library,cache", finish_intro)
         self.assertIn('project_intro.as_ref()', self.lib)
         self.assertIn('project-intro-available', self.pane)
+        self.assertIn('Total intro duration (s)', self.pane)
+        self.assertIn('Clip minimum (s)', self.pane)
+        self.assertIn('Clip maximum (s)', self.pane)
+        self.assertIn('cb-intro-settings-changed', self.editor)
+        self.assertIn('editor.on_cb_intro_settings_changed', self.lib)
+        self.assertIn('load_project_intro_settings', self.studio)
         self.assertIn('cb-project-intro-available', self.editor)
         self.assertIn('project-intro-available:Editor.cb-project-intro-available', self.home)
         self.assertIn('set_cb_project_intro_available', self.studio)
