@@ -2542,6 +2542,8 @@ pub struct State {
     pub intro_scanning:bool,
     pub keyword_summary: String,
     pub narration: String,
+    /// Optional reusable transcript JSON selected independently of the audio file.
+    pub narration_json: String,
     pub duration: Option<f64>,
     pub status: String,
     /// Visible phase of the most recent C Builder generation.
