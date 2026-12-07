@@ -1482,11 +1482,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         }
         studio.c_builder.music_settings_saved=true;
     }));
-    editor.on_cb_intro_settings_changed(on_window!(|studio, automatic:bool, manual:SharedString, minimum:SharedString, maximum:SharedString| {
+    editor.on_cb_intro_settings_changed(on_window!(|studio, enabled:bool, automatic:bool, manual:SharedString, minimum:SharedString, maximum:SharedString| {
         if studio.c_builder.scanning || studio.c_builder.intro_scanning {return;}
         let parse=|label:&str,value:&SharedString|value.trim().parse::<f64>()
             .map_err(|_|format!("{label} must be a number"));
         let mut settings=c_builder::ProjectIntroSettings {
+            enabled,
             automatic_duration:automatic,
             manual_duration_seconds:match parse("Manual intro duration",&manual){Ok(value)=>value,Err(error)=>{studio.notify(&error,true);return;}},
             min_clip_seconds:match parse("Intro clip minimum",&minimum){Ok(value)=>value,Err(error)=>{studio.notify(&error,true);return;}},
@@ -3754,6 +3755,7 @@ fn c_builder_load_project_intro(
     name:&str,
     settings:c_builder::ProjectIntroSettings,
 )->Result<Option<c_builder::ProjectIntro>,String>{
+    if !settings.enabled { return Ok(None); }
     c_builder::load_project_intro_from_root(root,name,settings)
 }
 #[cfg(not(any(target_os="android",target_os="ios")))]
