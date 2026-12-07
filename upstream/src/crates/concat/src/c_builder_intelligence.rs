@@ -616,6 +616,16 @@ fn preferred_asset<'a>(
     Some(ranked[choice].0)
 }
 
+/// Pick a deterministic, center-biased subclip window. Avoiding the extreme
+/// first/last frames reduces accidental black frames and hard cut-ins while
+/// preserving reproducible previews for a fixed seed.
+fn choose_video_trim(max_trim_us:u64,seed:u64,shot_index:usize)->u64{
+    if max_trim_us==0{return 0;}
+    let margin=max_trim_us/4;
+    let range=max_trim_us.saturating_sub(margin.saturating_mul(2)).saturating_add(1);
+    margin.saturating_add(seed.wrapping_add((shot_index as u64).wrapping_mul(7919))%range)
+}
+
 /// Remove avoidable repeated video sources even when no narration JSON is
 /// available. Replacement stays within the same selected keyword group so the
 /// anti-repeat rule never trades relevance for unrelated footage.
@@ -671,9 +681,7 @@ fn deduplicate_video_repeats(
         let asset=asset.clone();
         let source_us=(asset.duration.unwrap_or(0.0)*1_000_000.0).round() as u64;
         let max_trim=source_us.saturating_sub(shot.duration_us);
-        shot.trim_us=if max_trim==0{0}else{
-            profile.seed.wrapping_add((shot_index as u64).wrapping_mul(7919))%(max_trim+1)
-        };
+        shot.trim_us=choose_video_trim(max_trim,profile.seed,shot_index);
         shot.asset=asset;
         seen.insert(shot.asset.path.clone());
     }
@@ -847,11 +855,7 @@ pub fn align_shots(
         if is_video {
             let source_us = (asset.duration.unwrap_or(0.0) * 1_000_000.0).round() as u64;
             let max_trim = source_us.saturating_sub(shot.duration_us);
-            shot.trim_us = if max_trim == 0 {
-                0
-            } else {
-                profile.seed.wrapping_add(shot_index as u64 * 7919) % (max_trim + 1)
-            };
+            shot.trim_us = choose_video_trim(max_trim,profile.seed,shot_index);
         } else {
             shot.trim_us = 0;
         }
