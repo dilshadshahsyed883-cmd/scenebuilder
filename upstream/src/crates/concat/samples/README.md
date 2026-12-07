@@ -35,3 +35,75 @@ The matching media must exist in the narration project's Supporting clips folder
 - Keep the file below 16 MiB and use no more than 100,000 transcript segments.
 - Replace the sample wording and timestamps with your own narration.
 - Do not leave example timestamps unchanged unless they match the audio.
+
+## Select a project folder (single audio or sections)
+
+Select **Project Folder** in C Builder. Keep the input package under
+`Desktop/Scene builder/<Project Name>/` with these contents:
+
+| Location | Contents |
+| --- | --- |
+| `<Project Name>.json` | Optional main project/timeline instructions in the root |
+| `Narration/` | Narration audio files and transcript JSON files only |
+| `Supporting clips/` | Supporting videos/images, retaining names such as S1C1.mp4 |
+| `intro/` | Intro video files, optional `intro narration.mp3` and `intro music.mp3` |
+| `Music/` | One optional background audio file |
+
+Folder names and file references are matched without case sensitivity. The main
+media library remains the shared `Scene builder/clips` folder. The input package
+is separate from generated projects. Generated native projects and offline ZIPs
+are saved in `Desktop/Scene builder/Zip and Project Folder/`; names are numbered
+when they collide. **Prepare ZIP Only** uses this folder automatically.
+
+### Detection
+
+- Without a root JSON, one narration audio uses its same-stem transcript. If no
+  same-stem JSON exists, a single transcript JSON in Narration can be used.
+  No transcript is also valid for manual media selection.
+- Multiple narration audios require a root project JSON with explicit section
+  order. The `sections` array is playback order; filenames are never sorted into
+  an inferred narration sequence.
+- Multiple root JSON files, multiple unmatched transcripts, missing references,
+  duplicate section IDs/audio references, and out-of-range placements are errors.
+- Existing V1 supporting-clip JSON and V2 `concat.cbuilder.timeline-input` JSON
+  remain accepted for single-audio packages. Transcript files in Narration stay
+  separate from root timeline instructions. Unknown instructions are rejected.
+
+### Root project JSON
+
+Copy `project-folder-template.json` to the input project's root and rename it
+as desired. Its schema is `concat.cbuilder.project`, version `1`.
+
+- `project.name` is optional; the folder name is the default.
+- `sections` is required and ordered. Each row has a unique `id`, an `audio`
+  filename and a `transcript` filename, both relative to Narration.
+- Each transcript uses the timestamped segments format documented above.
+  Segment timestamps are local to that section audio, starting at zero.
+- `supportingClips` is optional. `sectionId` identifies the narration section.
+  `mediaFilename` is relative to Supporting clips. Source trims are local to the
+  actual extracted media file, never timestamps from the original YouTube video.
+- Placements accept `after_segment`/`before_segment` with `segmentId` or a
+  zero-based `segmentIndex`, or `at_time` with section-local `timeSeconds`.
+  Multiple clips at one point retain their JSON order.
+- An optional `planning` object accepts a complete native C Builder planning
+  profile. Intro/music enable switches, duration controls and volume controls
+  continue to use the existing UI settings. The flat package intro replaces the
+  separate video-only intro selection when a package is selected.
+- Narration and media durations are measured from the files. C Builder computes
+  section offsets and inserted durations. Supporting clips pause narration,
+  keep original audio, and extend the timeline. Narration remains complete.
+- Section audios remain separate editable sources in the native project. Each
+  split narration clip receives a caption sidecar bound to its own source window.
+- Unsupported render effects/overlays are not silently accepted as instructions.
+
+Both **Select Audio** and **Select JSON** remain enabled while idle. Select Audio
+retains the complete-narration workflow. Select JSON accepts a root project JSON,
+V2 timeline input, or a transcript; when no audio is selected, transcript input
+looks for a same-stem audio beside it. An ambiguous/missing match requires selecting
+an audio or providing explicit section references, rather than guessing.
+
+Headless MCP uses the same resolver via optional `projectFolder` on
+`c_builder_headless_inspect`. The existing `story` input remains available;
+`projectFolder` and `story` are mutually exclusive. The folder must be within the
+connection's authorized roots. GUI, Live MCP preview/generation and Headless MCP
+share the native section assembly and supporting-clip engine.

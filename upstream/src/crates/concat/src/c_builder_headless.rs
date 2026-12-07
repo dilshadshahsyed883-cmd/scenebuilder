@@ -319,14 +319,14 @@ fn opening(v:&Value, duration:f64)->Result<Value,String>{
 pub(crate) fn existing_sources(desktop:&Path,extra_output:Option<&Path>)->Result<BTreeSet<PathBuf>,String>{
     let mut sources=BTreeSet::new();
     let mut outputs=Vec::new();
-    for (parent,name) in [(desktop.to_path_buf(),"Concat"),(desktop.join("Scene builder"),"Projects")] {
-        if name=="Projects" {
+    for (parent,name) in [(desktop.to_path_buf(),"Concat"),(desktop.join("Scene builder"),"Projects"),(desktop.join("Scene builder"),"Zip and Project Folder")] {
+        if name!="Concat" {
             match fs::symlink_metadata(&parent) {
                 Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
                 Err(e)=>return Err(err(e)),Ok(_)=>{}
             }
         }
-        let parent=if name=="Projects"{direct_dir(desktop,"Scene builder")?}else{parent};
+        let parent=if name!="Concat"{direct_dir(desktop,"Scene builder")?}else{parent};
         match fs::symlink_metadata(parent.join(name)) {
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
             Err(e)=>return Err(err(e)),Ok(_)=>{}
@@ -477,6 +477,7 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  }
 
 pub struct Snapshot {
+    package:Option<crate::c_builder_package::ProjectPackage>,
     desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>,
     supporting:Option<PathBuf>, supporting_assets:Vec<Asset>, supporting_assigned:usize,
     narration:PathBuf, json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
@@ -593,12 +594,55 @@ impl Snapshot {
             Err(error)=>readiness_issues.push(error),
         }
         let timeline_ready=readiness_issues.is_empty();
-        let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
+        let s=Self{package:None,desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
             assets:normal.assets,intros,intro_settings,revision,failures:failures+supporting_failures+normal.failures.len(),profile,alignment,rules_signature,music_source,
             timeline_ready,readiness_issues};
         let page=s.page(0)?;Ok((Some(s),page))
     }
+    pub fn inspect_package(desktop:&Path,root:&Path)->Result<(Option<Self>,Value),String>{
+        let desktop=desktop.canonicalize().map_err(err)?;
+        let library=direct_dir(&desktop,"Scene builder")?;
+        let media=direct_dir(&library,"clips")?;
+        let scratch=Scratch::create()?;
+        let package=crate::c_builder_package::ProjectPackage::load(root,None,&scratch.0)?;
+        let duration=package.duration();
+        let mut normal=c_builder::scan(&media,&scratch.0.join("normal.json"),|_,_|{})?;
+        let protected=existing_sources(&desktop,None)?;
+        normal.assets.retain(|asset|!protected.contains(Path::new(&asset.path)));
+        let learned=c_builder::load_intelligence_rules(&library)?;
+        let rules_signature=format!("{:x}",Sha256::digest(serde_json::to_vec(&learned).map_err(err)?));
+        let intro_settings=c_builder::load_project_intro_settings(&library)?;
+        let project_intro=package.intro(intro_settings)?;
+        let music_source=package.music_source();
+        if let Some(error)=music_source.get("error").and_then(Value::as_str){return Err(error.into());}
+        let alignment=package.analysis.as_ref().map(|analysis|crate::c_builder_intelligence::match_assets(analysis,&normal.assets));
+        let mut state=c_builder::State{assets:normal.assets.clone(),profile_json:package.planning.clone().unwrap_or_default(),
+            learned_image_rules:learned.images,learned_video_rules:learned.videos,learned_videos_enabled:learned.videos_enabled,..Default::default()};
+        if let Some(alignment)=alignment.as_ref(){state.apply_narration_alignment(alignment.clone())?;}
+        let mut profile=if state.profile_json.is_empty(){Profile::default()}else{Profile::from_json(&state.profile_json)?};
+        profile.video_intro_seconds=0;
+        crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,alignment.as_ref(),30)?;
+        let mut readiness_issues=Vec::new();
+        match crate::c_builder_intelligence::plan_profile(&normal.assets,None,duration,"","",&profile,alignment.as_ref()){
+            Ok((shots,_))=>{if let Err(error)=package.assemble(&shots){readiness_issues.push(error);}},
+            Err(error)=>readiness_issues.push(error),
+        }
+        let opening=package.analysis.as_ref().map(|analysis|Value::Array(analysis.segments.iter().take(100).map(|s|json!({"start":s.start_us as f64/1e6,"end":s.end_us as f64/1e6,"text":s.text})).collect())).unwrap_or_else(||json!([]));
+        let narration=package.sections[0].source.path.clone();
+        let json_path=package.manifest.clone().or_else(||package.sections[0].transcript.clone()).unwrap_or_else(||narration.clone());
+        let audio_stamp=file_stamp(&narration)?;
+        let supporting=package.supporting_folder.clone();
+        let supporting_assets=package.placements.iter().map(|p|p.asset.clone()).collect();
+        let supporting_assigned=package.placements.len();
+        let revision=format!("{:x}",Sha256::digest(format!("{package:?}{:?}{music_source}{rules_signature}",normal.assets).as_bytes()));
+        let snapshot=Self{story:package.name.clone(),package:Some(package),desktop,media,intro:None,project_intro,
+            supporting,supporting_assets,supporting_assigned,narration,json_path,audio_stamp,transcript_hash:String::new(),duration,
+            opening,normalization:json!({}),assets:normal.assets,intros:Vec::new(),intro_settings,revision,failures:normal.failures.len(),
+            profile,alignment,rules_signature,music_source,timeline_ready:readiness_issues.is_empty(),readiness_issues};
+        let page=snapshot.page(0)?;Ok((Some(snapshot),page))
+    }
+    pub fn package_root(&self)->Option<&Path>{self.package.as_ref().and_then(|p|p.root.as_deref())}
     pub fn story(&self)->&str{&self.story}
     pub fn page(&self,offset:usize)->Result<Value,String>{
         if offset>self.intros.len(){return Err("Invalid intro inventory offset".into());}
@@ -610,6 +654,7 @@ impl Snapshot {
         let supporting_rows=self.supporting.as_ref()
             .map(|root|supporting_inventory(&self.supporting_assets,root)).unwrap_or_default();
         Ok(json!({"revision":self.revision,"story":self.story,"durationSeconds":self.duration,
+            "projectRoot":self.package_root(),"sectionCount":self.package.as_ref().map_or(1,|p|p.sections.len()),
             "musicSettings":c_builder::BackgroundMusicSettings::default(),"musicSource":self.music_source,
             "introSettings":self.intro_settings,
             "supportingFolder":self.supporting,"supportingClips":supporting_rows,
@@ -643,15 +688,22 @@ impl Snapshot {
             return Err("C Builder learned keyword preferences changed; inspect again".into());
         }
         let music_settings=music_settings.unwrap_or_default().validate()?;
-        if c_builder::background_music_source(&self.desktop)!=self.music_source {
+        let current_music=self.package.as_ref().map(|p|p.music_source()).unwrap_or_else(||c_builder::background_music_source(&self.desktop));
+        if current_music!=self.music_source {
             return Err("Shared music changed; inspect again".into());
         }
-        if self.narration.canonicalize().map_err(err)?!=self.narration||file_stamp(&self.narration)?!=self.audio_stamp
-            ||self.json_path.canonicalize().map_err(err)?!=self.json_path||transcript(&self.json_path)?.1!=self.transcript_hash{return Err("Narration changed; inspect again".into());}
+        let (value,hash)=if let Some(package)=self.package.as_ref(){
+            package.verify()?;(Value::Null,String::new())
+        }else{
+            if self.narration.canonicalize().map_err(err)?!=self.narration||file_stamp(&self.narration)?!=self.audio_stamp
+                ||self.json_path.canonicalize().map_err(err)?!=self.json_path||transcript(&self.json_path)?.1!=self.transcript_hash{return Err("Narration changed; inspect again".into());}
+            let (value,hash)=transcript(&self.json_path)?;
+            if hash!=self.transcript_hash{return Err("Narration JSON changed; inspect again".into());}
+            if validate_supporting_json(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned{return Err("Supporting JSON changed; inspect again".into());}
+            (value,hash)
+        };
         for a in &self.assets{assert_asset(a,&self.media)?;} if let Some(root)=&self.intro{for a in &self.intros{assert_asset(a,root)?;}}
         if let Some(root)=&self.supporting{for a in &self.supporting_assets{assert_asset(a,root)?;}}
-        let (value,hash)=transcript(&self.json_path)?;if hash!=self.transcript_hash{return Err("Narration JSON changed; inspect again".into());}
-        if validate_supporting_json(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned{return Err("Supporting JSON changed; inspect again".into());}
         let explicit_profile=profile.is_some();
         let explicit_selection=profile.as_ref().is_some_and(|value|value.media_selection.is_some());
         let mut p=profile.unwrap_or_else(||self.profile.clone());
@@ -660,24 +712,27 @@ impl Snapshot {
         let (p,selected)=intro_plan(p,self.duration,seconds,ids,&self.intros)?;
         let (base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
         verify_pools(&base,p.video_intro_seconds,&selected,&self.assets)?;
-        let placements=supporting_placements(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?;
+        let placements=if let Some(package)=self.package.as_ref(){package.placements.clone()}else{supporting_placements(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?};
         let assembly=if placements.is_empty(){None}else{Some(c_builder::assemble_supporting_clips(&base,self.duration,&placements)?)};
         let shots=assembly.as_ref().map(|a|a.shots.as_slice()).unwrap_or(base.as_slice());
         let summary=assembly.as_ref().map_or(base_summary.clone(),|a|format!("{base_summary}\nSupporting clips: {}; added {:.2}s; main section {:.2}s.",a.placements.len(),a.supporting_duration_us() as f64/1e6,a.total_duration_us as f64/1e6));
         let protected=existing_sources(&self.desktop,None)?;if shots.iter().any(|s|protected.contains(Path::new(&s.asset.path))){return Err("Selected media is already used by another project".into());}
-        let library=direct_dir(&self.desktop,"Scene builder")?;let output=library.join("Projects");
+        let library=direct_dir(&self.desktop,"Scene builder")?;let output=library.join("Zip and Project Folder");
         match fs::create_dir(&output){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
-        let output=direct_dir(&library,"Projects")?;
-        let prepared=PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,input:self.json_path.clone(),transcript_hash:hash,duration:self.duration};
+        let output=direct_dir(&library,"Zip and Project Folder")?;
+        let prepared=if self.package.is_none(){Some(PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,input:self.json_path.clone(),transcript_hash:hash,duration:self.duration})}else{None};
+        let narration_sources=self.package.as_ref().map(|p|p.sources()).unwrap_or_default();
         let source_clip_id=c_builder::main_narration_clip_id(shots.len(),self.project_intro.as_ref());
         let total=self.duration+assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6);
-        let music=if music_settings.enabled{c_builder::load_shared_background_music(&self.desktop)?}else{None};
-        if music_settings.enabled && c_builder::background_music_source(&self.desktop)!=self.music_source {
+        let music=if music_settings.enabled{match self.package.as_ref(){Some(package)=>package.music()?,None=>c_builder::load_shared_background_music(&self.desktop)?}}else{None};
+        let current_music=self.package.as_ref().map(|p|p.music_source()).unwrap_or_else(||c_builder::background_music_source(&self.desktop));
+        if music_settings.enabled && current_music!=self.music_source {
             return Err("Shared music changed while preparing generation; inspect again".into());
         }
-        let project=c_builder::write_native_with_music_and_sidecars(shots,&self.narration,total,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),music.as_ref(),music_settings,
+        let project=c_builder::write_native_with_sources_and_sidecars(shots,&self.narration,self.duration,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),music.as_ref(),music_settings,&narration_sources,
             |folder|{
-                prepared.write(&self.narration,folder,&source_clip_id,assembly.as_ref())?;
+                if let Some(prepared)=prepared{prepared.write(&self.narration,folder,&source_clip_id,assembly.as_ref())?;}
+                if let Some(package)=self.package.as_ref(){package.verify()?;write_package_captions(package,folder,&source_clip_id,assembly.as_ref())?;}
                 use std::io::Write;
                 let mut file=fs::OpenOptions::new().write(true).create_new(true)
                     .open(folder.join("planning-profile.json")).map_err(err)?;
@@ -717,7 +772,7 @@ impl Snapshot {
         let moved=finish.result.as_ref().map_or(0,|report|report.entries.len()+report.already_archived);
         let archived=archive_error.is_none()&&moved==expected;
         let used_media_error=archive_error.or(finish.cache_warning);
-        Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":source_clip_id,"narrationJson":"narration.captions.json",
+        Ok(json!({"projectPath":project,"story":self.story,"narrationSourceClipId":if self.package.is_some(){format!("{source_clip_id}s1")}else{source_clip_id},"narrationJson":"narration.captions.json",
             "musicSettings":music_settings,"musicSource":self.music_source,"musicAdded":music_settings.enabled&&music.is_some(),
             "narrationJsonError":Value::Null,"projectIntroSeconds":self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),
             "introSeconds":p.video_intro_seconds,"introFallback":seconds>0&&p.video_intro_seconds==0,
@@ -862,3 +917,33 @@ mod tests{
 }
 
 
+
+/// Bind each section's original transcript to its actual split native audio clips.
+/// No merged temporary narration or synthetic source binding is introduced.
+pub(crate) fn write_package_captions(package:&crate::c_builder_package::ProjectPackage,project:&Path,
+    first_clip_id:&str,supporting:Option<&c_builder::SupportingAssembly>)->Result<(),String>{
+    let first=first_clip_id.strip_prefix('c').and_then(|s|s.parse::<usize>().ok()).ok_or("Invalid narration clip ID")?;
+    let default_part=[c_builder::NarrationPart{source_start_us:0,timeline_start_us:0,duration_us:(package.duration()*1e6).round() as u64}];
+    let parts=supporting.map(|p|p.narration_parts.as_slice()).unwrap_or(&default_part);
+    let sources=package.sources();
+    let mut primary=true;
+    for (section_index,section) in package.sections.iter().enumerate(){
+        let Some(prepared)=PreparedNarration::optional_for_json(&section.source.path,section.transcript.as_deref(),section.source.duration_us as f64/1e6)? else{continue;};
+        for (part_index,part) in parts.iter().enumerate(){
+            for (index,local,_,length) in c_builder::section_windows(&sources,part.source_start_us,part.duration_us){
+                if index!=section_index{continue;}
+                let clip_id=format!("c{}s{}",first+part_index,index+1);
+                let mut projected=narration_timing::import_transcript_window(&prepared.portable,prepared.duration,local as f64/1e6,length as f64/1e6,1.0)?;
+                projected["builderSourceWindow"]=json!({"sourceStart":local as f64/1e6,"duration":length as f64/1e6,"speed":1.0});
+                if file_stamp(&section.source.path)?!=prepared.audio_stamp || transcript(&prepared.input)?.1!=prepared.transcript_hash{
+                    return Err("Section narration changed while writing captions".into());
+                }
+                if projected["cues"].as_array().is_some_and(|cues|!cues.is_empty()){
+                    write_bound_sidecar(projected.clone(),prepared.audio_stamp,project,&clip_id,&format!("narration.{clip_id}.captions.json"))?;
+                    if primary{write_bound_sidecar(projected,prepared.audio_stamp,project,&clip_id,"narration.captions.json")?;primary=false;}
+                }
+            }
+        }
+    }
+    Ok(())
+}

@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Inspect {story:Option<String>,#[serde(default)] offset:usize}
+struct Inspect {story:Option<String>,project_folder:Option<String>,#[serde(default)] offset:usize}
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct Generate {
@@ -34,15 +34,20 @@ impl SharedBuilder {
     fn inspect(&mut self,args:Value)->Result<Value,ApiError>{
         let request:Inspect=serde_json::from_value(args).map_err(|e|ApiError::invalid(e.to_string()))?;
         let desktop=self.desktop()?;
+        let package_root=request.project_folder.as_ref().map(|path|self.allowed_path(std::path::Path::new(path))).transpose()?;
+        if request.story.is_some()&&package_root.is_some(){return Err(ApiError::invalid("Choose story or projectFolder, not both"));}
         if request.offset>0{
             let s=self.snapshot.as_ref().ok_or_else(||ApiError::invalid("Inspect the first inventory page first"))?;
             if request.story.as_deref().is_some_and(|name|name!=s.story()){
                 return Err(ApiError::invalid("Inventory page story changed"));
             }
+            if package_root.as_deref().is_some_and(|root|s.package_root()!=Some(root)){return Err(ApiError::invalid("Inventory project folder changed"));}
             return s.page(request.offset).map_err(ApiError::invalid);
         }
         self.snapshot=None;
-        let (snapshot,value)=Snapshot::inspect(&desktop,request.story.as_deref()).map_err(ApiError::failed)?;
+        let (snapshot,value)=match package_root.as_deref(){
+            Some(root)=>Snapshot::inspect_package(&desktop,root),None=>Snapshot::inspect(&desktop,request.story.as_deref()),
+        }.map_err(ApiError::failed)?;
         self.snapshot=snapshot;Ok(value)
     }
     fn generate(&mut self,mut spec:Value)->Result<Value,ApiError>{
@@ -221,10 +226,14 @@ fn validate_local_binding(value:&Value,source:&str,fingerprint:&Value,automatic:
     if let Some(stamp)=value.get("builderAudioStamp"){
         let modified=fingerprint["mtimeSec"].as_u64().and_then(|seconds|seconds.checked_mul(1_000_000_000))
             .and_then(|ns|ns.checked_add(fingerprint["mtimeNano"].as_u64()?));
+        let window_matches=if let Some(window)=value.get("builderSourceWindow"){
+            ["sourceStart","duration","speed"].iter().all(|key|window[*key].as_f64().zip(fingerprint[*key].as_f64())
+                .is_some_and(|(expected,actual)|expected.is_finite()&&actual.is_finite()&&(expected-actual).abs()<0.000_001))
+        }else{fingerprint["sourceStart"].as_f64()==Some(0.0)&&fingerprint["speed"].as_f64()==Some(1.0)};
         if value["sourceClipId"].as_str()!=Some(source)||modified.is_none()
             || stamp["modifiedNs"].as_u64()!=modified||stamp["bytes"]!=fingerprint["bytes"]
-            || fingerprint["sourceStart"].as_f64()!=Some(0.0)||fingerprint["speed"].as_f64()!=Some(1.0){
-            return Err(denied("Generated narration sidecar does not match the original untrimmed audio"));
+            || !window_matches{
+            return Err(denied("Generated narration sidecar does not match the audio source and trim"));
         }
     }
     Ok(())

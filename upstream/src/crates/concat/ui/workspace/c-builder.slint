@@ -173,6 +173,7 @@ export component CBuilderPane inherits VerticalLayout {
 
     callback import-folder();
     callback refresh-folder();
+    callback choose-project-folder();
     callback choose-narration();
     callback choose-narration-json();
     callback generate-project(name: string, image-weights: string, video-weights: string, coverage: int, profile: string);
@@ -264,8 +265,9 @@ export component CBuilderPane inherits VerticalLayout {
                 spacing: 9px;
                 HorizontalLayout {
                     spacing: 8px;
+                    Button { label: "Select Project Folder"; enabled: !root.busy; clicked => { root.choose-project-folder(); } }
                     Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
-                    Button { label: "Select JSON"; enabled: !root.busy && root.narration != ""; clicked => { root.choose-narration-json(); } }
+                    Button { label: "Select JSON"; enabled: !root.busy; clicked => { root.choose-narration-json(); } }
                     Text {
                         text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
                         color: Theme.fg-muted;

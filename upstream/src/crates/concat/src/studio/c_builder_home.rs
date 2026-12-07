@@ -164,11 +164,14 @@ impl Studio {
         }
         let state = &self.c_builder;
         let profile = serde_json::from_str::<serde_json::Value>(&state.profile_json).unwrap_or(serde_json::Value::Null);
-        let music_source = crate::c_builder_music_source();
+        let music_source = crate::c_builder_selected_music_source(state);
         let fingerprint = serde_json::json!({
             "folder": &state.folder, "introFolder": &state.intro_folder,
             "assets": &state.assets, "introAssets": &state.intro_assets,
             "narration": &state.narration, "narrationJson": &state.narration_json, "duration": state.duration,
+            "projectRoot":state.project_package.as_ref().and_then(|p|p.root.as_ref()),
+            "sectionSources":state.project_package.as_ref().map(|p|p.sections.iter().map(|s|serde_json::json!({"id":s.id,"audio":s.source.path,"transcript":s.transcript,"offsetUs":s.source.offset_us,"durationUs":s.source.duration_us})).collect::<Vec<_>>()),
+            "inputError":state.input_error,
             "profile": &state.profile_json, "projectName": state.effective_name(),
             "learnedImageRules": &state.learned_image_rules,
             "learnedVideoRules": &state.learned_video_rules,
@@ -189,6 +192,7 @@ impl Studio {
         });
         Ok(Reply::Document(serde_json::json!({
             "builderRevision": concat_mcp::production::revision(&fingerprint),
+            "projectRoot":fingerprint["projectRoot"],"sections":fingerprint["sectionSources"],"inputError":state.input_error,
             "busy": state.scanning || state.intro_scanning,
             "generationActive": self.cb_generation_cancel.is_some(),
             "generationStage": &state.generation_stage,

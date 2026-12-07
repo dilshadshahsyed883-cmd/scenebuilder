@@ -38,6 +38,60 @@ pub struct IntroAudio {
     pub modified_ns: u64,
     pub audio_codec: Option<String>,
 }
+/// One source on the continuous narration clock (supporting inserts are excluded).
+#[derive(Clone, Debug)]
+pub struct NarrationSource {
+    pub path: PathBuf,
+    pub offset_us: u64,
+    pub duration_us: u64,
+}
+/// Intersect a narration part with section boundaries, retaining local source timing.
+pub fn section_windows(sources: &[NarrationSource], start: u64, duration: u64) -> Vec<(usize,u64,u64,u64)> {
+    sources.iter().enumerate().filter_map(|(index, source)| {
+        let a=start.max(source.offset_us);
+        let b=start.saturating_add(duration).min(source.offset_us+source.duration_us);
+        (b>a).then(||(index,a-source.offset_us,a-start,b-a))
+    }).collect()
+}
+/// Replace the temporary continuous narration reference with the actual section files.
+/// The base assembler already accounts for intros and supporting-clip interruptions.
+pub fn apply_narration_sources(project: &mut Project, sources: &[NarrationSource]) -> Result<(),String> {
+    if sources.is_empty() { return Ok(()); }
+    let mut cursor=0;
+    for source in sources {
+        if source.offset_us!=cursor || source.duration_us==0 { return Err("Invalid narration section coverage".into()); }
+        cursor+=source.duration_us;
+    }
+    let voices=project.active_mut().clips.iter().filter(|clip|clip.track_id=="T3" && clip.kind==ClipKind::Audio)
+        .map(|clip|(**clip).clone()).collect::<Vec<_>>();
+    let old_ids=voices.iter().map(|clip|clip.media_id.clone()).collect::<HashSet<_>>();
+    project.media.retain(|media|!old_ids.contains(&media.id));
+    let mut ids=Vec::new();
+    for (index,source) in sources.iter().enumerate() {
+        let id=format!("cb-section-{}",index+1);
+        project.media.push(MediaItem {id:id.clone(),path:source.path.to_string_lossy().into_owned(),
+            name:source.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            duration:Some(source.duration_us as f64/1e6),kind:MediaKind::Audio,has_audio:true,..MediaItem::default()});
+        ids.push(id);
+    }
+    let timeline=project.active_mut();
+    timeline.clips.retain(|clip|!(clip.track_id=="T3" && clip.kind==ClipKind::Audio));
+    for voice in voices {
+        let start=(voice.source_start*1e6).round() as u64;
+        let duration=(voice.duration*1e6).round() as u64;
+        let windows=section_windows(sources,start,duration);
+        if windows.iter().map(|row|row.3).sum::<u64>()!=duration {return Err("Section audio does not cover narration part".into());}
+        for (index,local,offset,length) in windows {
+            let mut part=voice.clone();
+            part.id=format!("{}s{}",voice.id,index+1);
+            part.media_id=ids[index].clone();part.source_start=local as f64/1e6;
+            part.start=voice.start+offset as f64/1e6;part.duration=length as f64/1e6;
+            part.name=sources[index].path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            timeline.clips.push(Arc::new(part));
+        }
+    }
+    Ok(())
+}
 /// C Builder background-music settings. Volumes are linear gains in 0..=1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -813,7 +867,7 @@ fn direct_child_dir(parent: &Path, name: &str) -> Result<Option<PathBuf>, String
     }
     Ok(Some(actual))
 }
-fn direct_child_dir_case_insensitive(parent: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn direct_child_dir_case_insensitive(parent: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     let mut found=None;
     for entry in fs::read_dir(parent).map_err(|e|format!("{}: {e}",parent.display()))? {
         let entry=entry.map_err(|e|e.to_string())?;
@@ -966,7 +1020,7 @@ pub fn is_project_intro_path(path: &Path) -> bool {
     }
     false
 }
-fn load_project_intro_in_folder(
+pub(crate) fn load_project_intro_in_folder(
     folder: &Path,
     project_name: &str,
     settings: ProjectIntroSettings,
@@ -1199,7 +1253,7 @@ fn probe_intro_video(path: &Path, project_name: &str) -> Result<Asset, String> {
         used_count: 0,
     })
 }
-fn probe_intro_audio(path: &Path) -> Result<IntroAudio, String> {
+pub(crate) fn probe_intro_audio(path: &Path) -> Result<IntroAudio, String> {
     let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
     let name = path.to_string_lossy().into_owned();
     let summary = media::probe(&name).map_err(|e| format!("Intro audio probe failed: {e}"))?;
@@ -1432,6 +1486,12 @@ pub fn write_native_with_music_and_sidecars<F>(shots:&[Shot],narration:&Path,dur
     profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
     music:Option<&IntroAudio>,music_settings:BackgroundMusicSettings,sidecars:F)->Result<PathBuf,String>
 where F:FnOnce(&Path)->Result<(),String>{
+    write_native_with_sources_and_sidecars(shots,narration,duration,parent,name,profile,intro,supporting,music,music_settings,&[],sidecars)
+}
+pub fn write_native_with_sources_and_sidecars<F>(shots:&[Shot],narration:&Path,duration:f64,parent:&Path,name:&str,
+    profile:Option<&concat_project::planning::Profile>,intro:Option<&ProjectIntro>,supporting:Option<&SupportingAssembly>,
+    music:Option<&IntroAudio>,music_settings:BackgroundMusicSettings,sources:&[NarrationSource],sidecars:F)->Result<PathBuf,String>
+where F:FnOnce(&Path)->Result<(),String>{
     if let Some(profile)=profile {profile.validate()?;}
     let base_name=concat_project::naming::basename(name);
     let total = supporting.map_or((duration * 1_000_000.0).round() as u64, |plan| plan.total_duration_us);
@@ -1449,7 +1509,8 @@ where F:FnOnce(&Path)->Result<(),String>{
     let (root,name)=chosen.ok_or("Too many project name collisions")?;
     let outcome = (|| -> Result<(), String> {
         let source_duration=supporting.map_or(duration,|plan|plan.narration_duration_us as f64/1e6);
-        let project=build_native_project_with_music(shots,narration,source_duration,&name,profile,intro,supporting,music,music_settings)?;
+        let mut project=build_native_project_with_music(shots,narration,source_duration,&name,profile,intro,supporting,music,music_settings)?;
+        apply_narration_sources(&mut project,sources)?;
         let settings = DocumentSettings {
             name: name.to_owned(), width: 1920, height: 1080, rate_num: 30, rate_den: 1
         };
@@ -2561,6 +2622,8 @@ pub struct State {
     pub narration_audio_stamp: Option<(u64,u64)>,
     /// Optional reusable transcript JSON selected independently of the audio file.
     pub narration_json: String,
+    pub project_package: Option<crate::c_builder_package::ProjectPackage>,
+    pub input_error: String,
     pub duration: Option<f64>,
     pub status: String,
     /// Visible phase of the most recent C Builder generation.
@@ -2995,3 +3058,26 @@ mod planning_settings_tests {
 }
 
 
+
+#[cfg(test)]
+mod section_audio_tests {
+    use super::*;
+    #[test]
+    fn supporting_interruptions_cross_section_boundaries_without_losing_audio(){
+        let sources=vec![NarrationSource{path:"S1.mp3".into(),offset_us:0,duration_us:4_000_000},
+            NarrationSource{path:"S2.mp3".into(),offset_us:4_000_000,duration_us:6_000_000}];
+        let mut project=Project::new();
+        project.media.push(MediaItem{id:"voice".into(),path:"S1.mp3".into(),kind:MediaKind::Audio,..Default::default()});
+        for (id,source,start,duration) in [("c7",0.,2.,3.),("c8",3.,7.,7.)]{
+            let mut clip=Clip::blank(id,"T3",ClipKind::Audio,"narration",start,duration);
+            clip.source_start=source;clip.media_id="voice".into();project.active_mut().clips.push(Arc::new(clip));
+        }
+        apply_narration_sources(&mut project,&sources).unwrap();
+        let voices=&project.active_mut().clips;
+        assert_eq!(voices.len(),3);
+        assert_eq!((voices[0].id.as_str(),voices[0].start,voices[0].duration),("c7s1",2.,3.));
+        assert_eq!((voices[1].id.as_str(),voices[1].source_start,voices[1].start,voices[1].duration),("c8s1",3.,7.,1.));
+        assert_eq!((voices[2].id.as_str(),voices[2].source_start,voices[2].start,voices[2].duration),("c8s2",0.,8.,6.));
+        assert!(!project.media.iter().any(|media|media.id=="voice"));
+    }
+}

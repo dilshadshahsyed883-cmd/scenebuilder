@@ -27,6 +27,9 @@ pub mod c_builder;
 #[path = "../../../upstream/src/crates/concat/src/c_builder_input.rs"]
 pub mod c_builder_input;
 
+#[path = "../../../upstream/src/crates/concat/src/c_builder_package.rs"]
+pub mod c_builder_package;
+
 #[path = "../../../upstream/src/crates/concat/src/c_builder_intelligence.rs"]
 pub mod c_builder_intelligence;
 

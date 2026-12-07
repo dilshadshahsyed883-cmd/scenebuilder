@@ -2458,7 +2458,7 @@ impl Studio {
         let shared_workspace=dirs::desktop_dir().map(|p|p.join("Scene builder")).filter(|p|p.is_dir());
         #[cfg(not(windows))]
         let shared_workspace:Option<std::path::PathBuf>=None;
-        let cb_output_folder=if let Some(root)=&shared_workspace {root.join("Projects").to_string_lossy().into_owned()}else if start.location.trim().is_empty() {host.dirs.data.join("C Builder Projects").to_string_lossy().into_owned()}else{start.location.clone()};
+        let cb_output_folder=if let Some(root)=&shared_workspace {root.join("Zip and Project Folder").to_string_lossy().into_owned()}else if start.location.trim().is_empty() {host.dirs.data.join("C Builder Projects").to_string_lossy().into_owned()}else{start.location.clone()};
         let recents = projects::recents_in_folders(&host.dirs.config, &[
             crate::panes::start::default_location().into(),
             start.location.clone().into(), cb_output_folder.clone().into(),
@@ -14451,11 +14451,11 @@ impl Studio {
         let explicit_json=!self.c_builder.narration_json.trim().is_empty();
         let json_path=if explicit_json{std::path::PathBuf::from(&self.c_builder.narration_json)}
             else{narration_path.with_extension("json")};
-        let narration_json_ready=match std::fs::symlink_metadata(&json_path){
+        let narration_json_ready=if let Some(package)=self.c_builder.project_package.as_ref(){package.files_unchanged()}else{match std::fs::symlink_metadata(&json_path){
             Ok(meta)=>meta.is_file()&&!meta.file_type().is_symlink()&&self.c_builder.narration_analysis.is_some(),
             Err(error) if error.kind()==std::io::ErrorKind::NotFound=>!explicit_json,
             Err(_)=>false,
-        };
+        }};
 
         let scanning=self.c_builder.scanning&&self.cb_generation_cancel.is_none();
         let narration_matching_pending=self.c_builder.narration_analysis.is_some()&&self.c_builder.narration_alignment.is_none();
@@ -14475,7 +14475,8 @@ impl Studio {
             let intro_root=std::path::PathBuf::from(&self.c_builder.intro_folder);
             if self.c_builder.project_intro_available&&!intro_root.as_os_str().is_empty(){
                 let project_name=self.c_builder.effective_name();
-                match crate::c_builder::load_project_intro_from_root(&intro_root,project_name.as_str(),self.c_builder.intro_settings){
+                match self.c_builder.project_package.as_ref().filter(|p|p.root.is_some()).map(|p|p.intro(self.c_builder.intro_settings))
+                    .unwrap_or_else(||crate::c_builder::load_project_intro_from_root(&intro_root,project_name.as_str(),self.c_builder.intro_settings)){
                     Ok(Some(project_intro))=>{
                         let fixed:std::collections::BTreeSet<_>=project_intro.clips.iter().map(|clip|clip.asset.path.as_str()).collect();
                         eligible_intro_assets.retain(|asset|!fixed.contains(asset.path.as_str()));
@@ -14531,14 +14532,12 @@ impl Studio {
 
         let output_path=std::path::PathBuf::from(&self.cb_output_folder);
         let output=c_builder_output_folder_available(&output_path);
-        let music_available=dirs::desktop_dir().map(|desktop|{
-            let source=crate::c_builder::background_music_source(&desktop);
-            source.get("available").and_then(|value|value.as_bool()).unwrap_or(false)
-        }).unwrap_or(false);
+        let music_available=crate::c_builder_selected_music_source(&self.c_builder).get("available").and_then(|v|v.as_bool()).unwrap_or(false);
         let music=if !self.c_builder.music_settings.enabled{0}else if music_available{1}else{2};
-        let ready=name&&narration&&narration_json_ready&&media&&selection&&planning&&output
+        let ready=self.c_builder.input_error.is_empty()&&name&&narration&&narration_json_ready&&media&&selection&&planning&&output
             &&intro!=2&&intro!=3&&!pending&&self.cb_pending_used.is_none()&&self.cb_generation_cancel.is_none();
-        let message=if pending{"Waiting for media scanning or narration matching to finish".to_owned()}
+        let message=if !self.c_builder.input_error.is_empty(){self.c_builder.input_error.clone()}
+            else if pending{"Waiting for media scanning or narration matching to finish".to_owned()}
             else if self.cb_pending_used.is_some(){"Retry the blocked used-media step before generating another timeline".to_owned()}
             else if !name{"Enter a valid project name".to_owned()}
             else if !narration{"Select a valid narration audio file".to_owned()}

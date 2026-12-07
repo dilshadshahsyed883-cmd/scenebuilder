@@ -1,0 +1,25 @@
+{
+  "schema": "concat.cbuilder.project",
+  "version": 1,
+  "project": { "name": "Project Name" },
+  "sections": [
+    { "id": "S1", "audio": "S1.mp3", "transcript": "S1.json" },
+    { "id": "S2", "audio": "S2.mp3", "transcript": "S2.json" }
+  ],
+  "supportingClips": [
+    {
+      "sectionId": "S1",
+      "mediaFilename": "S1C1.mp4",
+      "sourceStartSeconds": 0,
+      "sourceEndSeconds": 4,
+      "placement": { "type": "after_segment", "segmentIndex": 0 }
+    },
+    {
+      "sectionId": "S2",
+      "mediaFilename": "S2C1.mp4",
+      "sourceStartSeconds": 0,
+      "sourceEndSeconds": 3,
+      "placement": { "type": "at_time", "timeSeconds": 2 }
+    }
+  ]
+}

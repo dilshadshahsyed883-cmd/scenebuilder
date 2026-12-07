@@ -271,7 +271,7 @@ pub fn schema(name:&str)->Value{
     }
     if shared_builder_action(name) {
         if name=="c_builder_headless_inspect" {
-            return json!({"type":"object","properties":{"story":{"type":"string","description":"Exact MP3/JSON filename stem; omit if only one pair."},"offset":{"type":"integer","minimum":0}},"additionalProperties":false});
+            return json!({"type":"object","properties":{"story":{"type":"string","description":"Exact MP3/JSON filename stem; omit if only one pair."},"projectFolder":{"type":"string","minLength":1,"maxLength":4096,"description":"Optional project package root containing Narration, Supporting clips, intro, Music, and the main JSON. Mutually exclusive with story; must be within authorized MCP roots."},"offset":{"type":"integer","minimum":0}},"additionalProperties":false});
         }
         return json!({"type":"object","properties":{"expectedRevision":{"type":"string"},"introSeconds":{"type":"integer","minimum":0},"introVideoIds":{"type":"array","maxItems":100,"items":{"type":"integer","minimum":0}},"confirm":{"type":"boolean","enum":[true]},"profile":{"type":"object","description":"Optional complete native profile; intro fields are replaced by this plan."},"musicSettings":background_music_settings_schema()},"required":["expectedRevision","introSeconds","introVideoIds","confirm"],"additionalProperties":false});
     }
