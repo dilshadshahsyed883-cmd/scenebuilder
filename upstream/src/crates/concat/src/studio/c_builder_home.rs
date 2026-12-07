@@ -256,7 +256,12 @@ impl Studio {
             "c_builder_plan" => {
                 crate::c_builder::save_planning_settings(&self.host.dirs.config,&parsed)
                     .map_err(|error|ApiError::new(ErrorCode::Refused,error))?;
-                if let Some(selection)=parsed.media_selection.as_ref(){self.c_builder.remember_manual_selection(selection);}
+                if let Some(selection)=parsed.media_selection.as_ref(){
+                    self.c_builder.remember_manual_selection(selection);
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+                        self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
+                    }
+                }
                 self.c_builder.profile_json=profile;
                 self.c_builder.narration_alignment=alignment;
                 self.c_builder.auto_selection_applied=true;
@@ -266,7 +271,12 @@ impl Studio {
                 self.live_builder_status()
             }
             "c_builder_preview" => {
-                if let Some(selection)=parsed.media_selection.as_ref(){self.c_builder.remember_manual_selection(selection);}
+                if let Some(selection)=parsed.media_selection.as_ref(){
+                    self.c_builder.remember_manual_selection(selection);
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+                        self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
+                    }
+                }
                 let mode=spec["mode"].as_str().ok_or_else(||invalid("Choose preview or reroll mode"))?;
                 if !matches!(mode,"preview"|"reroll"){return Err(invalid("Preview mode must be preview or reroll"));}
                 let images=spec["images"].as_str().unwrap_or("");
@@ -289,7 +299,12 @@ impl Studio {
                     self.c_builder.music_settings=previous_music;
                     return Err(refused("Native builder did not accept generation; inspect GUI notification"));
                 }
-                if let Some(selection)=parsed.media_selection.as_ref(){self.c_builder.remember_manual_selection(selection);}
+                if let Some(selection)=parsed.media_selection.as_ref(){
+                    self.c_builder.remember_manual_selection(selection);
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+                        self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
+                    }
+                }
                 self.live_builder_status()
             }
             _ => Err(invalid("Unsupported builder action")),
