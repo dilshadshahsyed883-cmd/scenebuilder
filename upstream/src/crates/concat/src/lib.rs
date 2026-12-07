@@ -1521,7 +1521,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             let narration_duration=studio.c_builder.project_intro_narration_duration;
             if !settings.manual_duration_seconds.is_finite()||settings.manual_duration_seconds<=0.0 {
                 settings.manual_duration_seconds=studio.c_builder.project_intro_auto_duration
-                    .max(narration_duration).max(10.0);
+                    .max(narration_duration).max(2.0);
             }
             if settings.manual_duration_seconds<narration_duration {
                 settings.manual_duration_seconds=narration_duration;
