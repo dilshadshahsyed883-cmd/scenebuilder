@@ -11,14 +11,6 @@ on:
         description: Build matching GPU candidate after successful EXE packaging
         type: boolean
         default: true
-  push:
-    branches: [main, issue-109-editor-consistency]
-    paths:
-      - '.github/release-requests/windows-build-only.txt'
-      - '.github/release-requests/windows-and-gpu.txt'
-      - '.github/release-requests/concat-final-20261108.txt'
-      - '.github/release-requests/issue-109-build.txt'
-
 permissions:
   contents: read
 
@@ -28,6 +20,7 @@ concurrency:
 
 jobs:
   native-editor-windows:
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/concat-windows-exe-engine.yml
     with:
       build_gpu: ${{ inputs.build_gpu || false }}
@@ -36,7 +29,7 @@ jobs:
   gpu-image:
     name: Build matching GPU image
     needs: [native-editor-windows]
-    if: needs.native-editor-windows.outputs.matching == 'true' && needs.native-editor-windows.result == 'success'
+    if: ${{ github.ref == 'refs/heads/main' && (needs.native-editor-windows.outputs.matching == 'true' && needs.native-editor-windows.result == 'success') }}
     permissions:
       contents: read
       packages: write
@@ -47,7 +40,7 @@ jobs:
   matching-artifacts:
     name: Mandatory exact-SHA EXE and GPU compatibility
     needs: [native-editor-windows, gpu-image]
-    if: always() && needs.native-editor-windows.outputs.matching == 'true'
+    if: ${{ github.ref == 'refs/heads/main' && (always() && needs.native-editor-windows.outputs.matching == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
