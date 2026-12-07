@@ -61,8 +61,8 @@ impl BackgroundMusicSettings {
     }
 }
 
-/// Timing controls for the project-specific intro assembled from every valid
-/// video in Scene builder/intro/<project-name>/.
+/// Timing controls for the project-specific intro sourced from the
+/// available videos in Scene builder/intro/<project-name>/.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ProjectIntroSettings {
