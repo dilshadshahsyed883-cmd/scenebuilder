@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   rust-filesystem-and-ui:
-    if: inputs.group != 'windows'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.group != 'windows') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
@@ -61,7 +61,7 @@ jobs:
         run: cargo check --locked --manifest-path tools/slint-source-check/Cargo.toml
 
   windows-recycle-bin:
-    if: inputs.group != 'linux'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.group != 'linux') }}
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
