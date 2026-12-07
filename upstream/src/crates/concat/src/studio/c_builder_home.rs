@@ -76,25 +76,46 @@ impl Studio {
                 }
                 self.cb_pending_used=None;
                 // Archival changes the available media groups even without a
-                // full rescan. Rebuild automatic matches while preserving GUI/MCP edits.
+                // full rescan. Rebuild automatic matches on a worker, preserving GUI/MCP edits.
                 self.c_builder.invalidate_narration_matching();
-                let auto_selected = if self.c_builder.narration_analysis.is_some() {
-                    match self.c_builder.apply_narration_intelligence() {
-                        Ok(count) => Some(count),
-                        Err(error) => {
-                            self.notify(&format!("Project saved; narration keyword refresh failed: {error}"), true);
-                            None
+                let mut base_status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
+                    report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
+                    finish.cache_warning.map(|e|format!(" Cache warning: {e}")).unwrap_or_default());
+                if supporting_refreshed{base_status.push_str(" Supporting clips inventory refreshed.");}
+                if let Some(analysis)=self.c_builder.narration_analysis.clone().filter(|_|!self.c_builder.assets.is_empty()) {
+                    let assets=self.c_builder.assets.clone();
+                    self.c_builder.scanning=true;
+                    self.c_builder.status=format!("{base_status} Refreshing narration matches...");
+                    crate::host::spawn(
+                        move||Ok::<_,String>(crate::c_builder_intelligence::match_assets(&analysis,&assets)),
+                        move|studio,_,_,result|{
+                            studio.c_builder.scanning=false;
+                            let match_status=match result {
+                                Ok(alignment)=>match studio.c_builder.apply_narration_alignment(alignment) {
+                                    Ok(count)=>format!(" {count} narration-matched groups refreshed."),
+                                    Err(error)=>{
+                                        studio.notify(&format!("Project saved; narration keyword refresh failed: {error}"),true);
+                                        format!(" Narration refresh failed: {error}")
+                                    }
+                                },
+                                Err(error)=>{
+                                    studio.notify(&format!("Project saved; narration keyword refresh failed: {error}"),true);
+                                    format!(" Narration refresh failed: {error}")
+                                }
+                            };
+                            if let Err(error)=studio.c_builder.preserve_keyword_selections_after_build() {
+                                studio.notify(&format!("Project saved; keyword selection preservation failed: {error}"),true);
+                            }
+                            studio.c_builder.status=format!("{base_status}{match_status}");
+                            studio.notify("C Builder project and used media verified. Open in Editor when ready.",false);
                         }
-                    }
-                } else { None };
+                    );
+                    return;
+                }
                 if let Err(error) = self.c_builder.preserve_keyword_selections_after_build() {
                     self.notify(&format!("Project saved; keyword selection preservation failed: {error}"), true);
                 }
-                self.c_builder.status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}{}",
-                    report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
-                    finish.cache_warning.map(|e|format!(" Cache warning: {e}")).unwrap_or_default(),
-                    auto_selected.map_or_else(String::new,|count|format!(" {count} narration-matched groups refreshed.")));
-                if supporting_refreshed{self.c_builder.status.push_str(" Supporting clips inventory refreshed.");}
+                self.c_builder.status=base_status;
                 self.notify("C Builder project and used media verified. Open in Editor when ready.",false);
             }
             Err(error)=>{
