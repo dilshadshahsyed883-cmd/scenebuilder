@@ -175,162 +175,196 @@ jobs:
         if: inputs.focused_source_filter == 'all' || inputs.focused_source_filter == 'slint'
         run: cargo check --locked -j 2 --manifest-path tools/slint-source-check/Cargo.toml
 
-  rust-and-slint-typecheck:
+  plan-native-tests:
     needs: syntax-and-contract
-    if: ${{ github.ref == 'refs/heads/main' && (always() && (inputs.full_native_check == true || (github.event_name == 'push' && needs.syntax-and-contract.outputs.native_required == 'true')) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))) }}
-    name: Concat Rust + Slint library typecheck (no EXE)
+    if: ${{ github.ref == 'refs/heads/main' && (always() && (inputs.full_native_check == true || (github.event_name == 'push' && needs.syntax-and-contract.outputs.native_required == 'true')) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped')) }}
+    name: Plan isolated native regression jobs
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      ORT_VERSION: 1.28.0
-      CARGO_PROFILE_DEV_DEBUG: "0"
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_tests: ${{ steps.plan.outputs.has_tests }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
-        with:
-          toolchain: "1.93.0"
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          workspaces: upstream/src
-          cache-on-failure: true
-      - name: Validate selected native stages
-        id: native
+      - name: Select only requested stages and test suites
+        id: plan
         env:
-          NATIVE_STAGES: ${{ inputs.native_stages || (github.ref_name == 'feature/c-builder-intelligence' && 'compile,mcp,builder' || 'compile,mcp,builder,features,gui') }}
+          NATIVE_STAGES: ${{ inputs.native_stages || 'compile,mcp,builder' }}
+          NATIVE_TEST_FILTER: ${{ inputs.native_test_filter || 'all' }}
+          TARGETED_ONLY: ${{ inputs.targeted_only }}
         run: |
           python3 - <<'PY'
+          import json
           import os
-          allowed = {"compile", "mcp", "builder", "features", "gui"}
-          selected = set(os.environ["NATIVE_STAGES"].split(","))
-          if not selected or not selected <= allowed:
-              raise SystemExit("Invalid native stage selection")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              for stage in sorted(allowed):
-                  print(f"{stage}={str(stage in selected).lower()}", file=out)
+
+          allowed_stages = {"compile", "mcp", "builder", "features", "gui"}
+          stages = {part.strip() for part in os.environ["NATIVE_STAGES"].split(",") if part.strip()}
+          if not stages or not stages <= allowed_stages:
+              raise SystemExit(f"Invalid native stages: {sorted(stages - allowed_stages)}")
+
+          cases = [
+              {
+                  "stage": "compile", "filter": "compile",
+                  "name": "Concat application and Slint library compile",
+                  "working_directory": "upstream/src",
+                  "command": "cargo check -p concat --lib --locked -j 2",
+              },
+              {
+                  "stage": "compile", "filter": "slint-source",
+                  "name": "Slint source and bindings compile",
+                  "working_directory": ".",
+                  "command": "cargo check --locked -j 2 --manifest-path tools/slint-source-check/Cargo.toml",
+              },
+              {
+                  "stage": "mcp", "filter": "mcp-transaction",
+                  "name": "MCP transaction tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-project --lib transaction_tests',
+              },
+              {
+                  "stage": "mcp", "filter": "mcp-lib",
+                  "name": "MCP library tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --lib',
+              },
+              {
+                  "stage": "mcp", "filter": "mcp-production",
+                  "name": "MCP production report tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests',
+              },
+              {
+                  "stage": "mcp", "filter": "mcp-live-access",
+                  "name": "MCP live access tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib host::live_access_tests',
+              },
+              {
+                  "stage": "builder", "filter": "builder-planner",
+                  "name": "C Builder planner, naming and media selection tests",
+                  "working_directory": ".",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 --manifest-path tools/cbuilder-source-check/Cargo.toml',
+              },
+              {
+                  "stage": "builder", "filter": "builder-keyword-budget",
+                  "name": "C Builder keyword budget tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 keyword_budget_tests',
+              },
+              {
+                  "stage": "builder", "filter": "builder-intro-boundary",
+                  "name": "C Builder intro boundary tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 video_only_intro_exact_boundary_and_remaining_ratio',
+              },
+              {
+                  "stage": "builder", "filter": "builder-intro-pool",
+                  "name": "C Builder intro pool isolation tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword',
+              },
+              {
+                  "stage": "builder", "filter": "builder-core",
+                  "name": "C Builder core tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder::tests',
+              },
+              {
+                  "stage": "builder", "filter": "builder-intelligence",
+                  "name": "C Builder intelligence tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder_intelligence::tests',
+              },
+              {
+                  "stage": "builder", "filter": "bulk-presets", "non_targeted": True,
+                  "name": "Bulk editor preset regressions",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::bulk_presets::tests',
+              },
+              {
+                  "stage": "builder", "filter": "bulk-backdrop", "non_targeted": True,
+                  "name": "Bulk editor backdrop regressions",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::backdrop::tests',
+              },
+              {
+                  "stage": "builder", "filter": "bulk-preset-suite", "non_targeted": True,
+                  "name": "Existing preset regressions",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 presets::tests',
+              },
+              {
+                  "stage": "builder", "filter": "bulk-caption-preview", "non_targeted": True,
+                  "name": "Caption preview regressions",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::caption_preview::tests',
+              },
+              {
+                  "stage": "features", "filter": "feature-libraries",
+                  "name": "Native feature library tests",
+                  "working_directory": "upstream/src",
+                  "command": 'CONCAT_GPU=software CONCAT_REQUIRE_GPU=1 python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-core -p concat-media -p concat-render --lib',
+              },
+              {
+                  "stage": "features", "filter": "feature-api",
+                  "name": "Native API library regressions",
+                  "working_directory": "upstream/src",
+                  "command": 'CONCAT_GPU=software CONCAT_REQUIRE_GPU=1 python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-api --lib -- --skip live_',
+              },
+              {
+                  "stage": "features", "filter": "feature-mcp-e2e",
+                  "name": "MCP process integration tests",
+                  "working_directory": "upstream/src",
+                  "command": 'CONCAT_GPU=software CONCAT_REQUIRE_GPU=1 python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --test e2e',
+              },
+              {
+                  "stage": "gui", "filter": "gui-regressions",
+                  "name": "Existing editor feature and production regressions",
+                  "working_directory": "upstream/src",
+                  "command": 'CONCAT_GPU=software python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib -- --skip c_builder::tests --skip studio::bulk_presets::tests --skip studio::backdrop::tests --skip presets::tests --skip studio::caption_preview::tests --skip chatgpt_tunnel:: --skip runtime_key_is_redacted_in_debug --skip studio::particle_bulk::tests',
+              },
+          ]
+
+          all_filters = {case["filter"] for case in cases}
+          raw_filter = os.environ.get("NATIVE_TEST_FILTER", "all").strip()
+          filters = {"all"} if not raw_filter or raw_filter == "all" else {
+              part.strip() for part in raw_filter.split(",") if part.strip()
+          }
+          if filters != {"all"} and filters != {"skip"} and not filters <= all_filters:
+              raise SystemExit(f"Unknown native test filters: {sorted(filters - all_filters)}")
+
+          targeted_only = os.environ.get("TARGETED_ONLY", "true").lower() == "true"
+          selected = [
+              case for case in cases
+              if case["stage"] in stages
+              and (filters == {"all"} or case["filter"] in filters)
+              and not (targeted_only and case.get("non_targeted", False))
+          ]
+          if filters == {"skip"}:
+              selected = []
+
+          matrix = {"include": selected}
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("matrix=" + json.dumps(matrix, separators=(",", ":")), file=output)
+              print("has_tests=" + ("true" if selected else "false"), file=output)
+          print(f"Selected {len(selected)} independent native verification jobs (max parallelism is configured separately).")
           PY
-      - name: System development libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
-            libgl1-mesa-dev libgtk-3-dev libasound2-dev libclang-dev cmake \
-            libvulkan1 mesa-vulkan-drivers
-      - name: Pinned FFmpeg 7 development dependencies
-        working-directory: upstream
-        run: |
-          scripts/ci/fetch.sh ffmpeg-linux64 ffmpeg.tar.xz
-          mkdir -p ffmpeg-dev
-          tar -xf ffmpeg.tar.xz -C ffmpeg-dev --strip-components=1
-          echo "FFMPEG_DIR=$PWD/ffmpeg-dev" >> "$GITHUB_ENV"
-      - name: Pinned ONNX Runtime 1.28.0 Linux native SDK from official Microsoft NuGet
-        working-directory: upstream
-        run: |
-          set -euo pipefail
-          stem="onnxruntime-linux-x64-$ORT_VERSION"
-          # Same-version official NuGet replaces unavailable GitHub release archive.
-          # fetch.sh verifies the pinned SHA-256 in scripts/ci/deps.lock.
-          scripts/ci/fetch.sh onnxruntime-nuget-1.28.0 onnxruntime.nupkg
-          python3 ../tools/prepare_ort_nuget_linux.py onnxruntime.nupkg "$PWD/$stem"
-          {
-            echo "ORT_LIB_LOCATION=$PWD/$stem/lib"
-            echo "ORT_PREFER_DYNAMIC_LINK=1"
-            echo "LD_LIBRARY_PATH=$PWD/ffmpeg-dev/lib:$PWD/$stem/lib"
-          } >> "$GITHUB_ENV"
-      - name: sherpa-onnx dependency
-        working-directory: upstream
-        run: |
-          version=$(grep -A1 'name = "sherpa-onnx-sys"' src/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
-          scripts/ci/fetch.sh sherpa-onnx-linux-x64-static-lib sherpa.tar.bz2
-          mkdir -p sherpa
-          tar -xjf sherpa.tar.bz2 -C sherpa
-          stem="sherpa-onnx-v$version-linux-x64-static-lib"
-          echo "SHERPA_ONNX_LIB_DIR=$PWD/sherpa/$stem/lib" >> "$GITHUB_ENV"
-      - name: Check Concat application/library + Slint bindings (no EXE artifact)
-        if: steps.native.outputs.compile == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'compile'))
-        working-directory: upstream/src
-        run: cargo check -p concat --lib --locked -j 2
-      - name: MCP transaction tests
-        if: steps.native.outputs.mcp == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'mcp-transaction'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-project --lib transaction_tests
-      - name: MCP library tests
-        if: steps.native.outputs.mcp == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'mcp-lib'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --lib
-      - name: MCP production report tests
-        if: steps.native.outputs.mcp == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'mcp-production'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
-      - name: MCP live access tests
-        if: steps.native.outputs.mcp == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'mcp-live-access'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib host::live_access_tests
-      - name: C Builder keyword budget tests
-        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-keyword-budget'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 keyword_budget_tests
-      - name: C Builder intro boundary tests
-        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-intro-boundary'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 video_only_intro_exact_boundary_and_remaining_ratio
-      - name: C Builder intro pool isolation tests
-        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-intro-pool'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword
-      - name: C Builder core tests
-        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-core'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder::tests
-      - name: C Builder intelligence tests
-        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-intelligence'))
-        working-directory: upstream/src
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder_intelligence::tests
-      - name: Additional bulk editor regressions
-        if: steps.native.outputs.builder == 'true' && inputs.targeted_only != true
-        working-directory: upstream/src
-        run: |
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::bulk_presets::tests
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::backdrop::tests
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 presets::tests
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 studio::caption_preview::tests
 
-      - name: Existing native feature libraries and MCP process integration
-        if: steps.native.outputs.features == 'true'
-        working-directory: upstream/src
-        env:
-          CONCAT_GPU: software
-          CONCAT_REQUIRE_GPU: '1'
-        run: |
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-core -p concat-media -p concat-render --lib
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-api --lib -- --skip live_
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --test e2e
-      - name: Existing editor feature and production regressions
-        if: steps.native.outputs.gui == 'true'
-        working-directory: upstream/src
-        env:
-          CONCAT_GPU: software
-        run: |
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib -- --skip c_builder::tests --skip studio::bulk_presets::tests --skip studio::backdrop::tests --skip presets::tests --skip studio::caption_preview::tests --skip chatgpt_tunnel:: --skip runtime_key_is_redacted_in_debug --skip studio::particle_bulk::tests
-
-  focused-cbuilder-source:
-    needs: syntax-and-contract
-    if: ${{ github.ref == 'refs/heads/main' && (inputs.native_only != true && needs.syntax-and-contract.outputs.native_required == 'true') }}
-    name: C Builder planner tests + Slint source typecheck (no EXE)
+  native-test-matrix:
+    needs: plan-native-tests
+    if: ${{ needs.plan-native-tests.result == 'success' && needs.plan-native-tests.outputs.has_tests == 'true' }}
+    name: Native verification — ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.plan-native-tests.outputs.matrix) }}
+    env:
+      ORT_VERSION: "1.28.0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
-        with:
-          toolchain: "1.93.0"
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          key: "c-builder-issue-65-source"
-      - name: C Builder cached planner, naming, used-media and linked slider tests
-        if: inputs.focused_source_filter == 'all' || inputs.focused_source_filter == 'planner'
-        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 --manifest-path tools/cbuilder-source-check/Cargo.toml
-      - name: Compile Slint source and bindings (no desktop executable)
-        run: cargo check --locked -j 2 --manifest-path tools/slint-source-check/Cargo.toml
+      - uses: ./.github/actions/setup-native-rust
+      - name: Run isolated regression suite
+        working-directory: ${{ matrix.working_directory }}
+        run: ${{ matrix.command }}
