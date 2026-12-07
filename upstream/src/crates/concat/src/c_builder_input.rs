@@ -267,7 +267,7 @@ pub fn resolve_v2(
         || value.get("version").and_then(Value::as_u64) != Some(INPUT_VERSION) {
         return Err("Unsupported C Builder input schema or version".into());
     }
-    let validation = value.get("validation").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let validation = value.get("validation").cloned().ok_or("V2 input is missing validation settings")?;
     let strict = validation.get("strict").and_then(Value::as_bool).unwrap_or(true);
     if strict {
         reject_unknown(value, &["schema","version","project","narration","media","scenes","timeline","clips","constraints","validation"], "root")?;
@@ -280,10 +280,9 @@ pub fn resolve_v2(
 
     let narration = value.get("narration").ok_or("V2 input is missing narration")?;
     if strict { reject_unknown(narration, &["durationSeconds","segments","words","title","topic","subject","description","language"], "narration")?; }
-    if let Some(declared) = narration.get("durationSeconds").and_then(Value::as_f64) {
-        if !declared.is_finite() || (declared - narration_duration).abs() > 0.05 {
-            return Err("Input narration.durationSeconds does not match the selected audio duration".into());
-        }
+    let declared = finite_number(narration, "durationSeconds", "narration")?;
+    if (declared - narration_duration).abs() > 0.05 {
+        return Err("Input narration.durationSeconds does not match the selected audio duration".into());
     }
     let segments = transcript_rows(value).ok_or("V2 narration requires timestamped narration.segments")?;
     if segments.is_empty() || segments.len() > 100_000 {
@@ -340,7 +339,7 @@ pub fn resolve_v2(
         return Err("The supporting-clip track must have kind video".into());
     }
 
-    let constraints = value.get("constraints").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let constraints = value.get("constraints").cloned().ok_or("V2 input is missing constraints")?;
     if strict { reject_unknown(&constraints, &["maxClips","clipDuration","mediaReuse","allowOverlaps"], "constraints")?; }
     let max_clips = optional_usize(&constraints, "maxClips", MAX_CLIPS, "constraints")?;
     if max_clips == 0 || max_clips > MAX_CLIPS {
