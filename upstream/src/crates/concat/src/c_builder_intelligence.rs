@@ -373,16 +373,17 @@ pub fn automatic_selection(alignment: &KeywordAlignment, videos_enabled: bool) -
 /// Prepare the same authored profile for Home, Live MCP and Headless MCP.
 /// A present selection is explicit (including unchecked groups), so automatic
 /// matching may initialize a missing selection but must never replace one.
-pub fn prepare_profile(
+/// Prepare a profile using a previously computed narration alignment.
+/// Interactive callers must use this variant so fuzzy matching never blocks
+/// the UI or repeats work already completed by the narration/library workers.
+pub fn prepare_profile_with_alignment(
     profile: &mut Profile,
-    assets: &[Asset],
-    analysis: Option<&NarrationAnalysis>,
+    alignment: Option<&KeywordAlignment>,
     fallback_video_percent: u32,
-) -> Result<Option<KeywordAlignment>, String> {
+) -> Result<(), String> {
     profile.validate()?;
-    let alignment = analysis.map(|analysis| match_assets(analysis, assets));
     if profile.media_selection.is_none() {
-        profile.media_selection = Some(match alignment.as_ref() {
+        profile.media_selection = Some(match alignment {
             Some(alignment) => automatic_selection(alignment, !alignment.video_scores.is_empty()),
             None => MediaSelection::default(),
         });
@@ -392,7 +393,19 @@ pub fn prepare_profile(
     // Store the authored percentage even while videos are disabled. The planner
     // applies the temporary zero-video constraint without erasing this setting.
     profile.overall_video_percent.get_or_insert(fallback_video_percent.min(100));
-    profile.validate()?;
+    profile.validate()
+}
+
+/// Convenience path for headless callers that do not have a UI worker cache.
+/// Interactive GUI/MCP entry points should call prepare_profile_with_alignment.
+pub fn prepare_profile(
+    profile: &mut Profile,
+    assets: &[Asset],
+    analysis: Option<&NarrationAnalysis>,
+    fallback_video_percent: u32,
+) -> Result<Option<KeywordAlignment>, String> {
+    let alignment = analysis.map(|analysis| match_assets(analysis, assets));
+    prepare_profile_with_alignment(profile, alignment.as_ref(), fallback_video_percent)?;
     Ok(alignment)
 }
 
