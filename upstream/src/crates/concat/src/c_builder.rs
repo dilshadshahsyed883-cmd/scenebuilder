@@ -2060,6 +2060,7 @@ mod tests {
     }
     #[test]
     fn intro_automatically_uses_available_groups_when_no_saved_selection_exists() {
+        use concat_project::planning::Profile;
         let normal=image("body");
         let mut first=intro_video("intro-a",20.0);
         first.keyword="Opening".into();
@@ -2276,6 +2277,8 @@ mod tests {
             image_scores:BTreeMap::from([("Eagles".to_owned(), 1)]),
             video_scores:BTreeMap::new(),
             matched_groups:1,
+            confidence_by_segment:BTreeMap::new(),
+            ambiguous_phonetic_terms:0,
         };
 
         assert_eq!(state.apply_narration_alignment(alignment).unwrap(), 1);
