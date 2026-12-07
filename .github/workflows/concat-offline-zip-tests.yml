@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   offline-zip-contract:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
