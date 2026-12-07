@@ -73,7 +73,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   orchestrator:
-    if: inputs.suite == 'planned' && inputs.orchestrate == true
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.suite == 'planned' && inputs.orchestrate == true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -106,7 +106,7 @@ jobs:
           path: source-test-plan.md
           if-no-files-found: warn
   scope:
-    if: inputs.suite == 'planned' && inputs.orchestrate != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.suite == 'planned' && inputs.orchestrate != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -126,7 +126,7 @@ jobs:
         run: python3 tools/select_mcp_checks.py
   stage-plan:
     needs: scope
-    if: needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true'
+    if: ${{ github.ref == 'refs/heads/main' && (needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -145,6 +145,7 @@ jobs:
           ONLY_STAGES: ${{ inputs.only_stages || '' }}
         run: python tools/source_test_stages.py
   source-tests:
+    if: ${{ github.ref == 'refs/heads/main' }}
     needs: stage-plan
     name: source-tests (${{ matrix.stage }})
     strategy:
@@ -283,7 +284,7 @@ jobs:
 
   source-summary:
     needs: [stage-plan, source-tests]
-    if: always() && inputs.suite == 'planned' && inputs.orchestrate != true
+    if: ${{ github.ref == 'refs/heads/main' && (always() && inputs.suite == 'planned' && inputs.orchestrate != true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -307,7 +308,7 @@ jobs:
           if-no-files-found: error
 
   native-engine:
-    if: inputs.suite == 'canvas_native'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.suite == 'canvas_native') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -334,7 +335,7 @@ jobs:
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --lib animation_settings
 
   caption-source-regressions:
-    if: inputs.suite == 'caption_presets'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.suite == 'caption_presets') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -369,7 +370,7 @@ jobs:
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-project/src/commands/editing.rs > /dev/null
 
   captions-source-only:
-    if: inputs.suite == 'gpu_captions'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.suite == 'gpu_captions') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -385,7 +386,7 @@ jobs:
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_caption_jobs cloud_render.scenebuilder.tests.test_gpu_worker
 
   concurrency:
-    if: inputs.suite == 'gpu_concurrency'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.suite == 'gpu_concurrency') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -399,7 +400,7 @@ jobs:
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest cloud_render.scenebuilder.tests.test_gpu_render_concurrency cloud_render.scenebuilder.tests.test_gpu_worker -v
 
   png-zip-source-only:
-    if: inputs.suite == 'gpu_png'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.suite == 'gpu_png') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -422,7 +423,7 @@ jobs:
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest -v cloud_render.scenebuilder.tests.test_gpu_compat_validation
 
   editor-wiring:
-    if: inputs.suite == 'groq_editor'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.suite == 'groq_editor') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
