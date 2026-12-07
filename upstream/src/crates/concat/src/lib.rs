@@ -4178,7 +4178,7 @@ fn c_builder_intro_scan(studio:&mut Studio,root:std::path::PathBuf){
         }
         match result{
             Ok((Some(report),project_intro))=>{
-                if let Some(error)=report.failures.first(){studio.notify(&format!("Intro import: {error}"),true);}
+                if let Some(error)=report.failures.first(){studio.notify(&format!("Project intro scan: {error}"),true);}
                 studio.c_builder.apply_intro_report(report);
                 studio.c_builder.intro_folder=result_root_label.clone();
                 if let Some(intro)=project_intro.as_ref(){
