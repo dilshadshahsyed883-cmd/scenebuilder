@@ -518,8 +518,7 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
             *coverage.entry(keyword.clone()).or_default() += 1;
             duration_ranges.entry(keyword.clone()).or_default()
                 .push((segment.start_us, segment.end_us));
-            let weighted_mentions=count.saturating_mul(u64::from(confidence)).saturating_add(50)/100;
-            *mentions.entry(keyword.clone()).or_default() += weighted_mentions.max(1);
+            *mentions.entry(keyword.clone()).or_default() += *count;
             let quarter = ((segment.start_us.saturating_mul(4) / duration).min(3)) as u8;
             quarters.entry(keyword.clone()).or_default().insert(quarter);
             if emphasis(&segment.text) {
@@ -558,13 +557,27 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         // prevents one unusually long caption from overwhelming every other signal.
         let duration_score = (duration_coverage.get(&keyword).copied().unwrap_or(0) / 1_000_000).min(120);
         // Frequency + coverage + time-on-topic + spread + contextual emphasis + story metadata.
-        let score = frequency.saturating_mul(2)
+        let base_score = frequency.saturating_mul(2)
             .saturating_add(coverage_score.saturating_mul(3))
             .saturating_add(duration_score)
             .saturating_add(spread.saturating_mul(2))
             .saturating_add(emphasis_score.saturating_mul(2))
             .saturating_add(story_context_score)
             .max(1);
+        // Confidence scales the complete group score, not just mention count,
+        // so a weak phonetic match cannot receive the same automatic share as
+        // an exact transcript match.
+        let (confidence_total,matched_duration)=alignment.confidence_by_segment.iter()
+            .filter(|((_,_,matched_keyword),_)|matched_keyword==&keyword)
+            .fold((0u128,0u128),|(weighted,total),((start,end,_),confidence)|{
+                let duration=u128::from((*end).saturating_sub(*start));
+                (weighted.saturating_add(duration.saturating_mul(u128::from(*confidence))),
+                    total.saturating_add(duration))
+            });
+        let average_confidence=if matched_duration>0 {
+            (confidence_total/matched_duration).min(100) as u64
+        } else { 100 };
+        let score=base_score.saturating_mul(average_confidence).saturating_add(50)/100;
         if has_images { alignment.image_scores.insert(keyword.clone(), score); }
         if has_videos { alignment.video_scores.insert(keyword, score); }
     }
