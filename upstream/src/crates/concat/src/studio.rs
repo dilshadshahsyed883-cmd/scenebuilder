@@ -2431,7 +2431,10 @@ impl Studio {
             .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
             .or(Some(0.7));
         let cb_saved_folder=shared_workspace.as_ref().map(|p|p.join("clips")).filter(|p|p.is_dir()).map(|p|p.to_string_lossy().into_owned()).or_else(||prefs.c_builder_media_folder.clone()).unwrap_or_default();
-        let cb_saved_intro_folder=shared_workspace.as_ref().map(|p|p.join("intro")).filter(|p|p.is_dir()).map(|p|p.to_string_lossy().into_owned()).or_else(||prefs.c_builder_intro_folder.clone()).unwrap_or_default();
+        let cb_saved_intro_folder=shared_workspace.as_ref().map(|p|p.join("intro").to_string_lossy().into_owned())
+            .or_else(||prefs.c_builder_intro_folder.clone())
+            .or_else(||dirs::desktop_dir().map(|p|p.join("Scene builder").join("intro").to_string_lossy().into_owned()))
+            .unwrap_or_default();
         let cb_saved_planning=serde_json::to_string_pretty(&crate::c_builder::load_planning_settings(&host.dirs.config)).unwrap_or_default();
         let mut studio = Self {
             prefs,
@@ -11410,7 +11413,9 @@ impl Studio {
         editor.set_cb_preview(self.c_builder.preview.clone().into());
         editor.set_cb_plan_opening((selection_profile.curve.first().map_or(0.65,|a|a.video)*100.).round() as f32);
         editor.set_cb_plan_closing((selection_profile.curve.last().map_or(0.05,|a|a.video)*100.).round() as f32);
-        editor.set_cb_plan_intro(selection_profile.video_intro_seconds.min((self.c_builder.duration.unwrap_or(0.0)/3.0).floor() as u32) as f32);
+        editor.set_cb_plan_intro(if self.c_builder.intro_assets.is_empty(){0.0}else{
+            selection_profile.video_intro_seconds.min((self.c_builder.duration.unwrap_or(0.0)/3.0).floor() as u32) as f32
+        });
         editor.set_cb_plan_image_min(format!("{}",selection_profile.image_seconds[0]).into());
         editor.set_cb_plan_image_max(format!("{}",selection_profile.image_seconds[1]).into());
         editor.set_cb_plan_video_min(format!("{}",selection_profile.video_seconds[0]).into());

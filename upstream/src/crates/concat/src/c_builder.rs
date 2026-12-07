@@ -184,6 +184,19 @@ pub fn scan_intro(folder: &Path, cache_path: &Path, progress: impl FnMut(usize, 
 pub fn scan_intro_root(folder: &Path, cache_path: &Path, progress: impl FnMut(usize, usize)) -> Result<ScanReport, String> {
     scan_filtered(folder,cache_path,progress,true,true)
 }
+/// Scan only the selected project's direct intro-video files. The shared intro
+/// root itself is never treated as a media pool, and the fixed intro movie is
+/// reserved for the project intro track rather than the video-only planner.
+pub fn scan_project_intro(root: &Path, project_name: &str, cache_path: &Path,
+    progress: impl FnMut(usize, usize)) -> Result<Option<ScanReport>, String> {
+    let Some(folder)=project_intro_folder_in_root(root,project_name)? else { return Ok(None); };
+    let mut report=scan_filtered(&folder,cache_path,progress,true,true)?;
+    report.assets.retain(|asset| {
+        !Path::new(&asset.path).file_name()
+            .is_some_and(|name|name.to_string_lossy().eq_ignore_ascii_case("intro clips.mp4"))
+    });
+    Ok(Some(report))
+}
 fn scan_filtered(folder: &Path, cache_path: &Path, mut progress: impl FnMut(usize, usize), videos_only:bool, direct_only:bool) -> Result<ScanReport, String> {
     let root = folder.canonicalize().map_err(|e| e.to_string())?;
     if !direct_only && is_project_intro_path(&root) {
@@ -592,6 +605,47 @@ fn direct_child_dir(parent: &Path, name: &str) -> Result<Option<PathBuf>, String
     }
     Ok(Some(actual))
 }
+fn direct_child_dir_case_insensitive(parent: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let mut found=None;
+    for entry in fs::read_dir(parent).map_err(|e|format!("{}: {e}",parent.display()))? {
+        let entry=entry.map_err(|e|e.to_string())?;
+        if !entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) { continue; }
+        let candidate=entry.path();
+        let metadata=entry.file_type().map_err(|e|e.to_string())?;
+        if metadata.is_symlink() || !metadata.is_dir() {
+            return Err(format!("Expected a real directory: {}",candidate.display()));
+        }
+        let actual=candidate.canonicalize().map_err(|e|e.to_string())?;
+        if actual.parent()!=Some(parent) {
+            return Err(format!("Intro directory escapes its parent: {}",candidate.display()));
+        }
+        if found.replace(actual).is_some() {
+            return Err(format!("Multiple case-insensitive '{name}' directories exist in {}",parent.display()));
+        }
+    }
+    Ok(found)
+}
+fn direct_child_project_dir(parent: &Path, project_name: &str) -> Result<Option<PathBuf>, String> {
+    let expected=project_intro_slug(project_name);
+    if expected.is_empty() { return Ok(None); }
+    let mut found=None;
+    for entry in fs::read_dir(parent).map_err(|e|format!("{}: {e}",parent.display()))? {
+        let entry=entry.map_err(|e|e.to_string())?;
+        let metadata=entry.file_type().map_err(|e|e.to_string())?;
+        if metadata.is_symlink() || !metadata.is_dir() { continue; }
+        let folder_name=entry.file_name().to_string_lossy().into_owned();
+        if project_intro_slug(&folder_name)!=expected { continue; }
+        let candidate=entry.path();
+        let actual=candidate.canonicalize().map_err(|e|e.to_string())?;
+        if actual.parent()!=Some(parent) {
+            return Err(format!("Project intro directory escapes its root: {}",candidate.display()));
+        }
+        if found.replace(actual).is_some() {
+            return Err(format!("Multiple intro folders match project '{project_name}' in {}",parent.display()));
+        }
+    }
+    Ok(found)
+}
 fn direct_child_file(parent: &Path, name: &str, required: bool) -> Result<Option<PathBuf>, String> {
     let candidate = parent.join(name);
     let metadata = match fs::symlink_metadata(&candidate) {
@@ -658,31 +712,71 @@ pub fn project_intro_slug(project_name: &str) -> String {
     }
     slug.trim_matches('-').to_owned()
 }
-pub fn project_intro_folder(desktop: &Path, project_name: &str) -> Result<Option<PathBuf>, String> {
-    let slug = project_intro_slug(project_name);
-    if slug.is_empty() { return Ok(None); }
-    let desktop = match desktop.canonicalize() {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+pub fn project_intro_folder_in_root(root: &Path, project_name: &str) -> Result<Option<PathBuf>, String> {
+    if project_intro_slug(project_name).is_empty() { return Ok(None); }
+    let metadata=match fs::symlink_metadata(root) {
+        Ok(metadata)=>metadata,
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(error)=>return Err(error.to_string()),
     };
-    let Some(library) = direct_child_dir(&desktop, "Scene builder")? else { return Ok(None); };
-    let Some(intro_root) = direct_child_dir(&library, "intro")? else { return Ok(None); };
-    direct_child_dir(&intro_root, &slug)
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("Expected a real intro root directory: {}",root.display()));
+    }
+    let canonical=root.canonicalize().map_err(|e|e.to_string())?;
+    direct_child_project_dir(&canonical,project_name)
+}
+pub fn project_intro_folder(desktop: &Path, project_name: &str) -> Result<Option<PathBuf>, String> {
+    let desktop=match desktop.canonicalize() {
+        Ok(path)=>path,
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(error)=>return Err(error.to_string()),
+    };
+    let Some(library)=direct_child_dir_case_insensitive(&desktop,"Scene builder")? else {return Ok(None);};
+    let Some(intro_root)=direct_child_dir_case_insensitive(&library,"intro")? else {return Ok(None);};
+    project_intro_folder_in_root(&intro_root,project_name)
+}
+pub fn project_intro_available_in_root(root:&Path,project_name:&str)->bool {
+    let Ok(Some(folder))=project_intro_folder_in_root(root,project_name) else {return false;};
+    direct_child_file(&folder,"intro clips.mp4",false).ok().flatten().is_some()
 }
 pub fn project_intro_available(desktop: &Path, project_name: &str) -> bool {
-    project_intro_folder(desktop, project_name).ok().flatten().is_some()
+    let Ok(Some(folder))=project_intro_folder(desktop,project_name) else {return false;};
+    direct_child_file(&folder,"intro clips.mp4",false).ok().flatten().is_some()
 }
 pub fn is_project_intro_path(path: &Path) -> bool {
-    let mut current = path;
-    while let Some(parent) = current.parent() {
-        if current.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("intro"))
-            && parent.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("Scene builder")) {
-            return true;
+    let original=path;
+    let mut current=path;
+    while let Some(parent)=current.parent() {
+        if current.file_name().is_some_and(|name|name.to_string_lossy().eq_ignore_ascii_case("intro"))
+            && parent.file_name().is_some_and(|name|name.to_string_lossy().eq_ignore_ascii_case("Scene builder")) {
+            // Scene builder/intro is the shared root. Only a child of that root
+            // is project-specific and excluded from ordinary media libraries.
+            return current!=original;
         }
-        current = parent;
+        current=parent;
     }
     false
+}
+fn load_project_intro_in_folder(folder:&Path,project_name:&str)->Result<Option<ProjectIntro>,String>{
+    let Some(video_path)=direct_child_file(folder,"intro clips.mp4",false)? else {return Ok(None);};
+    let video=probe_intro_video(&video_path,project_name)?;
+    let narration=direct_child_file(folder,"intro narration.mp3",false)?
+        .map(|path|probe_intro_audio(&path)).transpose()?;
+    let music=direct_child_file(folder,"intro music.mp3",false)?
+        .map(|path|probe_intro_audio(&path)).transpose()?;
+    let intro_duration=video.duration.unwrap_or_default();
+    if narration.as_ref().is_some_and(|audio|audio.duration>intro_duration+0.1) {
+        return Err("Intro narration must finish within intro clips.mp4; it cannot overlap the main narration".into());
+    }
+    Ok(Some(ProjectIntro{folder:folder.to_string_lossy().into_owned(),video,narration,music}))
+}
+pub fn load_project_intro_from_root(root:&Path,project_name:&str)->Result<Option<ProjectIntro>,String>{
+    let Some(folder)=project_intro_folder_in_root(root,project_name)? else {return Ok(None);};
+    load_project_intro_in_folder(&folder,project_name)
+}
+pub fn load_project_intro(desktop:&Path,project_name:&str)->Result<Option<ProjectIntro>,String>{
+    let Some(folder)=project_intro_folder(desktop,project_name)? else {return Ok(None);};
+    load_project_intro_in_folder(&folder,project_name)
 }
 fn probe_intro_video(path: &Path, project_name: &str) -> Result<Asset, String> {
     let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
@@ -1409,13 +1503,20 @@ mod tests {
     #[test]
     fn project_intro_folder_matches_only_the_selected_project_without_projects_subfolder() {
         let desktop=std::env::temp_dir().join(format!("c-builder-intro-folders-{}",random_seed()));
-        let cyn=desktop.join("Scene builder").join("intro").join("cyn");
+        let intro_root=desktop.join("Scene builder").join("intro");
+        let cyn=intro_root.join("CyN");
         fs::create_dir_all(&cyn).unwrap();
         let expected=cyn.canonicalize().unwrap();
+        let canonical_root=intro_root.canonicalize().unwrap();
         assert_eq!(project_intro_folder(&desktop,"CYN").unwrap(),Some(expected.clone()));
+        assert_eq!(project_intro_folder(&desktop,"cyN").unwrap(),Some(expected.clone()));
         assert_eq!(project_intro_folder(&desktop,"Another Project").unwrap(),None);
+        assert!(!is_project_intro_path(&canonical_root));
         assert!(is_project_intro_path(&expected));
         assert!(!is_project_intro_path(&desktop.join("Scene builder").join("clips")));
+        fs::write(cyn.join("intro clips.mp4"),b"fixture").unwrap();
+        assert!(project_intro_available_in_root(&canonical_root,"cyn"));
+        assert!(!project_intro_available_in_root(&canonical_root,"another project"));
         fs::remove_dir_all(desktop).unwrap();
     }
     #[test]
@@ -2116,7 +2217,6 @@ impl State {
         self.intro_status = format!("Intro library ready: {} videos; {} probed, {} cached, {} errors", report.videos(), report.probed, report.reused, report.failures.len());
         self.intro_scan_done = report.assets.len() + report.failures.len();
         self.intro_scan_total = self.intro_scan_done;
-        self.intro_folder = report.root.to_string_lossy().into_owned();
         self.intro_probed = report.probed;
         self.intro_reused = report.reused;
         self.intro_assets = report.assets;

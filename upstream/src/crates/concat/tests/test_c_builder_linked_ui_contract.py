@@ -108,6 +108,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('crate::c_builder::plan_profile_with_intro', self.intelligence)
         self.assertIn('finish_all_libraries', self.lib)
         self.assertIn('c-builder-intro-cache.json', self.lib)
+        self.assertIn('c_builder::scan_project_intro', self.lib)
         self.assertIn('profile.intro_selection.get_or_insert_with', self.studio)
 
     def test_library_rows_and_intro_progress_are_independent(self):
@@ -155,13 +156,15 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         for value in (
             'project_intro_slug', '"Scene builder"', '"intro"', '"intro clips.mp4"',
             '"intro narration.mp3"', '"intro music.mp3"', 'load_project_intro',
-            'scan_intro_root', 'is_project_intro_path', 'main_narration_clip_id',
+            'scan_intro_root', 'scan_project_intro', 'project_intro_folder_in_root',
+            'project_intro_available_in_root', 'is_project_intro_path', 'main_narration_clip_id',
             'preview_range_with_project_intro', 'write_native_with_project_intro_and_sidecars',
             'video.muted=Some(true)', '"T2"', '"T4"',
         ):
             self.assertIn(value, engine)
-        self.assertIn('c_builder_load_project_intro', self.lib)
-        self.assertIn('c_builder_project_intro_available', self.lib)
+        self.assertIn('c_builder_load_project_intro(&intro_library,&project_intro_name)', self.lib)
+        self.assertIn('c_builder_project_intro_available(&root,&project_name)', self.lib)
+        self.assertIn('intro off', self.lib.lower())
         self.assertIn('project_intro.as_ref()', self.lib)
         self.assertIn('project-intro-available', self.pane)
         self.assertIn('cb-project-intro-available', self.editor)

@@ -223,7 +223,7 @@ export component CBuilderPane inherits VerticalLayout {
             }
             VerticalLayout {
                 row:8; col:2; alignment:start; spacing:10px;
-                Text { text:root.intro-summary==""?"Import a folder to view intro video groups.":root.intro-summary; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
+                Text { text:root.intro-summary==""?"No additional intro videos are available for this project.":root.intro-summary; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
                 Text { text:"Consumed intro clips move into this library's used/Project Name/."; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
             }
         }
@@ -234,7 +234,7 @@ export component CBuilderPane inherits VerticalLayout {
     }
     if root.page == 2: CBuilderSelectionPanel {
         images: root.image-keywords; videos: root.video-keywords; videos-enabled: root.videos-enabled;
-        intro-configured:root.intro-folder!="";intro-videos:root.intro-keywords;intro-summary:root.intro-selection-summary;
+        intro-configured:root.intro-count>0;intro-videos:root.intro-keywords;intro-summary:root.intro-selection-summary;
         intro-changed(keyword,selected,weight)=>{root.intro-keyword-changed(root.edited-profile,keyword,selected,weight);}
         equalize-intro=>{root.equalize-intro-keywords(root.edited-profile);}
         overall-video-ratio:root.overall-video-ratio; ratio-changed(value)=>{root.ratio-changed(value);}
@@ -274,7 +274,7 @@ export component CBuilderPane inherits VerticalLayout {
             spacing: 16px;
             Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; }
             Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; }
-            Param { label: "Video-only intro (0 = off)"; value <=> root.tune-intro; rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps; enabled: !root.busy && root.intro-max > 0; horizontal-stretch:1; }
+            Param { label: "Video-only intro (0 = off)"; value <=> root.tune-intro; rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps; enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0; horizontal-stretch:1; }
         }
         Text { text: "Shot duration range · seconds"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
         HorizontalLayout {
