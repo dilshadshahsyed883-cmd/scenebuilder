@@ -387,9 +387,83 @@ pub fn plan_profile(
     Ok((shots, summary))
 }
 
+/// Measure how much of a planned shot is covered by each narration keyword.
+/// A shot can span multiple transcript segments; the longest relevant overlap
+/// should win instead of whichever segment happens to contain its midpoint.
+fn overlapping_group_weights(shot: &Shot, alignment: &KeywordAlignment) -> BTreeMap<String, u128> {
+    let mut weights = BTreeMap::<String, u128>::new();
+    let shot_end = shot.end_us();
+    for segment in &alignment.segments {
+        let overlap_start = shot.start_us.max(segment.start_us);
+        let overlap_end = shot_end.min(segment.end_us);
+        let overlap_us = overlap_end.saturating_sub(overlap_start);
+        if overlap_us == 0 {
+            continue;
+        }
+        for keyword in &segment.groups {
+            let weight = weights.entry(keyword.clone()).or_default();
+            *weight = weight.saturating_add(u128::from(overlap_us));
+        }
+    }
+    weights
+}
+
+/// Rank candidates by timeline variety, prior use, trim waste and resolution.
+/// The seed only chooses between assets with identical quality, keeping rerolls
+/// deterministic without allowing a weaker asset to beat a better one.
+fn preferred_asset<'a>(
+    pool: &[&'a Asset],
+    shot: &Shot,
+    is_video: bool,
+    image_usage: &BTreeMap<String, usize>,
+    video_usage: &BTreeMap<String, usize>,
+    seed: u64,
+    shot_index: usize,
+) -> Option<&'a Asset> {
+    let mut ranked = pool.iter().map(|asset| {
+        let usage = if is_video {
+            video_usage.get(&asset.path).copied().unwrap_or(0)
+        } else {
+            image_usage.get(&asset.path).copied().unwrap_or(0)
+        };
+        let other_timeline_uses = usage.saturating_sub(
+            if asset.path == shot.asset.path { 1 } else { 0 }
+        );
+        let trim_waste_us = if is_video {
+            asset.duration
+                .filter(|duration| duration.is_finite() && *duration > 0.0)
+                .map(|duration| (duration * 1_000_000.0).round() as u64)
+                .unwrap_or(0)
+                .saturating_sub(shot.duration_us)
+        } else {
+            0
+        };
+        let pixels = u64::from(asset.width.unwrap_or(0))
+            .saturating_mul(u64::from(asset.height.unwrap_or(0)));
+        (*asset, other_timeline_uses, asset.used_count, trim_waste_us, pixels)
+    }).collect::<Vec<_>>();
+
+    ranked.sort_by(|left, right| {
+        left.1.cmp(&right.1)
+            .then_with(|| left.2.cmp(&right.2))
+            .then_with(|| left.3.cmp(&right.3))
+            .then_with(|| right.4.cmp(&left.4))
+            .then_with(|| left.0.path.cmp(&right.0.path))
+    });
+
+    let best = ranked.first()?;
+    let tied = ranked.iter().take_while(|row| {
+        row.1 == best.1 && row.2 == best.2 && row.3 == best.3 && row.4 == best.4
+    }).count();
+    let choice = (seed.wrapping_add((shot_index as u64).wrapping_mul(17)) % tied as u64) as usize;
+    Some(ranked[choice].0)
+}
+
 /// Reassign only the visual source of each already-planned shot. Shot timing,
 /// image/video mix, duration settings and the native timeline engine remain
 /// owned by the existing planner. Intro-library clips are never replaced.
+/// Matching is overlap-aware, and replacement assets are ranked for variety,
+/// prior use, trim efficiency and available resolution.
 pub fn align_shots(
     shots: &mut [Shot],
     assets: &[Asset],
@@ -399,12 +473,19 @@ pub fn align_shots(
 ) -> usize {
     let Some(selection) = profile.media_selection.as_ref() else { return 0; };
     let mut aligned = 0usize;
-    // Reserve every planned video, including future shots and pinned/intro shots.
-    // Counts also preserve any explicit repeats already present in the plan.
+
+    // Reserve the complete existing plan before replacing anything. This keeps
+    // future video shots protected and lets image ranking avoid needless repeats.
     let mut video_usage = BTreeMap::<String, usize>::new();
-    for shot in shots.iter().filter(|shot| shot.asset.kind == "video") {
-        *video_usage.entry(shot.asset.path.clone()).or_default() += 1;
+    let mut image_usage = BTreeMap::<String, usize>::new();
+    for shot in shots.iter() {
+        if shot.asset.kind == "video" {
+            *video_usage.entry(shot.asset.path.clone()).or_default() += 1;
+        } else if shot.asset.kind == "image" {
+            *image_usage.entry(shot.asset.path.clone()).or_default() += 1;
+        }
     }
+
     for (shot_index, shot) in shots.iter_mut().enumerate() {
         if profile.pins.iter().any(|pin| pin.start_us < shot.end_us()
             && pin.start_us.saturating_add(pin.duration_us) > shot.start_us) {
@@ -413,50 +494,86 @@ pub fn align_shots(
         if intro_assets.is_some_and(|pool| pool.iter().any(|asset| asset.path == shot.asset.path)) {
             continue;
         }
-        let midpoint = shot.start_us.saturating_add(shot.duration_us / 2);
-        let Some(segment) = alignment.segments.iter().find(|segment| {
-            midpoint >= segment.start_us && midpoint < segment.end_us
-        }) else { continue; };
+
         let is_video = shot.asset.kind == "video";
-        if is_video && !selection.videos_enabled { continue; }
+        if !is_video && shot.asset.kind != "image" {
+            continue;
+        }
+        if is_video && !selection.videos_enabled {
+            continue;
+        }
+
         let selected = if is_video { &selection.videos } else { &selection.images };
-        let mut candidates: Vec<(&String, u32, Vec<&Asset>)> = Vec::new();
-        for keyword in &segment.groups {
-            let Some(row) = selected.get(keyword).filter(|row| row.selected && row.weight > 0) else { continue; };
+        let group_weights = overlapping_group_weights(shot, alignment);
+        let mut candidates: Vec<(u128, Vec<&Asset>)> = Vec::new();
+
+        for (keyword, overlap_us) in group_weights {
+            let Some(row) = selected.get(&keyword).filter(|row| row.selected && row.weight > 0) else {
+                continue;
+            };
             let pool: Vec<&Asset> = assets.iter().filter(|asset| {
-                asset.keyword == *keyword && (asset.kind == "video") == is_video
+                asset.keyword == keyword
+                    && asset.kind == shot.asset.kind
                     && (!is_video || asset.path == shot.asset.path || !video_usage.contains_key(&asset.path))
                     && (!is_video || asset.duration.is_some_and(|duration| {
                         duration.is_finite() && duration * 1_000_000.0 + 1.0 >= shot.duration_us as f64
                     }))
             }).collect();
-            if !pool.is_empty() { candidates.push((keyword, row.weight, pool)); }
+            let group_weight = overlap_us.saturating_mul(u128::from(row.weight));
+            if group_weight > 0 && !pool.is_empty() {
+                candidates.push((group_weight, pool));
+            }
         }
-        let total: u64 = candidates.iter().map(|candidate| candidate.1 as u64).sum();
-        if total == 0 { continue; }
-        let mut roll = profile.seed.wrapping_add((shot_index as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15)) % total;
+
+        let total = candidates.iter().fold(0_u128, |sum, candidate| {
+            sum.saturating_add(candidate.0)
+        });
+        if total == 0 {
+            continue;
+        }
+        let mut roll = u128::from(
+            profile.seed.wrapping_add((shot_index as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15))
+        ) % total;
         let mut chosen = None;
         for candidate in &candidates {
-            if roll < candidate.1 as u64 { chosen = Some(candidate); break; }
-            roll -= candidate.1 as u64;
+            if roll < candidate.0 {
+                chosen = Some(candidate);
+                break;
+            }
+            roll -= candidate.0;
         }
-        let Some((_, _, pool)) = chosen else { continue; };
-        let asset_index = (profile.seed.wrapping_add(shot_index as u64 * 17) as usize) % pool.len();
-        let asset = (*pool[asset_index]).clone();
+        let Some((_, pool)) = chosen else { continue; };
+        let Some(asset) = preferred_asset(
+            pool, shot, is_video, &image_usage, &video_usage, profile.seed, shot_index
+        ) else {
+            continue;
+        };
+        let asset = asset.clone();
+
         if is_video {
             let source_us = (asset.duration.unwrap_or(0.0) * 1_000_000.0).round() as u64;
             let max_trim = source_us.saturating_sub(shot.duration_us);
-            shot.trim_us = if max_trim == 0 { 0 } else {
+            shot.trim_us = if max_trim == 0 {
+                0
+            } else {
                 profile.seed.wrapping_add(shot_index as u64 * 7919) % (max_trim + 1)
             };
         } else {
             shot.trim_us = 0;
         }
-        if is_video && asset.path != shot.asset.path {
-            let count = video_usage.get_mut(&shot.asset.path).expect("planned video reserved");
-            *count -= 1;
-            if *count == 0 { video_usage.remove(&shot.asset.path); }
-            *video_usage.entry(asset.path.clone()).or_default() += 1;
+
+        if asset.path != shot.asset.path {
+            if is_video {
+                let count = video_usage.get_mut(&shot.asset.path).expect("planned video reserved");
+                *count -= 1;
+                if *count == 0 { video_usage.remove(&shot.asset.path); }
+                *video_usage.entry(asset.path.clone()).or_default() += 1;
+            } else {
+                let count = image_usage.get_mut(&shot.asset.path).expect("planned image reserved");
+                *count -= 1;
+                if *count == 0 { image_usage.remove(&shot.asset.path); }
+                *image_usage.entry(asset.path.clone()).or_default() += 1;
+            }
         }
         shot.asset = asset;
         aligned += 1;
@@ -752,5 +869,109 @@ mod tests {
         assert_eq!(shots[0].asset.keyword,"Jalen Hurts");
         assert_eq!(shots[1].asset.keyword,"Generic");
     }
+    #[test]
+    fn alignment_uses_overlap_duration_when_a_shot_crosses_segment_boundaries() {
+        let source = asset("/generic.jpg", "Generic", "image", None);
+        let eagles = asset("/eagles.jpg", "Eagles", "image", None);
+        let cowboys = asset("/cowboys.jpg", "Cowboys", "image", None);
+        let assets = vec![source.clone(), eagles, cowboys];
+        let alignment = KeywordAlignment {
+            segments: vec![
+                SegmentKeywords { start_us:0, end_us:5_000_000,
+                    groups:BTreeSet::from(["Eagles".to_owned()]) },
+                // The midpoint falls inside this tiny unmatched segment.
+                SegmentKeywords { start_us:5_000_000, end_us:5_100_000,
+                    groups:BTreeSet::from(["Packers".to_owned()]) },
+                SegmentKeywords { start_us:5_100_000, end_us:10_000_000,
+                    groups:BTreeSet::from(["Cowboys".to_owned()]) },
+            ],
+            ..Default::default()
+        };
+        let mut profile = Profile::default();
+        let mut selection = MediaSelection::default();
+        selection.images.insert("Eagles".into(), KeywordSelection { selected:true, weight:50 });
+        selection.images.insert("Cowboys".into(), KeywordSelection { selected:true, weight:50 });
+        profile.media_selection = Some(selection);
+        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:10_000_000, trim_us:0 }];
+
+        assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
+        assert_eq!(shots[0].asset.keyword, "Eagles");
+    }
+
+    #[test]
+    fn alignment_prefers_less_used_assets_and_then_higher_resolution() {
+        let source = asset("/generic.jpg", "Generic", "image", None);
+        let mut previously_used_4k = asset("/eagles-used-4k.jpg", "Eagles", "image", None);
+        previously_used_4k.used_count = 4;
+        previously_used_4k.width = Some(3840);
+        previously_used_4k.height = Some(2160);
+        let mut fresh_720 = asset("/eagles-fresh-720.jpg", "Eagles", "image", None);
+        fresh_720.width = Some(1280);
+        fresh_720.height = Some(720);
+        let mut fresh_1080 = asset("/eagles-fresh-1080.jpg", "Eagles", "image", None);
+        fresh_1080.width = Some(1920);
+        fresh_1080.height = Some(1080);
+        let assets = vec![source.clone(), previously_used_4k, fresh_720, fresh_1080];
+        let alignment = KeywordAlignment {
+            segments:vec![SegmentKeywords { start_us:0, end_us:5_000_000,
+                groups:BTreeSet::from(["Eagles".to_owned()]) }],
+            ..Default::default()
+        };
+        let mut profile = Profile::default();
+        let mut selection = MediaSelection::default();
+        selection.images.insert("Eagles".into(), KeywordSelection { selected:true, weight:100 });
+        profile.media_selection = Some(selection);
+        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:5_000_000, trim_us:0 }];
+
+        assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
+        assert_eq!(shots[0].asset.path, "/eagles-fresh-1080.jpg");
+    }
+
+    #[test]
+    fn alignment_avoids_repeating_stills_when_another_matching_image_is_available() {
+        let source = asset("/generic.jpg", "Generic", "image", None);
+        let first = asset("/eagles-a.jpg", "Eagles", "image", None);
+        let second = asset("/eagles-b.jpg", "Eagles", "image", None);
+        let assets = vec![source.clone(), first, second];
+        let alignment = KeywordAlignment {
+            segments:vec![SegmentKeywords { start_us:0, end_us:8_000_000,
+                groups:BTreeSet::from(["Eagles".to_owned()]) }],
+            ..Default::default()
+        };
+        let mut profile = Profile::default();
+        let mut selection = MediaSelection::default();
+        selection.images.insert("Eagles".into(), KeywordSelection { selected:true, weight:100 });
+        profile.media_selection = Some(selection);
+        let mut shots = vec![
+            Shot { asset:source.clone(), start_us:0, duration_us:4_000_000, trim_us:0 },
+            Shot { asset:source, start_us:4_000_000, duration_us:4_000_000, trim_us:0 },
+        ];
+
+        assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 2);
+        assert_ne!(shots[0].asset.path, shots[1].asset.path);
+    }
+
+    #[test]
+    fn alignment_prefers_video_clips_that_need_less_trimming() {
+        let source = asset("/generic.mp4", "Generic", "video", Some(10.0));
+        let long = asset("/eagles-long.mp4", "Eagles", "video", Some(20.0));
+        let near = asset("/eagles-near.mp4", "Eagles", "video", Some(5.0));
+        let assets = vec![source.clone(), long, near];
+        let alignment = KeywordAlignment {
+            segments:vec![SegmentKeywords { start_us:0, end_us:4_000_000,
+                groups:BTreeSet::from(["Eagles".to_owned()]) }],
+            ..Default::default()
+        };
+        let mut profile = Profile::default();
+        let mut selection = MediaSelection::default();
+        selection.videos_enabled = true;
+        selection.videos.insert("Eagles".into(), KeywordSelection { selected:true, weight:100 });
+        profile.media_selection = Some(selection);
+        let mut shots = vec![Shot { asset:source, start_us:0, duration_us:4_000_000, trim_us:0 }];
+
+        assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
+        assert_eq!(shots[0].asset.path, "/eagles-near.mp4");
+    }
+
 }
 
