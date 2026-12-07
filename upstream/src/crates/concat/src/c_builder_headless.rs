@@ -323,6 +323,7 @@ pub struct Snapshot {
     duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
     analysis:Option<crate::c_builder_intelligence::NarrationAnalysis>,
+    alignment:Option<crate::c_builder_intelligence::KeywordAlignment>,
     music_source:Value,
 }
 impl Snapshot {
@@ -383,11 +384,15 @@ impl Snapshot {
             story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,project_intro_revision,&music_source,c_builder::BackgroundMusicSettings::default(),c_builder::random_seed()
         ])).map_err(err)?));
         let analysis=crate::c_builder_intelligence::load_for_audio(&narration,duration)?;
+        // Match once during inspection and retain the immutable result for the
+        // generation request; large narration sidecars should not be rescanned.
+        let alignment=analysis.as_ref().map(|parsed|
+            crate::c_builder_intelligence::match_assets(parsed,&normal.assets));
         let mut profile=Profile::default();
-        crate::c_builder_intelligence::prepare_profile(&mut profile,&normal.assets,analysis.as_ref(),30)?;
+        crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,alignment.as_ref(),30)?;
         let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
-            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,analysis,music_source};
+            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,analysis,alignment,music_source};
         let page=s.page(0)?;Ok((Some(s),page))
     }
     pub fn story(&self)->&str{&self.story}
@@ -429,7 +434,8 @@ impl Snapshot {
         let (value,hash)=transcript(&self.json_path)?;if hash!=self.transcript_hash{return Err("Narration JSON changed; inspect again".into());}
         if validate_supporting_json(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned{return Err("Supporting JSON changed; inspect again".into());}
         let mut p=profile.unwrap_or_else(||self.profile.clone());
-        let alignment=crate::c_builder_intelligence::prepare_profile(&mut p,&self.assets,self.analysis.as_ref(),30)?;
+        let alignment=self.alignment.clone();
+        crate::c_builder_intelligence::prepare_profile_with_alignment(&mut p,alignment.as_ref(),30)?;
         let (p,selected)=intro_plan(p,self.duration,seconds,ids,&self.intros)?;
         let (base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
         verify_pools(&base,p.video_intro_seconds,&selected,&self.assets)?;
