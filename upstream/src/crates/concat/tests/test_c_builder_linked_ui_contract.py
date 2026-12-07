@@ -19,6 +19,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         cls.builder_home = (SRC / "studio/c_builder_home.rs").read_text(encoding="utf-8")
         cls.intelligence = (SRC / "c_builder_intelligence.rs").read_text(encoding="utf-8")
         cls.headless = (SRC / "c_builder_headless.rs").read_text(encoding="utf-8")
+        cls.used = (SRC / "c_builder_used.rs").read_text(encoding="utf-8")
 
     def test_c_builder_remains_home_only_and_keeps_output_actions(self):
         self.assertIn("CBuilderPane {", self.home)
@@ -165,6 +166,9 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('c_builder_load_project_intro(&intro_library,&project_intro_name)', self.lib)
         self.assertIn('c_builder_project_intro_available(&root,&project_name)', self.lib)
         self.assertIn('intro off', self.lib.lower())
+        finish_intro = self.used.split("fn finish_kind(", 1)[1].split("pub fn finish_libraries", 1)[0]
+        self.assertIn("scan_project_intro(library,&project_name,cache", finish_intro)
+        self.assertNotIn("scan_intro(library,cache", finish_intro)
         self.assertIn('project_intro.as_ref()', self.lib)
         self.assertIn('project-intro-available', self.pane)
         self.assertIn('cb-project-intro-available', self.editor)

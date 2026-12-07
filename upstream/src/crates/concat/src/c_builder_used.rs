@@ -415,12 +415,18 @@ fn finish_kind(library:&Path,project:&Path,consumed:&[PathBuf],cache:&Path,cance
     if let Ok(report)=&result{
         let names:Vec<_>=report.entries.iter().map(|e|e.original.to_string_lossy().into_owned()).collect();
         if let Err(e)=crate::c_builder::mark_used(cache,&names){warnings.push(e);}
-        let scan=if intro{crate::c_builder::scan_intro(library,cache,|_,_|{})}else{crate::c_builder::scan(library,cache,|_,_|{})};
+        let scan=if intro{
+            let project_name=project.file_name().unwrap_or_default().to_string_lossy();
+            crate::c_builder::scan_project_intro(library,&project_name,cache,|_,_|{})
+        }else{
+            crate::c_builder::scan(library,cache,|_,_|{}).map(Some)
+        };
         match scan {
-            Ok(report)=>{
+            Ok(Some(report))=>{
                 if !report.failures.is_empty(){warnings.push(format!("{} remaining media could not be refreshed: {}",report.failures.len(),report.failures.join("; ")));}
                 refresh=Some(report);
             },
+            Ok(None)=>{},
             Err(e)=>warnings.push(e),
         }
     }
