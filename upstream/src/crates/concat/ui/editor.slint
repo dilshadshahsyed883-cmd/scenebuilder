@@ -121,6 +121,7 @@ export global Editor {
     in-out property <string> cb-readiness-message;
     in-out property <string> cb-project-name;
     in-out property <bool> cb-project-intro-available;
+    in-out property <bool> cb-intro-enabled:true;
     in-out property <bool> cb-intro-automatic-duration:true;
     in-out property <string> cb-intro-manual-duration:"0";
     in-out property <string> cb-intro-min-clip-seconds:"2";
@@ -128,7 +129,7 @@ export global Editor {
     in-out property <float> cb-intro-narration-duration:0;
     in-out property <float> cb-intro-auto-duration:0;
     in-out property <bool> cb-intro-settings-saved:true;
-    callback cb-intro-settings-changed(automatic-duration:bool, manual-duration:string,
+    callback cb-intro-settings-changed(enabled:bool, automatic-duration:bool, manual-duration:string,
         min-clip-seconds:string, max-clip-seconds:string);
     in-out property <string> cb-name-save-status;
     in-out property <string> cb-name-preview;
