@@ -1,3 +1,4 @@
+# Retry trigger: the stale lib.rs source-contract assertion has been corrected.
 name: One-time main C Builder verification and EXE build
 
 on:
