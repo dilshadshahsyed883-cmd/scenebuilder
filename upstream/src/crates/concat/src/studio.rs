@@ -14679,9 +14679,12 @@ impl Studio {
         // Use the same deterministic planner as generation so each group reports
         // the number of timeline shots it is expected to supply, not its weight.
         let mut required_by_group=HashMap::<String,usize>::new();
-        if let Ok((shots,_))=crate::c_builder::plan_profile(&self.c_builder.assets,self.c_builder.duration,"","",&effective) {
-            for shot in shots.into_iter().filter(|shot|(shot.asset.kind=="video")==video) {
-                *required_by_group.entry(shot.asset.keyword).or_default()+=1;
+        let duration=self.c_builder.duration.filter(|value|value.is_finite()&&*value>0.0);
+        if let Some(duration)=duration {
+            if let Ok((shots,_))=crate::c_builder::plan_profile(&self.c_builder.assets,duration,"","",&effective) {
+                for shot in shots.into_iter().filter(|shot|(shot.asset.kind=="video")==video) {
+                    *required_by_group.entry(shot.asset.keyword).or_default()+=1;
+                }
             }
         }
         let selections=if video{&selection.videos}else{&selection.images};
