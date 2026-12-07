@@ -8,12 +8,37 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, PathBuf}, collections::BTreeSet, io::Read, time::UNIX_EPOCH};
 
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
+
+#[cfg(windows)]
+fn same_path(a: &Path, b: &Path) -> bool {
+    fn normalized(path: &Path) -> String {
+        let raw = path.to_string_lossy().replace('/', "\\");
+        let raw = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        raw.trim_end_matches('\\').to_lowercase()
+    }
+    normalized(a) == normalized(b)
+}
+#[cfg(not(windows))]
+fn same_path(a: &Path, b: &Path) -> bool { a == b }
+
 fn direct_dir(parent: &Path, name: &str) -> Result<PathBuf,String> {
+    // Windows paths are case-insensitive by default, but Path equality is not.
+    // Compare canonical paths with Windows semantics to avoid rejecting a
+    // legitimate Desktop library solely because component casing differs.
+    let parent = parent.canonicalize().map_err(err)?;
     let path = parent.join(name);
+    let metadata = fs::symlink_metadata(&path).map_err(err)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("Shared folder must be a real directory, not a link: {}", path.display()));
+    }
     let actual = path.canonicalize().map_err(err)?;
-    if !actual.is_dir() || actual.parent() != Some(parent)
-        || !actual.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) {
-        return Err(format!("Unsafe or redirected shared folder: {name}"));
+    let direct_child = actual.parent().is_some_and(|actual_parent| same_path(actual_parent, &parent));
+    let expected_name = actual.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name));
+    if !actual.is_dir() || !direct_child || !expected_name {
+        return Err(format!(
+            "Unsafe or redirected shared folder: {name} (resolved to {}; expected a direct child of {})",
+            actual.display(), parent.display()
+        ));
     }
     Ok(actual)
 }
@@ -782,6 +807,14 @@ mod tests{
             "duration":if kind=="video"{Some(30.)}else{None},"width":1920,"height":1080,
             "frame_rate":30.,"frame_rate_fraction":"30/1","video_codec":"h264","audio_codec":null,
             "has_audio":false,"used_count":0})).unwrap()
+    }
+    #[test] fn shared_library_folder_accepts_a_real_direct_child() {
+        let scratch=Scratch::create().unwrap();
+        let desktop=scratch.0.canonicalize().unwrap();
+        let library=desktop.join("Scene builder");
+        fs::create_dir(&library).unwrap();
+        let resolved=direct_dir(&desktop,"Scene builder").unwrap();
+        assert!(same_path(&resolved,&library.canonicalize().unwrap()));
     }
     #[test] fn legacy_project_references_are_detected_without_moving_files(){
         let scratch=Scratch::create().unwrap();
