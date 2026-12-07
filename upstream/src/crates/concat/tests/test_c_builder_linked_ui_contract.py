@@ -149,7 +149,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('studio.builder_preview_close()',self.lib)
 
     def test_video_only_intro_is_wired(self):
-        self.assertIn('Param { label: "Video-only intro (0 = off)"', self.pane)
+        self.assertIn('Param { label: "Main narration video-only intro (0 = off)"', self.pane)
         self.assertIn('Math.floor(root.narration-duration / 3)', self.pane)
         self.assertIn('root.tune-closing, root.tune-intro,', self.pane)
         self.assertIn('plan-intro: Editor.cb-plan-intro', self.home)
