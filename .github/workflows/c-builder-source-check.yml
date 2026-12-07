@@ -351,7 +351,7 @@ jobs:
 
   native-test-matrix:
     needs: plan-native-tests
-    if: ${{ needs.plan-native-tests.result == 'success' }}
+    if: ${{ always() && needs.plan-native-tests.result == 'success' }}
     name: Native verification — ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
