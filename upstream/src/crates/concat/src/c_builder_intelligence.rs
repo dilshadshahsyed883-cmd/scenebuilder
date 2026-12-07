@@ -764,17 +764,20 @@ pub fn align_shots(
         if intro_assets.is_some_and(|pool| pool.iter().any(|asset| asset.path == shot.asset.path)) {
             continue;
         }
-        previous_keyword = Some(shot.asset.keyword.clone());
+        let current_keyword=shot.asset.keyword.clone();
         if profile.pins.iter().any(|pin| pin.start_us < shot.end_us()
             && pin.start_us.saturating_add(pin.duration_us) > shot.start_us) {
+            previous_keyword=Some(current_keyword.clone());
             continue;
         }
 
         let is_video = shot.asset.kind == "video";
         if !is_video && shot.asset.kind != "image" {
+            previous_keyword=Some(current_keyword.clone());
             continue;
         }
         if is_video && !selection.videos_enabled {
+            previous_keyword=Some(current_keyword.clone());
             continue;
         }
 
@@ -812,6 +815,7 @@ pub fn align_shots(
             sum.saturating_add(adjusted)
         });
         if total == 0 {
+            previous_keyword=Some(current_keyword.clone());
             continue;
         }
         let mut roll = u128::from(
@@ -828,10 +832,14 @@ pub fn align_shots(
             }
             roll -= weight;
         }
-        let Some((_, _, pool)) = chosen else { continue; };
+        let Some((_, _, pool)) = chosen else {
+            previous_keyword=Some(current_keyword.clone());
+            continue;
+        };
         let Some(asset) = preferred_asset(
             pool, shot, is_video, &image_usage, &video_usage, profile.seed, shot_index
         ) else {
+            previous_keyword=Some(current_keyword.clone());
             continue;
         };
         let asset = asset.clone();
