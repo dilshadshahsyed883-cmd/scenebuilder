@@ -71,22 +71,28 @@ fn transcript_rows(value: &Value) -> Option<&Vec<Value>> {
 /// Canonical parser and validator for every C Builder narration-JSON consumer.
 /// The sidecar is optional; when present, every row must pass the same validation.
 pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<NarrationAnalysis>, String> {
+    load_from_json_path(&audio.with_extension("json"), duration_seconds)
+}
+
+/// Load a reusable narration transcript JSON selected independently of the
+/// audio filename. Both automatic sidecars and explicit selections share the
+/// same canonical validation and matching parser.
+pub fn load_from_json_path(json_path: &Path, duration_seconds: f64) -> Result<Option<NarrationAnalysis>, String> {
     if !duration_seconds.is_finite() || duration_seconds <= 0.0 || duration_seconds > 86_400.0 {
         return Err("Narration duration is outside the supported range".into());
     }
-    let json_path = audio.with_extension("json");
-    let metadata = match fs::symlink_metadata(&json_path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let metadata = match fs::symlink_metadata(json_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err("Selected narration JSON was not found".into()),
         Err(error) => return Err(format!("Could not inspect narration JSON: {error}")),
         Ok(metadata) => metadata,
     };
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err("Narration JSON must be a regular file beside its audio".into());
+        return Err("Narration JSON must be a regular, non-symlink file".into());
     }
     if metadata.len() > 16 * 1024 * 1024 {
         return Err("Narration JSON exceeds the 16 MiB processing limit".into());
     }
-    let bytes = fs::read(&json_path).map_err(|error| format!("Could not read narration JSON: {error}"))?;
+    let bytes = fs::read(json_path).map_err(|error| format!("Could not read narration JSON: {error}"))?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Narration JSON is invalid: {error}"))?;
     let duration_us = (duration_seconds * 1_000_000.0).round() as u64;
