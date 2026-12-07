@@ -54,7 +54,8 @@ fn time_us(row: &Value, seconds_key: &str, millis_key: &str, duration_us: u64) -
         return (value <= duration_us as f64 / 1000.0 + 1.0)
             .then(|| (value * 1000.0).round().min(duration_us as f64) as u64);
     }
-    let seconds = row.get(seconds_key)?.as_f64()?;
+    let seconds_name=format!("{seconds_key}Seconds");
+    let seconds = row.get(&seconds_name).or_else(||row.get(seconds_key))?.as_f64()?;
     (seconds.is_finite() && seconds >= 0.0 && seconds * 1_000_000.0 <= duration_us as f64 + 1000.0)
         .then(|| (seconds * 1_000_000.0).round().min(duration_us as f64) as u64)
 }

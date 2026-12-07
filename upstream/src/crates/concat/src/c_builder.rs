@@ -2557,6 +2557,8 @@ pub struct State {
     pub intro_scanning:bool,
     pub keyword_summary: String,
     pub narration: String,
+    /// File identity captured when narration is selected; generation rejects later replacement.
+    pub narration_audio_stamp: Option<(u64,u64)>,
     /// Optional reusable transcript JSON selected independently of the audio file.
     pub narration_json: String,
     pub duration: Option<f64>,

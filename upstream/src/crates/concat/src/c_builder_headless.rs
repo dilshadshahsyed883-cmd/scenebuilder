@@ -169,10 +169,8 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
     }
     Ok(rows.len())
 }
-fn supporting_placements(value:&Value,folder:Option<&Path>,assets:&[Asset])->Result<Vec<c_builder::SupportingPlacement>,String>{
+fn supporting_placements(value:&Value,duration:f64,folder:Option<&Path>,assets:&[Asset])->Result<Vec<c_builder::SupportingPlacement>,String>{
     if crate::c_builder_input::is_v2(value) {
-        let duration=value["narration"]["durationSeconds"].as_f64()
-            .ok_or("V2 input is missing narration.durationSeconds")?;
         return crate::c_builder_input::resolve_v2(value,duration,folder,assets)
             .map(|clips|clips.into_iter().map(|clip|c_builder::SupportingPlacement{
                 asset:clip.asset,media_filename:clip.media_filename,
@@ -274,8 +272,9 @@ fn opening(v:&Value, duration:f64)->Result<Value,String>{
     let max=(duration/3.0).floor().min(120.0);
     let mut out=Vec::new();let mut previous=0.0;let mut chars=0;
     for row in rows {
-        let time=|seconds:&str,millis:&str|row.get(seconds).and_then(Value::as_f64)
-            .or_else(||row.get(millis).and_then(Value::as_f64).map(|v|v/1000.0));
+        let time=|seconds:&str,millis:&str|{let seconds_name=format!("{seconds}Seconds");
+            row.get(&seconds_name).and_then(Value::as_f64).or_else(||row.get(seconds).and_then(Value::as_f64))
+                .or_else(||row.get(millis).and_then(Value::as_f64).map(|v|v/1000.0))};
         let start=time("start","startMs").ok_or("Missing segment start")?;
         let end=time("end","endMs").ok_or("Missing segment end")?;
         if !start.is_finite()||!end.is_finite()||start<previous||end<=start||end>duration+2.0 {
@@ -462,6 +461,8 @@ pub struct Snapshot {
     alignment:Option<crate::c_builder_intelligence::KeywordAlignment>,
     rules_signature:String,
     music_source:Value,
+    timeline_ready:bool,
+    readiness_issues:Vec<String>,
 }
 impl Snapshot {
     pub fn inspect(desktop:&Path,story:Option<&str>)->Result<(Option<Self>,Value),String>{
@@ -554,9 +555,23 @@ impl Snapshot {
         } else {
             crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,None,30)?;
         }
+        let mut readiness_issues=Vec::new();
+        let intro_pool=(!intros.is_empty()).then_some(intros.as_slice());
+        match crate::c_builder_intelligence::plan_profile(&normal.assets,intro_pool,duration,"","",&profile,alignment.as_ref()){
+            Ok((base,_))=>{
+                let input_value=crate::c_builder_input::transcript_payload(&transcript(&json_path)?.0);
+                let placements=supporting_placements(&input_value,duration,supporting.as_deref(),&supporting_assets)?;
+                if !placements.is_empty(){
+                    if let Err(error)=c_builder::assemble_supporting_clips(&base,duration,&placements){readiness_issues.push(error);}
+                }
+            },
+            Err(error)=>readiness_issues.push(error),
+        }
+        let timeline_ready=readiness_issues.is_empty();
         let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
-            assets:normal.assets,intros,intro_settings,revision,failures:failures+supporting_failures+normal.failures.len(),profile,alignment,rules_signature,music_source};
+            assets:normal.assets,intros,intro_settings,revision,failures:failures+supporting_failures+normal.failures.len(),profile,alignment,rules_signature,music_source,
+            timeline_ready,readiness_issues};
         let page=s.page(0)?;Ok((Some(s),page))
     }
     pub fn story(&self)->&str{&self.story}
@@ -577,7 +592,8 @@ impl Snapshot {
             "supportingImages":self.supporting_assets.iter().filter(|a|a.kind=="image").count(),
             "supportingVideos":self.supporting_assets.iter().filter(|a|a.kind=="video").count(),
             "maxIntroSeconds":(self.duration/3.0).floor(),"opening":self.opening,
-            "normalization":self.normalization,"timelineGenerationReady":true,
+            "normalization":self.normalization,"timelineGenerationReady":self.timeline_ready,
+            "readinessIssues":self.readiness_issues,
             "projectIntro":self.project_intro.as_ref().map(|intro|json!({
                 "durationSeconds":intro.duration(),"automaticDurationSeconds":intro.automatic_duration,
                 "videoCount":intro.clips.iter().map(|clip|clip.asset.path.as_str()).collect::<BTreeSet<_>>().len(),
@@ -591,6 +607,7 @@ impl Snapshot {
     }
     pub fn generate(&self,revision:&str,seconds:u32,ids:&[usize],profile:Option<Profile>,music_settings:Option<c_builder::BackgroundMusicSettings>)->Result<Value,String>{
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
+        if !self.timeline_ready{return Err(format!("Timeline is not ready: {}",self.readiness_issues.join("; ")));}
         let library=self.media.parent().ok_or("Media library has no parent folder")?;
         if crate::c_builder::load_project_intro_settings(library)?!=self.intro_settings {
             return Err("Project intro settings changed; inspect again".into());
@@ -618,15 +635,15 @@ impl Snapshot {
         let (p,selected)=intro_plan(p,self.duration,seconds,ids,&self.intros)?;
         let (base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
         verify_pools(&base,p.video_intro_seconds,&selected,&self.assets)?;
-        let placements=supporting_placements(&value,self.supporting.as_deref(),&self.supporting_assets)?;
+        let placements=supporting_placements(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?;
         let assembly=if placements.is_empty(){None}else{Some(c_builder::assemble_supporting_clips(&base,self.duration,&placements)?)};
         let shots=assembly.as_ref().map(|a|a.shots.as_slice()).unwrap_or(base.as_slice());
         let summary=assembly.as_ref().map_or(base_summary.clone(),|a|format!("{base_summary}\nSupporting clips: {}; added {:.2}s; main section {:.2}s.",a.placements.len(),a.supporting_duration_us() as f64/1e6,a.total_duration_us as f64/1e6));
-        let protected=existing_sources(&self.desktop)?;if shots.iter().any(|s|protected.contains(Path::new(&s.asset.path))){return Err("Selected media is already used by another project".into());}
+        let protected=existing_sources(&self.desktop,None)?;if shots.iter().any(|s|protected.contains(Path::new(&s.asset.path))){return Err("Selected media is already used by another project".into());}
         let library=direct_dir(&self.desktop,"Scene builder")?;let output=library.join("Projects");
         match fs::create_dir(&output){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(err(e))}
         let output=direct_dir(&library,"Projects")?;
-        let prepared=PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,input:self.json_path.clone(),transcript_hash:hash};
+        let prepared=PreparedNarration{audio_stamp:self.audio_stamp,portable:portable_narration(value,self.duration)?,input:self.json_path.clone(),transcript_hash:hash,duration:self.duration};
         let source_clip_id=c_builder::main_narration_clip_id(shots.len(),self.project_intro.as_ref());
         let total=self.duration+assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6);
         let music=if music_settings.enabled{c_builder::load_shared_background_music(&self.desktop)?}else{None};
@@ -721,7 +738,7 @@ pub(crate) fn supporting_library_for_audio(media_folder:&Path,narration:&Path)->
      assets.retain(|asset|!protected.contains(Path::new(&asset.path)));
      for asset in &assets { assert_asset(asset, &folder)?; }
      validate_supporting_json(&value, duration, Some(&folder), &assets)?;
-     let placements = supporting_placements(&value, Some(&folder), &assets)?;
+     let placements = supporting_placements(&value, duration, Some(&folder), &assets)?;
      if placements.is_empty() { return Ok(None); }
      Ok(Some(c_builder::assemble_supporting_clips(main_shots, duration, &placements)?))
  }
@@ -773,13 +790,13 @@ mod tests{
         fs::create_dir_all(&old).unwrap();
         let media=desktop.join("old.jpg");fs::write(&media,b"legacy").unwrap();
         fs::write(old.join("concat.json"),serde_json::to_vec(&json!({"media":[{"path":media}]})).unwrap()).unwrap();
-        assert!(existing_sources(&desktop).unwrap().contains(&media.canonicalize().unwrap()));
+        assert!(existing_sources(&desktop,None).unwrap().contains(&media.canonicalize().unwrap()));
         assert!(media.is_file());
         let current=desktop.join("Scene builder").join("Projects").join("current");
         fs::create_dir_all(&current).unwrap();
         let new_media=desktop.join("new.jpg");fs::write(&new_media,b"new").unwrap();
         fs::write(current.join("concat.json"),serde_json::to_vec(&json!({"media":[{"path":new_media}]})).unwrap()).unwrap();
-        let protected=existing_sources(&desktop).unwrap();
+        let protected=existing_sources(&desktop,None).unwrap();
         assert!(protected.contains(&media.canonicalize().unwrap()));
         assert!(protected.contains(&new_media.canonicalize().unwrap()));
     }

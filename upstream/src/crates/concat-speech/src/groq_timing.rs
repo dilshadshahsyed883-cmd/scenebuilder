@@ -233,7 +233,8 @@ fn import_segments(value:&Value,duration:u64)->Result<Value,String>{
                 return (value.is_finite()&&value>=0.0&&value<=duration as f64+0.5)
                     .then(||value.round().min(duration as f64) as u64);
             }
-            let s=row.get(seconds)?.as_f64()?;
+            let seconds_name=format!("{seconds}Seconds");
+            let s=row.get(&seconds_name).or_else(||row.get(seconds))?.as_f64()?;
             (s.is_finite()&&s>=0.0&&s*1000.0<=duration as f64+0.5).then(||(s*1000.0).round() as u64)
         };
         let start=ms("start","startMs").ok_or("Missing segment start")?;

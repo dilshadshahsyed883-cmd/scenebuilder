@@ -178,7 +178,7 @@ fn placement_anchor(
                 .ok_or_else(|| format!("Clip {clip_id}: referenced segment has no valid {edge} time"))?
         }
         "after_word" | "before_word" => {
-            let index = placement.get("wordIndex").and_then(Value::as_u64)
+            let index = placement.get("wordIndex").or_else(||placement.get("afterWordIndex")).and_then(Value::as_u64)
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or_else(|| format!("Clip {clip_id}: {kind} requires a zero-based wordIndex"))?;
             let words = words.ok_or_else(|| format!("Clip {clip_id}: word-level placement requires narration.words"))?;
