@@ -1,3 +1,4 @@
+# Retry only failed Slint source compile plus outstanding native tests; planner and UI suites stay skipped.
 # Cancel obsolete pre-fix verification so fixed-main run can proceed.
 # Retry on the fixed main commit; UI contract tests already passed and are intentionally skipped.
 # Retry trigger: run only the three failed UI contract methods; preserve the 11 passed methods.
@@ -33,3 +34,4 @@ jobs:
       ui_test_filter: skip
 
       native_test_filter: all
+      focused_source_filter: slint

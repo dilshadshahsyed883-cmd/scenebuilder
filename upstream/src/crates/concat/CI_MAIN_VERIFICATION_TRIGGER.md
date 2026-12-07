@@ -1,1 +1,1 @@
-Temporary trigger marker for one-time main-branch C Builder and MCP verification. Updated to replace the obsolete pre-fix run with fixed-main verification; remove after successful verification and EXE build.
+Temporary trigger marker for one-time main-branch C Builder and MCP verification. Updated to rerun only Slint source compilation plus outstanding native checks; remove after verification and EXE build.
