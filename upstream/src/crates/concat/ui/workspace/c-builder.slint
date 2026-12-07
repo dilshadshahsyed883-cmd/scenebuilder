@@ -150,6 +150,7 @@ export component CBuilderPane inherits VerticalLayout {
     callback import-folder();
     callback refresh-folder();
     callback choose-narration();
+    callback choose-narration-json();
     callback generate-project(name: string, image-weights: string, video-weights: string, coverage: int, profile: string);
 
     changed profile => { root.edited-profile = root.profile; }
@@ -231,6 +232,7 @@ export component CBuilderPane inherits VerticalLayout {
         HorizontalLayout {
             spacing: 8px;
             Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
+            Button { label: "Select JSON"; enabled: !root.busy && root.narration != ""; clicked => { root.choose-narration-json(); } }
             Text { text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
                 color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; }
             VerticalLayout {
