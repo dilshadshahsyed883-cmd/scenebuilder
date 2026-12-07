@@ -1,0 +1,54 @@
+name: Main C Builder targeted contract retry, parallel verification and EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/main-cbuilder-parallel-retry.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-cbuilder-parallel-retry
+  cancel-in-progress: true
+
+jobs:
+  retry-failed-contract:
+    name: Retry only failed intro scan UI contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the previously failing contract test only
+        run: |
+          python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py \
+            CBuilderLinkedUiContracts.test_intro_scan_is_background_only
+
+  parallel-verification:
+    name: Five-runner parallel native verification
+    needs: [retry-failed-contract]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/c-builder-source-check.yml
+    with:
+      native_only: true
+      native_stages: compile,mcp,builder,features,gui
+      full_native_check: true
+      targeted_only: false
+      ui_test_filter: skip
+      native_test_filter: all
+      focused_source_filter: skip
+
+  windows-exe:
+    name: Build Windows EXE only after every verification job passes
+    needs: [retry-failed-contract, parallel-verification]
+    if: ${{ github.ref == 'refs/heads/main' && needs.retry-failed-contract.result == 'success' && needs.parallel-verification.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/concat-windows-exe-engine.yml
+    with:
+      build_gpu: false
+      exe_only: true
