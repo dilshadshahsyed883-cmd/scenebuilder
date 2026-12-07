@@ -1539,8 +1539,38 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         }
         studio.c_builder.intro_settings=settings;
         studio.c_builder.intro_settings_saved=true;
-        let root=std::path::PathBuf::from(&studio.c_builder.intro_folder);
-        if !root.as_os_str().is_empty(){c_builder_intro_scan(studio,root);}
+        studio.c_builder.preview.clear();
+        studio.c_builder.preview_shots.clear();
+        studio.c_builder.preview_plan_key.clear();
+        let narration_duration=studio.c_builder.project_intro_narration_duration;
+        let automatic_duration=if narration_duration>0.0 {
+            narration_duration
+        } else {
+            studio.c_builder.intro_assets.iter()
+                .filter_map(|asset|asset.duration)
+                .filter(|duration|duration.is_finite()&&*duration>=0.25)
+                .map(|duration|duration.clamp(settings.min_clip_seconds,settings.max_clip_seconds))
+                .sum()
+        };
+        studio.c_builder.project_intro_auto_duration=automatic_duration;
+        let target_duration=if settings.automatic_duration||settings.manual_duration_seconds<=0.0 {
+            automatic_duration
+        } else {
+            settings.manual_duration_seconds.max(narration_duration)
+        };
+        let valid_assets=studio.c_builder.intro_assets.iter()
+            .filter(|asset|asset.duration.is_some_and(|duration|duration.is_finite()&&duration>=0.25))
+            .cloned().collect::<Vec<_>>();
+        studio.c_builder.project_intro_clip_count=if studio.c_builder.project_intro_available&&target_duration>0.0 {
+            c_builder::plan_project_intro_clips(&valid_assets,target_duration,settings)
+                .map(|segments|segments.len()).unwrap_or(0)
+        } else { 0 };
+        if studio.c_builder.project_intro_available {
+            studio.c_builder.intro_status=format!(
+                "Project intro timing saved: {} segments · {:.2}s total.",
+                studio.c_builder.project_intro_clip_count,target_duration
+            );
+        }
     }));
 
     // ── the bin ──
