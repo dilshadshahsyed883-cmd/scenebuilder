@@ -457,6 +457,7 @@ impl Snapshot {
         let (value,hash)=transcript(&self.json_path)?;if hash!=self.transcript_hash{return Err("Narration JSON changed; inspect again".into());}
         if validate_supporting_json(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned{return Err("Supporting JSON changed; inspect again".into());}
         let explicit_profile=profile.is_some();
+        let explicit_selection=profile.as_ref().is_some_and(|value|value.media_selection.is_some());
         let mut p=profile.unwrap_or_else(||self.profile.clone());
         let alignment=self.alignment.clone();
         crate::c_builder_intelligence::prepare_profile_with_alignment(&mut p,alignment.as_ref(),30)?;
@@ -498,7 +499,7 @@ impl Snapshot {
             .map(|root|(root.clone(),support.clone(),archive_cache.0.join("supporting-cache.json")));
         // Explicit MCP profile submissions are user corrections. Learn them
         // only after the native project has been written successfully.
-        let learning_rules_error=if explicit_profile {
+        let learning_rules_error=if explicit_profile && explicit_selection {
             if let Some(selection)=p.media_selection.as_ref() {
                 let mut learned_state=crate::c_builder::State {
                     learned_image_rules:current_rules.images,
@@ -528,7 +529,7 @@ impl Snapshot {
             "supportingDurationSeconds":assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6),
             "supportingClipCount":assembly.as_ref().map_or(0,|a|a.placements.len()),"shotCount":shots.len(),"summary":summary,
             "verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,"usedMediaExpectedCount":expected,"usedMediaError":used_media_error,
-            "learningRulesSaved":learning_rules_error.is_none()&&explicit_profile,
+            "learningRulesSaved":learning_rules_error.is_none()&&explicit_profile&&explicit_selection,
             "learningRulesError":learning_rules_error}))
     }
 
