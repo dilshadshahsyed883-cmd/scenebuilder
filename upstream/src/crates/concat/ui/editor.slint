@@ -88,22 +88,7 @@ export global Editor {
 
     // C Builder lives alongside the ordinary Concat media bin.
     in-out property <string> cb-media-folder;
-    in-out property <string> cb-intro-folder;
     in-out property <int> cb-intro-count;
-    in-out property <int> cb-intro-probed;
-    in-out property <int> cb-intro-reused;
-    in-out property <string> cb-intro-summary;
-    in-out property <string> cb-intro-status;
-    in-out property <int> cb-intro-scan-done;
-    in-out property <int> cb-intro-scan-total;
-    in-out property <bool> cb-intro-scanning;
-    in-out property <[CBuilderKeywordData]> cb-intro-keywords;
-    in-out property <string> cb-intro-selection-summary;
-    callback cb-import-intro-folder();
-    callback cb-refresh-intro-folder();
-    callback cb-clear-intro-folder();
-    callback cb-intro-keyword-changed(json:string,keyword:string,selected:bool,weight:int);
-    callback cb-equalize-intro-keywords(json:string);
     in-out property <bool> cb-music-enabled:true;
     in-out property <float> cb-music-normal-volume:15;
     in-out property <float> cb-music-supporting-volume:5;
