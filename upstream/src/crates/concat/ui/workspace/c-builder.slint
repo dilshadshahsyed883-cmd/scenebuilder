@@ -61,8 +61,8 @@ component ReadinessChip inherits Rectangle {
     background: root.complete ? Theme.accent-soft : transparent;
     Text {
         x: 8px;
-        y: (parent.height-self.height)/2;
-        width: parent.width-16px;
+        y: (parent.height - self.height) / 2 * 1px;
+        width: parent.width - 16px;
         text: root.label;
         color: root.complete ? Theme.accent : Theme.fg-muted;
         font-size: Theme.fs-sm;
