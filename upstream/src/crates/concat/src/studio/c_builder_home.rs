@@ -76,7 +76,8 @@ impl Studio {
                 }
                 self.cb_pending_used=None;
                 // Archival changes the available media groups even without a
-                // full rescan. Rebuild automatic matches on a worker, preserving GUI/MCP edits.
+                // full rescan. Refresh shared rules before rebuilding automatic matches.
+                self.refresh_c_builder_learned_rules();
                 self.c_builder.invalidate_narration_matching();
                 let mut base_status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
                     report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
