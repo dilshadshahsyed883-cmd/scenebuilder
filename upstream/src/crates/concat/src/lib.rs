@@ -1294,7 +1294,10 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         if studio.c_builder.scanning||studio.cb_pending_used.is_some(){return;}
         studio.prefs.c_builder_intro_folder=None;studio.prefs.save(&studio.host.dirs);
         studio.c_builder.intro_folder.clear();studio.c_builder.intro_assets.clear();studio.c_builder.intro_summary.clear();
-        studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;studio.c_builder.intro_scan_done=0;studio.c_builder.intro_scan_total=0;studio.c_builder.intro_status.clear();studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();
+        studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;studio.c_builder.intro_scan_done=0;studio.c_builder.intro_scan_total=0;
+        studio.c_builder.project_intro_available=false;studio.c_builder.project_intro_narration_duration=0.0;
+        studio.c_builder.project_intro_auto_duration=0.0;studio.c_builder.project_intro_clip_count=0;
+        studio.c_builder.intro_status.clear();studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();
     }));
     editor.on_cb_intro_keyword_changed(on_window!(|studio,json:SharedString,keyword:SharedString,selected:bool,weight:i32|{studio.set_c_builder_intro_keyword(&json,&keyword,selected,weight);}));
     editor.on_cb_equalize_intro_keywords(on_window!(|studio,json:SharedString|{studio.equalize_c_builder_intro(&json);}));
@@ -1503,6 +1506,41 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             return;
         }
         studio.c_builder.music_settings_saved=true;
+    }));
+    editor.on_cb_intro_settings_changed(on_window!(|studio, automatic:bool, manual:SharedString, minimum:SharedString, maximum:SharedString| {
+        if studio.c_builder.scanning || studio.c_builder.intro_scanning {return;}
+        let parse=|label:&str,value:&SharedString|value.trim().parse::<f64>()
+            .map_err(|_|format!("{label} must be a number"));
+        let mut settings=c_builder::ProjectIntroSettings {
+            automatic_duration:automatic,
+            manual_duration_seconds:match parse("Manual intro duration",&manual){Ok(value)=>value,Err(error)=>{studio.notify(&error,true);return;}},
+            min_clip_seconds:match parse("Intro clip minimum",&minimum){Ok(value)=>value,Err(error)=>{studio.notify(&error,true);return;}},
+            max_clip_seconds:match parse("Intro clip maximum",&maximum){Ok(value)=>value,Err(error)=>{studio.notify(&error,true);return;}},
+        };
+        if !automatic {
+            let narration_duration=studio.c_builder.project_intro_narration_duration;
+            if !settings.manual_duration_seconds.is_finite()||settings.manual_duration_seconds<=0.0 {
+                settings.manual_duration_seconds=studio.c_builder.project_intro_auto_duration
+                    .max(narration_duration).max(10.0);
+            }
+            if settings.manual_duration_seconds<narration_duration {
+                settings.manual_duration_seconds=narration_duration;
+            }
+        }
+        settings=match settings.validate() {
+            Ok(settings)=>settings,
+            Err(error)=>{studio.notify(&error,true);return;}
+        };
+        let directory=studio.c_builder_rules_directory();
+        studio.c_builder.intro_settings_saved=false;
+        if let Err(error)=c_builder::save_project_intro_settings(&directory,settings) {
+            studio.notify(&format!("Intro settings not saved: {error}"),true);
+            return;
+        }
+        studio.c_builder.intro_settings=settings;
+        studio.c_builder.intro_settings_saved=true;
+        let root=std::path::PathBuf::from(&studio.c_builder.intro_folder);
+        if !root.as_os_str().is_empty(){c_builder_intro_scan(studio,root);}
     }));
 
     // ── the bin ──
@@ -3706,8 +3744,12 @@ mod tests {
 }
 
 
-fn c_builder_load_project_intro(root:&std::path::Path,name:&str)->Result<Option<c_builder::ProjectIntro>,String>{
-    c_builder::load_project_intro_from_root(root,name)
+fn c_builder_load_project_intro(
+    root:&std::path::Path,
+    name:&str,
+    settings:c_builder::ProjectIntroSettings,
+)->Result<Option<c_builder::ProjectIntro>,String>{
+    c_builder::load_project_intro_from_root(root,name,settings)
 }
 #[cfg(not(any(target_os="android",target_os="ios")))]
 fn c_builder_load_shared_music()->Result<Option<c_builder::IntroAudio>,String>{
@@ -3842,6 +3884,7 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
     let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
     let project_name=studio.c_builder.effective_name().to_owned();
     let music_settings=studio.c_builder.music_settings;
+    let intro_settings=studio.c_builder.intro_settings;
     let music_source=c_builder_music_source();
     let alignment_signature=studio.c_builder.narration_analysis.as_ref().map(|a|a.signature.clone()).unwrap_or_default();
     let key=format!("{}:{}",c_builder::preview_plan_key(&assets,intro_assets.as_deref(),duration,&narration,&iw,&vw,&profile),alignment_signature);
@@ -3862,7 +3905,7 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
                 plan.placements.len(),plan.supporting_duration_us() as f64/1e6,plan.total_duration_us as f64/1e6));
         }
         let prepared=if playback{
-            let project_intro=c_builder_load_project_intro(&intro_root,&project_name)?;
+            let project_intro=c_builder_load_project_intro(&intro_root,&project_name,intro_settings)?;
             let intro_seconds=project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration);
             let (start,base_end)=c_builder::preview_range_with_project_intro(duration,profile.video_intro_seconds,intro_only,intro_seconds)?;
             let end=if intro_only{base_end}else{base_end+supporting.as_ref().map_or(0.0,|plan|plan.supporting_duration_us() as f64/1e6)};
@@ -3903,6 +3946,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let audio = std::path::PathBuf::from(studio.c_builder.narration.clone());
     let assets = studio.c_builder.assets.clone();
     let music_settings = studio.c_builder.music_settings;
+    let intro_settings = studio.c_builder.intro_settings;
     let music_source=c_builder_music_source();
     if !name.trim().is_empty() && name!=studio.c_builder.project_name {
         let previous_name=studio.c_builder.effective_name();
@@ -3987,7 +4031,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             };
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             publish_stage("assembly", 1, "Assembling timeline and supporting clips...");
-            let project_intro=c_builder_load_project_intro(&intro_library,&project_intro_name)?;
+            let project_intro=c_builder_load_project_intro(&intro_library,&project_intro_name,intro_settings)?;
             let background_music=if music_settings.enabled{c_builder_load_shared_music()?}else{None};
             if music_settings.enabled && c_builder_music_source()!=music_source {
                 return Err("Shared music changed while preparing generation; inspect the builder again".into());
@@ -4073,20 +4117,27 @@ fn c_builder_intro_scan(studio:&mut Studio,root:std::path::PathBuf){
     if studio.c_builder.scanning||studio.cb_pending_used.is_some(){return;}
     let root_label=root.to_string_lossy().into_owned();
     studio.c_builder.intro_folder=root_label.clone();
-    studio.c_builder.intro_assets.clear();studio.c_builder.intro_summary.clear();studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;studio.c_builder.intro_scan_done=0;studio.c_builder.intro_scan_total=0;
+    studio.c_builder.intro_assets.clear();studio.c_builder.intro_summary.clear();
+    studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;
+    studio.c_builder.intro_scan_done=0;studio.c_builder.intro_scan_total=0;
+    studio.c_builder.project_intro_narration_duration=0.0;
+    studio.c_builder.project_intro_auto_duration=0.0;
+    studio.c_builder.project_intro_clip_count=0;
     studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();
     let project_name=studio.c_builder.effective_name();
     studio.c_builder.project_intro_available=c_builder_project_intro_available(&root,&project_name);
     if root.as_os_str().is_empty(){
+        studio.c_builder.project_intro_available=false;
         studio.c_builder.intro_status="Intro off: no intro root selected.".into();
         return;
     }
-    if let Err(e)=check_cb_libraries(&std::path::PathBuf::from(&studio.c_builder.folder),&root){
-        studio.c_builder.intro_status=e.clone();studio.notify(&e,true);return;
+    if let Err(error)=check_cb_libraries(&std::path::PathBuf::from(&studio.c_builder.folder),&root){
+        studio.c_builder.intro_status=error.clone();studio.notify(&error,true);return;
     }
     studio.c_builder.scanning=true;studio.c_builder.intro_scanning=true;
-    studio.c_builder.intro_status=format!("Looking for intro media for '{project_name}'...");
+    studio.c_builder.intro_status=format!("Looking for intro clips for '{project_name}'...");
     let cache=studio.host.dirs.data.join("c-builder-intro-cache.json");
+    let settings=studio.c_builder.intro_settings;
     let worker_root=root.clone();
     let worker_project=project_name.clone();
     let progress_root=root_label.clone();
@@ -4094,17 +4145,21 @@ fn c_builder_intro_scan(studio:&mut Studio,root:std::path::PathBuf){
     let result_root=root.clone();
     let result_root_label=root_label.clone();
     let result_project=project_name.clone();
-    host::spawn(move||c_builder::scan_project_intro(&worker_root,&worker_project,&cache,|done,total|{
-        if done==0||done==total||done%8==0{
-            let root_check=progress_root.clone();let project_check=progress_project.clone();
-            host::on_ui(move|studio,_,_|{
-                if studio.c_builder.intro_scanning&&studio.c_builder.intro_folder==root_check
-                    &&studio.c_builder.effective_name()==project_check{
-                    studio.c_builder.intro_scan_done=done;studio.c_builder.intro_scan_total=total;
-                }
-            });
-        }
-    }),move|studio,_,_,result|{
+    host::spawn(move||{
+        let report=c_builder::scan_project_intro(&worker_root,&worker_project,&cache,|done,total|{
+            if done==0||done==total||done%8==0{
+                let root_check=progress_root.clone();let project_check=progress_project.clone();
+                host::on_ui(move|studio,_,_|{
+                    if studio.c_builder.intro_scanning&&studio.c_builder.intro_folder==root_check
+                        &&studio.c_builder.effective_name()==project_check{
+                        studio.c_builder.intro_scan_done=done;studio.c_builder.intro_scan_total=total;
+                    }
+                });
+            }
+        })?;
+        let project_intro=c_builder::load_project_intro_from_root(&worker_root,&worker_project,settings)?;
+        Ok::<_,String>((report,project_intro))
+    },move|studio,_,_,result|{
         studio.c_builder.scanning=false;studio.c_builder.intro_scanning=false;
         if studio.c_builder.intro_folder!=result_root_label||studio.c_builder.effective_name()!=result_project{
             let next=std::path::PathBuf::from(&studio.c_builder.intro_folder);
@@ -4112,30 +4167,47 @@ fn c_builder_intro_scan(studio:&mut Studio,root:std::path::PathBuf){
             return;
         }
         match result{
-            Ok(Some(report))=>{
-                if let Some(e)=report.failures.first(){studio.notify(&format!("Intro import: {e}"),true);}
+            Ok((Some(report),project_intro))=>{
+                if let Some(error)=report.failures.first(){studio.notify(&format!("Intro import: {error}"),true);}
                 studio.c_builder.apply_intro_report(report);
                 studio.c_builder.intro_folder=result_root_label.clone();
-                studio.c_builder.project_intro_available=c_builder_project_intro_available(&result_root,&result_project);
-                if studio.c_builder.intro_assets.is_empty(){
-                    studio.c_builder.intro_status=if studio.c_builder.project_intro_available{
-                        format!("Project intro ready for '{result_project}'; no additional intro videos.")
+                if let Some(intro)=project_intro.as_ref(){
+                    studio.c_builder.project_intro_available=true;
+                    studio.c_builder.project_intro_narration_duration=intro.narration.as_ref().map_or(0.0,|audio|audio.duration);
+                    studio.c_builder.project_intro_auto_duration=intro.automatic_duration;
+                    studio.c_builder.project_intro_clip_count=intro.clips.len();
+                    let narration=if intro.narration.is_some(){
+                        format!(" · intro narration {:.2}s",studio.c_builder.project_intro_narration_duration)
                     }else{
-                        format!("No intro media for '{result_project}'; intro off.")
+                        " · no intro narration; duration uses clip lengths".to_owned()
                     };
+                    studio.c_builder.intro_status=format!(
+                        "Project intro ready for '{result_project}': {} segments · {:.2}s total{narration}.",
+                        intro.clips.len(),intro.duration
+                    );
                 }else{
-                    studio.c_builder.intro_status=format!("Intro library ready for '{result_project}': {} additional videos.",studio.c_builder.intro_assets.len());
+                    studio.c_builder.project_intro_available=false;
+                    studio.c_builder.intro_status=format!("No valid intro videos for '{result_project}'; intro off.");
                 }
             },
-            Ok(None)=>{
+            Ok((None,_))=>{
                 studio.c_builder.intro_folder=result_root_label;
                 studio.c_builder.project_intro_available=false;
+                studio.c_builder.project_intro_narration_duration=0.0;
+                studio.c_builder.project_intro_auto_duration=0.0;
+                studio.c_builder.project_intro_clip_count=0;
                 studio.c_builder.intro_status=format!("No matching intro folder for '{result_project}'; intro off.");
                 studio.c_builder.intro_scan_done=0;studio.c_builder.intro_scan_total=0;
             },
-            Err(e)=>{studio.c_builder.intro_status=format!("Intro scan failed: {e}");studio.notify(&e,true);}
+            Err(error)=>{
+                studio.c_builder.project_intro_available=false;
+                studio.c_builder.project_intro_narration_duration=0.0;
+                studio.c_builder.project_intro_auto_duration=0.0;
+                studio.c_builder.project_intro_clip_count=0;
+                studio.c_builder.intro_status=format!("Intro scan failed: {error}");
+                studio.notify(&error,true);
+            }
         }
     });
 }
-
 
