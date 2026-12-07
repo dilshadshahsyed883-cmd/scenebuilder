@@ -532,16 +532,24 @@ pub fn plan_profile_with_intro(normal_assets: &[Asset], intro_assets:Option<&[As
     if let Some(intro)=intro_assets {
         let mut selection=profile.intro_selection.clone().unwrap_or_default();
         selection.normalize();
+        // Preserve an explicit selection when it still names available groups.
+        // Otherwise use every available intro-video group automatically.
+        let has_selected_group=intro.iter().filter(|a|a.kind=="video").any(|asset|
+            selection.videos.get(&asset.keyword).is_some_and(|row|row.selected&&row.weight>0));
         let mut totals=HashMap::<String,f64>::new();
         for a in intro.iter().filter(|a|a.kind=="video"){*totals.entry(a.keyword.clone()).or_default()+=1.0/(1.0+f64::from(a.used_count));}
         for a in intro.iter().filter(|a|a.kind=="video"){
-            let weight=selection.videos.get(&a.keyword).filter(|row|row.selected).map_or(0,|row|row.weight);
+            let weight=if has_selected_group {
+                selection.videos.get(&a.keyword).filter(|row|row.selected).map_or(0,|row|row.weight)
+            } else {
+                1
+            };
             sources.push(concat_project::planning::Source{id:a.path.clone(),group:a.keyword.clone(),video:true,
                 duration_us:a.duration.filter(|d|d.is_finite()&&*d>0.0).map(|d|(d*1e6) as u64).unwrap_or(0),
                 weight:f64::from(weight)/(1.0+f64::from(a.used_count))/totals[&a.keyword]});
             combined.push(a.clone());
         }
-        if !sources[split.unwrap()..].iter().any(|s|s.weight>0.0){return Err("Select at least one available intro video keyword with positive weight".into());}
+        if !sources[split.unwrap()..].iter().any(|s|s.weight>0.0){return Err("No usable project intro videos are available".into());}
     }
     let assets=&combined;
     let result = concat_project::planning::generate_with_intro_pool(&sources, (seconds*1e6).round() as u64, profile,split)?;
@@ -1042,16 +1050,71 @@ pub fn plan_project_intro_clips(
     if valid.len() != videos.len() {
         return Err("Project intro contains a video without a usable source duration".into());
     }
-    let shortest_source = valid.iter().copied().fold(f64::INFINITY, f64::min);
-    // Use every source at least once. If the narration is longer than the
-    // available collection, cycle through all sources and slow short footage
-    // rather than stretching any one segment beyond the configured maximum.
-    let by_maximum = (total_duration / settings.max_clip_seconds).ceil() as usize;
-    let by_slowest_rate = (total_duration / (shortest_source * 16.0)).ceil() as usize;
-    let segment_count = videos.len().max(by_maximum).max(by_slowest_rate).max(1);
-    if segment_count > 50_000 {
-        return Err("Project intro would require more than 50000 video segments".into());
+
+    // The total duration is authoritative (normally the intro narration).
+    // Use as many distinct sources as can fit without violating the configured
+    // clip range. When there is not enough time for every source, retain the
+    // longest eligible sources and repeat those; never create undersized clips.
+    let mut ranked = videos.iter().enumerate().collect::<Vec<_>>();
+    ranked.sort_by(|(left_index, left), (right_index, right)| {
+        right.duration.unwrap_or(0.0).total_cmp(&left.duration.unwrap_or(0.0))
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left_index.cmp(right_index))
+    });
+
+    let minimum_segments = (total_duration / settings.max_clip_seconds).ceil().max(1.0) as usize;
+    // A total shorter than the requested minimum cannot be divided into
+    // minimum-sized clips. In that one unavoidable case, use a single clip
+    // and preserve the exact narration duration.
+    let maximum_segments = if total_duration + 0.000_001 < settings.min_clip_seconds {
+        1
+    } else {
+        (total_duration / settings.min_clip_seconds).floor().max(1.0).min(50_000.0) as usize
+    };
+    if minimum_segments > 50_000 || minimum_segments > maximum_segments {
+        return Err("Intro duration cannot be divided into clips within the configured minimum and maximum".into());
     }
+
+    let first_segment_count = minimum_segments
+        .max(ranked.len().min(maximum_segments))
+        .max(1);
+    let mut selected_plan: Option<(usize, Vec<&Asset>)> = None;
+    for segment_count in first_segment_count..=maximum_segments {
+        let segment_duration = total_duration / segment_count as f64;
+        if segment_duration > settings.max_clip_seconds + 0.001 {
+            continue;
+        }
+        if total_duration + 0.000_001 >= settings.min_clip_seconds
+            && segment_duration + 0.001 < settings.min_clip_seconds {
+            continue;
+        }
+
+        // A short source may be slowed by at most 16x. If the current segment
+        // size excludes some sources, try one more segment before giving up;
+        // that may make more distinct clips eligible while keeping the minimum.
+        let eligible = ranked.iter()
+            .filter(|(_, asset)| asset.duration.unwrap_or(0.0) * 16.0 + 0.001 >= segment_duration)
+            .map(|(_, asset)| *asset)
+            .collect::<Vec<_>>();
+        let required_unique = ranked.len().min(segment_count);
+        if eligible.is_empty() {
+            continue;
+        }
+        if eligible.len() < required_unique && segment_count < maximum_segments {
+            continue;
+        }
+        let selected = eligible.into_iter().take(segment_count).collect::<Vec<_>>();
+        selected_plan = Some((segment_count, selected));
+        break;
+    }
+
+    let (segment_count, selected) = selected_plan.ok_or(
+        "No available intro video can fill the configured clip duration within the 16x slow-motion limit"
+    )?;
+    if selected.is_empty() || segment_count > 50_000 {
+        return Err("Project intro would require an invalid number of video segments".into());
+    }
+
     let base_duration = total_duration / segment_count as f64;
     if !base_duration.is_finite() || base_duration <= 0.0 {
         return Err("Project intro could not be divided into valid video segments".into());
@@ -1061,7 +1124,7 @@ pub fn plan_project_intro_clips(
     let mut clips = Vec::with_capacity(segment_count);
     let mut elapsed = 0.0;
     for index in 0..segment_count {
-        let asset = &videos[index % videos.len()];
+        let asset = selected[index % selected.len()];
         let source_duration = asset.duration.expect("validated intro source duration");
         let duration = if index + 1 == segment_count {
             (total_duration - elapsed).max(0.0)
@@ -1069,11 +1132,20 @@ pub fn plan_project_intro_clips(
             base_duration
         };
         if duration <= 0.0 { continue; }
+        if total_duration + 0.000_001 >= settings.min_clip_seconds
+            && (duration + 0.001 < settings.min_clip_seconds
+                || duration > settings.max_clip_seconds + 0.001) {
+            return Err("Generated intro segment violates the configured minimum or maximum duration".into());
+        }
+
         let speed = if source_duration < duration {
-            (source_duration / duration).max(0.0625)
+            source_duration / duration
         } else {
             1.0
         };
+        if !(0.0625..=16.0).contains(&speed) {
+            return Err(format!("Intro source cannot fill its segment within the 16x slow-motion limit: {}", asset.path));
+        }
         let consumed_source = duration * speed;
         let occurrence = occurrences.entry(asset.path.clone()).or_default();
         let source_start = if speed >= 1.0 && *occurrence > 0 {
@@ -1096,6 +1168,7 @@ pub fn plan_project_intro_clips(
     }
     Ok(clips)
 }
+
 fn probe_intro_video(path: &Path, project_name: &str) -> Result<Asset, String> {
     let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
     let name = path.to_string_lossy().into_owned();
@@ -1567,6 +1640,12 @@ mod tests {
             has_audio: false, used_count: 0 }
     }
 
+    fn intro_video(name:&str,duration:f64)->Asset {
+        Asset {path:format!("/fake/{name}.mp4"),keyword:name.into(),kind:"video".into(),
+            size:10,modified_ns:1,duration:Some(duration),width:Some(1920),height:Some(1080),
+            frame_rate:Some(30.0),frame_rate_fraction:Some("30/1".into()),video_codec:Some("h264".into()),
+            audio_codec:None,has_audio:false,used_count:0}
+    }
     fn fixture_asset(path: &Path, kind: &str, duration: Option<f64>, has_audio: bool) -> Asset {
         let metadata=fs::metadata(path).unwrap();
         Asset {
@@ -1820,6 +1899,37 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
     #[test]
+    fn intro_segments_respect_minimum_and_maximum_when_the_total_allows_it() {
+        let videos=(0..8).map(|index|intro_video(&format!("clip-{index}"),8.0)).collect::<Vec<_>>();
+        let settings=ProjectIntroSettings{min_clip_seconds:2.0,max_clip_seconds:4.0,..Default::default()};
+        let clips=plan_project_intro_clips(&videos,10.0,settings).unwrap();
+        assert_eq!(clips.len(),5);
+        assert!(clips.iter().all(|clip|clip.duration>=1.999&&clip.duration<=4.001));
+        assert_eq!(clips.iter().map(|clip|clip.asset.path.as_str()).collect::<HashSet<_>>().len(),5);
+        assert!((clips.iter().map(|clip|clip.duration).sum::<f64>()-10.0).abs()<0.001);
+    }
+
+    #[test]
+    fn intro_uses_one_short_segment_when_the_entire_narration_is_below_the_minimum() {
+        let videos=vec![intro_video("one",5.0),intro_video("two",4.0)];
+        let settings=ProjectIntroSettings{min_clip_seconds:2.0,max_clip_seconds:4.0,..Default::default()};
+        let clips=plan_project_intro_clips(&videos,1.5,settings).unwrap();
+        assert_eq!(clips.len(),1);
+        assert!((clips[0].duration-1.5).abs()<0.001);
+    }
+
+    #[test]
+    fn intro_increases_segment_count_to_slow_short_sources_without_breaking_minimum() {
+        let videos=vec![intro_video("short-a",0.25),intro_video("short-b",0.5)];
+        let settings=ProjectIntroSettings{min_clip_seconds:2.0,max_clip_seconds:30.0,..Default::default()};
+        let clips=plan_project_intro_clips(&videos,12.0,settings).unwrap();
+        assert_eq!(clips.len(),3);
+        assert!(clips.iter().all(|clip|clip.duration>=1.999&&clip.duration<=30.001));
+        assert!(clips.iter().all(|clip|(0.0625..=16.0).contains(&clip.speed)));
+        assert_eq!(clips.iter().map(|clip|clip.asset.path.as_str()).collect::<HashSet<_>>().len(),2);
+    }
+
+    #[test]
     fn project_intro_slug_is_lowercase_and_project_specific() {
         assert_eq!(project_intro_slug("CYN"),"cyn");
         assert_eq!(project_intro_slug("Another Project"),"another-project");
@@ -1948,6 +2058,23 @@ mod tests {
         p.seed+=1;
         assert_ne!(key,preview_plan_key(&assets,None,60.,"voice.wav","","",&p));
     }
+    #[test]
+    fn intro_automatically_uses_available_groups_when_no_saved_selection_exists() {
+        let normal=image("body");
+        let mut first=intro_video("intro-a",20.0);
+        first.keyword="Opening".into();
+        let mut second=intro_video("intro-b",20.0);
+        second.keyword="Closing".into();
+        let mut profile=Profile::default();
+        profile.video_intro_seconds=5;
+        let result=plan_profile_with_intro(&[normal],Some(&[first.clone(),second.clone()]),30.0,"","",&profile);
+        assert!(result.is_ok());
+        let (shots,_)=result.unwrap();
+        let intro_shots=shots.iter().filter(|shot|shot.start_us<5_000_000).collect::<Vec<_>>();
+        assert!(!intro_shots.is_empty());
+        assert!(intro_shots.iter().all(|shot|shot.asset.path==first.path||shot.asset.path==second.path));
+    }
+
     #[test]
     fn intro_keyword_budget_uses_only_selected_dedicated_clips(){
         use concat_project::planning::{KeywordSelection,Profile};
@@ -2407,7 +2534,6 @@ pub struct State {
     pub intro_scan_done:usize,
     pub intro_scan_total:usize,
     pub intro_scanning:bool,
-    pub remembered_intro_weights:BTreeMap<String,u32>,
     pub keyword_summary: String,
     pub narration: String,
     pub duration: Option<f64>,
