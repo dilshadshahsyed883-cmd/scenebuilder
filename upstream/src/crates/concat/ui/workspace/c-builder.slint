@@ -7,6 +7,7 @@ import { Param, ParamFormat } from "../inspector/controls.slint";
 
 component CField inherits Rectangle {
     in property <string> placeholder;
+    in property <bool> enabled: true;
     in-out property <string> value;
     callback edited(value:string);
     callback committed(value:string);
@@ -21,6 +22,7 @@ component CField inherits Rectangle {
         width: parent.width - 16px;
         height: self.preferred-height;
         single-line: true;
+        enabled: root.enabled;
         color: Theme.fg;
         font-size: Theme.fs;
         text <=> root.value;
@@ -40,11 +42,12 @@ component CField inherits Rectangle {
 
 component TuneField inherits VerticalLayout {
     in property <string> caption;
+    in property <bool> enabled: true;
     in-out property <string> value;
     callback committed(value:string);
     spacing: 3px;
     Text { text: root.caption; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-    CField { value <=> root.value; committed(value)=>{root.committed(value);} }
+    CField { enabled:root.enabled; value <=> root.value; committed(value)=>{root.committed(value);} }
 }
 
 export component CBuilderPane inherits VerticalLayout {
@@ -82,6 +85,22 @@ export component CBuilderPane inherits VerticalLayout {
     in property <float> plan-opening:65;
     in property <float> plan-closing:5;
     in property <float> plan-intro:0;
+    in property <bool> intro-automatic-duration:true;
+    in property <string> intro-manual-duration:"0";
+    in property <string> intro-min-clip-seconds:"2";
+    in property <string> intro-max-clip-seconds:"4";
+    in property <float> intro-narration-duration:0;
+    in property <float> intro-auto-duration:0;
+    in property <bool> intro-settings-saved:true;
+    property <bool> tune-intro-automatic:root.intro-automatic-duration;
+    property <string> tune-intro-manual:root.intro-manual-duration;
+    property <string> tune-intro-min:root.intro-min-clip-seconds;
+    property <string> tune-intro-max:root.intro-max-clip-seconds;
+    changed intro-automatic-duration => { root.tune-intro-automatic = root.intro-automatic-duration; }
+    changed intro-manual-duration => { root.tune-intro-manual = root.intro-manual-duration; }
+    changed intro-min-clip-seconds => { root.tune-intro-min = root.intro-min-clip-seconds; }
+    changed intro-max-clip-seconds => { root.tune-intro-max = root.intro-max-clip-seconds; }
+    callback intro-settings-changed(automatic:bool, manual:string, minimum:string, maximum:string);
     property <float> intro-max: Math.floor(root.narration-duration / 3);
     property <float> tune-intro: Math.min(root.plan-intro, root.intro-max);
     changed plan-intro => { root.tune-intro = Math.min(root.plan-intro,root.intro-max); }
@@ -241,6 +260,48 @@ export component CBuilderPane inherits VerticalLayout {
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
         Text { text: root.name-preview; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
 
+        Rectangle { height: 1px; background: Theme.line; }
+        Text { text: "Project Intro"; color: Theme.fg; font-weight: Theme.weight-title; }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                label: root.tune-intro-automatic ? "Duration: Automatic" : "Duration: Manual";
+                enabled: !root.busy;
+                clicked => {
+                    root.tune-intro-automatic = !root.tune-intro-automatic;
+                    root.intro-settings-changed(root.tune-intro-automatic, root.tune-intro-manual,
+                        root.tune-intro-min, root.tune-intro-max);
+                }
+            }
+            Text {
+                text: root.project-intro-available
+                    ? "Clips: {root.intro-count} · Intro narration: {Math.round(root.intro-narration-duration*100)/100}s · Automatic total: {Math.round(root.intro-auto-duration*100)/100}s"
+                    : "No valid clips in this project's intro folder; intro is off.";
+                color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            TuneField {
+                max-width: 170px; caption: "Clip minimum (s)"; value <=> root.tune-intro-min; enabled:!root.busy;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
+            }
+            TuneField {
+                max-width: 170px; caption: "Clip maximum (s)"; value <=> root.tune-intro-max; enabled:!root.busy;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
+            }
+            TuneField {
+                max-width: 190px; caption: "Total intro duration (s)"; value <=> root.tune-intro-manual;
+                enabled:!root.busy && !root.tune-intro-automatic;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
+            }
+            Text { text:root.intro-settings-saved?"Saved":""; color:Theme.fg-muted; font-size:Theme.fs-sm; vertical-alignment:center; }
+            Rectangle { horizontal-stretch:1; }
+        }
+        Text {
+            text: "Automatic follows intro narration. Manual duration is never shorter than its narration. All clips are used; 2–4 seconds per segment where possible, with short footage slowed down to fill the target.";
+            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+        }
         Rectangle { height: 1px; background: Theme.line; }
         Text { text: "Timeline Planning"; color: Theme.fg; font-weight: Theme.weight-title; }
         Text { text: "Video distribution across timeline · %"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
