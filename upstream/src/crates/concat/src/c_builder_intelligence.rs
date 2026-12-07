@@ -420,11 +420,18 @@ pub fn plan_profile(
 /// Measure how much of a planned shot is covered by each narration keyword.
 /// A shot can span multiple transcript segments; the longest relevant overlap
 /// should win instead of whichever segment happens to contain its midpoint.
-fn overlapping_group_weights(shot: &Shot, alignment: &KeywordAlignment) -> BTreeMap<String, u128> {
+fn overlapping_group_weights(
+    shot: &Shot,
+    alignment: &KeywordAlignment,
+    narration_offset_us: u64,
+) -> BTreeMap<String, u128> {
     let mut weights = BTreeMap::<String, u128>::new();
-    let shot_end = shot.end_us();
+    // Planner shot times include the optional video-only prefix; transcript
+    // timestamps begin at the first narration frame, after that prefix.
+    let shot_start = shot.start_us.saturating_sub(narration_offset_us);
+    let shot_end = shot.end_us().saturating_sub(narration_offset_us);
     for segment in &alignment.segments {
-        let overlap_start = shot.start_us.max(segment.start_us);
+        let overlap_start = shot_start.max(segment.start_us);
         let overlap_end = shot_end.min(segment.end_us);
         let overlap_us = overlap_end.saturating_sub(overlap_start);
         if overlap_us == 0 {
@@ -503,6 +510,7 @@ pub fn align_shots(
 ) -> usize {
     let Some(selection) = profile.media_selection.as_ref() else { return 0; };
     let mut aligned = 0usize;
+    let narration_offset_us = u64::from(profile.video_intro_seconds).saturating_mul(1_000_000);
 
     // Reserve the complete existing plan before replacing anything. This keeps
     // future video shots protected and lets image ranking avoid needless repeats.
@@ -517,6 +525,11 @@ pub fn align_shots(
     }
 
     for (shot_index, shot) in shots.iter_mut().enumerate() {
+        // Never narration-align the video-only prefix. Body shot times are
+        // translated back to narration time by overlapping_group_weights.
+        if shot.start_us < narration_offset_us {
+            continue;
+        }
         if profile.pins.iter().any(|pin| pin.start_us < shot.end_us()
             && pin.start_us.saturating_add(pin.duration_us) > shot.start_us) {
             continue;
@@ -534,7 +547,7 @@ pub fn align_shots(
         }
 
         let selected = if is_video { &selection.videos } else { &selection.images };
-        let group_weights = overlapping_group_weights(shot, alignment);
+        let group_weights = overlapping_group_weights(shot, alignment, narration_offset_us);
         let mut candidates: Vec<(u128, Vec<&Asset>)> = Vec::new();
 
         for (keyword, overlap_us) in group_weights {
@@ -1047,6 +1060,39 @@ mod tests {
         assert!(
             alignment.image_scores["Dallas Cowboys"] > alignment.image_scores["Philadelphia Eagles"]
         );
+    }
+
+    #[test]
+    fn alignment_subtracts_video_only_intro_from_narration_timestamps() {
+        let intro = asset("/intro.mp4", "Intro", "video", Some(5.0));
+        let source = asset("/generic.jpg", "Generic", "image", None);
+        let eagles = asset("/eagles.jpg", "Eagles", "image", None);
+        let cowboys = asset("/cowboys.jpg", "Cowboys", "image", None);
+        let assets = vec![source.clone(), eagles, cowboys];
+        let intro_assets = vec![intro.clone()];
+        let alignment = KeywordAlignment {
+            segments: vec![
+                SegmentKeywords { start_us:0, end_us:5_000_000,
+                    groups:BTreeSet::from(["Eagles".to_owned()]) },
+                SegmentKeywords { start_us:5_000_000, end_us:10_000_000,
+                    groups:BTreeSet::from(["Cowboys".to_owned()]) },
+            ],
+            ..Default::default()
+        };
+        let mut profile = Profile::default();
+        profile.video_intro_seconds = 5;
+        let mut selection = MediaSelection::default();
+        selection.images.insert("Eagles".into(), KeywordSelection { selected:true, weight:50 });
+        selection.images.insert("Cowboys".into(), KeywordSelection { selected:true, weight:50 });
+        profile.media_selection = Some(selection);
+        let mut shots = vec![
+            Shot { asset:intro.clone(), start_us:0, duration_us:5_000_000, trim_us:0 },
+            Shot { asset:source, start_us:5_000_000, duration_us:5_000_000, trim_us:0 },
+        ];
+
+        assert_eq!(align_shots(&mut shots, &assets, Some(&intro_assets), &alignment, &profile), 1);
+        assert_eq!(shots[0].asset.path, intro.path);
+        assert_eq!(shots[1].asset.keyword, "Eagles");
     }
 
 }
