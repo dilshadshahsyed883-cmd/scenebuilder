@@ -60,6 +60,72 @@ impl BackgroundMusicSettings {
         Ok(self)
     }
 }
+
+/// Persistent keyword preferences learned from explicit GUI/MCP corrections.
+/// Rules are keyed by the exact normalized media-group label and are only
+/// applied when that group exists in a later library.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",default,deny_unknown_fields)]
+pub struct IntelligenceRules {
+    pub version:u32,
+    pub images:BTreeMap<String,concat_project::planning::KeywordSelection>,
+    pub videos:BTreeMap<String,concat_project::planning::KeywordSelection>,
+    pub videos_enabled:Option<bool>,
+}
+impl Default for IntelligenceRules {
+    fn default()->Self {
+        Self {version:1,images:BTreeMap::new(),videos:BTreeMap::new(),videos_enabled:None}
+    }
+}
+impl IntelligenceRules {
+    fn validate(&self)->Result<(),String>{
+        if self.version!=1{return Err("Unsupported C Builder intelligence-rules version".into());}
+        if self.images.len().saturating_add(self.videos.len())>20_000
+            || self.images.iter().chain(self.videos.iter()).any(|(keyword,row)|{
+                keyword.trim().is_empty()||keyword.len()>256||row.weight>100
+            }) {
+            return Err("C Builder intelligence rules contain invalid keyword selections".into());
+        }
+        Ok(())
+    }
+}
+pub fn load_intelligence_rules(config:&Path)->Result<IntelligenceRules,String>{
+    let path=config.join("c-builder-intelligence-rules.json");
+    let bytes=match fs::read(&path){
+        Ok(bytes)=>bytes,
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(IntelligenceRules::default()),
+        Err(error)=>return Err(format!("Could not read C Builder intelligence rules: {error}")),
+    };
+    if bytes.len()>2*1024*1024{return Err("C Builder intelligence rules exceed the 2 MiB limit".into());}
+    let rules:IntelligenceRules=serde_json::from_slice(&bytes)
+        .map_err(|error|format!("C Builder intelligence rules are invalid: {error}"))?;
+    rules.validate()?;
+    Ok(rules)
+}
+pub fn save_intelligence_rules(config:&Path,state:&State)->Result<(),String>{
+    let rules=IntelligenceRules {
+        version:1,
+        images:state.learned_image_rules.clone(),
+        videos:state.learned_video_rules.clone(),
+        videos_enabled:state.learned_videos_enabled,
+    };
+    rules.validate()?;
+    let path=config.join("c-builder-intelligence-rules.json");
+    fs::create_dir_all(config).map_err(|error|format!("Could not create C Builder settings folder: {error}"))?;
+    let bytes=serde_json::to_vec_pretty(&rules).map_err(|error|error.to_string())?;
+    let tmp=path.with_extension("pending");
+    let backup=path.with_extension("backup");
+    fs::write(&tmp,bytes).map_err(|error|format!("Could not write C Builder intelligence rules: {error}"))?;
+    if backup.exists(){fs::remove_file(&backup).map_err(|error|error.to_string())?;}
+    let existing=path.exists();
+    if existing{fs::rename(&path,&backup).map_err(|error|error.to_string())?;}
+    if let Err(error)=fs::rename(&tmp,&path){
+        if existing{let _=fs::rename(&backup,&path);}
+        return Err(format!("Could not save C Builder intelligence rules: {error}"));
+    }
+    if existing{let _=fs::remove_file(&backup);}
+    Ok(())
+}
 #[derive(Clone, Debug)]
 pub struct ProjectIntro {
     pub folder: String,
@@ -2086,6 +2152,10 @@ pub struct State {
     /// Explicit user edits take precedence over every narration-derived refresh.
     pub manual_image_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
     pub manual_video_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    /// Cross-project preferences learned from explicit user corrections.
+    pub learned_image_rules: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    pub learned_video_rules: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    pub learned_videos_enabled: Option<bool>,
     /// Explicit video-enable preference; None means infer from available matches.
     pub manual_videos_enabled: Option<bool>,
     pub preview: String,
