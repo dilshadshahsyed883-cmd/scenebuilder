@@ -157,6 +157,9 @@ impl Studio {
             "assets": &state.assets, "introAssets": &state.intro_assets,
             "narration": &state.narration, "duration": state.duration,
             "profile": &state.profile_json, "projectName": state.effective_name(),
+            "learnedImageRules": &state.learned_image_rules,
+            "learnedVideoRules": &state.learned_video_rules,
+            "learnedVideosEnabled": state.learned_videos_enabled,
             "output": &self.cb_output_folder, "ratio": self.prefs.c_builder_video_ratio,
             "musicSettings": state.music_settings, "musicSource": &music_source,
             "busy": state.scanning, "introBusy": state.intro_scanning,
@@ -184,6 +187,7 @@ impl Studio {
             "introKeywords": &state.intro_summary,
             "overallVideoPercent": profile["overallVideoPercent"].as_u64()
                 .unwrap_or(u64::from(self.prefs.c_builder_video_ratio.unwrap_or(30))).min(100),
+            "learnedKeywordRuleCount":state.learned_image_rules.len()+state.learned_video_rules.len(),
         })))
     }
 
