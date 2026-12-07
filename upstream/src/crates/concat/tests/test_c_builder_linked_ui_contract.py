@@ -149,6 +149,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('Button { label:"Import Folder"', page)
         self.assertIn('Button { label:"Refresh"', page)
         self.assertIn("root.scan-done", page)
+        self.assertIn("root.scan-total>root.scan-done", page)
         self.assertNotIn("intro-scan", page)
         self.assertNotIn("intro-status", page)
         self.assertNotIn("intro-scanning", page)
