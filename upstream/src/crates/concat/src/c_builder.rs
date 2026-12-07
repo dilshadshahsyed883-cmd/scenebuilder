@@ -959,8 +959,13 @@ fn load_project_intro_in_folder(
     settings: ProjectIntroSettings,
 ) -> Result<Option<ProjectIntro>, String> {
     let settings = settings.validate()?;
+    let files=match collect_direct(folder) {
+        Ok(files)=>files,
+        Err(_) if !folder.is_dir()=>return Ok(None),
+        Err(error)=>return Err(error),
+    };
     let mut videos = Vec::new();
-    for path in collect_direct(folder)?.into_iter().filter(|path| is_intro_video_path(path)) {
+    for path in files.into_iter().filter(|path| is_intro_video_path(path)) {
         // One damaged or unsupported file must not prevent the remaining
         // valid intro clips from being assembled.
         if let Ok(asset) = probe_intro_video(&path, project_name) {
