@@ -275,7 +275,7 @@ export component CBuilderPane inherits VerticalLayout {
             }
             Text {
                 text: root.project-intro-available
-                    ? "Clips: {root.intro-count} · Intro narration: {Math.round(root.intro-narration-duration*100)/100}s · Automatic total: {Math.round(root.intro-auto-duration*100)/100}s"
+                    ? "Clips: \{root.intro-count} · Intro narration: \{Math.round(root.intro-narration-duration*100)/100}s · Automatic total: \{Math.round(root.intro-auto-duration*100)/100}s"
                     : "No valid clips in this project's intro folder; intro is off.";
                 color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; wrap: word-wrap;
             }
