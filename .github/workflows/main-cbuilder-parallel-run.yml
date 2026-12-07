@@ -1,4 +1,4 @@
-name: Main C Builder five-runner verification and Windows EXE
+name: Main C Builder five-runner verification and Windows EXE (fail-closed matrix gate)
 
 on:
   push:
