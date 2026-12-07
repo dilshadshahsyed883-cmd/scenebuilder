@@ -2266,9 +2266,12 @@ impl State {
     pub fn remember_manual_selection(&mut self, selection: &concat_project::planning::MediaSelection) {
         let mut selection = selection.clone();
         selection.normalize();
-        self.manual_image_overrides = selection.images;
-        self.manual_video_overrides = selection.videos;
+        self.manual_image_overrides = selection.images.clone();
+        self.manual_video_overrides = selection.videos.clone();
+        self.learned_image_rules.extend(selection.images);
+        self.learned_video_rules.extend(selection.videos);
         self.manual_videos_enabled = Some(selection.videos_enabled);
+        self.learned_videos_enabled = Some(selection.videos_enabled);
     }
 
     /// A media-library scan can change available groups even when its folder
@@ -2310,7 +2313,7 @@ impl State {
         } else {
             concat_project::planning::Profile::from_json(&self.profile_json)?
         };
-        let videos_enabled = self.manual_videos_enabled.unwrap_or_else(|| {
+        let videos_enabled = self.manual_videos_enabled.or(self.learned_videos_enabled).unwrap_or_else(|| {
             current.media_selection.as_ref()
                 .filter(|selection| !selection.videos.is_empty())
                 .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled)
@@ -2321,6 +2324,10 @@ impl State {
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
         let available_videos=self.assets.iter().filter(|asset|asset.kind=="video")
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        // Learned preferences seed future projects; corrections made in the
+        // current project take precedence over those long-term defaults.
+        merge_manual_keyword_overrides(&mut selection.images,&self.learned_image_rules,&available_images)?;
+        merge_manual_keyword_overrides(&mut selection.videos,&self.learned_video_rules,&available_videos)?;
         merge_manual_keyword_overrides(&mut selection.images,&self.manual_image_overrides,&available_images)?;
         merge_manual_keyword_overrides(&mut selection.videos,&self.manual_video_overrides,&available_videos)?;
         let matched = alignment.matched_groups;
