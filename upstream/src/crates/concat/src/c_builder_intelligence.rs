@@ -581,17 +581,19 @@ pub fn align_shots(
         }
     }
 
+    let mut previous_keyword: Option<String> = None;
     for (shot_index, shot) in shots.iter_mut().enumerate() {
         // Never narration-align the video-only prefix. Body shot times are
         // translated back to narration time by overlapping_group_weights.
         if shot.start_us < narration_offset_us {
             continue;
         }
-        if profile.pins.iter().any(|pin| pin.start_us < shot.end_us()
-            && pin.start_us.saturating_add(pin.duration_us) > shot.start_us) {
+        if intro_assets.is_some_and(|pool| pool.iter().any(|asset| asset.path == shot.asset.path)) {
             continue;
         }
-        if intro_assets.is_some_and(|pool| pool.iter().any(|asset| asset.path == shot.asset.path)) {
+        previous_keyword = Some(shot.asset.keyword.clone());
+        if profile.pins.iter().any(|pin| pin.start_us < shot.end_us()
+            && pin.start_us.saturating_add(pin.duration_us) > shot.start_us) {
             continue;
         }
 
@@ -605,7 +607,7 @@ pub fn align_shots(
 
         let selected = if is_video { &selection.videos } else { &selection.images };
         let group_weights = overlapping_group_weights(shot, alignment, narration_offset_us);
-        let mut candidates: Vec<(u128, Vec<&Asset>)> = Vec::new();
+        let mut candidates: Vec<(String, u128, Vec<&Asset>)> = Vec::new();
 
         for (keyword, overlap_us) in group_weights {
             let Some(row) = selected.get(&keyword).filter(|row| row.selected && row.weight > 0) else {
@@ -621,12 +623,24 @@ pub fn align_shots(
             }).collect();
             let group_weight = overlap_us.saturating_mul(u128::from(row.weight));
             if group_weight > 0 && !pool.is_empty() {
-                candidates.push((group_weight, pool));
+                candidates.push((keyword, group_weight, pool));
             }
         }
 
-        let total = candidates.iter().fold(0_u128, |sum, candidate| {
-            sum.saturating_add(candidate.0)
+        // When multiple relevant groups cover the same shot, soften an
+        // immediate same-subject repeat. If it is the only available match,
+        // relevance wins and the group remains eligible at full strength.
+        let has_alternative = candidates.iter()
+            .any(|(keyword, _, _)| previous_keyword.as_deref() != Some(keyword.as_str()));
+        let adjusted_weight = |keyword: &str, weight: u128| {
+            if has_alternative && previous_keyword.as_deref() == Some(keyword) {
+                (weight / 2).max(1)
+            } else {
+                weight
+            }
+        };
+        let total = candidates.iter().fold(0_u128, |sum, (keyword, weight, _)| {
+            sum.saturating_add(adjusted_weight(keyword, *weight))
         });
         if total == 0 {
             continue;
@@ -636,13 +650,14 @@ pub fn align_shots(
         ) % total;
         let mut chosen = None;
         for candidate in &candidates {
-            if roll < candidate.0 {
+            let weight=adjusted_weight(&candidate.0,candidate.1);
+            if roll < weight {
                 chosen = Some(candidate);
                 break;
             }
-            roll -= candidate.0;
+            roll -= weight;
         }
-        let Some((_, pool)) = chosen else { continue; };
+        let Some((_, _, pool)) = chosen else { continue; };
         let Some(asset) = preferred_asset(
             pool, shot, is_video, &image_usage, &video_usage, profile.seed, shot_index
         ) else {
@@ -676,6 +691,7 @@ pub fn align_shots(
             }
         }
         shot.asset = asset;
+        previous_keyword = Some(shot.asset.keyword.clone());
         aligned += 1;
     }
     aligned
