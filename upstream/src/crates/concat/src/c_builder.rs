@@ -2203,6 +2203,35 @@ fn merge_manual_keyword_overrides(
     Ok(())
 }
 
+/// Fit cross-project learned weights to a bounded share of the current
+/// library's budget. The remaining share stays available for newly encountered
+/// groups, while current-project manual edits are applied afterward at full priority.
+fn learned_rules_for_library(
+    rules:&BTreeMap<String,concat_project::planning::KeywordSelection>,
+    available:&BTreeSet<String>,
+    budget:u32,
+)->BTreeMap<String,concat_project::planning::KeywordSelection>{
+    use concat_project::planning::KeywordSelection;
+    let mut applicable=rules.iter().filter(|(keyword,_)|available.contains(*keyword))
+        .map(|(keyword,row)|(keyword.clone(),row.clone())).collect::<BTreeMap<_,_>>();
+    let total:u128=applicable.values().filter(|row|row.selected)
+        .map(|row|row.weight as u128).sum();
+    if total<=budget as u128 || total==0{return applicable;}
+    let mut shares=applicable.iter().filter(|(_,row)|row.selected&&row.weight>0)
+        .map(|(keyword,row)|{
+            let numerator=budget as u128*row.weight as u128;
+            (keyword.clone(),(numerator/total) as u32,numerator%total)
+        }).collect::<Vec<_>>();
+    let allocated:u32=shares.iter().map(|row|row.1).sum();
+    let mut order=(0..shares.len()).collect::<Vec<_>>();
+    order.sort_by(|a,b|shares[*b].2.cmp(&shares[*a].2).then_with(||shares[*a].0.cmp(&shares[*b].0)));
+    for index in order.into_iter().take((budget-allocated) as usize){shares[index].1+=1;}
+    for (keyword,weight,_) in shares {
+        applicable.insert(keyword,KeywordSelection{selected:true,weight});
+    }
+    applicable
+}
+
 impl State {
     /// Use the selected narration stem as the default project name unless the
     /// user has explicitly overridden it.
@@ -2326,8 +2355,10 @@ impl State {
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
         // Learned preferences seed future projects; corrections made in the
         // current project take precedence over those long-term defaults.
-        merge_manual_keyword_overrides(&mut selection.images,&self.learned_image_rules,&available_images)?;
-        merge_manual_keyword_overrides(&mut selection.videos,&self.learned_video_rules,&available_videos)?;
+        let learned_images=learned_rules_for_library(&self.learned_image_rules,&available_images,70);
+        let learned_videos=learned_rules_for_library(&self.learned_video_rules,&available_videos,70);
+        merge_manual_keyword_overrides(&mut selection.images,&learned_images,&available_images)?;
+        merge_manual_keyword_overrides(&mut selection.videos,&learned_videos,&available_videos)?;
         merge_manual_keyword_overrides(&mut selection.images,&self.manual_image_overrides,&available_images)?;
         merge_manual_keyword_overrides(&mut selection.videos,&self.manual_video_overrides,&available_videos)?;
         let matched = alignment.matched_groups;
