@@ -3982,6 +3982,11 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     if f64::from(profile.video_intro_seconds)>(duration/3.0).floor() {
         studio.notify("Video-only intro cannot exceed one third of narration duration",true);return false;
     }
+    let readiness = studio.c_builder_readiness(Ok(profile.clone()));
+    if !readiness.ready {
+        studio.notify(&readiness.message, true);
+        return false;
+    }
     let cache_path = studio.host.dirs.data.join("c-builder-media-cache.json");
     let supporting_cache_path=studio.host.dirs.data.join("c-builder-supporting-cache.json");
     let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
@@ -4103,7 +4108,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     true
 }
 
-fn check_cb_libraries(normal:&std::path::Path,intro:&std::path::Path)->Result<(),String>{
+pub(crate) fn check_cb_libraries(normal:&std::path::Path,intro:&std::path::Path)->Result<(),String>{
     if c_builder::is_project_intro_path(normal)||c_builder::is_project_intro_path(intro){
         return Err("Project-specific intro folders are discovered automatically and cannot be imported as general media libraries".into());
     }
