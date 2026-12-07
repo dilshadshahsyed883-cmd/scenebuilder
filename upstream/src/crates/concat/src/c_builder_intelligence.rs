@@ -301,10 +301,8 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let mut alias_owners = BTreeMap::<String, usize>::new();
     for keyword in groups.keys() {
         let phrase=tokens(keyword);
-        if phrase.len()>1 {
-            if let Some(last)=phrase.last().filter(|word|word.chars().count()>=5) {
-                *alias_owners.entry(last.clone()).or_default()+=1;
-            }
+        if let Some(last)=phrase.last().filter(|word|word.chars().count()>=5) {
+            *alias_owners.entry(last.clone()).or_default()+=1;
         }
     }
     let mut alignment = KeywordAlignment::default();
