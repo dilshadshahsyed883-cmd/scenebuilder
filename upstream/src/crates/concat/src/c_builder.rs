@@ -145,9 +145,11 @@ pub fn save_intelligence_rules(config:&Path,state:&State)->Result<(),String>{
     let tmp=path.with_file_name(format!("c-builder-intelligence-rules-{}-{nonce}.pending",std::process::id()));
     let backup=path.with_extension("backup");
     fs::write(&tmp,bytes).map_err(|error|format!("Could not write C Builder intelligence rules: {error}"))?;
-    if backup.exists(){fs::remove_file(&backup).map_err(|error|error.to_string())?;}
     let existing=path.exists();
-    if existing{fs::rename(&path,&backup).map_err(|error|error.to_string())?;}
+    if existing {
+        if backup.exists(){fs::remove_file(&backup).map_err(|error|error.to_string())?;}
+        fs::rename(&path,&backup).map_err(|error|error.to_string())?;
+    }
     if let Err(error)=fs::rename(&tmp,&path){
         if existing{let _=fs::rename(&backup,&path);}
         let _=fs::remove_file(&tmp);
