@@ -1,5 +1,6 @@
 # Main-branch verification: every suite is isolated in a matrix job (max five concurrent).
 # Re-run full main verification after the C Builder Slint readiness-chip length fix.
+# Retry after correcting the stale Timeline Builder navigation contract assertion.
 # Workflow YAML and Actions expressions passed actionlint validation.
 # A workflow_dispatch with a specific native_test_filter retries only those suites.
 # The Windows EXE is built only after the selected verification run succeeds.
