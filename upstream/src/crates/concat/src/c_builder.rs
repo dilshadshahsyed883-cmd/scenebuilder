@@ -124,8 +124,19 @@ pub fn save_intelligence_rules(config:&Path,state:&State)->Result<(),String>{
     let path=config.join("c-builder-intelligence-rules.json");
     fs::create_dir_all(config).map_err(|error|format!("Could not create C Builder settings folder: {error}"))?;
     let lock_path=path.with_extension("lock");
-    let lock_file=std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path)
-        .map_err(|error|format!("C Builder learning rules are being updated by another process: {error}"))?;
+    let lock_file=match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+        Ok(file)=>file,
+        Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>{
+            let stale=fs::metadata(&lock_path).ok().and_then(|meta|meta.modified().ok())
+                .and_then(|modified|SystemTime::now().duration_since(modified).ok())
+                .is_some_and(|age|age>std::time::Duration::from_secs(300));
+            if !stale{return Err("C Builder learning rules are being updated by another process".into());}
+            fs::remove_file(&lock_path).map_err(|remove_error|remove_error.to_string())?;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path)
+                .map_err(|retry_error|format!("Could not acquire C Builder learning-rule lock: {retry_error}"))?
+        }
+        Err(error)=>return Err(format!("Could not acquire C Builder learning-rule lock: {error}")),
+    };
     drop(lock_file);
     let _lock=IntelligenceRulesLock(lock_path);
     let bytes=serde_json::to_vec_pretty(&rules).map_err(|error|error.to_string())?;
