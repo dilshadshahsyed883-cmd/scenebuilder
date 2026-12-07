@@ -269,7 +269,6 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let duration = analysis.segments.last().map_or(1, |segment| segment.end_us.max(1));
     for segment in &analysis.segments {
         let caption = tokens(&segment.text);
-        let segment_duration_us = segment.end_us.saturating_sub(segment.start_us);
         let mut matched = SegmentKeywords {
             start_us: segment.start_us,
             end_us: segment.end_us,
