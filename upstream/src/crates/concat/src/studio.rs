@@ -11406,6 +11406,8 @@ impl Studio {
         editor.set_cb_narration(self.c_builder.narration.clone().into());
         editor.set_cb_duration(self.c_builder.duration.unwrap_or_default() as f32);
         editor.set_cb_status(self.c_builder.status.clone().into());
+        editor.set_cb_generation_stage(self.c_builder.generation_stage.clone().into());
+        editor.set_cb_generation_step(self.c_builder.generation_step);
         editor.set_cb_keywords(self.c_builder.keyword_summary.clone().into());
         editor.set_cb_image_count(self.c_builder.images().min(i32::MAX as usize) as i32);
         editor.set_cb_video_count(self.c_builder.videos().min(i32::MAX as usize) as i32);
