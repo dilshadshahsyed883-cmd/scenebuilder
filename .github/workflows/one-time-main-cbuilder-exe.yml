@@ -1,3 +1,4 @@
+# Retry trigger: run only the three failed UI contract methods; preserve the 11 passed methods.
 # Retry trigger: source-contract assertions now match the C Builder auto-save UI.
 # Retry trigger: the stale lib.rs source-contract assertion has been corrected.
 name: One-time main C Builder verification and EXE build
@@ -27,6 +28,10 @@ jobs:
       native_stages: compile,mcp,builder
       full_native_check: true
       targeted_only: true
+      ui_test_filter: >-
+        CBuilderLinkedUiContracts.test_compact_planning_form_is_wired_to_backend
+        CBuilderLinkedUiContracts.test_keyword_preservation_only_after_verified_archive
+        CBuilderLinkedUiContracts.test_video_only_intro_is_wired
 
   windows-exe:
     name: Windows EXE build after verification passes
