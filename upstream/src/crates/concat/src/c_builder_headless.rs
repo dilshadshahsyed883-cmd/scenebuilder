@@ -322,7 +322,6 @@ pub struct Snapshot {
     narration:PathBuf, json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
     duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
-    analysis:Option<crate::c_builder_intelligence::NarrationAnalysis>,
     alignment:Option<crate::c_builder_intelligence::KeywordAlignment>,
     music_source:Value,
 }
@@ -392,7 +391,7 @@ impl Snapshot {
         crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,alignment.as_ref(),30)?;
         let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
-            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,analysis,alignment,music_source};
+            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,alignment,music_source};
         let page=s.page(0)?;Ok((Some(s),page))
     }
     pub fn story(&self)->&str{&self.story}
