@@ -2141,6 +2141,10 @@ pub struct State {
     pub narration: String,
     pub duration: Option<f64>,
     pub status: String,
+    /// Visible phase of the most recent C Builder generation.
+    pub generation_stage: String,
+    /// Zero-based active phase: planning, assembly, archival, then complete.
+    pub generation_step: i32,
     pub scanning: bool,
     pub scan_done: usize,
     pub scan_total: usize,
