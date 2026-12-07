@@ -684,15 +684,11 @@ pub fn align_shots(
         // relevance wins and the group remains eligible at full strength.
         let has_alternative = candidates.iter()
             .any(|(keyword, _, _)| previous_keyword.as_deref() != Some(keyword.as_str()));
-        let adjusted_weight = |keyword: &str, weight: u128| {
-            if has_alternative && previous_keyword.as_deref() == Some(keyword) {
-                (weight / 2).max(1)
-            } else {
-                weight
-            }
-        };
         let total = candidates.iter().fold(0_u128, |sum, (keyword, weight, _)| {
-            sum.saturating_add(adjusted_weight(keyword, *weight))
+            let adjusted=if has_alternative && previous_keyword.as_deref()==Some(keyword.as_str()) {
+                (*weight/2).max(1)
+            } else { *weight };
+            sum.saturating_add(adjusted)
         });
         if total == 0 {
             continue;
@@ -702,7 +698,9 @@ pub fn align_shots(
         ) % total;
         let mut chosen = None;
         for candidate in &candidates {
-            let weight=adjusted_weight(&candidate.0,candidate.1);
+            let weight=if has_alternative && previous_keyword.as_deref()==Some(candidate.0.as_str()) {
+                (candidate.1/2).max(1)
+            } else { candidate.1 };
             if roll < weight {
                 chosen = Some(candidate);
                 break;
