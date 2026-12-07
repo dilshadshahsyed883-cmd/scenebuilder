@@ -473,9 +473,17 @@ pub fn plan_profile(
         if count > 0 { summary.push_str(&format!("\nNarration-aligned shots: {count}")); }
         if unmatched > 0 {
             summary.push_str(&format!(
-                "\nNo selected matching media for {unmatched} shots; the original planner selections were retained."
+                "\nNo narration-matched asset was available for {unmatched} shots; existing planner footage was retained where no related match existed."
             ));
         }
+    }
+    let unavoidable_repeats=deduplicate_video_repeats(
+        &mut shots,assets,intro_assets,&effective
+    );
+    if unavoidable_repeats>0 {
+        summary.push_str(&format!(
+            "\nVideo repeats unavoidable: {unavoidable_repeats} shots have no unused same-keyword clip long enough."
+        ));
     }
     Ok((shots, summary))
 }
@@ -557,6 +565,69 @@ fn preferred_asset<'a>(
     }).count();
     let choice = (seed.wrapping_add((shot_index as u64).wrapping_mul(17)) % tied as u64) as usize;
     Some(ranked[choice].0)
+}
+
+/// Remove avoidable repeated video sources even when no narration JSON is
+/// available. Replacement stays within the same selected keyword group so the
+/// anti-repeat rule never trades relevance for unrelated footage.
+fn deduplicate_video_repeats(
+    shots: &mut [Shot],
+    assets: &[Asset],
+    intro_assets: Option<&[Asset]>,
+    profile: &Profile,
+) -> usize {
+    let offset_us=u64::from(profile.video_intro_seconds).saturating_mul(1_000_000);
+    let mut remaining_usage=BTreeMap::<String,usize>::new();
+    for shot in shots.iter().filter(|shot|shot.asset.kind=="video") {
+        *remaining_usage.entry(shot.asset.path.clone()).or_default()+=1;
+    }
+    let mut seen=BTreeSet::<String>::new();
+    let mut unavoidable=0usize;
+    for (shot_index,shot) in shots.iter_mut().enumerate() {
+        if shot.asset.kind!="video" {continue;}
+        let original_path=shot.asset.path.clone();
+        if let Some(count)=remaining_usage.get_mut(&original_path) {
+            *count=count.saturating_sub(1);
+            if *count==0 {remaining_usage.remove(&original_path);}
+        }
+        let is_intro=shot.start_us<offset_us;
+        let source_pool=if is_intro {intro_assets.unwrap_or(&[])} else {assets};
+        let selection=if is_intro {
+            profile.intro_selection.as_ref().map(|value|&value.videos)
+        } else {
+            profile.media_selection.as_ref().map(|value|&value.videos)
+        };
+        let pinned=profile.pins.iter().any(|pin|pin.start_us<shot.end_us()
+            && pin.start_us.saturating_add(pin.duration_us)>shot.start_us);
+        let repeated=!seen.insert(original_path.clone());
+        if !repeated || pinned {continue;}
+        let Some(selection)=selection else {unavoidable=unavoidable.saturating_add(1);continue;};
+        let pool=source_pool.iter().filter(|asset|{
+            asset.kind=="video" && asset.keyword==shot.asset.keyword
+                && asset.path!=original_path
+                && !seen.contains(&asset.path)
+                && !remaining_usage.contains_key(&asset.path)
+                && selection.get(&asset.keyword).is_some_and(|row|row.selected&&row.weight>0)
+                && asset.duration.is_some_and(|duration|{
+                    duration.is_finite() && duration*1_000_000.0+1.0>=shot.duration_us as f64
+                })
+        }).collect::<Vec<_>>();
+        let Some(asset)=preferred_asset(
+            &pool,shot,true,&BTreeMap::new(),&remaining_usage,profile.seed,shot_index
+        ) else {
+            unavoidable=unavoidable.saturating_add(1);
+            continue;
+        };
+        let asset=asset.clone();
+        let source_us=(asset.duration.unwrap_or(0.0)*1_000_000.0).round() as u64;
+        let max_trim=source_us.saturating_sub(shot.duration_us);
+        shot.trim_us=if max_trim==0{0}else{
+            profile.seed.wrapping_add((shot_index as u64).wrapping_mul(7919))%(max_trim+1)
+        };
+        shot.asset=asset;
+        seen.insert(shot.asset.path.clone());
+    }
+    unavoidable
 }
 
 /// Count eligible body shots for which no selected narration-matched asset
