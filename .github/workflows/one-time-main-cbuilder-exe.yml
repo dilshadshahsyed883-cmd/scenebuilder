@@ -2,6 +2,7 @@
 # Re-run full main verification after the C Builder Slint readiness-chip length fix.
 # Retry after correcting the stale Timeline Builder navigation contract assertion.
 # Retry with the approved compact music controls instead of the removed section heading.
+# Re-run full verification on the duration-guard fix (110228f4).
 # Workflow YAML and Actions expressions passed actionlint validation.
 # A workflow_dispatch with a specific native_test_filter retries only those suites.
 # The Windows EXE is built only after the selected verification run succeeds.
