@@ -11483,6 +11483,7 @@ impl Studio {
         editor.set_cb_busy(self.c_builder.scanning);
         editor.set_cb_project_name(self.c_builder.project_name.as_str().into());
         editor.set_cb_project_intro_available(self.c_builder.project_intro_available);
+        editor.set_cb_intro_enabled(self.c_builder.intro_settings.enabled);
         editor.set_cb_intro_automatic_duration(self.c_builder.intro_settings.automatic_duration);
         let intro_manual_display=if self.c_builder.intro_settings.manual_duration_seconds>0.0 {
             self.c_builder.intro_settings.manual_duration_seconds
@@ -14513,7 +14514,9 @@ impl Studio {
         let wants_video_intro = profile.as_ref().is_some_and(|profile| {
             profile.video_intro_seconds > 0 && !self.c_builder.intro_assets.is_empty()
         });
-        let intro = if self.c_builder.intro_scanning {
+        let intro = if !self.c_builder.intro_settings.enabled {
+            0
+        } else if self.c_builder.intro_scanning {
             2
         } else if wants_video_intro {
             let valid = profile.as_ref().is_some_and(|profile| {
