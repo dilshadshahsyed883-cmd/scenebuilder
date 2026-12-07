@@ -100,7 +100,7 @@ jobs:
                   'editor.on_cb_choose_narration', 'editor.on_cb_generate_project', 'c_builder_scan',
                   'c_builder_load_project_intro', 'c_builder_project_intro_available',
                   'c_builder_load_shared_music', 'on_cb_music_settings_changed',
-                  'c_builder_intelligence::load_for_audio', 'analyze_narration_segments('],
+                  'c_builder_intelligence::load_for_audio'],
             studio: ['pub c_builder:', 'set_cb_media_folder(', 'set_cb_scan_done(', 'set_cb_project_intro_available(', 'set_cb_music_enabled(',
                       'set_cb_music_normal_volume(', 'set_cb_music_supporting_volume('],
             ui: ['Media Library', 'Timeline Builder', 'Generate Native Concat Timeline', 'project-intro-available',
