@@ -14352,6 +14352,16 @@ impl Studio {
         }
         self.host.dirs.config.clone()
     }
+    pub(crate) fn refresh_c_builder_learned_rules(&mut self) {
+        match crate::c_builder::load_intelligence_rules(&self.c_builder_rules_directory()) {
+            Ok(rules)=>{
+                self.c_builder.learned_image_rules=rules.images;
+                self.c_builder.learned_video_rules=rules.videos;
+                self.c_builder.learned_videos_enabled=rules.videos_enabled;
+            }
+            Err(error)=>self.notify(&format!("Could not refresh shared C Builder learning rules: {error}"),true),
+        }
+    }
     fn c_builder_profile(&self,json:&str)->Result<concat_project::planning::Profile,String> {
         let source=if json.trim().is_empty(){self.c_builder.profile_json.as_str()}else{json};
         if source.trim().is_empty(){Ok(Default::default())}else{concat_project::planning::Profile::from_json(source)}
