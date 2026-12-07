@@ -3954,9 +3954,20 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     studio.c_builder.preview_shots.clear();
     studio.cb_generated_project.clear();
     studio.c_builder.scanning = true;
-    studio.c_builder.status = "Planning and verifying native Concat timeline...".into();
+    studio.c_builder.generation_stage = "planning".into();
+    studio.c_builder.generation_step = 0;
+    studio.c_builder.status = "Planning timeline...".into();
     host::spawn(
         move || {
+            let publish_stage = |stage: &'static str, step: i32, status: &'static str| {
+                host::on_ui(move |studio, _, _| {
+                    if studio.cb_generation_cancel.is_some() {
+                        studio.c_builder.generation_stage = stage.into();
+                        studio.c_builder.generation_step = step;
+                        studio.c_builder.status = status.into();
+                    }
+                });
+            };
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             std::fs::create_dir_all(&output).map_err(|e|format!("Could not create output folder: {e}"))?;
             let shots=match cached {
@@ -3967,6 +3978,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
                 }
             };
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
+            publish_stage("assembly", 1, "Assembling timeline and supporting clips...");
             let project_intro=c_builder_load_project_intro(&intro_library,&project_intro_name)?;
             let background_music=if music_settings.enabled{c_builder_load_shared_music()?}else{None};
             if music_settings.enabled && c_builder_music_source()!=music_source {
@@ -3981,6 +3993,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             // before creating the project; audio-only projects remain supported.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let prepared = c_builder_headless::PreparedNarration::optional_for_audio(&audio,duration)?;
+            publish_stage("assembly", 1, "Writing native project and audio sidecars...");
             let folder = c_builder::write_native_with_music_and_sidecars(final_shots, &audio, duration, &output,
                 &project_name, Some(&profile), project_intro.as_ref(), supporting.as_ref(), background_music.as_ref(),
                 music_settings, |folder| {
@@ -4012,6 +4025,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
                 Some((root,supporting_sources,supporting_cache_path))
             };
             let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro,supporting};
+            publish_stage("archival", 2, "Archiving used media and refreshing inventory...");
             let finish=c_builder_used::finish_all_libraries(&pending.library,&pending.project,&pending.sources,&pending.cache,
                 pending.intro.as_ref(),pending.supporting.as_ref(),&cancel);
             Ok::<_, String>((pending,finish))
@@ -4019,7 +4033,18 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
         |studio, _, _, result| {
             match result {
                 Ok((pending,finish))=>studio.builder_archive_finished(pending,finish),
-                Err(error)=>{studio.c_builder.scanning=false;studio.cb_generation_cancel=None;studio.c_builder.status=format!("Generation failed: {error}");studio.notify(&error,true);}
+                Err(error)=>{
+                    let cancelled=error.to_ascii_lowercase().contains("cancelled");
+                    studio.c_builder.scanning=false;
+                    studio.cb_generation_cancel=None;
+                    studio.c_builder.generation_stage=(if cancelled {"cancelled"} else {"failed"}).into();
+                    studio.c_builder.status=if cancelled {
+                        format!("Generation cancelled: {error}")
+                    } else {
+                        format!("Generation failed: {error}")
+                    };
+                    studio.notify(&error,true);
+                }
             }
         },
     );
