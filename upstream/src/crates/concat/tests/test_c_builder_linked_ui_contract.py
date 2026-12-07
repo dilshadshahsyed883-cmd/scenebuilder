@@ -86,8 +86,13 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("save_planning_settings",self.lib)
         self.assertIn("load_planning_settings",self.studio)
         self.assertIn("simplify_planning",self.lib)
-        for label in ("Select Audio","Use Audio Name","root.name-preview","root.status","root.narration-duration"):
+        for label in ("Select Audio","root.name-preview","root.name-save-status","root.status","root.narration-duration"):
             self.assertIn(label,self.pane)
+        self.assertNotIn("Use Audio Name",self.pane)
+        self.assertLess(self.pane.index('label: "Select Audio"'),self.pane.index('Text { text: "Project name"'))
+        self.assertLess(self.pane.index('Text { text: "Project name"'),self.pane.index('label: "Media Selection"'))
+        self.assertIn("cb-name-save-status",self.editor)
+        self.assertIn("schedule_c_builder_name_save",self.lib)
         for label in ('label:"Media Library"','label:"Timeline Builder"','label:"Media Selection"'):
             self.assertLess(self.home.index(label),self.home.index("        PaneScroll {"))
         self.assertIn("page <=> root.page",self.home)

@@ -1,6 +1,6 @@
 # C Builder Home workflow
 
-The Home header, output actions and three tab buttons remain fixed outside the scroll viewport; only the selected tab's content scrolls. The media folder is remembered and refreshed on opening. Narration naming, duration, manual overrides, Use Audio Name and collision-safe project/ZIP/MP4 naming are retained.
+The Home header, output actions and three tab buttons remain fixed outside the scroll viewport; only the selected tab's content scrolls. The media folder is remembered and refreshed on opening. The selected narration filename supplies the default project name; manual edits are automatically saved to application settings and restored on the next launch. Collision-safe project/ZIP/MP4 naming is retained.
 
 Timeline Planning has three sliders in one row: opening/ending video distribution and video-only intro duration (0 = off; max floor(narration seconds / 3)), four duration fields in one row and four sequence fields in one row. Apply validates and saves one configuration in the application config directory (c-builder-planning.json); Reroll persists the new seed. Named profiles, import/export, advanced JSON and storyboard pinning are removed from C Builder. The internal shared planner remains, using a linear distribution between endpoints. The overall video duration target and keyword shares remain in Media Selection; keyword shares are not global planning preferences.
 

@@ -123,10 +123,9 @@ export global Editor {
     in-out property <bool> cb-busy;
     in-out property <string> cb-project-name;
     in-out property <bool> cb-project-intro-available;
-    in-out property <bool> cb-name-overridden;
+    in-out property <string> cb-name-save-status;
     in-out property <string> cb-name-preview;
     callback cb-project-name-edited(name:string);
-    callback cb-reset-project-name();
     in-out property <string> cb-profile;
     in-out property <[CBuilderKeywordData]> cb-image-keywords;
     in-out property <[CBuilderKeywordData]> cb-video-keywords;

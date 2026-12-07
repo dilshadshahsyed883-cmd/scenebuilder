@@ -2155,6 +2155,8 @@ pub struct State {
     pub project_name:String,
     pub project_intro_available:bool,
     pub name_overridden:bool,
+    /// The compact autosave confirmation shown beside the project-name field.
+    pub name_save_status:String,
     pub auto_name:String,
     pub folder: String,
     pub assets: Vec<Asset>,

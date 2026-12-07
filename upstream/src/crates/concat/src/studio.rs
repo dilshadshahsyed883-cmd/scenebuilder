@@ -892,6 +892,8 @@ pub struct Studio {
     pub cb_playback_preview:Option<c_builder_preview::PreviewSession>,
     pub cb_generated_project: String,
     pub cb_output_folder: String,
+    /// Debounced persistence for the C Builder project-name field.
+    cb_name_save_timer: slint::Timer,
     pub c_builder: crate::c_builder::State,
     /// Decoded art by media id, and the ids a worker is decoding for.
     pub peaks: HashMap<String, Arc<Pyramid>>,
@@ -2435,6 +2437,9 @@ impl Studio {
             .or_else(||prefs.c_builder_intro_folder.clone())
             .or_else(||dirs::desktop_dir().map(|p|p.join("Scene builder").join("intro").to_string_lossy().into_owned()))
             .unwrap_or_default();
+        let cb_saved_project_name=prefs.c_builder_project_name.clone().unwrap_or_default();
+        let cb_saved_name_overridden=prefs.c_builder_name_overridden&&!cb_saved_project_name.trim().is_empty();
+        let cb_saved_name_status=if cb_saved_project_name.trim().is_empty(){String::new()}else{"Saved".to_owned()};
         let cb_saved_planning=serde_json::to_string_pretty(&crate::c_builder::load_planning_settings(&host.dirs.config)).unwrap_or_default();
         // Keep learned C Builder rules beside the shared media workspace so
         // the GUI and shared-folder MCP adapter use the same preferences.
@@ -2461,7 +2466,11 @@ impl Studio {
             cb_generation_cancel:None,cb_pending_used:None,
             cb_home:false, cb_generated_project:String::new(), cb_output_folder,
             cb_playback_preview:None,
+            cb_name_save_timer:slint::Timer::default(),
             c_builder: crate::c_builder::State {
+                project_name:cb_saved_project_name,
+                name_overridden:cb_saved_name_overridden,
+                name_save_status:cb_saved_name_status,
                 folder: cb_saved_folder,
                 intro_folder:cb_saved_intro_folder,
                 profile_json: cb_saved_planning,
@@ -11421,7 +11430,7 @@ impl Studio {
         editor.set_cb_music_enabled(self.c_builder.music_settings.enabled);
         editor.set_cb_music_normal_volume((self.c_builder.music_settings.normal_volume * 100.0) as f32);
         editor.set_cb_music_supporting_volume((self.c_builder.music_settings.supporting_volume * 100.0) as f32);
-        editor.set_cb_name_overridden(self.c_builder.name_overridden);
+        editor.set_cb_name_save_status(self.c_builder.name_save_status.clone().into());
         editor.set_cb_name_preview(self.c_builder.naming_preview().into());
         let selection_profile=self.c_builder_profile("").unwrap_or_default();
         editor.set_cb_profile(serde_json::to_string_pretty(&selection_profile).unwrap_or_default().into());

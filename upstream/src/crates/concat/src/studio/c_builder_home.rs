@@ -331,3 +331,38 @@ impl Studio {
 }
 
 
+
+
+impl Studio {
+    /// Save the current C Builder name after typing pauses, without a manual button.
+    pub(crate) fn schedule_c_builder_name_save(&mut self) {
+        self.c_builder.name_save_status.clear();
+        self.cb_name_save_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(450),
+            || {
+                crate::host::Shell::with(|shell, app| {
+                    let mut studio = shell.studio.borrow_mut();
+                    let saved_name = if !studio.c_builder.project_name.trim().is_empty() {
+                        studio.c_builder.project_name.trim().to_owned()
+                    } else {
+                        studio.c_builder.auto_name.clone()
+                    };
+                    studio.prefs.c_builder_project_name =
+                        if saved_name.is_empty() { None } else { Some(saved_name) };
+                    studio.prefs.c_builder_name_overridden =
+                        studio.c_builder.name_overridden && !studio.c_builder.project_name.trim().is_empty();
+                    let save_result = studio.prefs.save_checked(&studio.host.dirs);
+                    studio.c_builder.name_save_status = match save_result {
+                        Ok(()) => "Saved".to_owned(),
+                        Err(error) => {
+                            studio.notify(&format!("Project name could not be saved: {error}"), true);
+                            String::new()
+                        }
+                    };
+                    studio.publish(&app, &shell.models);
+                });
+            },
+        );
+    }
+}

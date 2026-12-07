@@ -138,8 +138,8 @@ export component CBuilderHome inherits Rectangle {
             builder := CBuilderPane {
                 page <=> root.page;
                 can-generate:!root.used-pending;generating:root.generating;
-                project-name:Editor.cb-project-name;project-intro-available:Editor.cb-project-intro-available;name-overridden:Editor.cb-name-overridden;name-preview:Editor.cb-name-preview;
-                project-name-edited(name)=>{Editor.cb-project-name-edited(name);}reset-project-name=>{Editor.cb-reset-project-name();}
+                project-name:Editor.cb-project-name;project-intro-available:Editor.cb-project-intro-available;name-save-status:Editor.cb-name-save-status;name-preview:Editor.cb-name-preview;
+                project-name-edited(name)=>{Editor.cb-project-name-edited(name);}
                 intro-folder:Editor.cb-intro-folder;intro-count:Editor.cb-intro-count;intro-probed:Editor.cb-intro-probed;intro-reused:Editor.cb-intro-reused;intro-summary:Editor.cb-intro-summary;
                 intro-status:Editor.cb-intro-status;intro-scan-done:Editor.cb-intro-scan-done;intro-scan-total:Editor.cb-intro-scan-total;intro-scanning:Editor.cb-intro-scanning;
                 intro-keywords:Editor.cb-intro-keywords;intro-selection-summary:Editor.cb-intro-selection-summary;

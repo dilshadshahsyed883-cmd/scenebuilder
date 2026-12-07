@@ -1300,13 +1300,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_cb_equalize_intro_keywords(on_window!(|studio,json:SharedString|{studio.equalize_c_builder_intro(&json);}));
     editor.on_cb_project_name_edited(on_window!(|studio,name:SharedString|{
         studio.c_builder.edit_project_name(&name);
-        let project_name=studio.c_builder.effective_name();
-        let root=std::path::PathBuf::from(&studio.c_builder.intro_folder);
-        studio.c_builder.project_intro_available=c_builder_project_intro_available(&root,&project_name);
-        if !root.as_os_str().is_empty(){c_builder_intro_scan(studio,root);}
-    }));
-    editor.on_cb_reset_project_name(on_window!(|studio|{
-        studio.c_builder.reset_project_name();
+        studio.schedule_c_builder_name_save();
         let project_name=studio.c_builder.effective_name();
         let root=std::path::PathBuf::from(&studio.c_builder.intro_folder);
         studio.c_builder.project_intro_available=c_builder_project_intro_available(&root,&project_name);
@@ -1357,6 +1351,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                         match outcome {
                             Ok((path, duration, intelligence, alignment)) => {
                                 studio.c_builder.choose_narration_name(&path);
+                                studio.schedule_c_builder_name_save();
                                 let project_name=studio.c_builder.effective_name();
                                 let intro_root=std::path::PathBuf::from(&studio.c_builder.intro_folder);
                                 studio.c_builder.project_intro_available=c_builder_project_intro_available(&intro_root,&project_name);
