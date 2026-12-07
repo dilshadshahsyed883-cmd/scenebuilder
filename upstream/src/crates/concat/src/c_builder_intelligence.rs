@@ -198,8 +198,7 @@ fn token_matches(keyword: &str, caption: &str) -> bool {
         || (keyword_len >= 5 && caption_len >= 5 && phonetic_code(keyword) == phonetic_code(caption))
 }
 
-fn occurrence_count_exact(keyword: &str, caption: &[String]) -> u64 {
-    let phrase = tokens(keyword);
+fn occurrence_count_exact_tokens(phrase: &[String], caption: &[String]) -> u64 {
     if phrase.is_empty() || caption.is_empty() { return 0; }
     // Match a multi-word group against its spoken acronym (e.g. NFL).
     if phrase.len() >= 2 {
@@ -225,7 +224,7 @@ fn occurrence_count_exact(keyword: &str, caption: &[String]) -> u64 {
     for start in 0..caption.len() {
         let mut cursor = start;
         let mut matched = true;
-        for word in &phrase {
+        for word in phrase {
             let end = (cursor + 3).min(caption.len());
             if let Some(found) = (cursor..end).find(|index| token_matches(word, &caption[*index])) {
                 cursor = found + 1;
@@ -239,6 +238,9 @@ fn occurrence_count_exact(keyword: &str, caption: &[String]) -> u64 {
     count
 }
 
+fn occurrence_count_exact(keyword: &str, caption: &[String]) -> u64 {
+    occurrence_count_exact_tokens(&tokens(keyword), caption)
+}
 /// Alias fallback for callers that have no competing media-group vocabulary.
 /// The full library matcher below applies the stricter uniqueness check itself.
 fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
@@ -296,11 +298,15 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         if asset.kind == "image" { entry.0 = true; }
         if asset.kind == "video" { entry.1 = true; }
     }
+    // Tokenize every media group once. Large narration JSON files may contain
+    // tens of thousands of segments, so avoid repeating keyword normalization
+    // and phrase tokenization inside the segment-by-group matching loop.
+    let group_phrases=groups.keys().map(|keyword|(keyword.clone(),tokens(keyword)))
+        .collect::<BTreeMap<_,_>>();
     // A surname/final-word alias is only safe when it identifies one available
     // group. Otherwise "Eagles" could incorrectly select several city/team groups.
     let mut alias_owners = BTreeMap::<String, usize>::new();
-    for keyword in groups.keys() {
-        let phrase=tokens(keyword);
+    for phrase in group_phrases.values() {
         if let Some(last)=phrase.last().filter(|word|word.chars().count()>=5) {
             *alias_owners.entry(last.clone()).or_default()+=1;
         }
@@ -321,11 +327,11 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
             groups: BTreeSet::new(),
         };
         for keyword in groups.keys() {
-            let exact_count=occurrence_count_exact(keyword,&caption);
+            let phrase=&group_phrases[keyword];
+            let exact_count=occurrence_count_exact_tokens(phrase,&caption);
             let count=if exact_count>0 {
                 exact_count
             } else {
-                let phrase=tokens(keyword);
                 phrase.last()
                     .filter(|last|phrase.len()>1 && last.chars().count()>=5
                         && alias_owners.get(*last).copied()==Some(1))
