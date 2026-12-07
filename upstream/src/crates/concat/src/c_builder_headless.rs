@@ -69,7 +69,7 @@ fn supporting_segments(value:&Value)->Result<&[Value],String>{
         .or_else(||value.get("cues").and_then(Value::as_array))
         .or_else(||value.get("sourceSegments").and_then(Value::as_array))
         .or_else(||value.as_array()).map(Vec::as_slice)
-        .ok_or("Transcript must contain timestamped segments or cues")
+        .ok_or_else(||"Transcript must contain timestamped segments or cues".to_string())
 }
 fn timestamp_seconds(row:&Value,seconds:&str,millis:&str)->Option<f64>{
     row.get(seconds).and_then(Value::as_f64)
