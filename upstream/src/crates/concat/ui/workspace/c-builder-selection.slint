@@ -4,7 +4,7 @@ import { Check, Param, ParamFormat } from "../inspector/controls.slint";
 import { Button } from "../primitives/modal.slint";
 
 export struct CBuilderKeywordData {
-    keyword: string, available: int, selected: bool, weight: float,
+    keyword: string, available: int, required: int, selected: bool, weight: float,
 }
 
 // The tile body and percentage chip have separate, non-overlapping hit areas.
@@ -12,20 +12,24 @@ component KeywordTile inherits Rectangle {
     in property <CBuilderKeywordData> entry;
     in property <bool> busy;
     property <float> weight: root.entry.weight;
+    property <bool> details-requested: false;
+    property <bool> insufficient: root.entry.selected && root.entry.required > root.entry.available;
     callback changed(selected: bool, weight: int);
     changed entry => {
         if (Math.round(root.weight) != Math.round(root.entry.weight)) {
             root.weight = root.entry.weight;
         }
         if !root.entry.selected { share-popup.close(); }
+        if !root.entry.selected || !root.insufficient { details-popup.close(); }
+        else if root.details-requested { details-popup.show(); }
     }
     changed busy => { if root.busy { share-popup.close(); } }
 
     height: 48px;
     border-radius: Theme.r-sm;
-    background: root.entry.selected ? Theme.accent-soft : body-touch.has-hover ? Theme.field-hover : Theme.field;
+    background: root.insufficient ? #542626 : root.entry.selected ? Theme.accent-soft : body-touch.has-hover ? Theme.field-hover : Theme.field;
     border-width: 1px;
-    border-color: root.entry.selected ? Theme.accent : Theme.line;
+    border-color: root.insufficient ? #E05252 : root.entry.selected ? Theme.accent : Theme.line;
 
     body-touch := TouchArea {
         x: 0px; y: 0px;
@@ -33,7 +37,11 @@ component KeywordTile inherits Rectangle {
         height: root.height;
         enabled: !root.busy;
         mouse-cursor: pointer;
-        clicked => { root.changed(!root.entry.selected, Math.round(root.entry.weight)); }
+        clicked => {
+            root.details-requested = true;
+            root.changed(!root.entry.selected, Math.round(root.entry.weight));
+            if root.insufficient { details-popup.show(); }
+        }
     }
     Rectangle {
         x: 8px; y: 8px;
@@ -82,6 +90,30 @@ component KeywordTile inherits Rectangle {
             enabled: !root.busy && root.entry.selected;
             mouse-cursor: pointer;
             clicked => { root.weight = root.entry.weight; share-popup.show(); }
+        }
+    }
+    details-popup := PopupWindow {
+        x: Math.max(0px, root.width - self.width);
+        y: root.height + 4px;
+        width: 220px;
+        height: 68px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: Theme.r;
+            border-width: 1px;
+            border-color: #E05252;
+            VerticalLayout {
+                padding: 10px; spacing: 5px;
+                Text {
+                    text: "Media shortage";
+                    color: #FFB0B0; font-size: Theme.fs-sm; font-weight: Theme.weight-title;
+                }
+                Text {
+                    text: "Required: " + root.entry.required + "  /  Available: " + root.entry.available;
+                    color: Theme.fg; font-size: Theme.fs;
+                }
+            }
         }
     }
     share-popup := PopupWindow {
