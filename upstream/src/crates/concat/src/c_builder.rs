@@ -978,9 +978,9 @@ fn load_project_intro_in_folder(
     }
     if videos.is_empty() { return Ok(None); }
 
-    let narration = direct_child_file(folder, "intro narration.mp3")?
+    let narration = direct_child_file(folder, "intro narration.mp3").ok().flatten()
         .and_then(|path| probe_intro_audio(&path).ok());
-    let music = direct_child_file(folder, "intro music.mp3")?
+    let music = direct_child_file(folder, "intro music.mp3").ok().flatten()
         .and_then(|path| probe_intro_audio(&path).ok());
 
     let automatic_duration = narration.as_ref().map_or_else(
