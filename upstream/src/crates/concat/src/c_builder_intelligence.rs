@@ -1208,6 +1208,31 @@ mod tests {
         assert_eq!(restored.overall_video_percent,Some(67));
     }
     #[test]
+    fn explicit_json_selection_is_independent_of_audio_filename_and_reusable() {
+        let root=std::env::temp_dir().join(format!("cb-json-reusable-{}",std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let reusable=root.join("shared-transcript-template.json");
+        fs::write(&reusable,serde_json::json!({
+            "title":"Reusable sample",
+            "segments":[
+                {"id":"intro","start":0.0,"end":1.5,"text":"Opening narration"},
+                {"id":"body","start":1.5,"end":3.0,"text":"Main narration"}
+            ]
+        }).to_string()).unwrap();
+
+        // Neither audio filename nor a same-stem sidecar is required.
+        let first=load_from_json_path(&reusable,3.0).unwrap().unwrap();
+        let second=load_from_json_path(&reusable,3.0).unwrap().unwrap();
+        assert_eq!(first.segments.len(),2);
+        assert_eq!(first.segments[0].id,"intro");
+        assert_eq!(first.segments[1].text,"Main narration");
+        assert_eq!(first.signature,second.signature);
+        assert_eq!(first.context,"Reusable sample");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn canonical_parser_accepts_supported_roots_and_preserves_ids() {
         let root=std::env::temp_dir().join(format!("cb-json-{}",std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
