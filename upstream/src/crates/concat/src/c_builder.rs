@@ -89,11 +89,22 @@ impl IntelligenceRules {
         Ok(())
     }
 }
+struct IntelligenceRulesLock(PathBuf);
+impl Drop for IntelligenceRulesLock {
+    fn drop(&mut self){let _=fs::remove_file(&self.0);}
+}
 pub fn load_intelligence_rules(config:&Path)->Result<IntelligenceRules,String>{
     let path=config.join("c-builder-intelligence-rules.json");
+    let backup=path.with_extension("backup");
     let bytes=match fs::read(&path){
         Ok(bytes)=>bytes,
-        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(IntelligenceRules::default()),
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{
+            match fs::read(&backup){
+                Ok(bytes)=>bytes,
+                Err(backup_error) if backup_error.kind()==std::io::ErrorKind::NotFound=>return Ok(IntelligenceRules::default()),
+                Err(backup_error)=>return Err(format!("Could not read C Builder intelligence rules backup: {backup_error}")),
+            }
+        }
         Err(error)=>return Err(format!("Could not read C Builder intelligence rules: {error}")),
     };
     if bytes.len()>2*1024*1024{return Err("C Builder intelligence rules exceed the 2 MiB limit".into());}
@@ -112,9 +123,14 @@ pub fn save_intelligence_rules(config:&Path,state:&State)->Result<(),String>{
     rules.validate()?;
     let path=config.join("c-builder-intelligence-rules.json");
     fs::create_dir_all(config).map_err(|error|format!("Could not create C Builder settings folder: {error}"))?;
+    let lock_path=path.with_extension("lock");
+    let _lock_file=std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path)
+        .map_err(|error|format!("C Builder learning rules are being updated by another process: {error}"))?;
+    let _lock=IntelligenceRulesLock(lock_path);
     let bytes=serde_json::to_vec_pretty(&rules).map_err(|error|error.to_string())?;
     if bytes.len()>2*1024*1024{return Err("C Builder intelligence rules exceed the 2 MiB limit".into());}
-    let tmp=path.with_extension("pending");
+    let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error|error.to_string())?.as_nanos();
+    let tmp=path.with_file_name(format!("c-builder-intelligence-rules-{}-{nonce}.pending",std::process::id()));
     let backup=path.with_extension("backup");
     fs::write(&tmp,bytes).map_err(|error|format!("Could not write C Builder intelligence rules: {error}"))?;
     if backup.exists(){fs::remove_file(&backup).map_err(|error|error.to_string())?;}
@@ -122,6 +138,7 @@ pub fn save_intelligence_rules(config:&Path,state:&State)->Result<(),String>{
     if existing{fs::rename(&path,&backup).map_err(|error|error.to_string())?;}
     if let Err(error)=fs::rename(&tmp,&path){
         if existing{let _=fs::rename(&backup,&path);}
+        let _=fs::remove_file(&tmp);
         return Err(format!("Could not save C Builder intelligence rules: {error}"));
     }
     if existing{let _=fs::remove_file(&backup);}
