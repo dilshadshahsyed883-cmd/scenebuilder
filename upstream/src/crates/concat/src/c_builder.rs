@@ -387,7 +387,11 @@ pub fn scan_intro_root(folder: &Path, cache_path: &Path, progress: impl FnMut(us
 pub fn scan_project_intro(root: &Path, project_name: &str, cache_path: &Path,
     progress: impl FnMut(usize, usize)) -> Result<Option<ScanReport>, String> {
     let Some(folder)=project_intro_folder_in_root(root,project_name)? else { return Ok(None); };
-    scan_filtered(&folder,cache_path,progress,true,true).map(Some)
+    match scan_filtered(&folder,cache_path,progress,true,true) {
+        Ok(report)=>Ok(Some(report)),
+        Err(_) if !folder.is_dir()=>Ok(None),
+        Err(error)=>Err(error),
+    }
 }
 fn scan_filtered(folder: &Path, cache_path: &Path, mut progress: impl FnMut(usize, usize), videos_only:bool, direct_only:bool) -> Result<ScanReport, String> {
     let root = folder.canonicalize().map_err(|e| e.to_string())?;
