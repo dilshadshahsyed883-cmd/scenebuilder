@@ -52,7 +52,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("root.entry.available", tile)
         self.assertIn("root.entry.required > root.entry.available", tile)
         self.assertIn("root.insufficient ? #542626", tile)
-        self.assertIn("Required: " + root.entry.required", tile)
+        self.assertIn('text: "Required: " + root.entry.required', tile)
         self.assertIn("details-popup.show()", tile)
         self.assertIn("required:required_by_group.get(keyword)", (SRC / "studio.rs").read_text(encoding="utf-8"))
         self.assertIn("if !root.entry.selected { share-popup.close(); }", tile)
