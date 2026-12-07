@@ -597,7 +597,11 @@ fn preferred_asset<'a>(
         };
         let pixels = u64::from(asset.width.unwrap_or(0))
             .saturating_mul(u64::from(asset.height.unwrap_or(0)));
-        (*asset, other_timeline_uses, asset.used_count, trim_waste_us, pixels)
+        let frame_rate_milli=asset.frame_rate
+            .filter(|fps|fps.is_finite()&&*fps>0.0)
+            .map(|fps|(fps.min(240.0)*1000.0).round() as u64)
+            .unwrap_or(0);
+        (*asset, other_timeline_uses, asset.used_count, trim_waste_us, pixels, frame_rate_milli)
     }).collect::<Vec<_>>();
 
     ranked.sort_by(|left, right| {
@@ -605,12 +609,14 @@ fn preferred_asset<'a>(
             .then_with(|| left.2.cmp(&right.2))
             .then_with(|| left.3.cmp(&right.3))
             .then_with(|| right.4.cmp(&left.4))
+            .then_with(|| right.5.cmp(&left.5))
             .then_with(|| left.0.path.cmp(&right.0.path))
     });
 
     let best = ranked.first()?;
     let tied = ranked.iter().take_while(|row| {
-        row.1 == best.1 && row.2 == best.2 && row.3 == best.3 && row.4 == best.4
+        row.1 == best.1 && row.2 == best.2 && row.3 == best.3
+            && row.4 == best.4 && row.5 == best.5
     }).count();
     let choice = (seed.wrapping_add((shot_index as u64).wrapping_mul(17)) % tied as u64) as usize;
     Some(ranked[choice].0)
