@@ -311,7 +311,7 @@ export component CBuilderPane inherits VerticalLayout {
             Rectangle { horizontal-stretch:1; }
         }
         Text {
-            text: "Automatic follows intro narration when present; otherwise it uses the available clips. Manual duration cannot be shorter than narration. All clips are used, with 2–4 seconds per segment where possible and short footage slowed down to fill the target.";
+            text: "This project intro plays before the main narration. Automatic duration follows intro narration when present; otherwise it uses the available clips. Manual duration cannot be shorter than narration. All clips are used, with 2–4 seconds per segment where possible and short footage slowed down to fill the target.";
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
         }
         Rectangle { height: 1px; background: Theme.line; }
@@ -325,7 +325,7 @@ export component CBuilderPane inherits VerticalLayout {
         HorizontalLayout {
             spacing: 16px;
             Param {
-                label: "Video-only intro (0 = off)";
+                label: "Main narration video-only intro (0 = off)";
                 value <=> root.tune-intro;
                 rail: true;
                 minimum: 0;
