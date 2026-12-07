@@ -173,7 +173,6 @@ jobs:
           key: "c-builder-issue-65-source"
       - name: Compile Slint source and bindings (no desktop executable)
         if: inputs.focused_source_filter == 'all' || inputs.focused_source_filter == 'slint'
-        if: inputs.focused_source_filter == 'all' || inputs.focused_source_filter == 'slint'
         run: cargo check --locked -j 2 --manifest-path tools/slint-source-check/Cargo.toml
 
   rust-and-slint-typecheck:
