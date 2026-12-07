@@ -1311,10 +1311,15 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 studio.c_builder.auto_selection_applied = false;
                 studio.c_builder.status = "Processing narration and matching JSON...".into();
                 let assets=studio.c_builder.assets.clone();
+                let selected_json=studio.c_builder.narration_json.clone();
                 host::spawn(
                     move || {
                         let duration = c_builder::narration_seconds(&path)?;
-                        let intelligence = c_builder_intelligence::load_for_audio(&path,duration);
+                        let intelligence = if selected_json.trim().is_empty() {
+                            c_builder_intelligence::load_for_audio(&path,duration)
+                        } else {
+                            c_builder_intelligence::load_from_json_path(std::path::Path::new(&selected_json),duration)
+                        };
                         // Fuzzy caption matching can be expensive for large JSON files;
                         // keep it on this worker rather than repeating it on the UI thread.
                         let alignment = match &intelligence {
@@ -1370,6 +1375,77 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                             Err(error) => {
                                 studio.c_builder.status = format!("Narration error: {error}");
                                 studio.notify(&error, true);
+                            }
+                        }
+                    },
+                );
+            },
+        );
+    });
+    editor.on_cb_choose_narration_json(|| {
+        host::pick_files_then_in("C Builder - Reusable Narration JSON".into(),
+            Some(("JSON".into(), &["json"])), None,
+            |studio, _, _, paths| {
+                let Some(json_path) = paths.into_iter().next() else { return; };
+                if studio.c_builder.scanning { return; }
+                let Some(duration) = studio.c_builder.duration else {
+                    studio.notify("Select narration audio before selecting its JSON transcript", true);
+                    return;
+                };
+                if studio.c_builder.narration.is_empty() {
+                    studio.notify("Select narration audio before selecting its JSON transcript", true);
+                    return;
+                }
+                let json_display=json_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                studio.c_builder.narration_json=json_path.to_string_lossy().into_owned();
+                studio.c_builder.scanning=true;
+                studio.c_builder.narration_analysis=None;
+                studio.c_builder.narration_alignment=None;
+                studio.c_builder.auto_selection_applied=false;
+                studio.c_builder.preview.clear();
+                studio.c_builder.preview_shots.clear();
+                studio.c_builder.preview_plan_key.clear();
+                studio.c_builder.status=format!("Processing reusable JSON: {json_display}...");
+                let assets=studio.c_builder.assets.clone();
+                host::spawn(
+                    move || {
+                        let intelligence=c_builder_intelligence::load_from_json_path(&json_path,duration)?;
+                        let alignment=match &intelligence {
+                            Some(parsed) if !assets.is_empty() =>
+                                Some(c_builder_intelligence::match_assets(parsed,&assets)),
+                            _=>None,
+                        };
+                        Ok::<_,String>((intelligence,alignment,json_display))
+                    },
+                    |studio,_,_,outcome| {
+                        studio.c_builder.scanning=false;
+                        match outcome {
+                            Ok((Some(parsed),alignment,json_display)) => {
+                                let segment_count=parsed.segments.len();
+                                let has_segment_ids=parsed.has_segment_ids;
+                                studio.c_builder.narration_analysis=Some(parsed);
+                                let match_status=if studio.c_builder.assets.is_empty() {
+                                    "keyword matching will finish when the media library is ready.".to_owned()
+                                } else if let Some(alignment)=alignment {
+                                    match studio.c_builder.apply_narration_alignment(alignment) {
+                                        Ok(count)=>format!("{count} available keyword groups auto-selected."),
+                                        Err(error)=>{
+                                            studio.notify(&format!("Narration keyword selection failed: {error}"),true);
+                                            format!("Keyword selection failed: {error}")
+                                        }
+                                    }
+                                } else {
+                                    "narration matching is pending.".to_owned()
+                                };
+                                studio.c_builder.status=format!("JSON ready: {json_display} · {segment_count} segments · {segment_count} captions{} · {match_status}",
+                                    if has_segment_ids{" · segment IDs verified"}else{" · segment IDs missing"});
+                            }
+                            Ok((None,_,json_display)) => {
+                                studio.c_builder.status=format!("JSON selected: {json_display} · no transcript segments found.");
+                            }
+                            Err(error) => {
+                                studio.c_builder.status=format!("Selected JSON failed validation: {error}");
+                                studio.notify(&format!("Narration JSON processing failed: {error}"),true);
                             }
                         }
                     },
