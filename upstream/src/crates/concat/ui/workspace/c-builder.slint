@@ -250,6 +250,21 @@ export component CBuilderPane inherits VerticalLayout {
     if root.page == 1: VerticalLayout {
         spacing: 9px;
         HorizontalLayout {
+            spacing: 12px;
+            Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            Param {
+                label: "Main narration intro (s)";
+                value <=> root.tune-intro;
+                rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps;
+                enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0;
+                accent-active: root.tune-intro > 0 && root.intro-count > 0;
+                horizontal-stretch:1;
+                changed(value) => { root.tune-profile(root.edited-profile,root.tune-opening,root.tune-closing,value,root.tune-image-min,root.tune-image-max,root.tune-video-min,root.tune-video-max,root.tune-max-videos,root.tune-max-images,root.tune-cooldown,root.tune-seed); }
+            }
+        }
+
+        HorizontalLayout {
             spacing: 8px;
             Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
             Text { text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
@@ -311,20 +326,6 @@ export component CBuilderPane inherits VerticalLayout {
             Rectangle { horizontal-stretch:1; }
         }
         Rectangle { height: 1px; background: Theme.line; }
-        HorizontalLayout {
-            spacing: 12px;
-            Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            Param {
-                label: "Main narration intro (s)";
-                value <=> root.tune-intro;
-                rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps;
-                enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0;
-                accent-active: root.tune-intro > 0 && root.intro-count > 0;
-                horizontal-stretch:1;
-                changed(value) => { root.tune-profile(root.edited-profile,root.tune-opening,root.tune-closing,value,root.tune-image-min,root.tune-image-max,root.tune-video-min,root.tune-video-max,root.tune-max-videos,root.tune-max-images,root.tune-cooldown,root.tune-seed); }
-            }
-        }
         HorizontalLayout {
             spacing: 10px;
             Button {
