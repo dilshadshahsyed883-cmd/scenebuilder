@@ -70,6 +70,7 @@ export component CBuilderPane inherits VerticalLayout {
     in property <float> plan-opening:65;
     in property <float> plan-closing:5;
     in property <float> plan-intro:0;
+    in property <bool> intro-enabled:true;
     in property <bool> intro-automatic-duration:true;
     in property <string> intro-manual-duration:"0";
     in property <string> intro-min-clip-seconds:"2";
@@ -77,15 +78,17 @@ export component CBuilderPane inherits VerticalLayout {
     in property <float> intro-narration-duration:0;
     in property <float> intro-auto-duration:0;
     in property <bool> intro-settings-saved:true;
+    property <bool> tune-intro-enabled:root.intro-enabled;
     property <bool> tune-intro-automatic:root.intro-automatic-duration;
     property <string> tune-intro-manual:root.intro-manual-duration;
     property <string> tune-intro-min:root.intro-min-clip-seconds;
     property <string> tune-intro-max:root.intro-max-clip-seconds;
+    changed intro-enabled => { root.tune-intro-enabled = root.intro-enabled; }
     changed intro-automatic-duration => { root.tune-intro-automatic = root.intro-automatic-duration; }
     changed intro-manual-duration => { root.tune-intro-manual = root.intro-manual-duration; }
     changed intro-min-clip-seconds => { root.tune-intro-min = root.intro-min-clip-seconds; }
     changed intro-max-clip-seconds => { root.tune-intro-max = root.intro-max-clip-seconds; }
-    callback intro-settings-changed(automatic:bool, manual:string, minimum:string, maximum:string);
+    callback intro-settings-changed(enabled:bool, automatic:bool, manual:string, minimum:string, maximum:string);
     property <float> intro-max: Math.floor(root.narration-duration / 3);
     property <float> tune-intro: Math.min(root.plan-intro, root.intro-max);
     changed plan-intro => { root.tune-intro = Math.min(root.plan-intro,root.intro-max); }
@@ -225,9 +228,6 @@ export component CBuilderPane inherits VerticalLayout {
     }
     if root.page == 1: VerticalLayout {
         spacing: 9px;
-        Text { text: "Timeline Builder"; color: Theme.fg; font-size: Theme.fs-lg;
-            font-weight: Theme.weight-title; }
-        Text { text: "Narration & project"; color: Theme.fg; font-weight: Theme.weight-title; }
         HorizontalLayout {
             spacing: 8px;
             Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
@@ -250,89 +250,62 @@ export component CBuilderPane inherits VerticalLayout {
             }
             Button { label: "Media Selection"; enabled: !root.busy; clicked => { root.page = 2; } }
         }
-        Text { text: root.narration == "" ? "Select an MP3/WAV narration." : root.narration;
-            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-        Text { text: root.name-preview; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
 
-        Rectangle { height: 1px; background: Theme.line; }
-        Text { text: "Project Intro"; color: Theme.fg; font-weight: Theme.weight-title; }
         HorizontalLayout {
             spacing: 8px;
             Button {
-                label: root.tune-intro-automatic ? "Duration: Automatic" : "Duration: Manual";
+                label: root.tune-intro-enabled ? "Intro: Enabled" : "Intro: Disabled";
+                primary: root.tune-intro-enabled;
                 enabled: !root.busy;
                 clicked => {
-                    root.tune-intro-automatic = !root.tune-intro-automatic;
-                    root.intro-settings-changed(root.tune-intro-automatic, root.tune-intro-manual,
-                        root.tune-intro-min, root.tune-intro-max);
+                    root.tune-intro-enabled = !root.tune-intro-enabled;
+                    root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
+                        root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
                 }
             }
-            Text {
-                text: root.project-intro-available
-                    ? "Intro narration: \{Math.round(root.intro-narration-duration*100)/100}s · Automatic total: \{Math.round(root.intro-auto-duration*100)/100}s"
-                    : "No valid clips in this project's intro folder; intro is off.";
-                color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; wrap: word-wrap;
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            TuneField {
-                max-width: 170px; caption: "Video min duration (s)"; value <=> root.tune-intro-min; field-enabled:!root.busy;
-                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
+            Button {
+                label: root.tune-intro-automatic ? "Automatic" : "Manual";
+                enabled: !root.busy && root.tune-intro-enabled;
+                clicked => {
+                    root.tune-intro-automatic = !root.tune-intro-automatic;
+                    root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
+                        root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
+                }
             }
             TuneField {
-                max-width: 170px; caption: "Video max duration (s)"; value <=> root.tune-intro-max; field-enabled:!root.busy;
-                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
+                max-width: 130px; caption: "Min (s)"; value <=> root.tune-intro-min; field-enabled:!root.busy && root.tune-intro-enabled;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
             }
             TuneField {
-                max-width: 190px; caption: "Total intro duration (s)"; value <=> root.tune-intro-manual;
-                field-enabled:!root.busy && !root.tune-intro-automatic;
-                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
+                max-width: 130px; caption: "Max (s)"; value <=> root.tune-intro-max; field-enabled:!root.busy && root.tune-intro-enabled;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
+            }
+            TuneField {
+                max-width: 140px; caption: "Total (s)"; value <=> root.tune-intro-manual;
+                field-enabled:!root.busy && root.tune-intro-enabled && !root.tune-intro-automatic;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
             }
             Text { text:root.intro-settings-saved?"Saved":""; color:Theme.fg-muted; font-size:Theme.fs-sm; vertical-alignment:center; }
+            Text { text:root.project-intro-available?"Available":"No clips"; color:Theme.fg-muted; font-size:Theme.fs-sm; vertical-alignment:center; }
             Rectangle { horizontal-stretch:1; }
         }
-        Text {
-            text: "This project intro plays before the main narration. Automatic duration follows intro narration when present; otherwise it uses the available clips. Manual duration cannot be shorter than narration. The planner uses as many eligible clips as fit the configured minimum and maximum; short footage is slowed down when needed. If the entire intro is shorter than the minimum, one segment preserves the exact narration duration.";
-            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
-        }
         Rectangle { height: 1px; background: Theme.line; }
-        Text { text: "Timeline Planning"; color: Theme.fg; font-weight: Theme.weight-title; }
-        Text { text: "Video distribution across timeline · %"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
         HorizontalLayout {
-            spacing: 16px;
+            spacing: 12px;
             Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
             Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-        }
-        HorizontalLayout {
-            spacing: 16px;
             Param {
-                label: "Main narration video-only intro (0 = off)";
+                label: "Main narration intro (s)";
                 value <=> root.tune-intro;
-                rail: true;
-                minimum: 0;
-                maximum: Math.max(1, root.intro-max);
-                step: 1;
-                unit: "s";
-                fmt: ParamFormat.steps;
+                rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps;
                 enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0;
                 accent-active: root.tune-intro > 0 && root.intro-count > 0;
-                horizontal-stretch: 1;
-                changed(value) => {
-                    root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, value,
-                        root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max,
-                        root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed);
-                }
+                horizontal-stretch:1;
+                changed(value) => { root.tune-profile(root.edited-profile,root.tune-opening,root.tune-closing,value,root.tune-image-min,root.tune-image-max,root.tune-video-min,root.tune-video-max,root.tune-max-videos,root.tune-max-images,root.tune-cooldown,root.tune-seed); }
             }
         }
         HorizontalLayout {
             spacing: 10px;
-            Text {
-                text: "Background Music";
-                color: Theme.fg;
-                font-weight: Theme.weight-title;
-                vertical-alignment: center;
-            }
             Button {
                 label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
                 primary: root.tune-music-enabled;
@@ -365,15 +338,8 @@ export component CBuilderPane inherits VerticalLayout {
                 vertical-alignment: center;
             }
         }
-        Text {
-            text: "One shared music.mp3 is loaded automatically from Scene builder/music. Ducking transitions are automatic.";
-            color: Theme.fg-muted;
-            font-size: Theme.fs-sm;
-            wrap: word-wrap;
-        }
         Rectangle { height: 1px; background: Theme.line; }
 
-        Text { text: "Shot duration range · seconds    |    Humanized sequence · 0 run limit = unlimited"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
         HorizontalLayout {
             spacing: 8px;
             TuneField { max-width: 215px; caption: "Image min"; value <=> root.tune-image-min; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, value, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
@@ -391,11 +357,8 @@ export component CBuilderPane inherits VerticalLayout {
             Text { text: root.planning-saved ? "Saved" : ""; color: Theme.fg-muted; font-size: Theme.fs-sm; }
             Rectangle { horizontal-stretch: 1; }
         }
-        Text { text: "Planning settings save automatically. Overall video ratio and keyword shares are controlled from Media Selection.";
-            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
 
         Rectangle { height: 1px; background: Theme.line; }
-        Text { text: "Preview & generate"; color: Theme.fg; font-weight: Theme.weight-title; }
         HorizontalLayout {
             spacing: 8px;
             Button { label: "Preview Plan"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "preview"); } }
@@ -404,8 +367,7 @@ export component CBuilderPane inherits VerticalLayout {
             Button { label: "Reroll"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "reroll"); } }
             Rectangle { horizontal-stretch: 1; }
         }
-        Text { text: root.preview == "" ? "Preview a deterministic plan before generating." : root.preview;
-            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+        if root.preview != "": Text { text: root.preview; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
         if !root.generating: VerticalLayout {
             spacing: 3px;
             HorizontalLayout {
