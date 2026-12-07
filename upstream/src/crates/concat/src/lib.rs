@@ -1322,6 +1322,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             |studio, _, _, paths| {
                 let Some(path) = paths.into_iter().next() else { return; };
                 if studio.c_builder.scanning { return; }
+                studio.refresh_c_builder_learned_rules();
                 let selected_path=path.to_string_lossy().into_owned();
                 if !studio.c_builder.narration.eq_ignore_ascii_case(&selected_path) {
                     studio.c_builder.manual_image_overrides.clear();
@@ -3724,6 +3725,7 @@ fn c_builder_project_intro_available(root:&std::path::Path,name:&str)->bool{
 /// saved metadata is reused for every unchanged file, and completed scans are durable.
 fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
     if studio.c_builder.scanning || studio.cb_pending_used.is_some() { return; }
+    studio.refresh_c_builder_learned_rules();
     if let Err(e)=check_cb_libraries(&folder,&std::path::PathBuf::from(&studio.c_builder.intro_folder)){studio.c_builder.assets.clear();studio.c_builder.intro_assets.clear();studio.notify(&e,true);return;}
     let folder_label = folder.to_string_lossy().into_owned();
     // Every scan may discover added/removed keyword groups, including a refresh
