@@ -2850,12 +2850,6 @@ impl State {
         for (keyword, row) in &selection.videos {
             self.remembered_video_weights.insert(keyword.clone(), row.weight);
         }
-        if let Some(intro)=profile.intro_selection.as_mut() {
-            intro.normalize();
-            for (keyword,row) in &intro.videos {
-                self.remembered_intro_weights.insert(keyword.clone(),row.weight);
-            }
-        }
         self.profile_json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
         self.preview_shots.clear();
         self.preview.clear();
