@@ -3,9 +3,6 @@ description: Prepare the pinned Linux toolchain and native libraries used by iso
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@v4
-      with:
-        persist-credentials: false
     - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
       with:
         toolchain: "1.93.0"
