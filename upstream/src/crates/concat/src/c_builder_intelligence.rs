@@ -1327,6 +1327,27 @@ mod tests {
     }
 
     #[test]
+    fn automatic_group_scores_are_scaled_by_match_confidence() {
+        let analysis=NarrationAnalysis{
+            segments:vec![
+                TranscriptSegment{id:"exact".into(),has_source_id:true,start_us:0,end_us:5_000_000,
+                    text:"Philadelphia Eagles".into()},
+                TranscriptSegment{id:"fuzzy".into(),has_source_id:true,start_us:5_000_000,end_us:10_000_000,
+                    text:"Dallaz Cowboys".into()},
+            ],
+            context:String::new(),signature:"confidence-weighted-scores".into(),has_segment_ids:true
+        };
+        let assets=vec![
+            asset("/eagles.jpg","Philadelphia Eagles","image",None),
+            asset("/cowboys.jpg","Dallas Cowboys","image",None),
+        ];
+        let alignment=match_assets(&analysis,&assets);
+        assert_eq!(alignment.confidence_by_segment[&(0,5_000_000,"Philadelphia Eagles".into())],100);
+        assert_eq!(alignment.confidence_by_segment[&(5_000_000,10_000_000,"Dallas Cowboys".into())],92);
+        assert!(alignment.image_scores["Philadelphia Eagles"]>alignment.image_scores["Dallas Cowboys"]);
+    }
+
+    #[test]
     fn automatic_selection_allocates_images_and_videos_separately_to_one_hundred(){
         let mut alignment=KeywordAlignment::default();
         alignment.image_scores=BTreeMap::from([("A".into(),3),("B".into(),1)]);
