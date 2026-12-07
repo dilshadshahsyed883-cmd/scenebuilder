@@ -48,6 +48,7 @@ impl Studio {
     pub fn builder_cancel_generation(&mut self) {
         if let Some(cancel)=&self.cb_generation_cancel {
             cancel.store(true,std::sync::atomic::Ordering::Relaxed);
+            self.c_builder.generation_stage="cancelling".into();
             self.c_builder.status="Cancelling generation; preserving original source files...".into();
         }
     }
@@ -107,6 +108,8 @@ impl Studio {
                             if let Err(error)=studio.c_builder.preserve_keyword_selections_after_build() {
                                 studio.notify(&format!("Project saved; keyword selection preservation failed: {error}"),true);
                             }
+                            studio.c_builder.generation_stage="completed".into();
+                            studio.c_builder.generation_step=3;
                             studio.c_builder.status=format!("{base_status}{match_status}");
                             studio.notify("C Builder project and used media verified. Open in Editor when ready.",false);
                         }
@@ -116,11 +119,14 @@ impl Studio {
                 if let Err(error) = self.c_builder.preserve_keyword_selections_after_build() {
                     self.notify(&format!("Project saved; keyword selection preservation failed: {error}"), true);
                 }
+                self.c_builder.generation_stage="completed".into();
+                self.c_builder.generation_step=3;
                 self.c_builder.status=base_status;
                 self.notify("C Builder project and used media verified. Open in Editor when ready.",false);
             }
             Err(error)=>{
                 let cancelled=error.to_ascii_lowercase().contains("cancelled");
+                self.c_builder.generation_stage=(if cancelled {"cancelled"} else {"failed"}).into();
                 let pending_count=pending.sources.len()
                     +pending.intro.as_ref().map_or(0,|(_,sources,_)|sources.len())
                     +pending.supporting.as_ref().map_or(0,|(_,sources,_)|sources.len());
@@ -134,7 +140,10 @@ impl Studio {
         if self.c_builder.scanning {return;}
         let Some(pending)=self.cb_pending_used.clone() else{return;};
         let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));self.cb_generation_cancel=Some(cancel.clone());
-        self.c_builder.scanning=true;self.c_builder.status="Retrying used-media transaction and refreshing inventory...".into();
+        self.c_builder.scanning=true;
+        self.c_builder.generation_stage="archival".into();
+        self.c_builder.generation_step=2;
+        self.c_builder.status="Retrying used-media transaction and refreshing inventory...".into();
         let work=pending.clone();
         crate::host::spawn(move||crate::c_builder_used::finish_all_libraries(&work.library,&work.project,&work.sources,&work.cache,work.intro.as_ref(),work.supporting.as_ref(),&cancel),
             move|studio,_,_,result|studio.builder_archive_finished(pending,result));
@@ -165,6 +174,8 @@ impl Studio {
             "musicSettings": state.music_settings, "musicSource": &music_source,
             "busy": state.scanning, "introBusy": state.intro_scanning,
             "generationActive": self.cb_generation_cancel.is_some(),
+            "generationStage": &state.generation_stage,
+            "generationStep": state.generation_step,
             "archivePending": self.cb_pending_used.is_some(),
             "generatedProject": &self.cb_generated_project, "status": &state.status,
         });
@@ -172,6 +183,8 @@ impl Studio {
             "builderRevision": concat_mcp::production::revision(&fingerprint),
             "busy": state.scanning || state.intro_scanning,
             "generationActive": self.cb_generation_cancel.is_some(),
+            "generationStage": &state.generation_stage,
+            "generationStep": state.generation_step,
             "archivePending": self.cb_pending_used.is_some(),
             "pendingUsedProject": self.cb_pending_used.as_ref().map(|pending|pending.project.to_string_lossy().into_owned()),
             "previewOpen": self.cb_playback_preview.is_some(),
