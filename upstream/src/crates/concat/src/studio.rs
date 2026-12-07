@@ -14444,162 +14444,112 @@ impl Studio {
         &self,
         profile_result: Result<concat_project::planning::Profile, String>,
     ) -> CBuilderReadiness {
-        let name = !self.c_builder.effective_name().trim().is_empty();
-        let duration = self.c_builder.duration.filter(|value| value.is_finite() && *value > 0.0);
-        let narration_path = std::path::PathBuf::from(&self.c_builder.narration);
-        let narration = !self.c_builder.narration.trim().is_empty()
-            && narration_path.is_file()
-            && duration.is_some();
-
-        let scanning = self.c_builder.scanning && self.cb_generation_cancel.is_none();
-        let narration_matching_pending = self.c_builder.narration_analysis.is_some()
-            && self.c_builder.narration_alignment.is_none();
-        let pending = scanning || self.c_builder.intro_scanning || narration_matching_pending;
-
-        let media_folder = std::path::PathBuf::from(&self.c_builder.folder);
-        let media = !scanning && media_folder.is_dir() && !self.c_builder.assets.is_empty();
-
-        let mut profile_error = None;
-        let mut profile = match profile_result {
-            Ok(profile) => Some(profile),
-            Err(error) => {
-                profile_error = Some(error);
-                None
-            }
+        let name=!self.c_builder.effective_name().trim().is_empty();
+        let duration=self.c_builder.duration.filter(|value|value.is_finite()&&*value>0.0);
+        let narration_path=std::path::PathBuf::from(&self.c_builder.narration);
+        let narration=!self.c_builder.narration.trim().is_empty()&&narration_path.is_file()&&duration.is_some();
+        let explicit_json=!self.c_builder.narration_json.trim().is_empty();
+        let json_path=if explicit_json{std::path::PathBuf::from(&self.c_builder.narration_json)}
+            else{narration_path.with_extension("json")};
+        let narration_json_ready=match std::fs::symlink_metadata(&json_path){
+            Ok(meta)=>meta.is_file()&&!meta.file_type().is_symlink()&&self.c_builder.narration_analysis.is_some(),
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>!explicit_json,
+            Err(_)=>false,
         };
-        if let Some(profile) = profile.as_mut() {
-            // Match generation: without additional intro assets the video-only
-            // intro is disabled; the project's fixed intro movie remains optional.
-            if self.c_builder.intro_assets.is_empty() {
-                profile.video_intro_seconds = 0;
+
+        let scanning=self.c_builder.scanning&&self.cb_generation_cancel.is_none();
+        let narration_matching_pending=self.c_builder.narration_analysis.is_some()&&self.c_builder.narration_alignment.is_none();
+        let pending=scanning||self.c_builder.intro_scanning||narration_matching_pending;
+        let media_folder=std::path::PathBuf::from(&self.c_builder.folder);
+        let media=!scanning&&media_folder.is_dir()&&!self.c_builder.assets.is_empty();
+
+        let mut profile_error=None;
+        let mut profile=match profile_result{Ok(profile)=>Some(profile),Err(error)=>{profile_error=Some(error);None}};
+        let mut eligible_intro_assets=self.c_builder.intro_assets.clone();
+        if let Some(profile)=profile.as_mut(){
+            if self.c_builder.intro_assets.is_empty(){profile.video_intro_seconds=0;}
+            if let Err(error)=crate::c_builder_intelligence::prepare_profile_with_alignment(
+                profile,self.c_builder.narration_alignment.as_ref(),self.prefs.c_builder_video_ratio.unwrap_or(30)){
+                profile_error=Some(error);
             }
-            if let Err(error) = crate::c_builder_intelligence::prepare_profile_with_alignment(
-                profile,
-                self.c_builder.narration_alignment.as_ref(),
-                self.prefs.c_builder_video_ratio.unwrap_or(30),
-            ) {
-                profile_error = Some(error);
+            let intro_root=std::path::PathBuf::from(&self.c_builder.intro_folder);
+            if self.c_builder.project_intro_available&&!intro_root.as_os_str().is_empty(){
+                match crate::c_builder::load_project_intro_from_root(&intro_root,self.c_builder.effective_name(),self.c_builder.intro_settings){
+                    Ok(Some(project_intro))=>{
+                        let fixed:std::collections::BTreeSet<_>=project_intro.clips.iter().map(|clip|clip.asset.path.as_str()).collect();
+                        eligible_intro_assets.retain(|asset|!fixed.contains(asset.path.as_str()));
+                    },
+                    Ok(None)=>{},
+                    Err(error)=>profile_error=Some(error),
+                }
+            }
+            if profile.video_intro_seconds>0&&eligible_intro_assets.is_empty(){
+                profile_error=Some("No unused intro videos remain after excluding the project's fixed intro media".into());
             }
         }
 
-        let planning = profile.as_ref().is_some_and(|profile| {
-            profile_error.is_none()
-                && profile.validate().is_ok()
-                && duration.is_none_or(|duration| {
-                    f64::from(profile.video_intro_seconds) <= (duration / 3.0).floor()
-                })
-        });
+        let mut planning=false;
+        if let (Some(profile),Some(duration))=(profile.as_ref(),duration){
+            if profile_error.is_none()&&profile.validate().is_ok(){
+                match crate::c_builder_intelligence::plan_profile(
+                    &self.c_builder.assets,
+                    (!eligible_intro_assets.is_empty()).then_some(eligible_intro_assets.as_slice()),
+                    duration,"","",profile,self.c_builder.narration_alignment.as_ref()){
+                    Ok(_)=>planning=true,
+                    Err(error)=>profile_error=Some(error),
+                }
+            }
+        }
 
-        let selection = if planning && media {
-            profile.as_ref()
-                .and_then(|profile| profile.media_selection.as_ref())
-                .is_some_and(|selection| {
-                    let image_selected = self.c_builder.assets.iter().any(|asset| {
-                        asset.kind == "image"
-                            && selection.images.get(&asset.keyword)
-                                .is_some_and(|row| row.selected && row.weight > 0)
-                    });
-                    let video_selected = selection.videos_enabled
-                        && self.c_builder.assets.iter().any(|asset| {
-                            asset.kind == "video"
-                                && selection.videos.get(&asset.keyword)
-                                    .is_some_and(|row| row.selected && row.weight > 0)
-                        });
-                    image_selected || video_selected
-                })
-        } else {
-            false
-        };
-
-        let wants_video_intro = profile.as_ref().is_some_and(|profile| {
-            profile.video_intro_seconds > 0 && !self.c_builder.intro_assets.is_empty()
-        });
-        let intro = if !self.c_builder.intro_settings.enabled {
-            0
-        } else if self.c_builder.intro_scanning {
-            2
-        } else if wants_video_intro {
-            let valid = profile.as_ref().is_some_and(|profile| {
-                // Project intro clips are selected automatically; legacy explicit
-                // selections are honored by the planner when they still match.
-                let selected = self.c_builder.intro_assets.iter().any(|asset| asset.kind == "video");
-                let duration_valid = duration.is_some_and(|duration| {
-                    f64::from(profile.video_intro_seconds) <= (duration / 3.0).floor()
+        let selection=if planning&&media{
+            profile.as_ref().and_then(|profile|profile.media_selection.as_ref()).is_some_and(|selection|{
+                let image_selected=self.c_builder.assets.iter().any(|asset|asset.kind=="image"
+                    &&selection.images.get(&asset.keyword).is_some_and(|row|row.selected&&row.weight>0));
+                let min_video=profile.video_seconds[0];
+                let video_selected=selection.videos_enabled&&self.c_builder.assets.iter().any(|asset|{
+                    asset.kind=="video"&&asset.duration.is_some_and(|seconds|seconds.is_finite()&&seconds>=min_video)
+                        &&selection.videos.get(&asset.keyword).is_some_and(|row|row.selected&&row.weight>0)
                 });
-                let normal = std::path::PathBuf::from(&self.c_builder.folder);
-                let intro_root = std::path::PathBuf::from(&self.c_builder.intro_folder);
-                selected && duration_valid && crate::check_cb_libraries(&normal, &intro_root).is_ok()
-            });
-            if valid { 1 } else { 3 }
-        } else if self.c_builder.project_intro_available {
-            1
-        } else {
-            0
-        };
+                image_selected||video_selected
+            })
+        }else{false};
 
-        let output_path = std::path::PathBuf::from(&self.cb_output_folder);
-        let output = c_builder_output_folder_available(&output_path);
-        let music_available = dirs::desktop_dir().map(|desktop| {
-            let source = crate::c_builder::background_music_source(&desktop);
-            source.get("available").and_then(|value| value.as_bool()).unwrap_or(false)
+        let wants_video_intro=profile.as_ref().is_some_and(|profile|profile.video_intro_seconds>0&&!eligible_intro_assets.is_empty());
+        let intro=if !self.c_builder.intro_settings.enabled{0}
+            else if self.c_builder.intro_scanning{2}
+            else if wants_video_intro{
+                let valid=profile.as_ref().is_some_and(|profile|{
+                    let selected=eligible_intro_assets.iter().any(|asset|asset.kind=="video");
+                    let duration_valid=duration.is_some_and(|duration|f64::from(profile.video_intro_seconds)<=(duration/3.0).floor());
+                    let normal=std::path::PathBuf::from(&self.c_builder.folder);
+                    let intro_root=std::path::PathBuf::from(&self.c_builder.intro_folder);
+                    selected&&duration_valid&&crate::check_cb_libraries(&normal,&intro_root).is_ok()
+                });
+                if valid{1}else{3}
+            }else if self.c_builder.project_intro_available{1}else{0};
+
+        let output_path=std::path::PathBuf::from(&self.cb_output_folder);
+        let output=c_builder_output_folder_available(&output_path);
+        let music_available=dirs::desktop_dir().map(|desktop|{
+            let source=crate::c_builder::background_music_source(&desktop);
+            source.get("available").and_then(|value|value.as_bool()).unwrap_or(false)
         }).unwrap_or(false);
-        let music = if !self.c_builder.music_settings.enabled {
-            0
-        } else if music_available {
-            1
-        } else {
-            2
-        };
-
-        let ready = name
-            && narration
-            && media
-            && selection
-            && planning
-            && output
-            && intro != 2
-            && intro != 3
-            && !pending
-            && self.cb_pending_used.is_none()
-            && self.cb_generation_cancel.is_none();
-
-        let message = if pending {
-            "Waiting for media scanning or narration matching to finish".to_owned()
-        } else if self.cb_pending_used.is_some() {
-            "Retry the blocked used-media step before generating another timeline".to_owned()
-        } else if !name {
-            "Enter a valid project name".to_owned()
-        } else if !narration {
-            "Select a valid narration audio file".to_owned()
-        } else if !media {
-            "Select and scan a media folder containing usable files".to_owned()
-        } else if !selection {
-            "Select at least one available image or enabled video keyword with a positive share".to_owned()
-        } else if !planning {
-            profile_error.unwrap_or_else(|| "Review timeline planning settings and intro duration".to_owned())
-        } else if intro == 3 {
-            "No usable intro videos are available in this project's intro folder".to_owned()
-        } else if !output {
-            "Choose an output folder that exists or can be created".to_owned()
-        } else if self.cb_generation_cancel.is_some() {
-            "Generation is already in progress".to_owned()
-        } else {
-            "Ready to generate".to_owned()
-        };
-
-        CBuilderReadiness {
-            name,
-            narration,
-            media,
-            selection,
-            planning,
-            output,
-            intro,
-            music,
-            pending,
-            ready,
-            message,
-        }
+        let music=if !self.c_builder.music_settings.enabled{0}else if music_available{1}else{2};
+        let ready=name&&narration&&narration_json_ready&&media&&selection&&planning&&output
+            &&intro!=2&&intro!=3&&!pending&&self.cb_pending_used.is_none()&&self.cb_generation_cancel.is_none();
+        let message=if pending{"Waiting for media scanning or narration matching to finish".to_owned()}
+            else if self.cb_pending_used.is_some(){"Retry the blocked used-media step before generating another timeline".to_owned()}
+            else if !name{"Enter a valid project name".to_owned()}
+            else if !narration{"Select a valid narration audio file".to_owned()}
+            else if !narration_json_ready{"Selected narration JSON is missing or invalid; choose a valid JSON transcript before generating".to_owned()}
+            else if !media{"Select and scan a media folder containing usable files".to_owned()}
+            else if !selection{"Select at least one eligible image or enabled video keyword with a positive share".to_owned()}
+            else if !planning{profile_error.unwrap_or_else(||"The current media and timeline constraints cannot produce a valid plan".to_owned())}
+            else if intro==3{"No usable, non-conflicting intro videos are available for this project".to_owned()}
+            else if !output{"Choose an output folder that exists or can be created".to_owned()}
+            else if self.cb_generation_cancel.is_some(){"Generation is already in progress".to_owned()}
+            else{"Ready to generate".to_owned()};
+        CBuilderReadiness{name,narration,media,selection,planning,output,intro,music,pending,ready,message}
     }
 
     fn c_builder_profile(&self,json:&str)->Result<concat_project::planning::Profile,String> {
@@ -14670,19 +14620,33 @@ impl Studio {
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
     }
     fn c_builder_keyword_rows(&self,video:bool,profile:&concat_project::planning::Profile)->(Vec<crate::ui::CBuilderKeywordData>,String) {
+        let min_video=profile.video_seconds[0];
         let mut groups=std::collections::BTreeMap::<&str,usize>::new();
-        for asset in self.c_builder.assets.iter().filter(|a|(a.kind=="video")==video){*groups.entry(&asset.keyword).or_default()+=1;}
+        for asset in self.c_builder.assets.iter().filter(|asset|(asset.kind=="video")==video
+            &&(!video||asset.duration.is_some_and(|seconds|seconds.is_finite()&&seconds>=min_video))){
+            *groups.entry(&asset.keyword).or_default()+=1;
+        }
         let mut selection=profile.media_selection.clone().unwrap_or_default();
-        selection.normalize(); // legacy 100/100/100/100 is shown as 25/25/25/25
+        selection.normalize();
         let mut effective=profile.clone();
         effective.media_selection=Some(selection.clone());
-        // Use the same deterministic planner as generation so each group reports
-        // the number of timeline shots it is expected to supply, not its weight.
         let mut required_by_group=HashMap::<String,usize>::new();
         let duration=self.c_builder.duration.filter(|value|value.is_finite()&&*value>0.0);
-        if let Some(duration)=duration {
-            if let Ok((shots,_))=crate::c_builder::plan_profile(&self.c_builder.assets,duration,"","",&effective) {
-                for shot in shots.into_iter().filter(|shot|(shot.asset.kind=="video")==video) {
+        let mut intro_assets=self.c_builder.intro_assets.clone();
+        let intro_root=std::path::PathBuf::from(&self.c_builder.intro_folder);
+        if self.c_builder.project_intro_available&&!intro_root.as_os_str().is_empty(){
+            if let Ok(Some(project_intro))=crate::c_builder::load_project_intro_from_root(
+                &intro_root,self.c_builder.effective_name(),self.c_builder.intro_settings){
+                let fixed:std::collections::BTreeSet<_>=project_intro.clips.iter().map(|clip|clip.asset.path.as_str()).collect();
+                intro_assets.retain(|asset|!fixed.contains(asset.path.as_str()));
+            }
+        }
+        if let Some(duration)=duration{
+            if let Ok((shots,_))=crate::c_builder_intelligence::plan_profile(
+                &self.c_builder.assets,(!intro_assets.is_empty()).then_some(intro_assets.as_slice()),
+                duration,"","",&effective,self.c_builder.narration_alignment.as_ref()){
+                let intro_us=u64::from(effective.video_intro_seconds).saturating_mul(1_000_000);
+                for shot in shots.into_iter().filter(|shot|shot.start_us>=intro_us&&(shot.asset.kind=="video")==video){
                     *required_by_group.entry(shot.asset.keyword).or_default()+=1;
                 }
             }
@@ -14690,12 +14654,14 @@ impl Studio {
         let selections=if video{&selection.videos}else{&selection.images};
         let rows:Vec<_>=groups.into_iter().map(|(keyword,available)|{
             let selected=selections.get(keyword);
-            crate::ui::CBuilderKeywordData {keyword:keyword.into(),available:available.min(i32::MAX as usize) as i32,
+            crate::ui::CBuilderKeywordData{keyword:keyword.into(),
+                available:available.min(i32::MAX as usize) as i32,
                 required:required_by_group.get(keyword).copied().unwrap_or(0).min(i32::MAX as usize) as i32,
-                selected:selected.is_some_and(|s|s.selected),weight:selected.filter(|s|s.selected).map_or_else(||self.c_builder.remembered_keyword_weight(video,keyword) as f32,|s|s.weight as f32)}
+                selected:selected.is_some_and(|row|row.selected),
+                weight:selected.filter(|row|row.selected).map_or_else(||self.c_builder.remembered_keyword_weight(video,keyword) as f32,|row|row.weight as f32)}
         }).collect();
-        let count=rows.iter().filter(|r|r.selected&&r.weight>0.).count();
-        let total:u32=rows.iter().filter(|r|r.selected&&r.weight>0.).map(|r|r.weight as u32).sum();
+        let count=rows.iter().filter(|row|row.selected&&row.weight>0.).count();
+        let total:u32=rows.iter().filter(|row|row.selected&&row.weight>0.).map(|row|row.weight as u32).sum();
         let summary=if count==0{"0 active groups · select a keyword to allocate the 100% budget".into()}
             else{format!("{count} active groups · {total}% allocated · percentages are selection probabilities")};
         (rows,summary)
