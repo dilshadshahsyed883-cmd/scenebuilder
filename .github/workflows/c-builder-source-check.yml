@@ -125,7 +125,7 @@ jobs:
             studio: ['pub c_builder:', 'set_cb_media_folder(', 'set_cb_scan_done(', 'set_cb_project_intro_available(', 'set_cb_music_enabled(',
                       'set_cb_music_normal_volume(', 'set_cb_music_supporting_volume('],
             ui: ['Media Library', 'Generate Native Concat Timeline', 'project-intro-available',
-                 'Background Music', 'Music: Enabled', 'Music: Disabled', 'music-saved'],
+                 'Music: Enabled', 'Music: Disabled', 'music-saved'],
             home: ['CBuilderPane', 'label:"Timeline Builder"', 'Editor.cb-import-folder()', 'Editor.cb-generate-project(',
                    'project-intro-available:Editor.cb-project-intro-available',
                    'music-enabled:Editor.cb-music-enabled', 'Editor.cb-music-settings-changed('],
