@@ -279,11 +279,14 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  }
  impl PreparedNarration {
     pub(crate) fn optional_for_audio(audio:&Path,duration:f64)->Result<Option<Self>,String>{
-        let path=audio.with_extension("json");
+        Self::optional_for_json(audio,None,duration)
+    }
+    pub(crate) fn optional_for_json(audio:&Path,selected:Option<&Path>,duration:f64)->Result<Option<Self>,String>{
+        let path=selected.map(Path::to_path_buf).unwrap_or_else(||audio.with_extension("json"));
         if path==audio {return Ok(None);}
         let meta=match fs::symlink_metadata(&path){
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
-            Err(e)=>return Err(err(e)),Ok(m)=>m,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound && selected.is_none()=>return Ok(None),
+            Err(e)=>return Err(if e.kind()==std::io::ErrorKind::NotFound{"Selected narration JSON was not found".into()}else{err(e)}),Ok(m)=>m,
         };
         if !meta.is_file()||meta.file_type().is_symlink(){
             return Err("Narration sidecar must be a regular JSON file".into());
@@ -565,10 +568,12 @@ pub(crate) fn supporting_library_for_audio(media_folder:&Path,narration:&Path)->
      narration: &Path,
      duration: f64,
      main_shots: &[Shot],
+     selected_json: Option<&Path>,
  ) -> Result<Option<c_builder::SupportingAssembly>, String> {
      let Some(folder) = supporting_library_for_audio(media_folder,narration)? else { return Ok(None); };
-     let json_path = narration.with_extension("json");
-     let (value, _) = transcript(&json_path)?;
+     let default_json = narration.with_extension("json");
+     let json_path = selected_json.unwrap_or(&default_json);
+     let (value, _) = transcript(json_path)?;
      let scratch = Scratch::create()?;
      let report = c_builder::scan(&folder, &scratch.0.join("supporting.json"), |_, _| {})?;
      for asset in &report.assets { assert_asset(asset, &folder)?; }

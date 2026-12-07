@@ -1311,10 +1311,15 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 studio.c_builder.auto_selection_applied = false;
                 studio.c_builder.status = "Processing narration and matching JSON...".into();
                 let assets=studio.c_builder.assets.clone();
+                let selected_json=studio.c_builder.narration_json.clone();
                 host::spawn(
                     move || {
                         let duration = c_builder::narration_seconds(&path)?;
-                        let intelligence = c_builder_intelligence::load_for_audio(&path,duration);
+                        let intelligence = if selected_json.trim().is_empty() {
+                            c_builder_intelligence::load_for_audio(&path,duration)
+                        } else {
+                            c_builder_intelligence::load_from_json_path(std::path::Path::new(&selected_json),duration)
+                        };
                         // Fuzzy caption matching can be expensive for large JSON files;
                         // keep it on this worker rather than repeating it on the UI thread.
                         let alignment = match &intelligence {
@@ -1370,6 +1375,77 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                             Err(error) => {
                                 studio.c_builder.status = format!("Narration error: {error}");
                                 studio.notify(&error, true);
+                            }
+                        }
+                    },
+                );
+            },
+        );
+    });
+    editor.on_cb_choose_narration_json(|| {
+        host::pick_files_then_in("C Builder - Reusable Narration JSON".into(),
+            Some(("JSON".into(), &["json"])), None,
+            |studio, _, _, paths| {
+                let Some(json_path) = paths.into_iter().next() else { return; };
+                if studio.c_builder.scanning { return; }
+                let Some(duration) = studio.c_builder.duration else {
+                    studio.notify("Select narration audio before selecting its JSON transcript", true);
+                    return;
+                };
+                if studio.c_builder.narration.is_empty() {
+                    studio.notify("Select narration audio before selecting its JSON transcript", true);
+                    return;
+                }
+                let json_display=json_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                studio.c_builder.narration_json=json_path.to_string_lossy().into_owned();
+                studio.c_builder.scanning=true;
+                studio.c_builder.narration_analysis=None;
+                studio.c_builder.narration_alignment=None;
+                studio.c_builder.auto_selection_applied=false;
+                studio.c_builder.preview.clear();
+                studio.c_builder.preview_shots.clear();
+                studio.c_builder.preview_plan_key.clear();
+                studio.c_builder.status=format!("Processing reusable JSON: {json_display}...");
+                let assets=studio.c_builder.assets.clone();
+                host::spawn(
+                    move || {
+                        let intelligence=c_builder_intelligence::load_from_json_path(&json_path,duration)?;
+                        let alignment=match &intelligence {
+                            Some(parsed) if !assets.is_empty() =>
+                                Some(c_builder_intelligence::match_assets(parsed,&assets)),
+                            _=>None,
+                        };
+                        Ok::<_,String>((intelligence,alignment,json_display))
+                    },
+                    |studio,_,_,outcome| {
+                        studio.c_builder.scanning=false;
+                        match outcome {
+                            Ok((Some(parsed),alignment,json_display)) => {
+                                let segment_count=parsed.segments.len();
+                                let has_segment_ids=parsed.has_segment_ids;
+                                studio.c_builder.narration_analysis=Some(parsed);
+                                let match_status=if studio.c_builder.assets.is_empty() {
+                                    "keyword matching will finish when the media library is ready.".to_owned()
+                                } else if let Some(alignment)=alignment {
+                                    match studio.c_builder.apply_narration_alignment(alignment) {
+                                        Ok(count)=>format!("{count} available keyword groups auto-selected."),
+                                        Err(error)=>{
+                                            studio.notify(&format!("Narration keyword selection failed: {error}"),true);
+                                            format!("Keyword selection failed: {error}")
+                                        }
+                                    }
+                                } else {
+                                    "narration matching is pending.".to_owned()
+                                };
+                                studio.c_builder.status=format!("JSON ready: {json_display} · {segment_count} segments · {segment_count} captions{} · {match_status}",
+                                    if has_segment_ids{" · segment IDs verified"}else{" · segment IDs missing"});
+                            }
+                            Ok((None,_,json_display)) => {
+                                studio.c_builder.status=format!("JSON selected: {json_display} · no transcript segments found.");
+                            }
+                            Err(error) => {
+                                studio.c_builder.status=format!("Selected JSON failed validation: {error}");
+                                studio.notify(&format!("Narration JSON processing failed: {error}"),true);
                             }
                         }
                     },
@@ -3888,6 +3964,7 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
     let intro_root=std::path::PathBuf::from(&studio.c_builder.intro_folder);
     let iw=images.to_owned();let vw=videos.to_owned();
     let narration=studio.c_builder.narration.clone();
+    let selected_json_path=(!studio.c_builder.narration_json.trim().is_empty()).then(||std::path::PathBuf::from(studio.c_builder.narration_json.clone()));
     let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
     let project_name=studio.c_builder.effective_name().to_owned();
     let music_settings=studio.c_builder.music_settings;
@@ -3905,7 +3982,7 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
             Some(plan)=>plan,
             None=>c_builder_intelligence::plan_profile(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile,alignment.as_ref())?,
         };
-        let supporting=c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots)?;
+        let supporting=c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots,selected_json_path.as_deref())?;
         let final_shots=supporting.as_ref().map(|plan|plan.shots.as_slice()).unwrap_or(shots.as_slice());
         if let Some(plan)=supporting.as_ref(){
             summary.push_str(&format!("\nSupporting clips: {}; added {:.2}s; expanded timeline {:.2}s.",
@@ -3951,6 +4028,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let output=std::path::PathBuf::from(studio.cb_output_folder.clone());
     if output.as_os_str().is_empty(){studio.notify("Choose an output folder",true);return false;}
     let audio = std::path::PathBuf::from(studio.c_builder.narration.clone());
+    let selected_json_path=(!studio.c_builder.narration_json.trim().is_empty()).then(||std::path::PathBuf::from(studio.c_builder.narration_json.clone()));
     let assets = studio.c_builder.assets.clone();
     let music_settings = studio.c_builder.music_settings;
     let intro_settings = studio.c_builder.intro_settings;
@@ -4050,13 +4128,13 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             }
             // Resolve the narration's same-stem Supporting clips folder and
             // assemble its placements against the already-planned main visuals.
-            let supporting=c_builder_headless::assemble_gui_supporting(&library,&audio,duration,&shots)?;
+            let supporting=c_builder_headless::assemble_gui_supporting(&library,&audio,duration,&shots,selected_json_path.as_deref())?;
             let final_shots=supporting.as_ref().map(|plan|plan.shots.as_slice()).unwrap_or(shots.as_slice());
             let narration_clip_id=c_builder::main_narration_clip_id(final_shots.len(),project_intro.as_ref());
             // On desktop, normalize an existing matching narration sidecar
             // before creating the project; audio-only projects remain supported.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            let prepared = c_builder_headless::PreparedNarration::optional_for_audio(&audio,duration)?;
+            let prepared = c_builder_headless::PreparedNarration::optional_for_json(&audio,selected_json_path.as_deref(),duration)?;
             publish_stage("assembly", 1, "Writing native project and audio sidecars...");
             let folder = c_builder::write_native_with_music_and_sidecars(final_shots, &audio, duration, &output,
                 &project_name, Some(&profile), project_intro.as_ref(), supporting.as_ref(), background_music.as_ref(),

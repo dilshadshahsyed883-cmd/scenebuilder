@@ -1,0 +1,19 @@
+{
+  "title": "Replace with your project title",
+  "supportingClipsVersion": 1,
+  "segments": [
+    {
+      "id": "segment-001",
+      "start": 0.0,
+      "end": 3.0,
+      "text": "Replace this with the narration text for the opening section."
+    },
+    {
+      "id": "segment-002",
+      "start": 3.0,
+      "end": 6.0,
+      "text": "Replace this with the narration text for the next section."
+    }
+  ],
+  "supportingClips": []
+}

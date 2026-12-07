@@ -165,7 +165,7 @@ impl Studio {
         let fingerprint = serde_json::json!({
             "folder": &state.folder, "introFolder": &state.intro_folder,
             "assets": &state.assets, "introAssets": &state.intro_assets,
-            "narration": &state.narration, "duration": state.duration,
+            "narration": &state.narration, "narrationJson": &state.narration_json, "duration": state.duration,
             "profile": &state.profile_json, "projectName": state.effective_name(),
             "learnedImageRules": &state.learned_image_rules,
             "learnedVideoRules": &state.learned_video_rules,
@@ -203,7 +203,7 @@ impl Studio {
             "projectIntroNarrationDurationSeconds": state.project_intro_narration_duration,
             "projectIntroAutomaticDurationSeconds": state.project_intro_auto_duration,
             "projectIntroClipSegments": state.project_intro_clip_count,
-            "narration": &state.narration, "durationSeconds": state.duration,
+            "narration": &state.narration, "narrationJson": &state.narration_json, "durationSeconds": state.duration,
             "mediaFolder": &state.folder, "introFolder": &state.intro_folder,
             "outputFolder": &self.cb_output_folder, "projectName": state.effective_name(),
             "imageCount": state.images(), "videoCount": state.videos(),
