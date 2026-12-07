@@ -160,7 +160,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertNotIn("Editor.cb-intro-scan-done", self.home)
         self.assertNotIn("set_cb_intro_scan_done", self.studio)
         self.assertIn("on_cb_project_name_edited", self.lib)
-        self.assertIn("c_builder_intro_scan(studio,root)", self.lib)
+        self.assertIn("c_builder_intro_scan(studio,intro_root)", self.lib)
         self.assertIn("c_builder_intro_scan(&mut studio,folder)", self.lib)
         intro = self.lib.split("fn c_builder_intro_scan(", 1)[1]
         self.assertIn("studio.c_builder.intro_scan_done=done", intro)
