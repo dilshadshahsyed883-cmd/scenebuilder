@@ -50,7 +50,7 @@ runs:
       shell: bash
       working-directory: upstream
       run: |
-        version=$(grep -A1 'name = "sherpa-onnx-sys"' src/Cargo.lock | sed -n 's/^version = "\\(.*\\)"/\\1/p')
+        version=$(grep -A1 'name = "sherpa-onnx-sys"' src/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
         scripts/ci/fetch.sh sherpa-onnx-linux-x64-static-lib sherpa.tar.bz2
         mkdir -p sherpa
         tar -xjf sherpa.tar.bz2 -C sherpa
