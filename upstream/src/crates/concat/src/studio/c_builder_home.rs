@@ -242,8 +242,14 @@ impl Studio {
         let profile_value=spec.get("profile").filter(|v|v.is_object()).ok_or_else(||invalid("Supply the complete native planning profile"))?;
         let mut parsed=concat_project::planning::Profile::from_json(&profile_value.to_string()).map_err(|e|ApiError::invalid(e.to_string()))?;
         if parsed.media_selection.is_none(){return Err(invalid("Profile must include native keyword selection"));}
-        let alignment=crate::c_builder_intelligence::prepare_profile(&mut parsed,&self.c_builder.assets,
-            self.c_builder.narration_analysis.as_ref(),self.prefs.c_builder_video_ratio.unwrap_or(30))
+        // The Home/MCP surface shares the GUI's background-computed alignment.
+        // Do not run fuzzy matching inside a synchronous MCP request.
+        let alignment=self.c_builder.narration_alignment.clone();
+        if self.c_builder.narration_analysis.is_some() && alignment.is_none() {
+            return Err(refused("Narration matching is still pending; wait for the media library refresh to finish"));
+        }
+        crate::c_builder_intelligence::prepare_profile_with_alignment(
+            &mut parsed,alignment.as_ref(),self.prefs.c_builder_video_ratio.unwrap_or(30))
             .map_err(ApiError::invalid)?;
         let profile=serde_json::to_string_pretty(&parsed).unwrap_or_default();
         match action {
