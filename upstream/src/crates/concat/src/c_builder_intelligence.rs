@@ -252,6 +252,27 @@ fn emphasis(text: &str) -> bool {
     words.iter().any(|word| EMPHASIS.contains(&word.as_str()))
 }
 
+fn union_duration_us(mut ranges: Vec<(u64, u64)>) -> u64 {
+    ranges.sort_unstable();
+    let mut total = 0_u64;
+    let mut active: Option<(u64, u64)> = None;
+    for (start, end) in ranges {
+        if end <= start { continue; }
+        match active {
+            Some((lo, hi)) if start <= hi => active = Some((lo, hi.max(end))),
+            Some((lo, hi)) => {
+                total = total.saturating_add(hi.saturating_sub(lo));
+                active = Some((start, end));
+            }
+            None => active = Some((start, end)),
+        }
+    }
+    if let Some((lo, hi)) = active {
+        total = total.saturating_add(hi.saturating_sub(lo));
+    }
+    total
+}
+
 pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAlignment {
     let mut groups = BTreeMap::<String, (bool, bool)>::new();
     for asset in assets {
@@ -293,26 +314,9 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     // Transcript segments can overlap (speaker overlap, duplicated caption rows).
     // Count the union of matched intervals so overlapping captions do not inflate
     // a keyword's importance or distort its automatic percentage.
-    let duration_coverage = duration_ranges.into_iter().map(|(keyword, mut ranges)| {
-        ranges.sort_unstable();
-        let mut total = 0_u64;
-        let mut active: Option<(u64, u64)> = None;
-        for (start, end) in ranges {
-            if end <= start { continue; }
-            match active {
-                Some((lo, hi)) if start <= hi => active = Some((lo, hi.max(end))),
-                Some((lo, hi)) => {
-                    total = total.saturating_add(hi.saturating_sub(lo));
-                    active = Some((start, end));
-                }
-                None => active = Some((start, end)),
-            }
-        }
-        if let Some((lo, hi)) = active {
-            total = total.saturating_add(hi.saturating_sub(lo));
-        }
-        (keyword, total)
-    }).collect::<BTreeMap<_, _>>();
+    let duration_coverage = duration_ranges.into_iter()
+        .map(|(keyword, ranges)| (keyword, union_duration_us(ranges)))
+        .collect::<BTreeMap<_, _>>();
     for (keyword, (has_images, has_videos)) in groups {
         let frequency = mentions.get(&keyword).copied().unwrap_or(0);
         if frequency == 0 { continue; }
@@ -425,7 +429,7 @@ fn overlapping_group_weights(
     alignment: &KeywordAlignment,
     narration_offset_us: u64,
 ) -> BTreeMap<String, u128> {
-    let mut weights = BTreeMap::<String, u128>::new();
+    let mut ranges = BTreeMap::<String, Vec<(u64, u64)>>::new();
     // Planner shot times include the optional video-only prefix; transcript
     // timestamps begin at the first narration frame, after that prefix.
     let shot_start = shot.start_us.saturating_sub(narration_offset_us);
@@ -433,16 +437,16 @@ fn overlapping_group_weights(
     for segment in &alignment.segments {
         let overlap_start = shot_start.max(segment.start_us);
         let overlap_end = shot_end.min(segment.end_us);
-        let overlap_us = overlap_end.saturating_sub(overlap_start);
-        if overlap_us == 0 {
+        if overlap_end <= overlap_start {
             continue;
         }
         for keyword in &segment.groups {
-            let weight = weights.entry(keyword.clone()).or_default();
-            *weight = weight.saturating_add(u128::from(overlap_us));
+            ranges.entry(keyword.clone()).or_default().push((overlap_start, overlap_end));
         }
     }
-    weights
+    ranges.into_iter().map(|(keyword, intervals)| {
+        (keyword, u128::from(union_duration_us(intervals)))
+    }).collect()
 }
 
 /// Rank candidates by timeline variety, prior use, trim waste and resolution.
@@ -1093,6 +1097,27 @@ mod tests {
         assert_eq!(align_shots(&mut shots, &assets, Some(&intro_assets), &alignment, &profile), 1);
         assert_eq!(shots[0].asset.path, intro.path);
         assert_eq!(shots[1].asset.keyword, "Eagles");
+    }
+
+    #[test]
+    fn alignment_uses_union_of_overlapping_caption_intervals_per_keyword() {
+        let shot = Shot {
+            asset:asset("/generic.jpg", "Generic", "image", None),
+            start_us:0, duration_us:10_000_000, trim_us:0,
+        };
+        let alignment = KeywordAlignment {
+            segments:vec![
+                SegmentKeywords { start_us:0, end_us:8_000_000,
+                    groups:BTreeSet::from(["Eagles".to_owned(), "Cowboys".to_owned()]) },
+                SegmentKeywords { start_us:5_000_000, end_us:10_000_000,
+                    groups:BTreeSet::from(["Eagles".to_owned()]) },
+            ],
+            ..Default::default()
+        };
+
+        let weights = overlapping_group_weights(&shot, &alignment, 0);
+        assert_eq!(weights["Eagles"], 10_000_000);
+        assert_eq!(weights["Cowboys"], 8_000_000);
     }
 
 }
