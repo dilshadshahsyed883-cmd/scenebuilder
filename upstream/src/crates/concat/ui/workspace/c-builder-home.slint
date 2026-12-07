@@ -137,7 +137,20 @@ export component CBuilderHome inherits Rectangle {
             vertical-stretch:1;
             builder := CBuilderPane {
                 page <=> root.page;
-                can-generate:!root.used-pending;generating:root.generating;
+                can-generate:!root.used-pending && Editor.cb-readiness-ready;
+                used-pending:root.used-pending;
+                generating:root.generating;
+                readiness-name:Editor.cb-readiness-name;
+                readiness-narration:Editor.cb-readiness-narration;
+                readiness-media:Editor.cb-readiness-media;
+                readiness-selection:Editor.cb-readiness-selection;
+                readiness-planning:Editor.cb-readiness-planning;
+                readiness-output:Editor.cb-readiness-output;
+                readiness-intro:Editor.cb-readiness-intro;
+                readiness-music:Editor.cb-readiness-music;
+                readiness-ready:Editor.cb-readiness-ready;
+                readiness-pending:Editor.cb-readiness-pending;
+                readiness-message:Editor.cb-readiness-message;
                 project-name:Editor.cb-project-name;project-intro-available:Editor.cb-project-intro-available;name-save-status:Editor.cb-name-save-status;name-preview:Editor.cb-name-preview;
                 intro-automatic-duration:Editor.cb-intro-automatic-duration;intro-manual-duration:Editor.cb-intro-manual-duration;
                 intro-min-clip-seconds:Editor.cb-intro-min-clip-seconds;intro-max-clip-seconds:Editor.cb-intro-max-clip-seconds;
