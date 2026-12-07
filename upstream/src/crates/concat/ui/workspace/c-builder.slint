@@ -251,6 +251,59 @@ export component CBuilderPane inherits VerticalLayout {
     if root.page == 1: VerticalLayout {
         spacing: 12px;
 
+        // Source selection and project naming share a card, but remain on
+        // separate rows so the name never competes with the file actions.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 9px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
+                    Button { label: "Select JSON"; enabled: !root.busy && root.narration != ""; clicked => { root.choose-narration-json(); } }
+                    Text {
+                        text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "Project name"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            CField {
+                                horizontal-stretch: 1;
+                                preferred-width: 720px;
+                                max-width: 720px;
+                                value <=> root.edited-name;
+                                placeholder: "From narration";
+                                edited(value)=>{root.project-name-edited(value);}
+                            }
+                            if root.name-save-status != "": Text {
+                                text: root.name-save-status;
+                                color: Theme.fg-muted;
+                                font-size: Theme.fs-sm;
+                                vertical-alignment: center;
+                            }
+                            Button { label: "Media Selection"; enabled: !root.busy; clicked => { root.page = 2; } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+            }
+        }
+
         // Timeline controls are grouped on one surface so the three related
         // percentages read as one configuration step rather than loose rails.
         Rectangle {
@@ -311,134 +364,6 @@ export component CBuilderPane inherits VerticalLayout {
             }
         }
 
-        // Source selection and project naming share a card, but remain on
-        // separate rows so the name never competes with the file actions.
-        Rectangle {
-            horizontal-stretch: 1;
-            background: Theme.panel;
-            border-radius: Theme.r-lg;
-            border-width: 1px;
-            border-color: Theme.line;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 9px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
-                    Button { label: "Select JSON"; enabled: !root.busy && root.narration != ""; clicked => { root.choose-narration-json(); } }
-                    Text {
-                        text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                HorizontalLayout {
-                    spacing: 10px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 4px;
-                        Text { text: "Project name"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CField {
-                                horizontal-stretch: 1;
-                                max-width: 720px;
-                                value <=> root.edited-name;
-                                placeholder: "From narration";
-                                edited(value)=>{root.project-name-edited(value);}
-                            }
-                            if root.name-save-status != "": Text {
-                                text: root.name-save-status;
-                                color: Theme.fg-muted;
-                                font-size: Theme.fs-sm;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                    Button { label: "Media Selection"; enabled: !root.busy; clicked => { root.page = 2; } }
-                }
-            }
-        }
-
-        // Intro toggle and mode are deliberately separated from duration
-        // inputs. The three duration fields retain a predictable width.
-        Rectangle {
-            horizontal-stretch: 1;
-            background: Theme.panel;
-            border-radius: Theme.r-lg;
-            border-width: 1px;
-            border-color: Theme.line;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 9px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Button {
-                        label: root.tune-intro-enabled ? "Intro: Enabled" : "Intro: Disabled";
-                        primary: root.tune-intro-enabled;
-                        enabled: !root.busy;
-                        clicked => {
-                            root.tune-intro-enabled = !root.tune-intro-enabled;
-                            root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
-                                root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
-                        }
-                    }
-                    Button {
-                        label: root.tune-intro-automatic ? "Automatic" : "Manual";
-                        enabled: !root.busy && root.tune-intro-enabled;
-                        clicked => {
-                            root.tune-intro-automatic = !root.tune-intro-automatic;
-                            root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
-                                root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
-                        }
-                    }
-                    Text {
-                        text: root.intro-settings-saved ? "Saved" : "";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: root.project-intro-available ? "Available" : "No clips";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    TuneField {
-                        max-width: 190px;
-                        caption: "Min (s)";
-                        value <=> root.tune-intro-min;
-                        field-enabled: !root.busy && root.tune-intro-enabled;
-                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
-                            root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
-                    }
-                    TuneField {
-                        max-width: 190px;
-                        caption: "Max (s)";
-                        value <=> root.tune-intro-max;
-                        field-enabled: !root.busy && root.tune-intro-enabled;
-                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
-                            root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
-                    }
-                    TuneField {
-                        max-width: 190px;
-                        caption: "Total (s)";
-                        value <=> root.tune-intro-manual;
-                        field-enabled: !root.busy && root.tune-intro-enabled && !root.tune-intro-automatic;
-                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
-                            root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-            }
-        }
-
         // Music controls live together; disabled state is visible on the
         // toggle and both faders without hiding their saved values.
         Rectangle {
@@ -492,6 +417,84 @@ export component CBuilderPane inherits VerticalLayout {
                             root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, value);
                         }
                     }
+                }
+            }
+        }
+
+        // Intro toggle and mode are deliberately separated from duration
+        // inputs. Duration fields share the advanced rules four-column grid.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 9px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        label: root.tune-intro-enabled ? "Intro: Enabled" : "Intro: Disabled";
+                        primary: root.tune-intro-enabled;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.tune-intro-enabled = !root.tune-intro-enabled;
+                            root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
+                                root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
+                        }
+                    }
+                    Button {
+                        label: root.tune-intro-automatic ? "Automatic" : "Manual";
+                        enabled: !root.busy && root.tune-intro-enabled;
+                        clicked => {
+                            root.tune-intro-automatic = !root.tune-intro-automatic;
+                            root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
+                                root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
+                        }
+                    }
+                    Text {
+                        text: root.intro-settings-saved ? "Saved" : "";
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.project-intro-available ? "Available" : "No clips";
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                GridLayout {
+                    spacing-horizontal: 12px;
+                    spacing-vertical: 10px;
+                    TuneField {
+                        row: 0; col: 0; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Min (s)";
+                        value <=> root.tune-intro-min;
+                        field-enabled: !root.busy && root.tune-intro-enabled;
+                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
+                            root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
+                    }
+                    TuneField {
+                        row: 0; col: 1; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Max (s)";
+                        value <=> root.tune-intro-max;
+                        field-enabled: !root.busy && root.tune-intro-enabled;
+                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
+                            root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
+                    }
+                    TuneField {
+                        row: 0; col: 2; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Total (s)";
+                        value <=> root.tune-intro-manual;
+                        field-enabled: !root.busy && root.tune-intro-enabled && !root.tune-intro-automatic;
+                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
+                            root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
+                    }
+                    Rectangle { row: 0; col: 3; horizontal-stretch: 1; max-width: 320px; }
                 }
             }
         }
