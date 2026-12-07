@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - supporting-clips
+      - feature/c-builder-intelligence
   workflow_call:
     inputs:
       native_only:
@@ -62,6 +63,7 @@ jobs:
         shell: bash
         run: |
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/c_builder.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/c_builder_intelligence.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-project/src/planning.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/lib.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio.rs > /dev/null
@@ -146,7 +148,7 @@ jobs:
       - name: Validate selected native stages
         id: native
         env:
-          NATIVE_STAGES: ${{ inputs.native_stages || 'compile,mcp,builder,features,gui' }}
+          NATIVE_STAGES: ${{ inputs.native_stages || (github.ref_name == 'feature/c-builder-intelligence' && 'compile,mcp,builder' || 'compile,mcp,builder,features,gui') }}
         run: |
           python3 - <<'PY'
           import os
