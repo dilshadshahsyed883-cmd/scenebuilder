@@ -1,0 +1,36 @@
+name: One-time main C Builder verification and EXE build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/one-time-main-cbuilder-exe.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: one-time-main-cbuilder-exe
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: C Builder and MCP verification (no packaging)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/c-builder-source-check.yml
+    with:
+      native_only: false
+      native_stages: compile,mcp,builder
+      full_native_check: true
+      targeted_only: true
+
+  windows-exe:
+    name: Windows EXE build after verification passes
+    needs: [verify]
+    if: ${{ github.ref == 'refs/heads/main' && needs.verify.result == 'success' }}
+    uses: ./.github/workflows/concat-windows-exe-engine.yml
+    with:
+      build_gpu: false
+      exe_only: true
