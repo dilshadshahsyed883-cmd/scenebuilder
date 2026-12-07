@@ -309,8 +309,76 @@ export component CBuilderPane inherits VerticalLayout {
             spacing: 16px;
             Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
             Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            Param { label: "Video-only intro (0 = off)"; value <=> root.tune-intro; rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps; enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, value, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
         }
+        HorizontalLayout {
+            spacing: 16px;
+            Param {
+                label: "Video-only intro (0 = off)";
+                value <=> root.tune-intro;
+                rail: true;
+                minimum: 0;
+                maximum: Math.max(1, root.intro-max);
+                step: 1;
+                unit: "s";
+                fmt: ParamFormat.steps;
+                enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0;
+                accent-active: root.tune-intro > 0 && root.intro-count > 0;
+                horizontal-stretch: 1;
+                changed(value) => {
+                    root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, value,
+                        root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max,
+                        root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed);
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "Background Music";
+                color: Theme.fg;
+                font-weight: Theme.weight-title;
+                vertical-alignment: center;
+            }
+            Button {
+                label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
+                primary: root.tune-music-enabled;
+                enabled: !root.busy;
+                clicked => {
+                    root.tune-music-enabled = !root.tune-music-enabled;
+                    root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, root.tune-music-supporting);
+                }
+            }
+            Param {
+                label: "Normal volume";
+                value <=> root.tune-music-normal;
+                rail: true; minimum: 0; maximum: 100; step: 1; unit: "%"; fmt: ParamFormat.steps;
+                enabled: !root.busy && root.tune-music-enabled;
+                horizontal-stretch: 1;
+                changed(value) => { root.music-settings-changed(root.tune-music-enabled, value, root.tune-music-supporting); }
+            }
+            Param {
+                label: "During supporting clips";
+                value <=> root.tune-music-supporting;
+                rail: true; minimum: 0; maximum: 100; step: 1; unit: "%"; fmt: ParamFormat.steps;
+                enabled: !root.busy && root.tune-music-enabled;
+                horizontal-stretch: 1;
+                changed(value) => { root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, value); }
+            }
+            Text {
+                text: root.music-saved ? "Saved" : "";
+                color: Theme.fg-muted;
+                font-size: Theme.fs-sm;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: "One shared music.mp3 is loaded automatically from Scene builder/music. Ducking transitions are automatic.";
+            color: Theme.fg-muted;
+            font-size: Theme.fs-sm;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+
         Text { text: "Shot duration range · seconds    |    Humanized sequence · 0 run limit = unlimited"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
         HorizontalLayout {
             spacing: 8px;
@@ -330,22 +398,6 @@ export component CBuilderPane inherits VerticalLayout {
             Rectangle { horizontal-stretch: 1; }
         }
         Text { text: "Planning settings save automatically. Overall video ratio and keyword shares are controlled from Media Selection.";
-            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-
-        Rectangle { height: 1px; background: Theme.line; }
-        Text { text: "Background Music"; color: Theme.fg; font-weight: Theme.weight-title; }
-        HorizontalLayout {
-            spacing: 10px;
-            Button { label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
-                enabled: !root.busy; clicked => { root.tune-music-enabled = !root.tune-music-enabled; root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, root.tune-music-supporting); } }
-            Param { label: "Normal volume"; value <=> root.tune-music-normal; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; changed(value) => { root.music-settings-changed(root.tune-music-enabled, value, root.tune-music-supporting); } }
-            Param { label: "During supporting clips"; value <=> root.tune-music-supporting; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; changed(value) => { root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, value); } }
-        }
-        HorizontalLayout {
-            Text { text: root.music-saved ? "Saved" : ""; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        Text { text: "One shared music.mp3 is loaded automatically from Scene builder/music. Ducking transitions are automatic.";
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
 
         Rectangle { height: 1px; background: Theme.line; }
