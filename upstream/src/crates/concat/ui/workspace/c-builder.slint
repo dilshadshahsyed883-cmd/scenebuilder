@@ -52,22 +52,7 @@ component TuneField inherits VerticalLayout {
 
 export component CBuilderPane inherits VerticalLayout {
     in property <string> media-folder;
-    in property <string> intro-folder;
     in property <int> intro-count;
-    in property <int> intro-probed;
-    in property <int> intro-reused;
-    in property <string> intro-summary;
-    in property <string> intro-status;
-    in property <int> intro-scan-done;
-    in property <int> intro-scan-total;
-    in property <bool> intro-scanning;
-    in property <[CBuilderKeywordData]> intro-keywords;
-    in property <string> intro-selection-summary;
-    callback import-intro-folder();
-    callback refresh-intro-folder();
-    callback clear-intro-folder();
-    callback intro-keyword-changed(json:string,keyword:string,selected:bool,weight:int);
-    callback equalize-intro-keywords(json:string);
     in property <string> narration;
     in property <string> status;
     in property <string> keywords;
@@ -221,7 +206,7 @@ export component CBuilderPane inherits VerticalLayout {
             }
             Text {
                 row:6; col:0; vertical-alignment:top;
-                text:root.busy&&!root.generating&&!root.intro-scanning?"Scanning media: \{root.scan-done} / \{root.scan-total}":root.status;
+                text:root.busy&&!root.generating?"Scanning media: \{root.scan-done} / \{root.scan-total}":root.status;
                 color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
             }
         }
@@ -232,9 +217,6 @@ export component CBuilderPane inherits VerticalLayout {
     }
     if root.page == 2: CBuilderSelectionPanel {
         images: root.image-keywords; videos: root.video-keywords; videos-enabled: root.videos-enabled;
-        intro-configured:root.intro-count>0;intro-videos:root.intro-keywords;intro-summary:root.intro-selection-summary;
-        intro-changed(keyword,selected,weight)=>{root.intro-keyword-changed(root.edited-profile,keyword,selected,weight);}
-        equalize-intro=>{root.equalize-intro-keywords(root.edited-profile);}
         overall-video-ratio:root.overall-video-ratio; ratio-changed(value)=>{root.ratio-changed(value);}
         busy: root.busy; image-summary: root.image-selection-summary; video-summary: root.video-selection-summary;
         changed(video, keyword, selected, weight) => { root.keyword-changed(root.edited-profile, video, keyword, selected, weight); }
@@ -287,7 +269,7 @@ export component CBuilderPane inherits VerticalLayout {
             }
             Text {
                 text: root.project-intro-available
-                    ? "Clips: \{root.intro-count} · Intro narration: \{Math.round(root.intro-narration-duration*100)/100}s · Automatic total: \{Math.round(root.intro-auto-duration*100)/100}s"
+                    ? "Intro narration: \{Math.round(root.intro-narration-duration*100)/100}s · Automatic total: \{Math.round(root.intro-auto-duration*100)/100}s"
                     : "No valid clips in this project's intro folder; intro is off.";
                 color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; wrap: word-wrap;
             }
@@ -311,7 +293,7 @@ export component CBuilderPane inherits VerticalLayout {
             Rectangle { horizontal-stretch:1; }
         }
         Text {
-            text: "This project intro plays before the main narration. Automatic duration follows intro narration when present; otherwise it uses the available clips. Manual duration cannot be shorter than narration. All clips are used, with 2–4 seconds per segment where possible and short footage slowed down to fill the target.";
+            text: "This project intro plays before the main narration. Automatic duration follows intro narration when present; otherwise it uses the available clips. Manual duration cannot be shorter than narration. The planner uses as many eligible clips as fit the configured minimum and maximum; short footage is slowed down when needed. If the entire intro is shorter than the minimum, one segment preserves the exact narration duration.";
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
         }
         Rectangle { height: 1px; background: Theme.line; }
