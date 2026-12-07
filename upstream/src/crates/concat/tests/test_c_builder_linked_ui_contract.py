@@ -73,12 +73,14 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
     def test_compact_planning_form_is_wired_to_backend(self):
         for label in (
             "Media Library", "Timeline Builder", "Media Selection", "Preview Plan", "Reroll",
-            "Generate Native Concat Timeline", "Apply Planning Settings",
+            "Generate Native Concat Timeline",
             "Opening video %", "Ending video %", "Image min", "Image max",
             "Video min", "Video max", "Max video run", "Max image run",
             "Repeat cooldown", "Random seed",
         ):
             self.assertIn(label, self.pane)
+        self.assertIn("Planning settings save automatically", self.pane)
+        self.assertIn('root.planning-saved ? "Saved" : ""', self.pane)
         for label in ("Planning profile","Profile name","Advanced / Edit JSON","Pin Preview Shot","Clear Pins","Delete Saved",'label: "Store"','label: "Duplicate"','label: "Rename"','label: "Import"','label: "Export"'):
             self.assertNotIn(label,self.pane)
         self.assertIn('Param { label: "Opening video %"',self.pane)
@@ -181,7 +183,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('studio.builder_preview_close()',self.lib)
 
     def test_video_only_intro_is_wired(self):
-        self.assertIn('Param { label: "Main narration video-only intro (0 = off)"', self.pane)
+        self.assertIn('label: "Main narration video-only intro (0 = off)"', self.pane)
         self.assertIn('Math.floor(root.narration-duration / 3)', self.pane)
         self.assertIn('root.tune-closing, root.tune-intro,', self.pane)
         self.assertIn('plan-intro: Editor.cb-plan-intro', self.home)
@@ -222,7 +224,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
 
     def test_keyword_preservation_only_after_verified_archive(self):
         finished = self.builder_home.split("pub fn builder_archive_finished", 1)[1].split("pub fn builder_retry_used", 1)[0]
-        success, failure = finished.split("match finish.result", 1)[1].split("Err(error)=>", 1)
+        success, failure = finished.split("\n            Err(error)=>", 1)
         self.assertIn("preserve_keyword_selections_after_build()", success)
         self.assertNotIn("preserve_keyword_selections_after_build()", failure)
         self.assertIn("remembered_keyword_weight(video,keyword)", self.studio)

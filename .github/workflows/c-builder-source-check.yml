@@ -15,6 +15,9 @@ on:
       targeted_only:
         type: boolean
         default: true
+      ui_test_filter:
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       native_only:
@@ -29,6 +32,10 @@ on:
         description: Optional full native Rust/Slint typecheck and GUI regression tests (normally deferred to final EXE build)
         type: boolean
         default: false
+      ui_test_filter:
+        description: Optional space-separated C Builder UI contract test names to run selectively
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -122,7 +129,14 @@ jobs:
           PY
       - name: Validate C Builder linked sliders and planning form contracts
         if: steps.scope.outputs.native_required == 'true'
-        run: python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
+        env:
+          UI_TEST_FILTER: ${{ inputs.ui_test_filter }}
+        run: |
+          if [ -n "$UI_TEST_FILTER" ]; then
+            python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py $UI_TEST_FILTER
+          else
+            python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
+          fi
       - name: Validate Animations tab and Captions UI source contracts
         if: inputs.targeted_only != true && steps.scope.outputs.has_source_changes == 'true' && (steps.scope.outputs.ui_only != 'true' || steps.scope.outputs.animation == 'true')
         run: python3 upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
