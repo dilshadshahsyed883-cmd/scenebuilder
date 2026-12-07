@@ -7,7 +7,7 @@ import { Param, ParamFormat } from "../inspector/controls.slint";
 
 component CField inherits Rectangle {
     in property <string> placeholder;
-    in property <bool> enabled: true;
+    in property <bool> field-enabled: true;
     in-out property <string> value;
     callback edited(value:string);
     callback committed(value:string);
@@ -22,7 +22,7 @@ component CField inherits Rectangle {
         width: parent.width - 16px;
         height: self.preferred-height;
         single-line: true;
-        enabled: root.enabled;
+        enabled: root.field-enabled;
         color: Theme.fg;
         font-size: Theme.fs;
         text <=> root.value;
@@ -42,12 +42,12 @@ component CField inherits Rectangle {
 
 component TuneField inherits VerticalLayout {
     in property <string> caption;
-    in property <bool> enabled: true;
+    in property <bool> field-enabled: true;
     in-out property <string> value;
     callback committed(value:string);
     spacing: 3px;
     Text { text: root.caption; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-    CField { enabled:root.enabled; value <=> root.value; committed(value)=>{root.committed(value);} }
+    CField { field-enabled:root.field-enabled; value <=> root.value; committed(value)=>{root.committed(value);} }
 }
 
 export component CBuilderPane inherits VerticalLayout {
@@ -283,16 +283,16 @@ export component CBuilderPane inherits VerticalLayout {
         HorizontalLayout {
             spacing: 8px;
             TuneField {
-                max-width: 170px; caption: "Clip minimum (s)"; value <=> root.tune-intro-min; enabled:!root.busy;
+                max-width: 170px; caption: "Clip minimum (s)"; value <=> root.tune-intro-min; field-enabled:!root.busy;
                 committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
             }
             TuneField {
-                max-width: 170px; caption: "Clip maximum (s)"; value <=> root.tune-intro-max; enabled:!root.busy;
+                max-width: 170px; caption: "Clip maximum (s)"; value <=> root.tune-intro-max; field-enabled:!root.busy;
                 committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
             }
             TuneField {
                 max-width: 190px; caption: "Total intro duration (s)"; value <=> root.tune-intro-manual;
-                enabled:!root.busy && !root.tune-intro-automatic;
+                field-enabled:!root.busy && !root.tune-intro-automatic;
                 committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
             }
             Text { text:root.intro-settings-saved?"Saved":""; color:Theme.fg-muted; font-size:Theme.fs-sm; vertical-alignment:center; }
