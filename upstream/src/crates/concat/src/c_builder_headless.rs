@@ -456,6 +456,7 @@ impl Snapshot {
         if let Some(root)=&self.supporting{for a in &self.supporting_assets{assert_asset(a,root)?;}}
         let (value,hash)=transcript(&self.json_path)?;if hash!=self.transcript_hash{return Err("Narration JSON changed; inspect again".into());}
         if validate_supporting_json(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned{return Err("Supporting JSON changed; inspect again".into());}
+        let explicit_profile=profile.is_some();
         let mut p=profile.unwrap_or_else(||self.profile.clone());
         let alignment=self.alignment.clone();
         crate::c_builder_intelligence::prepare_profile_with_alignment(&mut p,alignment.as_ref(),30)?;
@@ -495,6 +496,23 @@ impl Snapshot {
             .map(|root|(root.clone(),intro.clone(),archive_cache.0.join("intro-cache.json")));
         let supporting_job=self.supporting.as_ref().filter(|_|!support.is_empty())
             .map(|root|(root.clone(),support.clone(),archive_cache.0.join("supporting-cache.json")));
+        // Explicit MCP profile submissions are user corrections. Learn them
+        // only after the native project has been written successfully.
+        let learning_rules_error=if explicit_profile {
+            if let Some(selection)=p.media_selection.as_ref() {
+                let mut learned_state=crate::c_builder::State {
+                    learned_image_rules:current_rules.images,
+                    learned_video_rules:current_rules.videos,
+                    learned_videos_enabled:current_rules.videos_enabled,
+                    ..Default::default()
+                };
+                learned_state.remember_manual_selection(selection);
+                crate::c_builder::save_intelligence_rules(
+                    self.media.parent().ok_or("Media library has no parent folder")?,
+                    &learned_state
+                ).err()
+            } else {None}
+        } else {None};
         let finish=crate::c_builder_used::finish_all_libraries(
             &self.media,&project,&normal,&archive_cache.0.join("normal-cache.json"),
             intro_job.as_ref(),supporting_job.as_ref(),&std::sync::atomic::AtomicBool::new(false));
@@ -509,7 +527,9 @@ impl Snapshot {
             "durationSeconds":total+self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),"narrationDurationSeconds":self.duration,
             "supportingDurationSeconds":assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6),
             "supportingClipCount":assembly.as_ref().map_or(0,|a|a.placements.len()),"shotCount":shots.len(),"summary":summary,
-            "verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,"usedMediaExpectedCount":expected,"usedMediaError":used_media_error}))
+            "verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,"usedMediaExpectedCount":expected,"usedMediaError":used_media_error,
+            "learningRulesSaved":learning_rules_error.is_none()&&explicit_profile,
+            "learningRulesError":learning_rules_error}))
     }
 
 }
