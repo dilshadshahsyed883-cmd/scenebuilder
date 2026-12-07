@@ -14370,10 +14370,10 @@ impl Studio {
         let rows=if video{&selection.videos}else{&selection.images};
         if video {
             self.c_builder.manual_video_overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
-            self.c_builder.learned_video_rules.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+            self.c_builder.learned_video_rules.extend(rows.iter().map(|(name,row)|(crate::c_builder::learned_keyword_key(name),row.clone())));
         } else {
             self.c_builder.manual_image_overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
-            self.c_builder.learned_image_rules.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+            self.c_builder.learned_image_rules.extend(rows.iter().map(|(name,row)|(crate::c_builder::learned_keyword_key(name),row.clone())));
         }
         // A deliberate user edit takes precedence over any later background scan completion.
         if !selected { self.c_builder.forget_keyword_weight(video, keyword); }
@@ -14392,10 +14392,10 @@ impl Studio {
         let rows=if video{&selection.videos}else{&selection.images};
         if video {
             self.c_builder.manual_video_overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
-            self.c_builder.learned_video_rules.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+            self.c_builder.learned_video_rules.extend(rows.iter().map(|(keyword,row)|(crate::c_builder::learned_keyword_key(keyword),row.clone())));
         } else {
             self.c_builder.manual_image_overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
-            self.c_builder.learned_image_rules.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+            self.c_builder.learned_image_rules.extend(rows.iter().map(|(keyword,row)|(crate::c_builder::learned_keyword_key(keyword),row.clone())));
         }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
         if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
