@@ -66,6 +66,8 @@ impl BackgroundMusicSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ProjectIntroSettings {
+    /// Include the project-specific intro in previews and generated timelines.
+    pub enabled: bool,
     /// Follow the intro narration when present; otherwise use the available
     /// clips' natural durations constrained by the clip range.
     pub automatic_duration: bool,
@@ -79,6 +81,7 @@ pub struct ProjectIntroSettings {
 impl Default for ProjectIntroSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             automatic_duration: true,
             manual_duration_seconds: 0.0,
             min_clip_seconds: 2.0,
