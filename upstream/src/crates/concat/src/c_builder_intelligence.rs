@@ -212,12 +212,53 @@ fn token_matches(keyword: &str, caption: &str) -> bool {
         || (keyword_len >= 5 && caption_len >= 5 && phonetic_code(keyword) == phonetic_code(caption))
 }
 
+fn matched_phrase_end_indices(phrase: &[String], caption: &[String]) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut start = 0usize;
+    while start < caption.len() {
+        let mut cursor = start;
+        let mut last_match = None;
+        let mut matched = true;
+        for word in phrase {
+            let end = (cursor + 3).min(caption.len());
+            if let Some(found) = (cursor..end).find(|index| token_matches(word, &caption[*index])) {
+                cursor = found + 1;
+                last_match = Some(found);
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            if let Some(index) = last_match { ends.push(index); }
+            // Advance past the complete match so one spoken name is not
+            // counted again from each of the preceding two window positions.
+            start = cursor;
+        } else {
+            start += 1;
+        }
+    }
+    ends
+}
+
+fn safe_phrase_acronym(acronym: &str) -> bool {
+    acronym.chars().count() >= 3
+        && !matches!(acronym,
+            "all" | "and" | "are" | "but" | "can" | "few" | "for" | "get" |
+            "got" | "had" | "has" | "her" | "him" | "his" | "how" | "its" |
+            "let" | "new" | "not" | "now" | "old" | "one" | "our" | "out" |
+            "own" | "say" | "see" | "she" | "the" | "too" | "use" | "was" |
+            "way" | "who" | "why" | "yes" | "yet" | "you")
+}
+
 fn occurrence_count_exact_tokens(phrase: &[String], caption: &[String]) -> u64 {
     if phrase.is_empty() || caption.is_empty() { return 0; }
-    // Match a multi-word group against its spoken acronym (e.g. NFL).
+    // Multi-word initials are accepted only when they are long enough to be
+    // a meaningful acronym. Two-letter initials such as "IS", "AS" and "NO"
+    // collide with ordinary words and must never create media matches.
     if phrase.len() >= 2 {
         let acronym = phrase.iter().filter_map(|word| word.chars().next()).collect::<String>();
-        if acronym.len() >= 2 && caption.iter().any(|word| *word == acronym) {
+        if safe_phrase_acronym(&acronym) && caption.iter().any(|word| *word == acronym) {
             return 1;
         }
     }
@@ -234,22 +275,7 @@ fn occurrence_count_exact_tokens(phrase: &[String], caption: &[String]) -> u64 {
             }
         }
     }
-    let mut count = 0u64;
-    for start in 0..caption.len() {
-        let mut cursor = start;
-        let mut matched = true;
-        for word in phrase {
-            let end = (cursor + 3).min(caption.len());
-            if let Some(found) = (cursor..end).find(|index| token_matches(word, &caption[*index])) {
-                cursor = found + 1;
-            } else {
-                matched = false;
-                break;
-            }
-        }
-        if matched { count = count.saturating_add(1); }
-    }
-    count
+    matched_phrase_end_indices(phrase, caption).len() as u64
 }
 
 fn occurrence_count_exact(keyword: &str, caption: &[String]) -> u64 {
@@ -263,7 +289,10 @@ fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
     let phrase = tokens(keyword);
     if phrase.len() > 1 {
         if let Some(last) = phrase.last().filter(|word| word.chars().count() >= 5) {
-            return caption.iter().filter(|word| token_matches(last, word)).count() as u64;
+            // A surname-only reference may match the exact surname. Fuzzy
+            // phonetic aliases are resolved in match_assets only after a
+            // full-name occurrence establishes the transcript's spelling.
+            return caption.iter().filter(|word| word.as_str() == last.as_str()).count() as u64;
         }
     }
     0
@@ -317,14 +346,77 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     // and phrase tokenization inside the segment-by-group matching loop.
     let group_phrases=groups.keys().map(|keyword|(keyword.clone(),tokens(keyword)))
         .collect::<BTreeMap<_,_>>();
-    // A surname/final-word alias is only safe when it identifies one available
-    // group. Otherwise "Eagles" could incorrectly select several city/team groups.
-    let mut alias_owners = BTreeMap::<String, usize>::new();
-    for phrase in group_phrases.values() {
-        if let Some(last)=phrase.last().filter(|word|word.chars().count()>=5) {
-            *alias_owners.entry(last.clone()).or_default()+=1;
+
+    // A misspelled surname is accepted only after the same spelling has been
+    // observed as part of a successful full-name match in this narration.
+    // This preserves "Jalen Hertz" -> "Jalen Hurts" without allowing common
+    // words such as "stage", "peers" or "swiftly" to match unrelated surnames.
+    let mut alias_variants = BTreeMap::<String, BTreeSet<String>>::new();
+    for (keyword, phrase) in &group_phrases {
+        if phrase.len() > 1 {
+            if let Some(last) = phrase.last().filter(|word| word.chars().count() >= 5) {
+                alias_variants.entry(keyword.clone()).or_default().insert(last.clone());
+            }
         }
     }
+
+    // Resolve full phrases first and learn only the final-token spellings that
+    // occur in those full-phrase matches. Potential surname-only fuzzy matches
+    // are held until the learned variants can disambiguate them.
+    let mut segment_matches = vec![BTreeMap::<String, u64>::new(); analysis.segments.len()];
+    let mut pending_alias_matches = Vec::<(usize, String, BTreeMap<String, u64>)>::new();
+    for (segment_index, segment) in analysis.segments.iter().enumerate() {
+        let caption = tokens(&segment.text);
+        for keyword in groups.keys() {
+            let phrase = &group_phrases[keyword];
+            let exact_count = occurrence_count_exact_tokens(phrase, &caption);
+            if exact_count > 0 {
+                segment_matches[segment_index].insert(keyword.clone(), exact_count);
+                if phrase.len() > 1 {
+                    if let Some(variants) = alias_variants.get_mut(keyword) {
+                        for index in matched_phrase_end_indices(phrase, &caption) {
+                            variants.insert(caption[index].clone());
+                        }
+                    }
+                }
+            } else if let Some(last) = phrase.last()
+                .filter(|last| phrase.len() > 1 && last.chars().count() >= 5)
+            {
+                let mut candidates = BTreeMap::<String, u64>::new();
+                for word in &caption {
+                    if token_matches(last, word) {
+                        *candidates.entry(word.clone()).or_default() += 1;
+                    }
+                }
+                if !candidates.is_empty() {
+                    pending_alias_matches.push((segment_index, keyword.clone(), candidates));
+                }
+            }
+        }
+    }
+
+    // A learned spelling must still be unique across all available media groups.
+    let mut alias_variant_owners = BTreeMap::<String, usize>::new();
+    for variants in alias_variants.values() {
+        for variant in variants {
+            *alias_variant_owners.entry(variant.clone()).or_default() += 1;
+        }
+    }
+    for (segment_index, keyword, candidates) in pending_alias_matches {
+        let Some(variants) = alias_variants.get(&keyword) else { continue; };
+        let mut count = 0u64;
+        for (candidate, occurrences) in candidates {
+            if variants.contains(&candidate)
+                && alias_variant_owners.get(&candidate).copied() == Some(1)
+            {
+                count = count.saturating_add(occurrences);
+            }
+        }
+        if count > 0 {
+            segment_matches[segment_index].insert(keyword, count);
+        }
+    }
+
     let mut alignment = KeywordAlignment::default();
     let mut quarters = BTreeMap::<String, BTreeSet<u8>>::new();
     let mut coverage = BTreeMap::<String, u64>::new();
@@ -333,30 +425,19 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let mut emphasized = BTreeMap::<String, u64>::new();
     let context_tokens = tokens(&analysis.context);
     let duration = analysis.segments.iter().map(|segment|segment.end_us).max().unwrap_or(1).max(1);
-    for segment in &analysis.segments {
-        let caption = tokens(&segment.text);
+
+    for (segment_index, segment) in analysis.segments.iter().enumerate() {
         let mut matched = SegmentKeywords {
             start_us: segment.start_us,
             end_us: segment.end_us,
             groups: BTreeSet::new(),
         };
-        for keyword in groups.keys() {
-            let phrase=&group_phrases[keyword];
-            let exact_count=occurrence_count_exact_tokens(phrase,&caption);
-            let count=if exact_count>0 {
-                exact_count
-            } else {
-                phrase.last()
-                    .filter(|last|phrase.len()>1 && last.chars().count()>=5
-                        && alias_owners.get(*last).copied()==Some(1))
-                    .map_or(0,|last|caption.iter().filter(|word|token_matches(last,word)).count() as u64)
-            };
-            if count == 0 { continue; }
+        for (keyword, count) in &segment_matches[segment_index] {
             matched.groups.insert(keyword.clone());
             *coverage.entry(keyword.clone()).or_default() += 1;
             duration_ranges.entry(keyword.clone()).or_default()
                 .push((segment.start_us, segment.end_us));
-            *mentions.entry(keyword.clone()).or_default() += count;
+            *mentions.entry(keyword.clone()).or_default() += *count;
             let quarter = ((segment.start_us.saturating_mul(4) / duration).min(3)) as u8;
             quarters.entry(keyword.clone()).or_default().insert(quarter);
             if emphasis(&segment.text) {
@@ -365,6 +446,7 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         }
         alignment.segments.push(matched);
     }
+
     // Transcript segments can overlap (speaker overlap, duplicated caption rows).
     // Count the union of matched intervals so overlapping captions do not inflate
     // a keyword's importance or distort its automatic percentage.
@@ -377,15 +459,17 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         let coverage_score = coverage.get(&keyword).copied().unwrap_or(0);
         let spread = quarters.get(&keyword).map_or(0, |set| set.len() as u64);
         let emphasis_score = emphasized.get(&keyword).copied().unwrap_or(0);
-        let phrase=&group_phrases[&keyword];
-        let context_exact=occurrence_count_exact_tokens(phrase,&context_tokens);
-        let context_count=if context_exact>0 {
+        let phrase = &group_phrases[&keyword];
+        let context_exact = occurrence_count_exact_tokens(phrase, &context_tokens);
+        let context_count = if context_exact > 0 {
             context_exact
         } else {
-            phrase.last()
-                .filter(|last|phrase.len()>1&&last.chars().count()>=5
-                    &&alias_owners.get(*last).copied()==Some(1))
-                .map_or(0,|last|context_tokens.iter().filter(|word|token_matches(last,word)).count() as u64)
+            alias_variants.get(&keyword).map_or(0, |variants| {
+                context_tokens.iter().filter(|word| {
+                    variants.contains(*word)
+                        && alias_variant_owners.get(*word).copied() == Some(1)
+                }).count() as u64
+            })
         };
         let story_context_score = context_count.saturating_mul(5);
         // Approximate time-on-topic from matched transcript segments. The cap
