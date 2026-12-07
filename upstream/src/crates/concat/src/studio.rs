@@ -97,6 +97,45 @@ pub const OUTPUTS: [(i32, i32); 6] = [
 /// splits both floor at this, as the engine's own `MIN_CLIP_DURATION` does.
 pub const MIN_DURATION: f32 = 1.0 / 60.0;
 
+#[derive(Clone, Debug)]
+pub(crate) struct CBuilderReadiness {
+    pub name: bool,
+    pub narration: bool,
+    pub media: bool,
+    pub selection: bool,
+    pub planning: bool,
+    pub output: bool,
+    /// 0 = off, 1 = ready, 2 = scanning, 3 = invalid selection/configuration.
+    pub intro: i32,
+    /// 0 = off, 1 = available, 2 = missing but optional.
+    pub music: i32,
+    pub pending: bool,
+    pub ready: bool,
+    pub message: String,
+}
+
+fn c_builder_output_folder_available(path: &std::path::Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let mut current = path;
+    loop {
+        match std::fs::metadata(current) {
+            Ok(metadata) => return metadata.is_dir(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let parent = current.parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                if parent == current {
+                    return false;
+                }
+                current = parent;
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 /// The three lane heights, in logical pixels.
 ///
 /// Picture gets the tallest because a filmstrip is the one thing that needs
@@ -11432,6 +11471,18 @@ impl Studio {
         editor.set_cb_status(self.c_builder.status.clone().into());
         editor.set_cb_generation_stage(self.c_builder.generation_stage.clone().into());
         editor.set_cb_generation_step(self.c_builder.generation_step);
+        let readiness = self.c_builder_readiness(self.c_builder_profile(""));
+        editor.set_cb_readiness_name(readiness.name);
+        editor.set_cb_readiness_narration(readiness.narration);
+        editor.set_cb_readiness_media(readiness.media);
+        editor.set_cb_readiness_selection(readiness.selection);
+        editor.set_cb_readiness_planning(readiness.planning);
+        editor.set_cb_readiness_output(readiness.output);
+        editor.set_cb_readiness_intro(readiness.intro);
+        editor.set_cb_readiness_music(readiness.music);
+        editor.set_cb_readiness_ready(readiness.ready);
+        editor.set_cb_readiness_pending(readiness.pending);
+        editor.set_cb_readiness_message(readiness.message.into());
         editor.set_cb_keywords(self.c_builder.keyword_summary.clone().into());
         editor.set_cb_image_count(self.c_builder.images().min(i32::MAX as usize) as i32);
         editor.set_cb_video_count(self.c_builder.videos().min(i32::MAX as usize) as i32);
@@ -14397,6 +14448,170 @@ impl Studio {
             Err(error)=>self.notify(&format!("Could not refresh shared C Builder learning rules: {error}"),true),
         }
     }
+    pub(crate) fn c_builder_readiness(
+        &self,
+        profile_result: Result<concat_project::planning::Profile, String>,
+    ) -> CBuilderReadiness {
+        let name = !self.c_builder.effective_name().trim().is_empty();
+        let duration = self.c_builder.duration.filter(|value| value.is_finite() && *value > 0.0);
+        let narration_path = std::path::PathBuf::from(&self.c_builder.narration);
+        let narration = !self.c_builder.narration.trim().is_empty()
+            && narration_path.is_file()
+            && duration.is_some();
+
+        let scanning = self.c_builder.scanning && self.cb_generation_cancel.is_none();
+        let narration_matching_pending = self.c_builder.narration_analysis.is_some()
+            && self.c_builder.narration_alignment.is_none();
+        let pending = scanning || self.c_builder.intro_scanning || narration_matching_pending;
+
+        let media_folder = std::path::PathBuf::from(&self.c_builder.folder);
+        let media = !scanning && media_folder.is_dir() && !self.c_builder.assets.is_empty();
+
+        let mut profile_error = None;
+        let mut profile = match profile_result {
+            Ok(profile) => Some(profile),
+            Err(error) => {
+                profile_error = Some(error);
+                None
+            }
+        };
+        if let Some(profile) = profile.as_mut() {
+            // Match generation: without additional intro assets the video-only
+            // intro is disabled; the project's fixed intro movie remains optional.
+            if self.c_builder.intro_assets.is_empty() {
+                profile.video_intro_seconds = 0;
+            }
+            if let Err(error) = crate::c_builder_intelligence::prepare_profile_with_alignment(
+                profile,
+                self.c_builder.narration_alignment.as_ref(),
+                self.prefs.c_builder_video_ratio.unwrap_or(30),
+            ) {
+                profile_error = Some(error);
+            }
+        }
+
+        let planning = profile.as_ref().is_some_and(|profile| {
+            profile_error.is_none()
+                && profile.validate().is_ok()
+                && duration.is_none_or(|duration| {
+                    f64::from(profile.video_intro_seconds) <= (duration / 3.0).floor()
+                })
+        });
+
+        let selection = if planning && media {
+            profile.as_ref()
+                .and_then(|profile| profile.media_selection.as_ref())
+                .is_some_and(|selection| {
+                    let image_selected = self.c_builder.assets.iter().any(|asset| {
+                        asset.kind == "image"
+                            && selection.images.get(&asset.keyword)
+                                .is_some_and(|row| row.selected && row.weight > 0)
+                    });
+                    let video_selected = selection.videos_enabled
+                        && self.c_builder.assets.iter().any(|asset| {
+                            asset.kind == "video"
+                                && selection.videos.get(&asset.keyword)
+                                    .is_some_and(|row| row.selected && row.weight > 0)
+                        });
+                    image_selected || video_selected
+                })
+        } else {
+            false
+        };
+
+        let wants_video_intro = profile.as_ref().is_some_and(|profile| {
+            profile.video_intro_seconds > 0 && !self.c_builder.intro_assets.is_empty()
+        });
+        let intro = if self.c_builder.intro_scanning {
+            2
+        } else if wants_video_intro {
+            let valid = profile.as_ref().is_some_and(|profile| {
+                let mut intro_selection = profile.intro_selection.clone().unwrap_or_default();
+                intro_selection.normalize();
+                let selected = self.c_builder.intro_assets.iter().any(|asset| {
+                    asset.kind == "video"
+                        && intro_selection.videos.get(&asset.keyword)
+                            .is_some_and(|row| row.selected && row.weight > 0)
+                });
+                let duration_valid = duration.is_some_and(|duration| {
+                    f64::from(profile.video_intro_seconds) <= (duration / 3.0).floor()
+                });
+                let normal = std::path::PathBuf::from(&self.c_builder.folder);
+                let intro_root = std::path::PathBuf::from(&self.c_builder.intro_folder);
+                selected && duration_valid && crate::check_cb_libraries(&normal, &intro_root).is_ok()
+            });
+            if valid { 1 } else { 3 }
+        } else if self.c_builder.project_intro_available {
+            1
+        } else {
+            0
+        };
+
+        let output_path = std::path::PathBuf::from(&self.cb_output_folder);
+        let output = c_builder_output_folder_available(&output_path);
+        let music_available = dirs::desktop_dir().map(|desktop| {
+            let source = crate::c_builder::background_music_source(&desktop);
+            source.get("available").and_then(|value| value.as_bool()).unwrap_or(false)
+        }).unwrap_or(false);
+        let music = if !self.c_builder.music_settings.enabled {
+            0
+        } else if music_available {
+            1
+        } else {
+            2
+        };
+
+        let ready = name
+            && narration
+            && media
+            && selection
+            && planning
+            && output
+            && intro != 2
+            && intro != 3
+            && !pending
+            && self.cb_pending_used.is_none()
+            && self.cb_generation_cancel.is_none();
+
+        let message = if pending {
+            "Waiting for media scanning or narration matching to finish".to_owned()
+        } else if self.cb_pending_used.is_some() {
+            "Retry the blocked used-media step before generating another timeline".to_owned()
+        } else if !name {
+            "Enter a valid project name".to_owned()
+        } else if !narration {
+            "Select a valid narration audio file".to_owned()
+        } else if !media {
+            "Select and scan a media folder containing usable files".to_owned()
+        } else if !selection {
+            "Select at least one available image or enabled video keyword with a positive share".to_owned()
+        } else if !planning {
+            profile_error.unwrap_or_else(|| "Review timeline planning settings and intro duration".to_owned())
+        } else if intro == 3 {
+            "Select an available intro keyword with a positive share, or turn off the video-only intro".to_owned()
+        } else if !output {
+            "Choose an output folder that exists or can be created".to_owned()
+        } else if self.cb_generation_cancel.is_some() {
+            "Generation is already in progress".to_owned()
+        } else {
+            "Ready to generate".to_owned()
+        };
+
+        CBuilderReadiness {
+            name,
+            narration,
+            media,
+            selection,
+            planning,
+            output,
+            intro,
+            music,
+            pending,
+            ready,
+            message,
+        }
+    }
+
     fn c_builder_profile(&self,json:&str)->Result<concat_project::planning::Profile,String> {
         let source=if json.trim().is_empty(){self.c_builder.profile_json.as_str()}else{json};
         if source.trim().is_empty(){Ok(Default::default())}else{concat_project::planning::Profile::from_json(source)}
