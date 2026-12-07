@@ -2099,16 +2099,15 @@ impl State {
         weights.get(keyword).copied().unwrap_or(0)
     }
 
-    /// Apply the narration-derived initial selection once media groups are known.
-    /// Later manual checkbox/slider edits are never overwritten by background work.
-    pub fn apply_narration_intelligence(&mut self) -> Result<usize, String> {
+    /// Apply a precomputed narration alignment. Fuzzy matching is performed by
+    /// the caller's background worker; this method only merges selections and updates UI state.
+    pub fn apply_narration_alignment(
+        &mut self,
+        alignment: crate::c_builder_intelligence::KeywordAlignment,
+    ) -> Result<usize, String> {
         if self.auto_selection_applied || self.assets.is_empty() {
             return Ok(0);
         }
-        let Some(analysis) = self.narration_analysis.as_ref() else {
-            return Ok(0);
-        };
-        let alignment = crate::c_builder_intelligence::match_assets(analysis, &self.assets);
         let current = if self.profile_json.trim().is_empty() {
             concat_project::planning::Profile::default()
         } else {
@@ -2138,6 +2137,19 @@ impl State {
         self.preview_shots.clear();
         self.preview_plan_key.clear();
         Ok(matched)
+    }
+
+    /// Synchronous convenience wrapper for tests and non-UI callers. GUI
+    /// selection flows should precompute alignment on a worker and call the method above.
+    pub fn apply_narration_intelligence(&mut self) -> Result<usize, String> {
+        if self.auto_selection_applied || self.assets.is_empty() {
+            return Ok(0);
+        }
+        let Some(analysis) = self.narration_analysis.as_ref() else {
+            return Ok(0);
+        };
+        let alignment = crate::c_builder_intelligence::match_assets(analysis, &self.assets);
+        self.apply_narration_alignment(alignment)
     }
 
     pub fn forget_keyword_weight(&mut self, video: bool, keyword: &str) {
