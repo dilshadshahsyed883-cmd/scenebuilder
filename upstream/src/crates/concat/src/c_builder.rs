@@ -2378,6 +2378,13 @@ mod tests {
 pub struct State {
     pub project_name:String,
     pub project_intro_available:bool,
+    /// Saved project-intro clip range and automatic/manual total duration.
+    pub intro_settings:ProjectIntroSettings,
+    pub intro_settings_saved:bool,
+    /// Refreshed from the project's intro narration and discovered video clips.
+    pub project_intro_narration_duration:f64,
+    pub project_intro_auto_duration:f64,
+    pub project_intro_clip_count:usize,
     pub name_overridden:bool,
     /// The compact autosave confirmation shown beside the project-name field.
     pub name_save_status:String,
