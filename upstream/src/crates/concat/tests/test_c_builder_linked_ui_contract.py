@@ -103,31 +103,62 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("editor.on_cb_tune_profile(", self.lib)
         self.assertIn("profile.validate()", self.lib)
 
-    def test_dedicated_intro_library_parity(self):
-        self.assertIn('Intro Clips Library', self.pane)
-        self.assertIn('Editor.cb-import-intro-folder()', self.home)
-        self.assertIn('KeywordGrid {entries:root.intro-videos', self.selection)
-        self.assertIn('Equalize Intro Videos', self.selection)
+    def test_intro_library_ui_is_removed_but_project_scanning_remains(self):
+        engine = (SRC / "c_builder.rs").read_text(encoding="utf-8")
+        for obsolete in (
+            "Intro Clips Library", "intro-folder:", "intro-probed:", "intro-reused:",
+            "intro-summary:", "intro-status:", "intro-scan-done", "intro-scan-total",
+            "intro-scanning", "intro-keywords", "intro-selection-summary",
+            "import-intro-folder", "refresh-intro-folder", "clear-intro-folder",
+            "intro-keyword-changed", "equalize-intro-keywords",
+        ):
+            self.assertNotIn(obsolete, self.pane)
+        self.assertNotIn("intro-videos", self.selection)
+        self.assertNotIn("Equalize Intro Videos", self.selection)
+        for obsolete in (
+            "cb-intro-folder", "cb-intro-probed", "cb-intro-reused", "cb-intro-summary",
+            "cb-intro-status", "cb-intro-scan-done", "cb-intro-scan-total",
+            "cb-intro-scanning", "cb-intro-keywords", "cb-intro-selection-summary",
+            "cb-import-intro-folder", "cb-refresh-intro-folder", "cb-clear-intro-folder",
+            "cb-intro-keyword-changed", "cb-equalize-intro-keywords",
+        ):
+            self.assertNotIn(obsolete, self.editor)
+        for obsolete in (
+            "on_cb_import_intro_folder", "on_cb_refresh_intro_folder",
+            "on_cb_clear_intro_folder", "on_cb_intro_keyword_changed",
+            "on_cb_equalize_intro_keywords", "set_c_builder_intro_keyword",
+            "equalize_c_builder_intro", "c_builder_intro_rows",
+        ):
+            self.assertNotIn(obsolete, self.lib + self.studio)
+        self.assertIn("intro-count:Editor.cb-intro-count", self.home)
+        self.assertIn("set_cb_intro_count", self.studio)
+        self.assertIn("c_builder_intelligence::plan_profile", self.lib)
+        self.assertIn("c_builder_intelligence::prepare_profile", self.lib)
+        self.assertIn("crate::c_builder::plan_profile_with_intro", self.intelligence)
+        self.assertIn("let has_selected_group", engine)
+        self.assertIn("No usable project intro videos are available", engine)
         for adapter in (self.lib, self.headless):
-            self.assertIn('c_builder_intelligence::plan_profile', adapter)
-            self.assertIn('c_builder_intelligence::prepare_profile', adapter)
-        self.assertIn('crate::c_builder::plan_profile_with_intro', self.intelligence)
-        self.assertIn('finish_all_libraries', self.lib)
-        self.assertIn('c-builder-intro-cache.json', self.lib)
-        self.assertIn('c_builder::scan_project_intro', self.lib)
-        self.assertIn('profile.intro_selection.get_or_insert_with', self.studio)
+            self.assertIn("c_builder_intelligence::plan_profile", adapter)
+            self.assertIn("c_builder_intelligence::prepare_profile", adapter)
+        self.assertIn("finish_all_libraries", self.lib)
+        self.assertIn("c-builder-intro-cache.json", self.lib)
+        self.assertIn("c_builder::scan_project_intro", self.lib)
 
-    def test_library_rows_and_intro_progress_are_independent(self):
+    def test_intro_scan_is_background_only(self):
         page = self.pane.split("if root.page == 0:", 1)[1].split("if root.page == 2:", 1)[0]
-        self.assertIn("GridLayout {", page)
-        for row in range(9):
-            for col in (0, 2):
-                self.assertIn(f"row:{row}; col:{col};", page)
-        self.assertIn("rowspan:9", page)
-        self.assertIn("root.intro-scan-done", page)
-        self.assertIn("root.intro-status", page)
-        self.assertIn("Editor.cb-intro-scan-done", self.home)
-        self.assertIn("set_cb_intro_scan_done", self.studio)
+        self.assertIn('Button { label:"Import Folder"', page)
+        self.assertIn('Button { label:"Refresh"', page)
+        self.assertIn("root.scan-done", page)
+        self.assertNotIn("intro-scan", page)
+        self.assertNotIn("intro-status", page)
+        self.assertNotIn("intro-scanning", page)
+        self.assertNotIn("intro-folder", page)
+        self.assertNotIn("intro-keywords", self.pane)
+        self.assertNotIn("Editor.cb-intro-scan-done", self.home)
+        self.assertNotIn("set_cb_intro_scan_done", self.studio)
+        self.assertIn("on_cb_project_name_edited", self.lib)
+        self.assertIn("c_builder_intro_scan(studio,root)", self.lib)
+        self.assertIn("c_builder_intro_scan(&mut studio,folder)", self.lib)
         intro = self.lib.split("fn c_builder_intro_scan(", 1)[1]
         self.assertIn("studio.c_builder.intro_scan_done=done", intro)
         self.assertNotIn("studio.c_builder.scan_done=done", intro)
