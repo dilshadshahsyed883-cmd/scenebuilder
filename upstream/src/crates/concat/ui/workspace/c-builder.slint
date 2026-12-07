@@ -249,183 +249,384 @@ export component CBuilderPane inherits VerticalLayout {
         videos-toggled(on) => { root.videos-toggled(root.edited-profile, on); }
     }
     if root.page == 1: VerticalLayout {
-        spacing: 9px;
-        HorizontalLayout {
-            spacing: 12px;
-            Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            Param {
-                label: "Main narration intro (s)";
-                value <=> root.tune-intro;
-                rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps;
-                enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0;
-                accent-active: root.tune-intro > 0 && root.intro-count > 0;
-                horizontal-stretch:1;
-                changed(value) => { root.tune-profile(root.edited-profile,root.tune-opening,root.tune-closing,value,root.tune-image-min,root.tune-image-max,root.tune-video-min,root.tune-video-max,root.tune-max-videos,root.tune-max-images,root.tune-cooldown,root.tune-seed); }
+        spacing: 12px;
+
+        // Timeline controls are grouped on one surface so the three related
+        // percentages read as one configuration step rather than loose rails.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                Text {
+                    text: "Timeline";
+                    color: Theme.fg;
+                    font-size: Theme.fs;
+                    font-weight: Theme.weight-title;
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Param {
+                        label: "Opening video %";
+                        value <=> root.tune-opening;
+                        rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps;
+                        enabled: !root.busy;
+                        horizontal-stretch: 1;
+                        changed(value) => {
+                            root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro,
+                                root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max,
+                                root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed);
+                        }
+                    }
+                    Param {
+                        label: "Ending video %";
+                        value <=> root.tune-closing;
+                        rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps;
+                        enabled: !root.busy;
+                        horizontal-stretch: 1;
+                        changed(value) => {
+                            root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro,
+                                root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max,
+                                root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed);
+                        }
+                    }
+                    Param {
+                        label: "Main narration intro (s)";
+                        value <=> root.tune-intro;
+                        rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps;
+                        enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0;
+                        accent-active: root.tune-intro > 0 && root.intro-count > 0;
+                        horizontal-stretch: 1;
+                        changed(value) => {
+                            root.tune-profile(root.edited-profile,root.tune-opening,root.tune-closing,value,
+                                root.tune-image-min,root.tune-image-max,root.tune-video-min,root.tune-video-max,
+                                root.tune-max-videos,root.tune-max-images,root.tune-cooldown,root.tune-seed);
+                        }
+                    }
+                }
             }
         }
 
-        HorizontalLayout {
-            spacing: 8px;
-            Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
-            Button { label: "Select JSON"; enabled: !root.busy && root.narration != ""; clicked => { root.choose-narration-json(); } }
-            Text { text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
-                color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; }
+        // Source selection and project naming share a card, but remain on
+        // separate rows so the name never competes with the file actions.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
             VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 3px;
-                Text { text: "Project name"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                padding: 12px;
+                spacing: 9px;
                 HorizontalLayout {
-                    spacing: 6px;
-                    CField { horizontal-stretch: 1; max-width: 520px; value <=> root.edited-name; placeholder: "From narration"; edited(value)=>{root.project-name-edited(value);} }
-                    if root.name-save-status != "": Text {
-                        text: root.name-save-status;
+                    spacing: 8px;
+                    Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
+                    Button { label: "Select JSON"; enabled: !root.busy && root.narration != ""; clicked => { root.choose-narration-json(); } }
+                    Text {
+                        text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         vertical-alignment: center;
                     }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "Project name"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            CField {
+                                horizontal-stretch: 1;
+                                max-width: 720px;
+                                value <=> root.edited-name;
+                                placeholder: "From narration";
+                                edited(value)=>{root.project-name-edited(value);}
+                            }
+                            if root.name-save-status != "": Text {
+                                text: root.name-save-status;
+                                color: Theme.fg-muted;
+                                font-size: Theme.fs-sm;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Button { label: "Media Selection"; enabled: !root.busy; clicked => { root.page = 2; } }
                 }
             }
-            Button { label: "Media Selection"; enabled: !root.busy; clicked => { root.page = 2; } }
         }
 
-        HorizontalLayout {
-            spacing: 8px;
-            Button {
-                label: root.tune-intro-enabled ? "Intro: Enabled" : "Intro: Disabled";
-                primary: root.tune-intro-enabled;
-                enabled: !root.busy;
-                clicked => {
-                    root.tune-intro-enabled = !root.tune-intro-enabled;
-                    root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
-                        root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
+        // Intro toggle and mode are deliberately separated from duration
+        // inputs. The three duration fields retain a predictable width.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 9px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        label: root.tune-intro-enabled ? "Intro: Enabled" : "Intro: Disabled";
+                        primary: root.tune-intro-enabled;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.tune-intro-enabled = !root.tune-intro-enabled;
+                            root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
+                                root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
+                        }
+                    }
+                    Button {
+                        label: root.tune-intro-automatic ? "Automatic" : "Manual";
+                        enabled: !root.busy && root.tune-intro-enabled;
+                        clicked => {
+                            root.tune-intro-automatic = !root.tune-intro-automatic;
+                            root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
+                                root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
+                        }
+                    }
+                    Text {
+                        text: root.intro-settings-saved ? "Saved" : "";
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.project-intro-available ? "Available" : "No clips";
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    TuneField {
+                        max-width: 190px;
+                        caption: "Min (s)";
+                        value <=> root.tune-intro-min;
+                        field-enabled: !root.busy && root.tune-intro-enabled;
+                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
+                            root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
+                    }
+                    TuneField {
+                        max-width: 190px;
+                        caption: "Max (s)";
+                        value <=> root.tune-intro-max;
+                        field-enabled: !root.busy && root.tune-intro-enabled;
+                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
+                            root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
+                    }
+                    TuneField {
+                        max-width: 190px;
+                        caption: "Total (s)";
+                        value <=> root.tune-intro-manual;
+                        field-enabled: !root.busy && root.tune-intro-enabled && !root.tune-intro-automatic;
+                        committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,
+                            root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
             }
-            Button {
-                label: root.tune-intro-automatic ? "Automatic" : "Manual";
-                enabled: !root.busy && root.tune-intro-enabled;
-                clicked => {
-                    root.tune-intro-automatic = !root.tune-intro-automatic;
-                    root.intro-settings-changed(root.tune-intro-enabled, root.tune-intro-automatic,
-                        root.tune-intro-manual, root.tune-intro-min, root.tune-intro-max);
-                }
-            }
-            TuneField {
-                max-width: 130px; caption: "Min (s)"; value <=> root.tune-intro-min; field-enabled:!root.busy && root.tune-intro-enabled;
-                committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
-            }
-            TuneField {
-                max-width: 130px; caption: "Max (s)"; value <=> root.tune-intro-max; field-enabled:!root.busy && root.tune-intro-enabled;
-                committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
-            }
-            TuneField {
-                max-width: 140px; caption: "Total (s)"; value <=> root.tune-intro-manual;
-                field-enabled:!root.busy && root.tune-intro-enabled && !root.tune-intro-automatic;
-                committed(value)=>{root.intro-settings-changed(root.tune-intro-enabled,root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
-            }
-            Text { text:root.intro-settings-saved?"Saved":""; color:Theme.fg-muted; font-size:Theme.fs-sm; vertical-alignment:center; }
-            Text { text:root.project-intro-available?"Available":"No clips"; color:Theme.fg-muted; font-size:Theme.fs-sm; vertical-alignment:center; }
-            Rectangle { horizontal-stretch:1; }
-        }
-        Rectangle { height: 1px; background: Theme.line; }
-        HorizontalLayout {
-            spacing: 10px;
-            Button {
-                label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
-                primary: root.tune-music-enabled;
-                enabled: !root.busy;
-                clicked => {
-                    root.tune-music-enabled = !root.tune-music-enabled;
-                    root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, root.tune-music-supporting);
-                }
-            }
-            Param {
-                label: "Normal volume";
-                value <=> root.tune-music-normal;
-                rail: true; minimum: 0; maximum: 100; step: 1; unit: "%"; fmt: ParamFormat.steps;
-                enabled: !root.busy && root.tune-music-enabled;
-                horizontal-stretch: 1;
-                changed(value) => { root.music-settings-changed(root.tune-music-enabled, value, root.tune-music-supporting); }
-            }
-            Param {
-                label: "During supporting clips";
-                value <=> root.tune-music-supporting;
-                rail: true; minimum: 0; maximum: 100; step: 1; unit: "%"; fmt: ParamFormat.steps;
-                enabled: !root.busy && root.tune-music-enabled;
-                horizontal-stretch: 1;
-                changed(value) => { root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, value); }
-            }
-            Text {
-                text: root.music-saved ? "Saved" : "";
-                color: Theme.fg-muted;
-                font-size: Theme.fs-sm;
-                vertical-alignment: center;
-            }
-        }
-        Rectangle { height: 1px; background: Theme.line; }
-
-        HorizontalLayout {
-            spacing: 8px;
-            TuneField { max-width: 215px; caption: "Image min"; value <=> root.tune-image-min; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, value, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            TuneField { max-width: 215px; caption: "Image max"; value <=> root.tune-image-max; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, value, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            TuneField { max-width: 215px; caption: "Video min"; value <=> root.tune-video-min; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, value, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            TuneField { max-width: 215px; caption: "Video max"; value <=> root.tune-video-max; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, value, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            TuneField { max-width: 215px; caption: "Max video run"; value <=> root.tune-max-videos; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, value, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
-            TuneField { max-width: 215px; caption: "Max image run"; value <=> root.tune-max-images; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, value, root.tune-cooldown, root.tune-seed); } }
-            TuneField { max-width: 215px; caption: "Repeat cooldown"; value <=> root.tune-cooldown; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, value, root.tune-seed); } }
-            TuneField { max-width: 215px; caption: "Random seed"; value <=> root.tune-seed; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, value); } }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: root.planning-saved ? "Saved" : ""; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-            Rectangle { horizontal-stretch: 1; }
         }
 
-        Rectangle { height: 1px; background: Theme.line; }
-        HorizontalLayout {
-            spacing: 8px;
-            Button { label: "Preview Plan"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "preview"); } }
-            Button { label: "Preview Intro"; enabled: !root.busy && (root.plan-intro > 0 || (root.tune-intro-enabled && root.project-intro-available)) && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile,root.images-weights,root.videos-weights,"intro"); } }
-            Button { label: "Preview Video"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile,root.images-weights,root.videos-weights,"video"); } }
-            Button { label: "Reroll"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "reroll"); } }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        if root.preview != "": Text { text: root.preview; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-        if !root.generating: VerticalLayout {
-            spacing: 5px;
-            HorizontalLayout {
-                spacing: 6px;
-                ReadinessChip { label: "Name"; complete:root.readiness-name; }
-                ReadinessChip { label: "Narration"; complete:root.readiness-narration; }
-                ReadinessChip { label: root.busy && !root.generating ? "Media …" : "Media"; complete:!root.busy && root.readiness-media; }
-                ReadinessChip { label: root.readiness-pending && !root.readiness-selection ? "Selection …" : "Selection"; complete:root.readiness-selection; }
-                ReadinessChip { label: "Planning"; complete:root.readiness-planning; }
-                ReadinessChip { label: "Output"; complete:root.readiness-output; }
-                ReadinessChip { label: root.readiness-intro == 0 ? "Intro Off" : root.readiness-intro == 2 ? "Intro …" : "Intro"; complete:root.readiness-intro == 1; }
-                ReadinessChip { label: root.readiness-music == 0 ? "Music Off" : root.readiness-music == 2 ? "Music Optional" : "Music"; complete:root.readiness-music == 1; }
-                Rectangle { horizontal-stretch:1; }
-                ReadinessChip { label:root.readiness-ready ? "READY" : root.readiness-pending ? "CHECKING" : root.used-pending ? "RETRY ARCHIVE" : "NOT READY"; complete:root.readiness-ready; }
-            }
-            if !root.readiness-ready && !root.readiness-pending: Text {
-                text: root.readiness-message;
-                color: Theme.fg-muted;
-                font-size: Theme.fs-sm;
-                wrap: word-wrap;
-            }
-        }
-        HorizontalLayout {
-            Button {
-                label: "Generate Native Concat Timeline";
-                primary: true;
-                enabled: root.can-generate && root.readiness-ready && !root.busy && (root.image-count + root.video-count) > 0 && root.narration != "";
-                clicked => {
-                    root.generate-project(root.edited-name, root.images-weights,
-                        root.videos-weights, root.video-coverage, root.edited-profile);
+        // Music controls live together; disabled state is visible on the
+        // toggle and both faders without hiding their saved values.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 9px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
+                        primary: root.tune-music-enabled;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.tune-music-enabled = !root.tune-music-enabled;
+                            root.music-settings-changed(root.tune-music-enabled,
+                                root.tune-music-normal, root.tune-music-supporting);
+                        }
+                    }
+                    Text {
+                        text: root.music-saved ? "Saved" : "";
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Param {
+                        label: "Normal volume";
+                        value <=> root.tune-music-normal;
+                        rail: true; minimum: 0; maximum: 100; step: 1; unit: "%"; fmt: ParamFormat.steps;
+                        enabled: !root.busy && root.tune-music-enabled;
+                        horizontal-stretch: 1;
+                        changed(value) => {
+                            root.music-settings-changed(root.tune-music-enabled, value, root.tune-music-supporting);
+                        }
+                    }
+                    Param {
+                        label: "During supporting clips";
+                        value <=> root.tune-music-supporting;
+                        rail: true; minimum: 0; maximum: 100; step: 1; unit: "%"; fmt: ParamFormat.steps;
+                        enabled: !root.busy && root.tune-music-enabled;
+                        horizontal-stretch: 1;
+                        changed(value) => {
+                            root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, value);
+                        }
+                    }
                 }
             }
-            Rectangle { horizontal-stretch: 1; }
         }
-        Text { text: root.status; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+
+        // Advanced media timing values use a four-column grid with two rows.
+        // This prevents the previous eight-control horizontal strip from
+        // shrinking each field to an unusable width.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                Text {
+                    text: "Advanced timeline rules";
+                    color: Theme.fg;
+                    font-size: Theme.fs;
+                    font-weight: Theme.weight-title;
+                }
+                GridLayout {
+                    spacing-horizontal: 12px;
+                    spacing-vertical: 10px;
+                    TuneField {
+                        row: 0; col: 0; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Image min"; value <=> root.tune-image-min;
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, value, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                    }
+                    TuneField {
+                        row: 0; col: 1; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Image max"; value <=> root.tune-image-max;
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, value, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                    }
+                    TuneField {
+                        row: 0; col: 2; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Video min"; value <=> root.tune-video-min;
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, value, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                    }
+                    TuneField {
+                        row: 0; col: 3; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Video max"; value <=> root.tune-video-max;
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, value, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                    }
+                    TuneField {
+                        row: 1; col: 0; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Max video run"; value <=> root.tune-max-videos;
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, value, root.tune-max-images, root.tune-cooldown, root.tune-seed); }
+                    }
+                    TuneField {
+                        row: 1; col: 1; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Max image run"; value <=> root.tune-max-images;
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, value, root.tune-cooldown, root.tune-seed); }
+                    }
+                    TuneField {
+                        row: 1; col: 2; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Repeat cooldown"; value <=> root.tune-cooldown;
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, value, root.tune-seed); }
+                    }
+                    TuneField {
+                        row: 1; col: 3; horizontal-stretch: 1; max-width: 320px;
+                        caption: "Random seed"; value <=> root.tune-seed;
+                        committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, value); }
+                    }
+                }
+                HorizontalLayout {
+                    Text { text: root.planning-saved ? "Saved" : ""; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        // Preview, readiness and generation form one clear final action area.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.panel;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { label: "Preview Plan"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "preview"); } }
+                    Button { label: "Preview Intro"; enabled: !root.busy && (root.plan-intro > 0 || (root.tune-intro-enabled && root.project-intro-available)) && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile,root.images-weights,root.videos-weights,"intro"); } }
+                    Button { label: "Preview Video"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile,root.images-weights,root.videos-weights,"video"); } }
+                    Button { label: "Reroll"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "reroll"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.preview != "": Text { text: root.preview; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                if !root.generating: VerticalLayout {
+                    spacing: 7px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ReadinessChip { label: "Name"; complete:root.readiness-name; }
+                        ReadinessChip { label: "Narration"; complete:root.readiness-narration; }
+                        ReadinessChip { label: root.busy && !root.generating ? "Media …" : "Media"; complete:!root.busy && root.readiness-media; }
+                        ReadinessChip { label: root.readiness-pending && !root.readiness-selection ? "Selection …" : "Selection"; complete:root.readiness-selection; }
+                        ReadinessChip { label: "Planning"; complete:root.readiness-planning; }
+                        ReadinessChip { label: "Output"; complete:root.readiness-output; }
+                        ReadinessChip { label: root.readiness-intro == 0 ? "Intro Off" : root.readiness-intro == 2 ? "Intro …" : "Intro"; complete:root.readiness-intro == 1; }
+                        ReadinessChip { label: root.readiness-music == 0 ? "Music Off" : root.readiness-music == 2 ? "Music Optional" : "Music"; complete:root.readiness-music == 1; }
+                        Rectangle { horizontal-stretch: 1; }
+                        ReadinessChip {
+                            label:root.readiness-ready ? "READY" : root.readiness-pending ? "CHECKING" : root.used-pending ? "RETRY ARCHIVE" : "NOT READY";
+                            complete:root.readiness-ready;
+                        }
+                    }
+                    if !root.readiness-ready && !root.readiness-pending: Text {
+                        text: root.readiness-message;
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        label: "Generate Native Concat Timeline";
+                        primary: true;
+                        width: 300px;
+                        enabled: root.can-generate && root.readiness-ready && !root.busy
+                            && (root.image-count + root.video-count) > 0 && root.narration != "";
+                        clicked => {
+                            root.generate-project(root.edited-name, root.images-weights,
+                                root.videos-weights, root.video-coverage, root.edited-profile);
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text { text: root.status; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+            }
+        }
+    }
     }
 }
