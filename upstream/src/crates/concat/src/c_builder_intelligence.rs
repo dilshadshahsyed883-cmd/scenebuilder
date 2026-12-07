@@ -377,7 +377,17 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         let coverage_score = coverage.get(&keyword).copied().unwrap_or(0);
         let spread = quarters.get(&keyword).map_or(0, |set| set.len() as u64);
         let emphasis_score = emphasized.get(&keyword).copied().unwrap_or(0);
-        let story_context_score = occurrence_count(&keyword, &context_tokens).saturating_mul(5);
+        let phrase=&group_phrases[&keyword];
+        let context_exact=occurrence_count_exact_tokens(phrase,&context_tokens);
+        let context_count=if context_exact>0 {
+            context_exact
+        } else {
+            phrase.last()
+                .filter(|last|phrase.len()>1&&last.chars().count()>=5
+                    &&alias_owners.get(*last).copied()==Some(1))
+                .map_or(0,|last|context_tokens.iter().filter(|word|token_matches(last,word)).count() as u64)
+        };
+        let story_context_score = context_count.saturating_mul(5);
         // Approximate time-on-topic from matched transcript segments. The cap
         // prevents one unusually long caption from overwhelming every other signal.
         let duration_score = (duration_coverage.get(&keyword).copied().unwrap_or(0) / 1_000_000).min(120);
