@@ -2,15 +2,13 @@ name: SceneBuilder complete verification (no packaging)
 run-name: Complete verification @ ${{ github.sha }}
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/concat-complete-verification.yml']
 permissions:
   contents: read
   actions: read
 # Reusable web suites isolate concurrency from their standalone push runs.
 jobs:
   source:
+    if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       actions: write
@@ -19,20 +17,26 @@ jobs:
       orchestrate: false
       resume_from: full
   windows:
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/concat-windows-regression.yml
     with:
       group: all
   home:
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/concat-home-project-management-tests.yml
     with:
       group: all
   offline-zip:
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/concat-offline-zip-tests.yml
   web-frontend:
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/concat-web-foundation-ci.yml
   web-security:
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/concat-web-admin-security-ci.yml
   engine:
+    if: ${{ github.ref == 'refs/heads/main' }}
     name: Engine (${{ matrix.crate }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -65,6 +69,7 @@ jobs:
         working-directory: upstream/src
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p ${{ matrix.crate }} --lib
   workflow-tools:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -78,7 +83,7 @@ jobs:
       - run: python tools/run_verified_tests.py -- python -m unittest discover -s tools -p test_workflow_tools.py -v
   result:
     needs: [source, windows, home, offline-zip, web-frontend, web-security, engine, workflow-tools]
-    if: always()
+    if: ${{ github.ref == 'refs/heads/main' && (always()) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Require all applicable verification groups
