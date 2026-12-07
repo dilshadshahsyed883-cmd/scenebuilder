@@ -3964,6 +3964,7 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
     let intro_root=std::path::PathBuf::from(&studio.c_builder.intro_folder);
     let iw=images.to_owned();let vw=videos.to_owned();
     let narration=studio.c_builder.narration.clone();
+    let selected_json_path=(!studio.c_builder.narration_json.trim().is_empty()).then(||std::path::PathBuf::from(studio.c_builder.narration_json.clone()));
     let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
     let project_name=studio.c_builder.effective_name().to_owned();
     let music_settings=studio.c_builder.music_settings;
@@ -3981,7 +3982,7 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
             Some(plan)=>plan,
             None=>c_builder_intelligence::plan_profile(&assets,intro_assets.as_deref(),duration,&iw,&vw,&profile,alignment.as_ref())?,
         };
-        let supporting=c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots)?;
+        let supporting=c_builder_headless::assemble_gui_supporting(&library,std::path::Path::new(&narration),duration,&shots,selected_json_path.as_deref())?;
         let final_shots=supporting.as_ref().map(|plan|plan.shots.as_slice()).unwrap_or(shots.as_slice());
         if let Some(plan)=supporting.as_ref(){
             summary.push_str(&format!("\nSupporting clips: {}; added {:.2}s; expanded timeline {:.2}s.",
@@ -4027,6 +4028,7 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let output=std::path::PathBuf::from(studio.cb_output_folder.clone());
     if output.as_os_str().is_empty(){studio.notify("Choose an output folder",true);return false;}
     let audio = std::path::PathBuf::from(studio.c_builder.narration.clone());
+    let selected_json_path=(!studio.c_builder.narration_json.trim().is_empty()).then(||std::path::PathBuf::from(studio.c_builder.narration_json.clone()));
     let assets = studio.c_builder.assets.clone();
     let music_settings = studio.c_builder.music_settings;
     let intro_settings = studio.c_builder.intro_settings;
@@ -4126,13 +4128,13 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             }
             // Resolve the narration's same-stem Supporting clips folder and
             // assemble its placements against the already-planned main visuals.
-            let supporting=c_builder_headless::assemble_gui_supporting(&library,&audio,duration,&shots)?;
+            let supporting=c_builder_headless::assemble_gui_supporting(&library,&audio,duration,&shots,selected_json_path.as_deref())?;
             let final_shots=supporting.as_ref().map(|plan|plan.shots.as_slice()).unwrap_or(shots.as_slice());
             let narration_clip_id=c_builder::main_narration_clip_id(final_shots.len(),project_intro.as_ref());
             // On desktop, normalize an existing matching narration sidecar
             // before creating the project; audio-only projects remain supported.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            let prepared = c_builder_headless::PreparedNarration::optional_for_audio(&audio,duration)?;
+            let prepared = c_builder_headless::PreparedNarration::optional_for_json(&audio,selected_json_path.as_deref(),duration)?;
             publish_stage("assembly", 1, "Writing native project and audio sidecars...");
             let folder = c_builder::write_native_with_music_and_sidecars(final_shots, &audio, duration, &output,
                 &project_name, Some(&profile), project_intro.as_ref(), supporting.as_ref(), background_music.as_ref(),
