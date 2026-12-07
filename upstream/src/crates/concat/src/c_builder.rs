@@ -2244,7 +2244,7 @@ fn learned_rules_for_library(
             for (index,actual) in actuals.iter().enumerate() {
                 applicable.insert(actual.clone(),concat_project::planning::KeywordSelection {
                     selected:row.selected,
-                    weight:if row.selected {base+u32::from((index as u32)<remainder)} else {0},
+                    weight:if row.selected {base+((index as u32<remainder) as u32)} else {0},
                 });
             }
         }
