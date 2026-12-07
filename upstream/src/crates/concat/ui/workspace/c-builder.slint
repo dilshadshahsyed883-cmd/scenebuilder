@@ -163,8 +163,6 @@ export component CBuilderPane inherits VerticalLayout {
     if root.page == 0: VerticalLayout {
         spacing: 10px;
         alignment: start;
-        // Shared rows keep corresponding controls aligned even when one
-        // library has a longer path, more groups or wrapped status text.
         // Keep the main media-library controls aligned while paths and status text wrap.
         GridLayout {
             spacing-vertical: 10px;
