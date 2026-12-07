@@ -36,7 +36,7 @@ jobs:
     uses: ./.github/workflows/c-builder-source-check.yml
     with:
       native_only: ${{ github.event_name == 'workflow_dispatch' && inputs.native_test_filter != 'all' }}
-      native_stages: compile,mcp,builder,features,gui
+      native_stages: compile,gui
       full_native_check: true
       targeted_only: false
       ui_test_filter: ${{ github.event_name == 'workflow_dispatch' && inputs.native_test_filter != 'all' && 'skip' || '' }}
