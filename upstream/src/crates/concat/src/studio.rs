@@ -2436,6 +2436,10 @@ impl Studio {
             .or_else(||dirs::desktop_dir().map(|p|p.join("Scene builder").join("intro").to_string_lossy().into_owned()))
             .unwrap_or_default();
         let cb_saved_planning=serde_json::to_string_pretty(&crate::c_builder::load_planning_settings(&host.dirs.config)).unwrap_or_default();
+        let (cb_intelligence_rules,cb_intelligence_rules_error)=match crate::c_builder::load_intelligence_rules(&host.dirs.config) {
+            Ok(rules)=>(rules,None),
+            Err(error)=>(crate::c_builder::IntelligenceRules::default(),Some(error)),
+        };
         let mut studio = Self {
             prefs,
             transition_draft_duration,
@@ -2458,6 +2462,9 @@ impl Studio {
                 folder: cb_saved_folder,
                 intro_folder:cb_saved_intro_folder,
                 profile_json: cb_saved_planning,
+                learned_image_rules:cb_intelligence_rules.images,
+                learned_video_rules:cb_intelligence_rules.videos,
+                learned_videos_enabled:cb_intelligence_rules.videos_enabled,
                 ..Default::default()
             },
             peaks: HashMap::new(),
@@ -2569,6 +2576,9 @@ impl Studio {
             tripped_strokes: HashSet::new(),
             host,
         };
+        if let Some(error)=cb_intelligence_rules_error {
+            studio.notify(&format!("Saved C Builder learning rules could not be loaded: {error}"),true);
+        }
         studio.handle(crate::panes::Msg::Settings(
             crate::panes::settings::SettingsMsg::Restore,
         ));
