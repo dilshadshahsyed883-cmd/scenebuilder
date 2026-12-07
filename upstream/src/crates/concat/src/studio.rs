@@ -11494,7 +11494,12 @@ impl Studio {
         editor.set_cb_project_name(self.c_builder.project_name.as_str().into());
         editor.set_cb_project_intro_available(self.c_builder.project_intro_available);
         editor.set_cb_intro_automatic_duration(self.c_builder.intro_settings.automatic_duration);
-        editor.set_cb_intro_manual_duration(format!("{:.2}",self.c_builder.intro_settings.manual_duration_seconds).into());
+        let intro_manual_display=if self.c_builder.intro_settings.manual_duration_seconds>0.0 {
+            self.c_builder.intro_settings.manual_duration_seconds
+        } else {
+            self.c_builder.project_intro_auto_duration.max(self.c_builder.project_intro_narration_duration).max(2.0)
+        };
+        editor.set_cb_intro_manual_duration(format!("{:.2}",intro_manual_display).into());
         editor.set_cb_intro_min_clip_seconds(format!("{:.2}",self.c_builder.intro_settings.min_clip_seconds).into());
         editor.set_cb_intro_max_clip_seconds(format!("{:.2}",self.c_builder.intro_settings.max_clip_seconds).into());
         editor.set_cb_intro_narration_duration(self.c_builder.project_intro_narration_duration as f32);
