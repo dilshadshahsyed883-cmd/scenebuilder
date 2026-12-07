@@ -3801,10 +3801,17 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
     if studio.c_builder.scanning || !matches!(action,"preview"|"reroll"|"intro"|"video"){return false;}
     if studio.c_builder.duration.is_none(){studio.notify("Select narration first",true);return false;}
     let mut profile=match concat_project::planning::Profile::from_json(profile_json){Ok(p)=>p,Err(e)=>{studio.notify(&e,true);return false;}};
-    let alignment=match c_builder_intelligence::prepare_profile(&mut profile,&studio.c_builder.assets,
-        studio.c_builder.narration_analysis.as_ref(),studio.prefs.c_builder_video_ratio.unwrap_or(30)) {
-        Ok(alignment)=>alignment,Err(error)=>{studio.notify(&error,true);return false;}
-    };
+    // Narration/media workers own fuzzy matching. Preview only consumes the
+    // cached result; never re-run expensive caption matching on the UI thread.
+    let alignment=studio.c_builder.narration_alignment.clone();
+    if studio.c_builder.narration_analysis.is_some() && alignment.is_none() {
+        studio.notify("Narration matching is still pending; wait for the media library refresh to finish.",true);
+        return false;
+    }
+    if let Err(error)=c_builder_intelligence::prepare_profile_with_alignment(
+        &mut profile,alignment.as_ref(),studio.prefs.c_builder_video_ratio.unwrap_or(30)) {
+        studio.notify(&error,true);return false;
+    }
     if action=="reroll"{
         profile.seed=c_builder::random_seed();
         if let Err(e)=c_builder::save_planning_settings(&studio.host.dirs.config,&profile){
@@ -3896,10 +3903,17 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
     let mut profile = match concat_project::planning::Profile::from_json(profile_json) {
         Ok(p) => p, Err(e) => { studio.notify(&e, true); return false; }
     };
-    let alignment=match c_builder_intelligence::prepare_profile(&mut profile,&assets,
-        studio.c_builder.narration_analysis.as_ref(),studio.prefs.c_builder_video_ratio.unwrap_or(30)) {
-        Ok(alignment)=>alignment, Err(error)=>{studio.notify(&error,true);return false;}
-    };
+    // Use the alignment already computed when narration or media was loaded.
+    // Generation must not redo fuzzy caption matching on the UI thread.
+    let alignment=studio.c_builder.narration_alignment.clone();
+    if studio.c_builder.narration_analysis.is_some() && alignment.is_none() {
+        studio.notify("Narration matching is still pending; wait for the media library refresh to finish.",true);
+        return false;
+    }
+    if let Err(error)=c_builder_intelligence::prepare_profile_with_alignment(
+        &mut profile,alignment.as_ref(),studio.prefs.c_builder_video_ratio.unwrap_or(30)) {
+        studio.notify(&error,true);return false;
+    }
     if f64::from(profile.video_intro_seconds)>(duration/3.0).floor() {
         studio.notify("Video-only intro cannot exceed one third of narration duration",true);return false;
     }
