@@ -1,4 +1,6 @@
-# Retry only the interrupted MCP production-report test after correcting reusable-workflow YAML. All other verified suites are skipped.
+# Main-branch verification: every suite is isolated in a matrix job (max five concurrent).
+# A workflow_dispatch with a specific native_test_filter retries only those suites.
+# The Windows EXE is built only after the selected verification run succeeds.
 name: One-time main C Builder verification and EXE build
 
 on:
@@ -6,6 +8,13 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/one-time-main-cbuilder-exe.yml"
+  workflow_dispatch:
+    inputs:
+      native_test_filter:
+        description: "all or comma-separated suite IDs for a targeted retry (for example: mcp-production)"
+        required: false
+        default: all
+        type: string
 
 permissions:
   contents: read
@@ -16,16 +25,27 @@ concurrency:
 
 jobs:
   verify:
-    name: C Builder and MCP verification (no packaging)
+    name: Main-branch parallel verification
     if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
     uses: ./.github/workflows/c-builder-source-check.yml
     with:
-      native_only: true
-      native_stages: mcp
+      native_only: ${{ github.event_name == 'workflow_dispatch' && inputs.native_test_filter != 'all' }}
+      native_stages: compile,mcp,builder,features,gui
       full_native_check: true
-      targeted_only: true
-      ui_test_filter: skip
-      native_test_filter: mcp-production
-      focused_source_filter: skip
+      targeted_only: false
+      ui_test_filter: ${{ github.event_name == 'workflow_dispatch' && inputs.native_test_filter != 'all' && 'skip' || '' }}
+      native_test_filter: ${{ inputs.native_test_filter || 'all' }}
+      focused_source_filter: ${{ github.event_name == 'workflow_dispatch' && inputs.native_test_filter != 'all' && 'skip' || 'all' }}
+
+  windows-exe:
+    name: Build Windows EXE after verification succeeds
+    needs: [verify]
+    if: ${{ github.ref == 'refs/heads/main' && needs.verify.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/concat-windows-exe-engine.yml
+    with:
+      build_gpu: false
+      exe_only: true
