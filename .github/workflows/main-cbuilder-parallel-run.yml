@@ -1,0 +1,55 @@
+name: Main C Builder five-runner verification and Windows EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/main-cbuilder-parallel-run.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-cbuilder-parallel-run
+  cancel-in-progress: true
+
+jobs:
+  validate-workflows:
+    name: Validate CI workflow contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate GitHub Actions expressions and workflow contracts
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 \
+            .github/workflows/c-builder-source-check.yml \
+            .github/workflows/main-cbuilder-parallel-run.yml
+
+  parallel-verification:
+    name: Five-runner parallel native verification
+    needs: [validate-workflows]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/c-builder-source-check.yml
+    with:
+      native_only: true
+      native_stages: compile,mcp,builder,features,gui
+      full_native_check: true
+      targeted_only: false
+      ui_test_filter: skip
+      native_test_filter: all
+      focused_source_filter: skip
+
+  windows-exe:
+    name: Build Windows EXE only after every verification suite passes
+    needs: [validate-workflows, parallel-verification]
+    if: ${{ github.ref == 'refs/heads/main' && needs.validate-workflows.result == 'success' && needs.parallel-verification.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/concat-windows-exe-engine.yml
+    with:
+      build_gpu: false
+      exe_only: true
