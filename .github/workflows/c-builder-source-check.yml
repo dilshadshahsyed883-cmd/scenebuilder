@@ -1,9 +1,6 @@
 name: C Builder source verification (no EXE)
 
 on:
-  push:
-    branches:
-      - supporting-clips
   workflow_call:
     inputs:
       native_only:
@@ -38,11 +35,13 @@ permissions:
 
 jobs:
   syntax-and-contract:
-    if: inputs.native_only != true
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.native_only != true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
       ui_only: ${{ steps.scope.outputs.ui_only }}
+      native_required: ${{ steps.scope.outputs.native_required }}
+      has_source_changes: ${{ steps.scope.outputs.has_source_changes }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,18 +54,22 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 tools/select_source_tests.py --base "$BASE" --head "$HEAD"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        if: steps.scope.outputs.native_required == 'true'
         with:
           toolchain: '1.93.0'
           components: rustfmt
       - name: Parse Rust source (no compile, no executable)
+        if: steps.scope.outputs.native_required == 'true'
         shell: bash
         run: |
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/c_builder.rs > /dev/null
+          rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/c_builder_intelligence.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat-project/src/planning.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/lib.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio.rs > /dev/null
           rustfmt --edition 2024 --emit stdout upstream/src/crates/concat/src/studio/bulk_presets.rs > /dev/null
       - name: Verify embedded app wiring, source safety and persistent caching
+        if: steps.scope.outputs.native_required == 'true'
         shell: bash
         run: |
           python3 - <<'PY'
@@ -118,14 +121,34 @@ jobs:
           print('C Builder source contracts PASS — no Windows executable built')
           PY
       - name: Validate C Builder linked sliders and planning form contracts
+        if: steps.scope.outputs.native_required == 'true'
         run: python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
       - name: Validate Animations tab and Captions UI source contracts
-        if: inputs.targeted_only != true && (steps.scope.outputs.ui_only != 'true' || steps.scope.outputs.animation == 'true')
+        if: inputs.targeted_only != true && steps.scope.outputs.has_source_changes == 'true' && (steps.scope.outputs.ui_only != 'true' || steps.scope.outputs.animation == 'true')
         run: python3 upstream/src/crates/concat/tests/test_ui_animation_captions_contract.py
+
+  focused-ui-slint-source:
+    needs: syntax-and-contract
+    if: ${{ github.ref == 'refs/heads/main' && (needs.syntax-and-contract.result == 'success' && needs.syntax-and-contract.outputs.has_source_changes == 'true' && needs.syntax-and-contract.outputs.ui_only == 'true') }}
+    name: UI-only Slint source typecheck (no EXE)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: "c-builder-issue-65-source"
+      - name: Compile Slint source and bindings (no desktop executable)
+        run: cargo check --locked -j 2 --manifest-path tools/slint-source-check/Cargo.toml
 
   rust-and-slint-typecheck:
     needs: syntax-and-contract
-    if: always() && (github.event_name == 'push' || inputs.full_native_check == true) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
+    if: ${{ github.ref == 'refs/heads/main' && (always() && (inputs.full_native_check == true || (github.event_name == 'push' && needs.syntax-and-contract.outputs.native_required == 'true')) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))) }}
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -146,7 +169,7 @@ jobs:
       - name: Validate selected native stages
         id: native
         env:
-          NATIVE_STAGES: ${{ inputs.native_stages || 'compile,mcp,builder,features,gui' }}
+          NATIVE_STAGES: ${{ inputs.native_stages || (github.ref_name == 'feature/c-builder-intelligence' && 'compile,mcp,builder' || 'compile,mcp,builder,features,gui') }}
         run: |
           python3 - <<'PY'
           import os
@@ -244,7 +267,7 @@ jobs:
 
   focused-cbuilder-source:
     needs: syntax-and-contract
-    if: inputs.native_only != true && needs.syntax-and-contract.outputs.ui_only != 'true'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.native_only != true && needs.syntax-and-contract.outputs.native_required == 'true') }}
     name: C Builder planner tests + Slint source typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 25

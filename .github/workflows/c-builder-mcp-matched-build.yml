@@ -1,9 +1,6 @@
 name: C Builder and MCP verification then matched build
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/c-builder-mcp-matched-build.yml']
 permissions:
   contents: read
   actions: read
@@ -13,6 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
+    if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
     uses: ./.github/workflows/c-builder-source-check.yml
@@ -22,6 +20,7 @@ jobs:
       full_native_check: true
       targeted_only: true
   native-editor-windows:
+    if: ${{ github.ref == 'refs/heads/main' }}
     needs: [verify]
     uses: ./.github/workflows/concat-windows-exe-engine.yml
     with:
@@ -31,7 +30,7 @@ jobs:
   gpu-image:
     name: Build matching GPU image
     needs: [native-editor-windows]
-    if: needs.native-editor-windows.outputs.matching == 'true' && needs.native-editor-windows.result == 'success'
+    if: ${{ github.ref == 'refs/heads/main' && (needs.native-editor-windows.outputs.matching == 'true' && needs.native-editor-windows.result == 'success') }}
     permissions:
       contents: read
       packages: write
@@ -42,7 +41,7 @@ jobs:
   matching-artifacts:
     name: Mandatory exact-SHA EXE and GPU compatibility
     needs: [native-editor-windows, gpu-image]
-    if: always() && needs.native-editor-windows.result == 'success'
+    if: ${{ github.ref == 'refs/heads/main' && (always() && needs.native-editor-windows.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:

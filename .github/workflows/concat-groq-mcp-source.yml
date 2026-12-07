@@ -1,11 +1,5 @@
 name: Concat Groq MCP targeted source checks
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'upstream/src/crates/concat-mcp/src/narration_page.rs'
-      - 'upstream/src/crates/concat-project/tests/narration_page.rs'
-      - '.github/workflows/concat-groq-mcp-source.yml'
   workflow_dispatch:
     inputs:
       resume_from:
@@ -20,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   narration-read:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

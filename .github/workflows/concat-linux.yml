@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   worker-tests:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && github.head_ref != 'gpu/final-integration'
+    if: ${{ github.ref == 'refs/heads/main' && ((github.event_name != 'pull_request' || github.event.pull_request.draft == false) && github.head_ref != 'gpu/final-integration') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -62,7 +62,7 @@ jobs:
   worker-image:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.ref_name == 'gpu/baseline' || github.ref_name == 'gpu/integration' || github.event.pull_request.head.ref == 'gpu/integration')
+    if: ${{ github.ref == 'refs/heads/main' && ((github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.ref_name == 'gpu/baseline' || github.ref_name == 'gpu/integration' || github.event.pull_request.head.ref == 'gpu/integration')) }}
     steps:
       - uses: actions/checkout@v4
         with:

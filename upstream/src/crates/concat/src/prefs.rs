@@ -34,6 +34,12 @@ pub struct Preferences {
     pub c_builder_intro_folder:Option<String>,
     /// Overall C Builder video duration share; default 30 percent.
     pub c_builder_video_ratio: Option<u32>,
+    /// The last C Builder project name, restored when the app opens again.
+    pub c_builder_project_name: Option<String>,
+    /// Whether the saved C Builder project name was manually overridden.
+    pub c_builder_name_overridden: bool,
+    /// Last-used C Builder background music settings.
+    pub c_builder_music_settings: Option<crate::c_builder::BackgroundMusicSettings>,
     /// The accent, by the lower-cased name the theme lists it under —
     /// "lime", "sky", ... — or as "#rrggbb" for a colour picked by hand.
     /// `None`, or a name no longer on the list, is the first one, which is
@@ -308,10 +314,17 @@ impl Preferences {
     /// Writes the file. Best effort: a preference that did not stick is
     /// not worth interrupting anyone over.
     pub fn save(&self, dirs: &AppDirs) {
-        let _ = std::fs::create_dir_all(&dirs.config);
-        if let Ok(encoded) = serde_json::to_vec_pretty(self) {
-            let _ = std::fs::write(dirs.config.join(FILE), encoded);
-        }
+        let _ = self.save_checked(dirs);
+    }
+
+    /// Writes preferences and reports a failure to callers that show save status.
+    pub fn save_checked(&self, dirs: &AppDirs) -> Result<(), String> {
+        std::fs::create_dir_all(&dirs.config)
+            .map_err(|error| format!("Could not create settings folder: {error}"))?;
+        let encoded = serde_json::to_vec_pretty(self)
+            .map_err(|error| format!("Could not serialize settings: {error}"))?;
+        std::fs::write(dirs.config.join(FILE), encoded)
+            .map_err(|error| format!("Could not write settings: {error}"))
     }
 }
 

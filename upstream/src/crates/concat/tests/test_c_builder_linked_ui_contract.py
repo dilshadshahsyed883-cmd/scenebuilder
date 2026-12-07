@@ -19,6 +19,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         cls.builder_home = (SRC / "studio/c_builder_home.rs").read_text(encoding="utf-8")
         cls.intelligence = (SRC / "c_builder_intelligence.rs").read_text(encoding="utf-8")
         cls.headless = (SRC / "c_builder_headless.rs").read_text(encoding="utf-8")
+        cls.used = (SRC / "c_builder_used.rs").read_text(encoding="utf-8")
 
     def test_c_builder_remains_home_only_and_keeps_output_actions(self):
         self.assertIn("CBuilderPane {", self.home)
@@ -85,8 +86,13 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("save_planning_settings",self.lib)
         self.assertIn("load_planning_settings",self.studio)
         self.assertIn("simplify_planning",self.lib)
-        for label in ("Select Audio","Use Audio Name","root.name-preview","root.status","root.narration-duration"):
+        for label in ("Select Audio","root.name-preview","root.name-save-status","root.status","root.narration-duration"):
             self.assertIn(label,self.pane)
+        self.assertNotIn("Use Audio Name",self.pane)
+        self.assertLess(self.pane.index('label: "Select Audio"'),self.pane.index('Text { text: "Project name"'))
+        self.assertLess(self.pane.index('Text { text: "Project name"'),self.pane.index('label: "Media Selection"'))
+        self.assertIn("cb-name-save-status",self.editor)
+        self.assertIn("schedule_c_builder_name_save",self.lib)
         for label in ('label:"Media Library"','label:"Timeline Builder"','label:"Media Selection"'):
             self.assertLess(self.home.index(label),self.home.index("        PaneScroll {"))
         self.assertIn("page <=> root.page",self.home)
@@ -97,30 +103,63 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("editor.on_cb_tune_profile(", self.lib)
         self.assertIn("profile.validate()", self.lib)
 
-    def test_dedicated_intro_library_parity(self):
-        self.assertIn('Intro Clips Library', self.pane)
-        self.assertIn('Editor.cb-import-intro-folder()', self.home)
-        self.assertIn('KeywordGrid {entries:root.intro-videos', self.selection)
-        self.assertIn('Equalize Intro Videos', self.selection)
+    def test_intro_library_ui_is_removed_but_project_scanning_remains(self):
+        engine = (SRC / "c_builder.rs").read_text(encoding="utf-8")
+        for obsolete in (
+            "Intro Clips Library", "intro-folder:", "intro-probed:", "intro-reused:",
+            "intro-summary:", "intro-status:", "intro-scan-done", "intro-scan-total",
+            "intro-scanning", "intro-keywords", "intro-selection-summary",
+            "import-intro-folder", "refresh-intro-folder", "clear-intro-folder",
+            "intro-keyword-changed", "equalize-intro-keywords",
+        ):
+            self.assertNotIn(obsolete, self.pane)
+        self.assertNotIn("intro-videos", self.selection)
+        self.assertNotIn("Equalize Intro Videos", self.selection)
+        for obsolete in (
+            "cb-intro-folder", "cb-intro-probed", "cb-intro-reused", "cb-intro-summary",
+            "cb-intro-status", "cb-intro-scan-done", "cb-intro-scan-total",
+            "cb-intro-scanning", "cb-intro-keywords", "cb-intro-selection-summary",
+            "cb-import-intro-folder", "cb-refresh-intro-folder", "cb-clear-intro-folder",
+            "cb-intro-keyword-changed", "cb-equalize-intro-keywords",
+        ):
+            self.assertNotIn(obsolete, self.editor)
+        for obsolete in (
+            "on_cb_import_intro_folder", "on_cb_refresh_intro_folder",
+            "on_cb_clear_intro_folder", "on_cb_intro_keyword_changed",
+            "on_cb_equalize_intro_keywords", "set_c_builder_intro_keyword",
+            "equalize_c_builder_intro", "c_builder_intro_rows",
+        ):
+            self.assertNotIn(obsolete, self.lib + self.studio)
+        self.assertIn("intro-count:Editor.cb-intro-count", self.home)
+        self.assertIn("set_cb_intro_count", self.studio)
+        self.assertIn("c_builder_intelligence::plan_profile", self.lib)
+        self.assertIn("c_builder_intelligence::prepare_profile", self.lib)
+        self.assertIn("crate::c_builder::plan_profile_with_intro", self.intelligence)
+        self.assertIn("let has_selected_group", engine)
+        self.assertIn("No usable project intro videos are available", engine)
         for adapter in (self.lib, self.headless):
-            self.assertIn('c_builder_intelligence::plan_profile', adapter)
-            self.assertIn('c_builder_intelligence::prepare_profile', adapter)
-        self.assertIn('crate::c_builder::plan_profile_with_intro', self.intelligence)
-        self.assertIn('finish_all_libraries', self.lib)
-        self.assertIn('c-builder-intro-cache.json', self.lib)
-        self.assertIn('profile.intro_selection.get_or_insert_with', self.studio)
+            self.assertIn("c_builder_intelligence::plan_profile", adapter)
+            self.assertIn("c_builder_intelligence::prepare_profile", adapter)
+        self.assertIn("finish_all_libraries", self.lib)
+        self.assertIn("c-builder-intro-cache.json", self.lib)
+        self.assertIn("c_builder::scan_project_intro", self.lib)
 
-    def test_library_rows_and_intro_progress_are_independent(self):
+    def test_intro_scan_is_background_only(self):
         page = self.pane.split("if root.page == 0:", 1)[1].split("if root.page == 2:", 1)[0]
-        self.assertIn("GridLayout {", page)
-        for row in range(9):
-            for col in (0, 2):
-                self.assertIn(f"row:{row}; col:{col};", page)
-        self.assertIn("rowspan:9", page)
-        self.assertIn("root.intro-scan-done", page)
-        self.assertIn("root.intro-status", page)
-        self.assertIn("Editor.cb-intro-scan-done", self.home)
-        self.assertIn("set_cb_intro_scan_done", self.studio)
+        self.assertIn('Button { label:"Import Folder"', page)
+        self.assertIn('Button { label:"Refresh"', page)
+        self.assertIn("root.scan-done", page)
+        self.assertIn("root.scan-total>root.scan-done", page)
+        self.assertNotIn("intro-scan", page)
+        self.assertNotIn("intro-status", page)
+        self.assertNotIn("intro-scanning", page)
+        self.assertNotIn("intro-folder", page)
+        self.assertNotIn("intro-keywords", self.pane)
+        self.assertNotIn("Editor.cb-intro-scan-done", self.home)
+        self.assertNotIn("set_cb_intro_scan_done", self.studio)
+        self.assertIn("on_cb_project_name_edited", self.lib)
+        self.assertIn("c_builder_intro_scan(studio,root)", self.lib)
+        self.assertIn("c_builder_intro_scan(&mut studio,folder)", self.lib)
         intro = self.lib.split("fn c_builder_intro_scan(", 1)[1]
         self.assertIn("studio.c_builder.intro_scan_done=done", intro)
         self.assertNotIn("studio.c_builder.scan_done=done", intro)
@@ -142,7 +181,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('studio.builder_preview_close()',self.lib)
 
     def test_video_only_intro_is_wired(self):
-        self.assertIn('Param { label: "Video-only intro (0 = off)"', self.pane)
+        self.assertIn('Param { label: "Main narration video-only intro (0 = off)"', self.pane)
         self.assertIn('Math.floor(root.narration-duration / 3)', self.pane)
         self.assertIn('root.tune-closing, root.tune-intro,', self.pane)
         self.assertIn('plan-intro: Editor.cb-plan-intro', self.home)
@@ -153,17 +192,30 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
     def test_project_specific_intro_media_isolated_and_audio_is_conditional(self):
         engine = (SRC / "c_builder.rs").read_text(encoding="utf-8")
         for value in (
-            'project_intro_slug', '"Scene builder"', '"intro"', '"intro clips.mp4"',
-            '"intro narration.mp3"', '"intro music.mp3"', 'load_project_intro',
-            'scan_intro_root', 'is_project_intro_path', 'main_narration_clip_id',
-            'preview_range_with_project_intro', 'write_native_with_project_intro_and_sidecars',
-            'video.muted=Some(true)', '"T2"', '"T4"',
+            'project_intro_slug', '"Scene builder"', '"intro"', '"intro narration.mp3"',
+            '"intro music.mp3"', 'c-builder-intro-settings.json', 'ProjectIntroSettings',
+            'min_clip_seconds: 2.0', 'max_clip_seconds: 4.0', 'plan_project_intro_clips',
+            'load_project_intro', 'scan_intro_root', 'scan_project_intro',
+            'project_intro_folder_in_root', 'project_intro_available_in_root',
+            'is_project_intro_path', 'main_narration_clip_id', 'preview_range_with_project_intro',
+            'write_native_with_project_intro_and_sidecars', 'video.muted=Some(true)', '"T2"', '"T4"',
         ):
             self.assertIn(value, engine)
-        self.assertIn('c_builder_load_project_intro', self.lib)
-        self.assertIn('c_builder_project_intro_available', self.lib)
+        self.assertNotIn('direct_child_file(folder, "intro clips.mp4"', engine)
+        self.assertIn('c_builder_load_project_intro(&intro_library,&project_intro_name,intro_settings)', self.lib)
+        self.assertIn('c_builder_project_intro_available(&root,&project_name)', self.lib)
+        self.assertIn('intro off', self.lib.lower())
+        finish_intro = self.used.split("fn finish_kind(", 1)[1].split("pub fn finish_libraries", 1)[0]
+        self.assertIn("scan_project_intro(library,&project_name,cache", finish_intro)
+        self.assertNotIn("scan_intro(library,cache", finish_intro)
         self.assertIn('project_intro.as_ref()', self.lib)
         self.assertIn('project-intro-available', self.pane)
+        self.assertIn('Total intro duration (s)', self.pane)
+        self.assertIn('Video min duration (s)', self.pane)
+        self.assertIn('Video max duration (s)', self.pane)
+        self.assertIn('cb-intro-settings-changed', self.editor)
+        self.assertIn('editor.on_cb_intro_settings_changed', self.lib)
+        self.assertIn('load_project_intro_settings', self.studio)
         self.assertIn('cb-project-intro-available', self.editor)
         self.assertIn('project-intro-available:Editor.cb-project-intro-available', self.home)
         self.assertIn('set_cb_project_intro_available', self.studio)

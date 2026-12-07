@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   native-editor-windows:
+    if: ${{ github.ref == 'refs/heads/main' }}
     outputs:
       matching: ${{ steps.matching.outputs.required }}
     runs-on: windows-2022

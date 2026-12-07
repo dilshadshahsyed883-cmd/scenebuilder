@@ -48,6 +48,7 @@ impl Studio {
     pub fn builder_cancel_generation(&mut self) {
         if let Some(cancel)=&self.cb_generation_cancel {
             cancel.store(true,std::sync::atomic::Ordering::Relaxed);
+            self.c_builder.generation_stage="cancelling".into();
             self.c_builder.status="Cancelling generation; preserving original source files...".into();
         }
     }
@@ -75,17 +76,57 @@ impl Studio {
                     self.c_builder.assets=scan.assets;self.c_builder.probed=scan.probed;self.c_builder.reused=scan.reused;self.c_builder.removed=scan.removed;
                 }
                 self.cb_pending_used=None;
+                // Archival changes the available media groups even without a
+                // full rescan. Refresh shared rules before rebuilding automatic matches.
+                self.refresh_c_builder_learned_rules();
+                self.c_builder.invalidate_narration_matching();
+                let mut base_status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
+                    report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
+                    finish.cache_warning.map(|e|format!(" Cache warning: {e}")).unwrap_or_default());
+                if supporting_refreshed{base_status.push_str(" Supporting clips inventory refreshed.");}
+                if let Some(analysis)=self.c_builder.narration_analysis.clone().filter(|_|!self.c_builder.assets.is_empty()) {
+                    let assets=self.c_builder.assets.clone();
+                    self.c_builder.scanning=true;
+                    self.c_builder.status=format!("{base_status} Refreshing narration matches...");
+                    crate::host::spawn(
+                        move||Ok::<_,String>(crate::c_builder_intelligence::match_assets(&analysis,&assets)),
+                        move|studio,_,_,result|{
+                            studio.c_builder.scanning=false;
+                            let match_status=match result {
+                                Ok(alignment)=>match studio.c_builder.apply_narration_alignment(alignment) {
+                                    Ok(count)=>format!(" {count} narration-matched groups refreshed."),
+                                    Err(error)=>{
+                                        studio.notify(&format!("Project saved; narration keyword refresh failed: {error}"),true);
+                                        format!(" Narration refresh failed: {error}")
+                                    }
+                                },
+                                Err(error)=>{
+                                    studio.notify(&format!("Project saved; narration keyword refresh failed: {error}"),true);
+                                    format!(" Narration refresh failed: {error}")
+                                }
+                            };
+                            if let Err(error)=studio.c_builder.preserve_keyword_selections_after_build() {
+                                studio.notify(&format!("Project saved; keyword selection preservation failed: {error}"),true);
+                            }
+                            studio.c_builder.generation_stage="completed".into();
+                            studio.c_builder.generation_step=3;
+                            studio.c_builder.status=format!("{base_status}{match_status}");
+                            studio.notify("C Builder project and used media verified. Open in Editor when ready.",false);
+                        }
+                    );
+                    return;
+                }
                 if let Err(error) = self.c_builder.preserve_keyword_selections_after_build() {
                     self.notify(&format!("Project saved; keyword selection preservation failed: {error}"), true);
                 }
-                self.c_builder.status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
-                    report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
-                    finish.cache_warning.map(|e|format!(" Cache warning: {e}")).unwrap_or_default());
-                if supporting_refreshed{self.c_builder.status.push_str(" Supporting clips inventory refreshed.");}
+                self.c_builder.generation_stage="completed".into();
+                self.c_builder.generation_step=3;
+                self.c_builder.status=base_status;
                 self.notify("C Builder project and used media verified. Open in Editor when ready.",false);
             }
             Err(error)=>{
                 let cancelled=error.to_ascii_lowercase().contains("cancelled");
+                self.c_builder.generation_stage=(if cancelled {"cancelled"} else {"failed"}).into();
                 let pending_count=pending.sources.len()
                     +pending.intro.as_ref().map_or(0,|(_,sources,_)|sources.len())
                     +pending.supporting.as_ref().map_or(0,|(_,sources,_)|sources.len());
@@ -99,7 +140,10 @@ impl Studio {
         if self.c_builder.scanning {return;}
         let Some(pending)=self.cb_pending_used.clone() else{return;};
         let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));self.cb_generation_cancel=Some(cancel.clone());
-        self.c_builder.scanning=true;self.c_builder.status="Retrying used-media transaction and refreshing inventory...".into();
+        self.c_builder.scanning=true;
+        self.c_builder.generation_stage="archival".into();
+        self.c_builder.generation_step=2;
+        self.c_builder.status="Retrying used-media transaction and refreshing inventory...".into();
         let work=pending.clone();
         crate::host::spawn(move||crate::c_builder_used::finish_all_libraries(&work.library,&work.project,&work.sources,&work.cache,work.intro.as_ref(),work.supporting.as_ref(),&cancel),
             move|studio,_,_,result|studio.builder_archive_finished(pending,result));
@@ -123,10 +167,20 @@ impl Studio {
             "assets": &state.assets, "introAssets": &state.intro_assets,
             "narration": &state.narration, "duration": state.duration,
             "profile": &state.profile_json, "projectName": state.effective_name(),
+            "learnedImageRules": &state.learned_image_rules,
+            "learnedVideoRules": &state.learned_video_rules,
+            "learnedVideosEnabled": state.learned_videos_enabled,
             "output": &self.cb_output_folder, "ratio": self.prefs.c_builder_video_ratio,
             "musicSettings": state.music_settings, "musicSource": &music_source,
+            "introSettings": state.intro_settings,
+            "projectIntroAvailable": state.project_intro_available,
+            "projectIntroNarrationDurationSeconds": state.project_intro_narration_duration,
+            "projectIntroAutomaticDurationSeconds": state.project_intro_auto_duration,
+            "projectIntroClipSegments": state.project_intro_clip_count,
             "busy": state.scanning, "introBusy": state.intro_scanning,
             "generationActive": self.cb_generation_cancel.is_some(),
+            "generationStage": &state.generation_stage,
+            "generationStep": state.generation_step,
             "archivePending": self.cb_pending_used.is_some(),
             "generatedProject": &self.cb_generated_project, "status": &state.status,
         });
@@ -134,6 +188,8 @@ impl Studio {
             "builderRevision": concat_mcp::production::revision(&fingerprint),
             "busy": state.scanning || state.intro_scanning,
             "generationActive": self.cb_generation_cancel.is_some(),
+            "generationStage": &state.generation_stage,
+            "generationStep": state.generation_step,
             "archivePending": self.cb_pending_used.is_some(),
             "pendingUsedProject": self.cb_pending_used.as_ref().map(|pending|pending.project.to_string_lossy().into_owned()),
             "previewOpen": self.cb_playback_preview.is_some(),
@@ -142,6 +198,11 @@ impl Studio {
             "generatedProject": &self.cb_generated_project,
             "status": &state.status, "profile": profile,
             "musicSettings": state.music_settings, "musicSource": music_source,
+            "introSettings": state.intro_settings,
+            "projectIntroAvailable": state.project_intro_available,
+            "projectIntroNarrationDurationSeconds": state.project_intro_narration_duration,
+            "projectIntroAutomaticDurationSeconds": state.project_intro_auto_duration,
+            "projectIntroClipSegments": state.project_intro_clip_count,
             "narration": &state.narration, "durationSeconds": state.duration,
             "mediaFolder": &state.folder, "introFolder": &state.intro_folder,
             "outputFolder": &self.cb_output_folder, "projectName": state.effective_name(),
@@ -150,6 +211,7 @@ impl Studio {
             "introKeywords": &state.intro_summary,
             "overallVideoPercent": profile["overallVideoPercent"].as_u64()
                 .unwrap_or(u64::from(self.prefs.c_builder_video_ratio.unwrap_or(30))).min(100),
+            "learnedKeywordRuleCount":state.learned_image_rules.len()+state.learned_video_rules.len(),
         })))
     }
 
@@ -208,15 +270,26 @@ impl Studio {
         let profile_value=spec.get("profile").filter(|v|v.is_object()).ok_or_else(||invalid("Supply the complete native planning profile"))?;
         let mut parsed=concat_project::planning::Profile::from_json(&profile_value.to_string()).map_err(|e|ApiError::invalid(e.to_string()))?;
         if parsed.media_selection.is_none(){return Err(invalid("Profile must include native keyword selection"));}
-        let alignment=crate::c_builder_intelligence::prepare_profile(&mut parsed,&self.c_builder.assets,
-            self.c_builder.narration_analysis.as_ref(),self.prefs.c_builder_video_ratio.unwrap_or(30))
+        // The Home/MCP surface shares the GUI's background-computed alignment.
+        // Do not run fuzzy matching inside a synchronous MCP request.
+        let alignment=self.c_builder.narration_alignment.clone();
+        if self.c_builder.narration_analysis.is_some() && alignment.is_none() {
+            return Err(refused("Narration matching is still pending; wait for the media library refresh to finish"));
+        }
+        crate::c_builder_intelligence::prepare_profile_with_alignment(
+            &mut parsed,alignment.as_ref(),self.prefs.c_builder_video_ratio.unwrap_or(30))
             .map_err(ApiError::invalid)?;
         let profile=serde_json::to_string_pretty(&parsed).unwrap_or_default();
         match action {
             "c_builder_plan" => {
                 crate::c_builder::save_planning_settings(&self.host.dirs.config,&parsed)
                     .map_err(|error|ApiError::new(ErrorCode::Refused,error))?;
-                if let Some(selection)=parsed.media_selection.as_ref(){self.c_builder.remember_manual_selection(selection);}
+                if let Some(selection)=parsed.media_selection.as_ref(){
+                    self.c_builder.remember_manual_selection(selection);
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
+                        self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
+                    }
+                }
                 self.c_builder.profile_json=profile;
                 self.c_builder.narration_alignment=alignment;
                 self.c_builder.auto_selection_applied=true;
@@ -226,7 +299,12 @@ impl Studio {
                 self.live_builder_status()
             }
             "c_builder_preview" => {
-                if let Some(selection)=parsed.media_selection.as_ref(){self.c_builder.remember_manual_selection(selection);}
+                if let Some(selection)=parsed.media_selection.as_ref(){
+                    self.c_builder.remember_manual_selection(selection);
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
+                        self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
+                    }
+                }
                 let mode=spec["mode"].as_str().ok_or_else(||invalid("Choose preview or reroll mode"))?;
                 if !matches!(mode,"preview"|"reroll"){return Err(invalid("Preview mode must be preview or reroll"));}
                 let images=spec["images"].as_str().unwrap_or("");
@@ -249,7 +327,12 @@ impl Studio {
                     self.c_builder.music_settings=previous_music;
                     return Err(refused("Native builder did not accept generation; inspect GUI notification"));
                 }
-                if let Some(selection)=parsed.media_selection.as_ref(){self.c_builder.remember_manual_selection(selection);}
+                if let Some(selection)=parsed.media_selection.as_ref(){
+                    self.c_builder.remember_manual_selection(selection);
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
+                        self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
+                    }
+                }
                 self.live_builder_status()
             }
             _ => Err(invalid("Unsupported builder action")),
@@ -258,3 +341,38 @@ impl Studio {
 }
 
 
+
+
+impl Studio {
+    /// Save the current C Builder name after typing pauses, without a manual button.
+    pub(crate) fn schedule_c_builder_name_save(&mut self) {
+        self.c_builder.name_save_status.clear();
+        self.cb_name_save_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(450),
+            || {
+                crate::host::Shell::with(|shell, app| {
+                    let mut studio = shell.studio.borrow_mut();
+                    let saved_name = if !studio.c_builder.project_name.trim().is_empty() {
+                        studio.c_builder.project_name.trim().to_owned()
+                    } else {
+                        studio.c_builder.auto_name.clone()
+                    };
+                    studio.prefs.c_builder_project_name =
+                        if saved_name.is_empty() { None } else { Some(saved_name) };
+                    studio.prefs.c_builder_name_overridden =
+                        studio.c_builder.name_overridden && !studio.c_builder.project_name.trim().is_empty();
+                    let save_result = studio.prefs.save_checked(&studio.host.dirs);
+                    studio.c_builder.name_save_status = match save_result {
+                        Ok(()) => "Saved".to_owned(),
+                        Err(error) => {
+                            studio.notify(&format!("Project name could not be saved: {error}"), true);
+                            String::new()
+                        }
+                    };
+                    studio.publish(&app, &shell.models);
+                });
+            },
+        );
+    }
+}

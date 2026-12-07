@@ -12,6 +12,8 @@ export component CBuilderHome inherits Rectangle {
     in property <bool> generating;
     in property <bool> used-pending;
     property <int> page:0;
+    property <string> generation-stage: Editor.cb-generation-stage;
+    property <int> generation-step: Editor.cb-generation-step;
     callback cancel-generation();
     callback retry-used();
     callback return-home(profile:string);
@@ -26,6 +28,92 @@ export component CBuilderHome inherits Rectangle {
             Text { text: "C Builder  /  Home"; color: Theme.fg; font-size: Theme.fs-lg;
                 vertical-alignment: center; horizontal-stretch: 1; }
             if root.generating: Button { label: "Cancel"; clicked => { root.cancel-generation(); } }
+        }
+        if root.generating || root.generation-stage != "": Rectangle {
+            background: Theme.panel;
+            border-radius: Theme.r-xs;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 7px;
+                HorizontalLayout {
+                    Text {
+                        text: root.generation-stage == "completed" ? "Generation complete" :
+                            root.generation-stage == "failed" ? "Generation failed" :
+                            root.generation-stage == "cancelled" ? "Generation cancelled" :
+                            root.generation-stage == "cancelling" ? "Cancelling generation..." :
+                            "Generating project";
+                        color: root.generation-stage == "failed" ? Theme.danger : Theme.fg;
+                        font-size: Theme.fs-sm;
+                        font-weight: Theme.weight-title;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if Editor.cb-busy: Text {
+                        text: "IN PROGRESS";
+                        color: Theme.accent;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.r-xs;
+                        background: Theme.well;
+                        Rectangle {
+                            x: 0; y: 0; width: parent.width; height: 3px;
+                            background: root.generation-stage == "failed" && root.generation-step == 0 ? Theme.danger :
+                                root.generation-stage == "cancelled" && root.generation-step == 0 ? Theme.line :
+                                root.generation-step >= 0 ? Theme.accent : Theme.line;
+                        }
+                        Text { x: 8px; y: 8px; text: "1  Planning"; color: Theme.fg; font-size: Theme.fs-sm; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.r-xs;
+                        background: Theme.well;
+                        Rectangle {
+                            x: 0; y: 0; width: parent.width; height: 3px;
+                            background: root.generation-stage == "failed" && root.generation-step == 1 ? Theme.danger :
+                                root.generation-stage == "cancelled" && root.generation-step == 1 ? Theme.line :
+                                root.generation-step >= 1 ? Theme.accent : Theme.line;
+                        }
+                        Text { x: 8px; y: 8px; text: "2  Assembly"; color: Theme.fg; font-size: Theme.fs-sm; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.r-xs;
+                        background: Theme.well;
+                        Rectangle {
+                            x: 0; y: 0; width: parent.width; height: 3px;
+                            background: root.generation-stage == "failed" && root.generation-step == 2 ? Theme.danger :
+                                root.generation-stage == "cancelled" && root.generation-step == 2 ? Theme.line :
+                                root.generation-step >= 2 ? Theme.accent : Theme.line;
+                        }
+                        Text { x: 8px; y: 8px; text: "3  Archival"; color: Theme.fg; font-size: Theme.fs-sm; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.r-xs;
+                        background: Theme.well;
+                        Rectangle {
+                            x: 0; y: 0; width: parent.width; height: 3px;
+                            background: root.generation-stage == "completed" ? Theme.accent : Theme.line;
+                        }
+                        Text { x: 8px; y: 8px; text: "4  Complete"; color: Theme.fg; font-size: Theme.fs-sm; }
+                    }
+                }
+                Text {
+                    text: Editor.cb-status;
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                }
+            }
         }
         HorizontalLayout {
             spacing: 8px;
@@ -49,19 +137,33 @@ export component CBuilderHome inherits Rectangle {
             vertical-stretch:1;
             builder := CBuilderPane {
                 page <=> root.page;
-                can-generate:!root.used-pending;generating:root.generating;
-                project-name:Editor.cb-project-name;project-intro-available:Editor.cb-project-intro-available;name-overridden:Editor.cb-name-overridden;name-preview:Editor.cb-name-preview;
-                project-name-edited(name)=>{Editor.cb-project-name-edited(name);}reset-project-name=>{Editor.cb-reset-project-name();}
-                intro-folder:Editor.cb-intro-folder;intro-count:Editor.cb-intro-count;intro-probed:Editor.cb-intro-probed;intro-reused:Editor.cb-intro-reused;intro-summary:Editor.cb-intro-summary;
-                intro-status:Editor.cb-intro-status;intro-scan-done:Editor.cb-intro-scan-done;intro-scan-total:Editor.cb-intro-scan-total;intro-scanning:Editor.cb-intro-scanning;
-                intro-keywords:Editor.cb-intro-keywords;intro-selection-summary:Editor.cb-intro-selection-summary;
-                import-intro-folder=>{Editor.cb-import-intro-folder();}refresh-intro-folder=>{Editor.cb-refresh-intro-folder();}clear-intro-folder=>{Editor.cb-clear-intro-folder();}
-                intro-keyword-changed(json,keyword,selected,weight)=>{Editor.cb-intro-keyword-changed(json,keyword,selected,weight);}
-                equalize-intro-keywords(json)=>{Editor.cb-equalize-intro-keywords(json);}
+                can-generate:!root.used-pending && Editor.cb-readiness-ready;
+                used-pending:root.used-pending;
+                generating:root.generating;
+                readiness-name:Editor.cb-readiness-name;
+                readiness-narration:Editor.cb-readiness-narration;
+                readiness-media:Editor.cb-readiness-media;
+                readiness-selection:Editor.cb-readiness-selection;
+                readiness-planning:Editor.cb-readiness-planning;
+                readiness-output:Editor.cb-readiness-output;
+                readiness-intro:Editor.cb-readiness-intro;
+                readiness-music:Editor.cb-readiness-music;
+                readiness-ready:Editor.cb-readiness-ready;
+                readiness-pending:Editor.cb-readiness-pending;
+                readiness-message:Editor.cb-readiness-message;
+                project-name:Editor.cb-project-name;project-intro-available:Editor.cb-project-intro-available;name-save-status:Editor.cb-name-save-status;name-preview:Editor.cb-name-preview;
+                intro-automatic-duration:Editor.cb-intro-automatic-duration;intro-manual-duration:Editor.cb-intro-manual-duration;
+                intro-min-clip-seconds:Editor.cb-intro-min-clip-seconds;intro-max-clip-seconds:Editor.cb-intro-max-clip-seconds;
+                intro-narration-duration:Editor.cb-intro-narration-duration;intro-auto-duration:Editor.cb-intro-auto-duration;
+                intro-settings-saved:Editor.cb-intro-settings-saved;
+                intro-settings-changed(automatic,manual,minimum,maximum)=>{Editor.cb-intro-settings-changed(automatic,manual,minimum,maximum);}
+                project-name-edited(name)=>{Editor.cb-project-name-edited(name);}
+                intro-count:Editor.cb-intro-count;
                 media-folder:Editor.cb-media-folder;narration:Editor.cb-narration;narration-duration:Editor.cb-duration;
                 status:Editor.cb-status;keywords:Editor.cb-keywords;image-count:Editor.cb-image-count;video-count:Editor.cb-video-count;
                 cache-probed:Editor.cb-probed;cache-reused:Editor.cb-reused;scan-done:Editor.cb-scan-done;scan-total:Editor.cb-scan-total;
                 busy:Editor.cb-busy;profile:Editor.cb-profile;preview:Editor.cb-preview;
+                planning-saved:Editor.cb-planning-saved;music-saved:Editor.cb-music-saved;
                 music-enabled:Editor.cb-music-enabled;music-normal-volume:Editor.cb-music-normal-volume;music-supporting-volume:Editor.cb-music-supporting-volume;
                 music-settings-changed(enabled,normal,supporting)=>{Editor.cb-music-settings-changed(enabled,normal,supporting);}
                 plan-opening: Editor.cb-plan-opening; plan-closing: Editor.cb-plan-closing; plan-intro: Editor.cb-plan-intro;

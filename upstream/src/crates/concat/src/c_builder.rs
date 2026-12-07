@@ -60,18 +60,216 @@ impl BackgroundMusicSettings {
         Ok(self)
     }
 }
+
+/// Timing controls for the project-specific intro sourced from the
+/// available videos in Scene builder/intro/<project-name>/.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ProjectIntroSettings {
+    /// Follow the intro narration when present; otherwise use the available
+    /// clips' natural durations constrained by the clip range.
+    pub automatic_duration: bool,
+    /// Used only when automatic_duration is false. Never truncates narration.
+    pub manual_duration_seconds: f64,
+    /// Preferred minimum timeline duration for each intro segment.
+    pub min_clip_seconds: f64,
+    /// Maximum timeline duration for each intro segment.
+    pub max_clip_seconds: f64,
+}
+impl Default for ProjectIntroSettings {
+    fn default() -> Self {
+        Self {
+            automatic_duration: true,
+            manual_duration_seconds: 0.0,
+            min_clip_seconds: 2.0,
+            max_clip_seconds: 4.0,
+        }
+    }
+}
+impl ProjectIntroSettings {
+    pub fn validate(self) -> Result<Self, String> {
+        if !self.min_clip_seconds.is_finite()
+            || !(0.25..=30.0).contains(&self.min_clip_seconds)
+            || !self.max_clip_seconds.is_finite()
+            || !(self.min_clip_seconds..=30.0).contains(&self.max_clip_seconds) {
+            return Err("Intro clip durations must be between 0.25 and 30 seconds, with minimum no greater than maximum".into());
+        }
+        if !self.manual_duration_seconds.is_finite()
+            || !(0.0..=86_400.0).contains(&self.manual_duration_seconds) {
+            return Err("Manual intro duration must be between 0 and 86400 seconds".into());
+        }
+        Ok(self)
+    }
+}
+const PROJECT_INTRO_SETTINGS_FILE: &str = "c-builder-intro-settings.json";
+pub fn load_project_intro_settings(config: &Path) -> Result<ProjectIntroSettings, String> {
+    let path = config.join(PROJECT_INTRO_SETTINGS_FILE);
+    let backup = path.with_extension("backup");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match fs::read(&backup) {
+            Ok(bytes) => bytes,
+            Err(backup_error) if backup_error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ProjectIntroSettings::default());
+            }
+            Err(backup_error) => return Err(format!("Could not read C Builder intro-settings backup: {backup_error}")),
+        },
+        Err(error) => return Err(format!("Could not read C Builder intro settings: {error}")),
+    };
+    let settings: ProjectIntroSettings = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("C Builder intro settings are invalid: {error}"))?;
+    settings.validate()
+}
+pub fn project_intro_settings_saved(config: &Path) -> bool {
+    let path=config.join(PROJECT_INTRO_SETTINGS_FILE);
+    path.is_file() || path.with_extension("backup").is_file()
+}
+pub fn save_project_intro_settings(config: &Path, settings: ProjectIntroSettings) -> Result<(), String> {
+    let settings = settings.validate()?;
+    fs::create_dir_all(config).map_err(|error| format!("Could not create C Builder settings folder: {error}"))?;
+    let path = config.join(PROJECT_INTRO_SETTINGS_FILE);
+    let backup = path.with_extension("backup");
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?.as_nanos();
+    let temporary = path.with_file_name(format!("c-builder-intro-settings-{}-{nonce}.pending", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
+    fs::write(&temporary, bytes).map_err(|error| format!("Could not write C Builder intro settings: {error}"))?;
+    let existing = path.exists();
+    if existing {
+        if backup.exists() { fs::remove_file(&backup).map_err(|error| error.to_string())?; }
+        fs::rename(&path, &backup).map_err(|error| error.to_string())?;
+    }
+    if let Err(error) = fs::rename(&temporary, &path) {
+        if existing { let _ = fs::rename(&backup, &path); }
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Could not save C Builder intro settings: {error}"));
+    }
+    if existing { let _ = fs::remove_file(&backup); }
+    Ok(())
+}
+
+/// Persistent keyword preferences learned from explicit GUI/MCP corrections.
+/// Rules are keyed by the exact normalized media-group label and are only
+/// applied when that group exists in a later library.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",default,deny_unknown_fields)]
+pub struct IntelligenceRules {
+    pub version:u32,
+    pub images:BTreeMap<String,concat_project::planning::KeywordSelection>,
+    pub videos:BTreeMap<String,concat_project::planning::KeywordSelection>,
+    pub videos_enabled:Option<bool>,
+}
+impl Default for IntelligenceRules {
+    fn default()->Self {
+        Self {version:1,images:BTreeMap::new(),videos:BTreeMap::new(),videos_enabled:None}
+    }
+}
+impl IntelligenceRules {
+    fn validate(&self)->Result<(),String>{
+        if self.version!=1{return Err("Unsupported C Builder intelligence-rules version".into());}
+        if self.images.len().saturating_add(self.videos.len())>20_000
+            || self.images.iter().chain(self.videos.iter()).any(|(keyword,row)|{
+                keyword.trim().is_empty()||keyword.len()>256||row.weight>100
+            }) {
+            return Err("C Builder intelligence rules contain invalid keyword selections".into());
+        }
+        Ok(())
+    }
+}
+struct IntelligenceRulesLock(PathBuf);
+impl Drop for IntelligenceRulesLock {
+    fn drop(&mut self){let _=fs::remove_file(&self.0);}
+}
+pub fn load_intelligence_rules(config:&Path)->Result<IntelligenceRules,String>{
+    let path=config.join("c-builder-intelligence-rules.json");
+    let backup=path.with_extension("backup");
+    let bytes=match fs::read(&path){
+        Ok(bytes)=>bytes,
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{
+            match fs::read(&backup){
+                Ok(bytes)=>bytes,
+                Err(backup_error) if backup_error.kind()==std::io::ErrorKind::NotFound=>return Ok(IntelligenceRules::default()),
+                Err(backup_error)=>return Err(format!("Could not read C Builder intelligence rules backup: {backup_error}")),
+            }
+        }
+        Err(error)=>return Err(format!("Could not read C Builder intelligence rules: {error}")),
+    };
+    if bytes.len()>2*1024*1024{return Err("C Builder intelligence rules exceed the 2 MiB limit".into());}
+    let rules:IntelligenceRules=serde_json::from_slice(&bytes)
+        .map_err(|error|format!("C Builder intelligence rules are invalid: {error}"))?;
+    rules.validate()?;
+    Ok(rules)
+}
+pub fn save_intelligence_rules(config:&Path,state:&State)->Result<(),String>{
+    let rules=IntelligenceRules {
+        version:1,
+        images:state.learned_image_rules.clone(),
+        videos:state.learned_video_rules.clone(),
+        videos_enabled:state.learned_videos_enabled,
+    };
+    rules.validate()?;
+    let path=config.join("c-builder-intelligence-rules.json");
+    fs::create_dir_all(config).map_err(|error|format!("Could not create C Builder settings folder: {error}"))?;
+    let lock_path=path.with_extension("lock");
+    let lock_file=match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+        Ok(file)=>file,
+        Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>{
+            let stale=fs::metadata(&lock_path).ok().and_then(|meta|meta.modified().ok())
+                .and_then(|modified|SystemTime::now().duration_since(modified).ok())
+                .is_some_and(|age|age>std::time::Duration::from_secs(300));
+            if !stale{return Err("C Builder learning rules are being updated by another process".into());}
+            fs::remove_file(&lock_path).map_err(|remove_error|remove_error.to_string())?;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path)
+                .map_err(|retry_error|format!("Could not acquire C Builder learning-rule lock: {retry_error}"))?
+        }
+        Err(error)=>return Err(format!("Could not acquire C Builder learning-rule lock: {error}")),
+    };
+    drop(lock_file);
+    let _lock=IntelligenceRulesLock(lock_path);
+    let bytes=serde_json::to_vec_pretty(&rules).map_err(|error|error.to_string())?;
+    if bytes.len()>2*1024*1024{return Err("C Builder intelligence rules exceed the 2 MiB limit".into());}
+    let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error|error.to_string())?.as_nanos();
+    let tmp=path.with_file_name(format!("c-builder-intelligence-rules-{}-{nonce}.pending",std::process::id()));
+    let backup=path.with_extension("backup");
+    fs::write(&tmp,bytes).map_err(|error|format!("Could not write C Builder intelligence rules: {error}"))?;
+    let existing=path.exists();
+    if existing {
+        if backup.exists(){fs::remove_file(&backup).map_err(|error|error.to_string())?;}
+        fs::rename(&path,&backup).map_err(|error|error.to_string())?;
+    }
+    if let Err(error)=fs::rename(&tmp,&path){
+        if existing{let _=fs::rename(&backup,&path);}
+        let _=fs::remove_file(&tmp);
+        return Err(format!("Could not save C Builder intelligence rules: {error}"));
+    }
+    if existing{let _=fs::remove_file(&backup);}
+    Ok(())
+}
+#[derive(Clone, Debug)]
+pub struct ProjectIntroClip {
+    pub asset: Asset,
+    pub source_start: f64,
+    pub duration: f64,
+    pub speed: f64,
+}
 #[derive(Clone, Debug)]
 pub struct ProjectIntro {
     pub folder: String,
-    pub video: Asset,
+    /// Sequential segments. A source may be reused only after every source
+    /// has appeared once, and its source in-point advances on later passes.
+    pub clips: Vec<ProjectIntroClip>,
+    /// Exact opening duration, including any final partial segment.
+    pub duration: f64,
+    /// Automatic target before a manual override is applied.
+    pub automatic_duration: f64,
     pub narration: Option<IntroAudio>,
     pub music: Option<IntroAudio>,
 }
 impl ProjectIntro {
-    pub fn duration(&self) -> f64 { self.video.duration.unwrap_or(0.0) }
+    pub fn duration(&self) -> f64 { self.duration }
     pub fn clip_count(&self) -> usize {
-        1 + (if self.narration.is_some() { 1 } else { 0 })
-          + (if self.music.is_some() { 1 } else { 0 })
+        self.clips.len() + (if self.narration.is_some() { 1 } else { 0 })
+            + (if self.music.is_some() { 1 } else { 0 })
     }
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -183,6 +381,18 @@ pub fn scan_intro(folder: &Path, cache_path: &Path, progress: impl FnMut(usize, 
 /// subfolders are intentionally excluded to prevent cross-project discovery.
 pub fn scan_intro_root(folder: &Path, cache_path: &Path, progress: impl FnMut(usize, usize)) -> Result<ScanReport, String> {
     scan_filtered(folder,cache_path,progress,true,true)
+}
+/// Scan every supported video directly inside the selected project's intro
+/// folder. No filename is reserved or required; the same collection can also
+/// be offered to the optional video-only planner.
+pub fn scan_project_intro(root: &Path, project_name: &str, cache_path: &Path,
+    progress: impl FnMut(usize, usize)) -> Result<Option<ScanReport>, String> {
+    let Some(folder)=project_intro_folder_in_root(root,project_name)? else { return Ok(None); };
+    match scan_filtered(&folder,cache_path,progress,true,true) {
+        Ok(report)=>Ok(Some(report)),
+        Err(_) if !folder.is_dir()=>Ok(None),
+        Err(error)=>Err(error),
+    }
 }
 fn scan_filtered(folder: &Path, cache_path: &Path, mut progress: impl FnMut(usize, usize), videos_only:bool, direct_only:bool) -> Result<ScanReport, String> {
     let root = folder.canonicalize().map_err(|e| e.to_string())?;
@@ -322,16 +532,24 @@ pub fn plan_profile_with_intro(normal_assets: &[Asset], intro_assets:Option<&[As
     if let Some(intro)=intro_assets {
         let mut selection=profile.intro_selection.clone().unwrap_or_default();
         selection.normalize();
+        // Preserve an explicit selection when it still names available groups.
+        // Otherwise use every available intro-video group automatically.
+        let has_selected_group=intro.iter().filter(|a|a.kind=="video").any(|asset|
+            selection.videos.get(&asset.keyword).is_some_and(|row|row.selected&&row.weight>0));
         let mut totals=HashMap::<String,f64>::new();
         for a in intro.iter().filter(|a|a.kind=="video"){*totals.entry(a.keyword.clone()).or_default()+=1.0/(1.0+f64::from(a.used_count));}
         for a in intro.iter().filter(|a|a.kind=="video"){
-            let weight=selection.videos.get(&a.keyword).filter(|row|row.selected).map_or(0,|row|row.weight);
+            let weight=if has_selected_group {
+                selection.videos.get(&a.keyword).filter(|row|row.selected).map_or(0,|row|row.weight)
+            } else {
+                1
+            };
             sources.push(concat_project::planning::Source{id:a.path.clone(),group:a.keyword.clone(),video:true,
                 duration_us:a.duration.filter(|d|d.is_finite()&&*d>0.0).map(|d|(d*1e6) as u64).unwrap_or(0),
                 weight:f64::from(weight)/(1.0+f64::from(a.used_count))/totals[&a.keyword]});
             combined.push(a.clone());
         }
-        if !sources[split.unwrap()..].iter().any(|s|s.weight>0.0){return Err("Select at least one available intro video keyword with positive weight".into());}
+        if !sources[split.unwrap()..].iter().any(|s|s.weight>0.0){return Err("No usable project intro videos are available".into());}
     }
     let assets=&combined;
     let result = concat_project::planning::generate_with_intro_pool(&sources, (seconds*1e6).round() as u64, profile,split)?;
@@ -592,14 +810,52 @@ fn direct_child_dir(parent: &Path, name: &str) -> Result<Option<PathBuf>, String
     }
     Ok(Some(actual))
 }
-fn direct_child_file(parent: &Path, name: &str, required: bool) -> Result<Option<PathBuf>, String> {
+fn direct_child_dir_case_insensitive(parent: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let mut found=None;
+    for entry in fs::read_dir(parent).map_err(|e|format!("{}: {e}",parent.display()))? {
+        let entry=entry.map_err(|e|e.to_string())?;
+        if !entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) { continue; }
+        let candidate=entry.path();
+        let metadata=entry.file_type().map_err(|e|e.to_string())?;
+        if metadata.is_symlink() || !metadata.is_dir() {
+            return Err(format!("Expected a real directory: {}",candidate.display()));
+        }
+        let actual=candidate.canonicalize().map_err(|e|e.to_string())?;
+        if actual.parent()!=Some(parent) {
+            return Err(format!("Intro directory escapes its parent: {}",candidate.display()));
+        }
+        if found.replace(actual).is_some() {
+            return Err(format!("Multiple case-insensitive '{name}' directories exist in {}",parent.display()));
+        }
+    }
+    Ok(found)
+}
+fn direct_child_project_dir(parent: &Path, project_name: &str) -> Result<Option<PathBuf>, String> {
+    let expected=project_intro_slug(project_name);
+    if expected.is_empty() { return Ok(None); }
+    let mut found=None;
+    for entry in fs::read_dir(parent).map_err(|e|format!("{}: {e}",parent.display()))? {
+        let entry=entry.map_err(|e|e.to_string())?;
+        let metadata=entry.file_type().map_err(|e|e.to_string())?;
+        if metadata.is_symlink() || !metadata.is_dir() { continue; }
+        let folder_name=entry.file_name().to_string_lossy().into_owned();
+        if project_intro_slug(&folder_name)!=expected { continue; }
+        let candidate=entry.path();
+        let actual=candidate.canonicalize().map_err(|e|e.to_string())?;
+        if actual.parent()!=Some(parent) {
+            return Err(format!("Project intro directory escapes its root: {}",candidate.display()));
+        }
+        if found.replace(actual).is_some() {
+            return Err(format!("Multiple intro folders match project '{project_name}' in {}",parent.display()));
+        }
+    }
+    Ok(found)
+}
+fn direct_child_file(parent: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     let candidate = parent.join(name);
     let metadata = match fs::symlink_metadata(&candidate) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !required => return Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("Project intro is missing required file: {}", candidate.display()));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", candidate.display())),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -624,7 +880,7 @@ pub fn shared_music_folder(desktop: &Path) -> Result<Option<PathBuf>, String> {
 }
 pub fn shared_background_music_path(desktop: &Path) -> Result<Option<PathBuf>, String> {
     let Some(folder) = shared_music_folder(desktop)? else { return Ok(None); };
-    direct_child_file(&folder, "music.mp3", false)
+    direct_child_file(&folder, "music.mp3")
 }
 pub fn load_shared_background_music(desktop: &Path) -> Result<Option<IntroAudio>, String> {
     shared_background_music_path(desktop)?
@@ -658,38 +914,267 @@ pub fn project_intro_slug(project_name: &str) -> String {
     }
     slug.trim_matches('-').to_owned()
 }
-pub fn project_intro_folder(desktop: &Path, project_name: &str) -> Result<Option<PathBuf>, String> {
-    let slug = project_intro_slug(project_name);
-    if slug.is_empty() { return Ok(None); }
-    let desktop = match desktop.canonicalize() {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+pub fn project_intro_folder_in_root(root: &Path, project_name: &str) -> Result<Option<PathBuf>, String> {
+    if project_intro_slug(project_name).is_empty() { return Ok(None); }
+    let metadata=match fs::symlink_metadata(root) {
+        Ok(metadata)=>metadata,
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(error)=>return Err(error.to_string()),
     };
-    let Some(library) = direct_child_dir(&desktop, "Scene builder")? else { return Ok(None); };
-    let Some(intro_root) = direct_child_dir(&library, "intro")? else { return Ok(None); };
-    direct_child_dir(&intro_root, &slug)
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("Expected a real intro root directory: {}",root.display()));
+    }
+    let canonical=root.canonicalize().map_err(|e|e.to_string())?;
+    direct_child_project_dir(&canonical,project_name)
+}
+pub fn project_intro_folder(desktop: &Path, project_name: &str) -> Result<Option<PathBuf>, String> {
+    let desktop=match desktop.canonicalize() {
+        Ok(path)=>path,
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(error)=>return Err(error.to_string()),
+    };
+    let Some(library)=direct_child_dir_case_insensitive(&desktop,"Scene builder")? else {return Ok(None);};
+    let Some(intro_root)=direct_child_dir_case_insensitive(&library,"intro")? else {return Ok(None);};
+    project_intro_folder_in_root(&intro_root,project_name)
+}
+fn is_intro_video_path(path: &Path) -> bool {
+    matches!(path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase().as_str(),
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi")
+}
+pub fn project_intro_available_in_root(root: &Path, project_name: &str) -> bool {
+    let Ok(Some(folder)) = project_intro_folder_in_root(root, project_name) else { return false; };
+    collect_direct(&folder).is_ok_and(|files| files.iter().any(|path| is_intro_video_path(path)))
 }
 pub fn project_intro_available(desktop: &Path, project_name: &str) -> bool {
-    project_intro_folder(desktop, project_name).ok().flatten().is_some()
+    let Ok(Some(folder)) = project_intro_folder(desktop, project_name) else { return false; };
+    collect_direct(&folder).is_ok_and(|files| files.iter().any(|path| is_intro_video_path(path)))
 }
 pub fn is_project_intro_path(path: &Path) -> bool {
-    let mut current = path;
-    while let Some(parent) = current.parent() {
-        if current.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("intro"))
-            && parent.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("Scene builder")) {
-            return true;
+    let original=path;
+    let mut current=path;
+    while let Some(parent)=current.parent() {
+        if current.file_name().is_some_and(|name|name.to_string_lossy().eq_ignore_ascii_case("intro"))
+            && parent.file_name().is_some_and(|name|name.to_string_lossy().eq_ignore_ascii_case("Scene builder")) {
+            // Scene builder/intro is the shared root. Only a child of that root
+            // is project-specific and excluded from ordinary media libraries.
+            return current!=original;
         }
-        current = parent;
+        current=parent;
     }
     false
 }
+fn load_project_intro_in_folder(
+    folder: &Path,
+    project_name: &str,
+    settings: ProjectIntroSettings,
+) -> Result<Option<ProjectIntro>, String> {
+    let settings = settings.validate()?;
+    let files=match collect_direct(folder) {
+        Ok(files)=>files,
+        Err(_) if !folder.is_dir()=>return Ok(None),
+        Err(error)=>return Err(error),
+    };
+    let mut videos = Vec::new();
+    for path in files.into_iter().filter(|path| is_intro_video_path(path)) {
+        // One damaged or unsupported file must not prevent the remaining
+        // valid intro clips from being assembled.
+        if let Ok(asset) = probe_intro_video(&path, project_name) {
+            if asset.duration.is_some_and(|duration| duration >= 0.25) {
+                videos.push(asset);
+            }
+        }
+    }
+    if videos.is_empty() { return Ok(None); }
+
+    let narration = direct_child_file(folder, "intro narration.mp3").ok().flatten()
+        .and_then(|path| probe_intro_audio(&path).ok());
+    let music = direct_child_file(folder, "intro music.mp3").ok().flatten()
+        .and_then(|path| probe_intro_audio(&path).ok());
+
+    let automatic_duration = narration.as_ref().map_or_else(
+        || videos.iter().map(|asset| asset.duration.unwrap_or(0.0)
+            .clamp(settings.min_clip_seconds, settings.max_clip_seconds)).sum(),
+        |audio| audio.duration,
+    );
+    if !automatic_duration.is_finite() || automatic_duration <= 0.0 || automatic_duration > 86_400.0 {
+        return Err("Automatic intro duration must be between 0 and 24 hours".into());
+    }
+    let requested_duration = if settings.automatic_duration || settings.manual_duration_seconds <= 0.0 {
+        automatic_duration
+    } else {
+        settings.manual_duration_seconds
+    };
+    // A manual duration may extend the intro, but it must never truncate its
+    // narration. Automatic mode already matches the narration exactly.
+    let duration = narration.as_ref().map_or(requested_duration, |audio|
+        requested_duration.max(audio.duration));
+    let clips = plan_project_intro_clips(&videos, duration, settings)?;
+    Ok(Some(ProjectIntro {
+        folder: folder.to_string_lossy().into_owned(),
+        clips,
+        duration,
+        automatic_duration,
+        narration,
+        music,
+    }))
+}
+pub fn load_project_intro_from_root(
+    root: &Path,
+    project_name: &str,
+    settings: ProjectIntroSettings,
+) -> Result<Option<ProjectIntro>, String> {
+    let Some(folder) = project_intro_folder_in_root(root, project_name)? else { return Ok(None); };
+    load_project_intro_in_folder(&folder, project_name, settings)
+}
+pub fn load_project_intro(
+    desktop: &Path,
+    project_name: &str,
+    settings: ProjectIntroSettings,
+) -> Result<Option<ProjectIntro>, String> {
+    let Some(folder) = project_intro_folder(desktop, project_name)? else { return Ok(None); };
+    load_project_intro_in_folder(&folder, project_name, settings)
+}
+pub fn plan_project_intro_clips(
+    videos: &[Asset],
+    total_duration: f64,
+    settings: ProjectIntroSettings,
+) -> Result<Vec<ProjectIntroClip>, String> {
+    let settings = settings.validate()?;
+    if videos.is_empty() { return Err("Project intro has no valid video clips".into()); }
+    if !total_duration.is_finite() || total_duration <= 0.0 || total_duration > 86_400.0 {
+        return Err("Project intro duration must be between 0 and 24 hours".into());
+    }
+    let valid = videos.iter().filter(|asset| asset.kind == "video")
+        .filter_map(|asset| asset.duration.filter(|duration| duration.is_finite() && *duration >= 0.25))
+        .collect::<Vec<_>>();
+    if valid.len() != videos.len() {
+        return Err("Project intro contains a video without a usable source duration".into());
+    }
+
+    // The total duration is authoritative (normally the intro narration).
+    // Use as many distinct sources as can fit without violating the configured
+    // clip range. When there is not enough time for every source, retain the
+    // longest eligible sources and repeat those; never create undersized clips.
+    let mut ranked = videos.iter().enumerate().collect::<Vec<_>>();
+    ranked.sort_by(|(left_index, left), (right_index, right)| {
+        right.duration.unwrap_or(0.0).total_cmp(&left.duration.unwrap_or(0.0))
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left_index.cmp(right_index))
+    });
+
+    let minimum_segments = (total_duration / settings.max_clip_seconds).ceil().max(1.0) as usize;
+    // A total shorter than the requested minimum cannot be divided into
+    // minimum-sized clips. In that one unavoidable case, use a single clip
+    // and preserve the exact narration duration.
+    let maximum_segments = if total_duration + 0.000_001 < settings.min_clip_seconds {
+        1
+    } else {
+        (total_duration / settings.min_clip_seconds).floor().max(1.0).min(50_000.0) as usize
+    };
+    if minimum_segments > 50_000 || minimum_segments > maximum_segments {
+        return Err("Intro duration cannot be divided into clips within the configured minimum and maximum".into());
+    }
+
+    let first_segment_count = minimum_segments
+        .max(ranked.len().min(maximum_segments))
+        .max(1);
+    let mut selected_plan: Option<(usize, Vec<&Asset>)> = None;
+    for segment_count in first_segment_count..=maximum_segments {
+        let segment_duration = total_duration / segment_count as f64;
+        if segment_duration > settings.max_clip_seconds + 0.001 {
+            continue;
+        }
+        if total_duration + 0.000_001 >= settings.min_clip_seconds
+            && segment_duration + 0.001 < settings.min_clip_seconds {
+            continue;
+        }
+
+        // A short source may be slowed by at most 16x. If the current segment
+        // size excludes some sources, try one more segment before giving up;
+        // that may make more distinct clips eligible while keeping the minimum.
+        let eligible = ranked.iter()
+            .filter(|(_, asset)| asset.duration.unwrap_or(0.0) * 16.0 + 0.001 >= segment_duration)
+            .map(|(_, asset)| *asset)
+            .collect::<Vec<_>>();
+        let required_unique = ranked.len().min(segment_count);
+        if eligible.is_empty() {
+            continue;
+        }
+        if eligible.len() < required_unique && segment_count < maximum_segments {
+            continue;
+        }
+        let selected = eligible.into_iter().take(segment_count).collect::<Vec<_>>();
+        selected_plan = Some((segment_count, selected));
+        break;
+    }
+
+    let (segment_count, selected) = selected_plan.ok_or(
+        "No available intro video can fill the configured clip duration within the 16x slow-motion limit"
+    )?;
+    if selected.is_empty() || segment_count > 50_000 {
+        return Err("Project intro would require an invalid number of video segments".into());
+    }
+
+    let base_duration = total_duration / segment_count as f64;
+    if !base_duration.is_finite() || base_duration <= 0.0 {
+        return Err("Project intro could not be divided into valid video segments".into());
+    }
+
+    let mut occurrences = HashMap::<String, usize>::new();
+    let mut clips = Vec::with_capacity(segment_count);
+    let mut elapsed = 0.0;
+    for index in 0..segment_count {
+        let asset = selected[index % selected.len()];
+        let source_duration = asset.duration.expect("validated intro source duration");
+        let duration = if index + 1 == segment_count {
+            (total_duration - elapsed).max(0.0)
+        } else {
+            base_duration
+        };
+        if duration <= 0.0 { continue; }
+        if total_duration + 0.000_001 >= settings.min_clip_seconds
+            && (duration + 0.001 < settings.min_clip_seconds
+                || duration > settings.max_clip_seconds + 0.001) {
+            return Err("Generated intro segment violates the configured minimum or maximum duration".into());
+        }
+
+        let speed = if source_duration < duration {
+            source_duration / duration
+        } else {
+            1.0
+        };
+        if !(0.0625..=16.0).contains(&speed) {
+            return Err(format!("Intro source cannot fill its segment within the 16x slow-motion limit: {}", asset.path));
+        }
+        let consumed_source = duration * speed;
+        let occurrence = occurrences.entry(asset.path.clone()).or_default();
+        let source_start = if speed >= 1.0 && *occurrence > 0 {
+            let candidate = (*occurrence as f64 * consumed_source) % source_duration;
+            if candidate + consumed_source <= source_duration + 0.0001 { candidate } else { 0.0 }
+        } else {
+            0.0
+        };
+        *occurrence += 1;
+        clips.push(ProjectIntroClip {
+            asset: asset.clone(),
+            source_start,
+            duration,
+            speed,
+        });
+        elapsed += duration;
+    }
+    if clips.is_empty() || (elapsed - total_duration).abs() > 0.001 {
+        return Err("Project intro segments do not cover the requested duration".into());
+    }
+    Ok(clips)
+}
+
 fn probe_intro_video(path: &Path, project_name: &str) -> Result<Asset, String> {
     let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
     let name = path.to_string_lossy().into_owned();
     let summary = media::probe(&name).map_err(|e| format!("Intro video probe failed: {e}"))?;
     if summary.kind != MediaKind::Video {
-        return Err("intro clips.mp4 must contain video".into());
+        return Err(format!("{} must contain video", path.file_name().unwrap_or_default().to_string_lossy()));
     }
     let duration = summary.duration.filter(|d| d.is_finite() && *d > 0.0)
         .ok_or("Intro video has no valid duration")?;
@@ -727,26 +1212,6 @@ fn probe_intro_audio(path: &Path) -> Result<IntroAudio, String> {
         modified_ns: stamp(&metadata),
         audio_codec: summary.audio.as_ref().map(|audio| audio.codec.clone()),
     })
-}
-pub fn load_project_intro(desktop: &Path, project_name: &str) -> Result<Option<ProjectIntro>, String> {
-    let Some(folder) = project_intro_folder(desktop, project_name)? else { return Ok(None); };
-    let video_path = direct_child_file(&folder, "intro clips.mp4", true)?
-        .ok_or("Project intro video is missing")?;
-    let video = probe_intro_video(&video_path, project_name)?;
-    let narration = direct_child_file(&folder, "intro narration.mp3", false)?
-        .map(|path| probe_intro_audio(&path)).transpose()?;
-    let music = direct_child_file(&folder, "intro music.mp3", false)?
-        .map(|path| probe_intro_audio(&path)).transpose()?;
-    let intro_duration = video.duration.unwrap_or_default();
-    if narration.as_ref().is_some_and(|audio| audio.duration > intro_duration + 0.1) {
-        return Err("Intro narration must finish within intro clips.mp4; it cannot overlap the main narration".into());
-    }
-    Ok(Some(ProjectIntro {
-        folder: folder.to_string_lossy().into_owned(),
-        video,
-        narration,
-        music,
-    }))
 }
 fn verify_intro_file(path: &str, folder: &Path, size: u64, modified_ns: u64) -> Result<PathBuf, String> {
     let source = Path::new(path);
@@ -1030,15 +1495,40 @@ pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,durati
     let visual_shots=supporting.map(|p|p.shots.as_slice()).unwrap_or(shots);
     let mut project=Project::new();
     if let Some(profile)=profile{project.extra.insert("cBuilderPlanning".into(),serde_json::to_value(profile).map_err(|e|e.to_string())?);}
-    let(mut intro_video_id,mut intro_narration_id,mut intro_music_id)=(None,None,None);
+    let mut intro_video_ids=HashMap::<String,String>::new();
+    let(mut intro_narration_id,mut intro_music_id)=(None,None);
     if let Some(intro)=intro{
         let folder=Path::new(&intro.folder).canonicalize().map_err(|e|e.to_string())?;
         if folder!=Path::new(&intro.folder)||!folder.is_dir(){return Err("Project intro folder changed after discovery".into());}
-        if intro_duration<=0.0{return Err("Project intro video has no valid duration".into());}
-        let video_path=verify_intro_file(&intro.video.path,&folder,intro.video.size,intro.video.modified_ns)?;
-        let id=format!("m{}",project.media.len()+1);project.media.push(media_item(&intro.video,id.clone()));intro_video_id=Some(id);
+        if intro_duration<=0.0||intro.clips.is_empty(){return Err("Project intro has no valid video segments".into());}
+        let mut intro_clip_total=0.0;
+        for segment in &intro.clips {
+            if !segment.duration.is_finite()||segment.duration<=0.0
+                ||!segment.speed.is_finite()||!(0.0625..=16.0).contains(&segment.speed)
+                ||!segment.source_start.is_finite()||segment.source_start<0.0 {
+                return Err("Project intro contains invalid clip timing".into());
+            }
+            let source_duration=segment.asset.duration.filter(|value|value.is_finite()&&*value>0.0)
+                .ok_or("Project intro source has no valid duration")?;
+            if segment.source_start+segment.duration*segment.speed>source_duration+0.05 {
+                return Err(format!("Intro clip trim exceeds source: {}",segment.asset.path));
+            }
+            let video_path=verify_intro_file(&segment.asset.path,&folder,segment.asset.size,segment.asset.modified_ns)?;
+            if visual_shots.iter().any(|shot|shot.asset.path==video_path.to_string_lossy().as_ref()) {
+                return Err("Project intro media cannot also be selected as main documentary media".into());
+            }
+            if !intro_video_ids.contains_key(&segment.asset.path) {
+                let id=format!("m{}",project.media.len()+1);
+                project.media.push(media_item(&segment.asset,id.clone()));
+                intro_video_ids.insert(segment.asset.path.clone(),id);
+            }
+            intro_clip_total+=segment.duration;
+        }
+        if !intro_clip_total.is_finite()||(intro_clip_total-intro_duration).abs()>0.001 {
+            return Err("Project intro segments do not match the configured total duration".into());
+        }
         if let Some(audio)=&intro.narration{
-            if !audio.duration.is_finite()||audio.duration<=0.0||audio.duration>intro_duration+0.1{return Err("Intro narration must finish within intro video duration".into());}
+            if !audio.duration.is_finite()||audio.duration<=0.0||audio.duration>intro_duration+0.001{return Err("Manual intro duration cannot be shorter than intro narration".into());}
             verify_intro_file(&audio.path,&folder,audio.size,audio.modified_ns)?;
             let id=format!("m{}",project.media.len()+1);project.media.push(intro_audio_item(audio,id.clone()));intro_narration_id=Some(id);
         }
@@ -1046,11 +1536,6 @@ pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,durati
             if !audio.duration.is_finite()||audio.duration<=0.0{return Err("Intro music has no valid duration".into());}
             verify_intro_file(&audio.path,&folder,audio.size,audio.modified_ns)?;
             let id=format!("m{}",project.media.len()+1);project.media.push(intro_audio_item(audio,id.clone()));intro_music_id=Some(id);
-        }
-        if visual_shots.iter().any(|shot|shot.asset.path==video_path.to_string_lossy().as_ref()
-            ||intro.narration.as_ref().is_some_and(|a|shot.asset.path==a.path)
-            ||intro.music.as_ref().is_some_and(|a|shot.asset.path==a.path)){
-            return Err("Project intro media cannot also be selected as main documentary media".into());
         }
     }
     let supporting_paths:HashSet<String>=supporting.map(|p|p.placements.iter().map(|x|x.asset.path.clone()).collect()).unwrap_or_default();
@@ -1072,10 +1557,18 @@ pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,durati
     let timeline=project.active_mut();timeline.name=name.to_owned();
     let mut clip_number=1usize;
     if let Some(intro)=intro{
-        let mut video=Clip::blank(format!("c{clip_number}"),"T1",ClipKind::Video,"intro clips.mp4",0.0,intro_duration);
-        video.media_id=intro_video_id.expect("intro video media was added");
-        if intro.narration.is_some(){video.muted=Some(true);video.volume=0.0;}
-        timeline.clips.push(Arc::new(video));clip_number+=1;
+        let mut intro_start=0.0;
+        for segment in &intro.clips {
+            let filename=Path::new(&segment.asset.path).file_name().unwrap_or_default().to_string_lossy();
+            let mut video=Clip::blank(format!("c{clip_number}"),"T1",ClipKind::Video,filename,intro_start,segment.duration);
+            video.media_id=intro_video_ids[&segment.asset.path].clone();
+            video.source_start=segment.source_start;
+            video.speed=segment.speed;
+            if intro.narration.is_some(){video.muted=Some(true);video.volume=0.0;}
+            timeline.clips.push(Arc::new(video));
+            intro_start+=segment.duration;
+            clip_number+=1;
+        }
         if let(Some(audio),Some(id))=(&intro.narration,intro_narration_id){
             let mut voice=Clip::blank(format!("c{clip_number}"),"T2",ClipKind::Audio,"intro narration.mp3",0.0,audio.duration.min(intro_duration));
             voice.media_id=id;timeline.clips.push(Arc::new(voice));clip_number+=1;
@@ -1147,6 +1640,12 @@ mod tests {
             has_audio: false, used_count: 0 }
     }
 
+    fn intro_video(name:&str,duration:f64)->Asset {
+        Asset {path:format!("/fake/{name}.mp4"),keyword:name.into(),kind:"video".into(),
+            size:10,modified_ns:1,duration:Some(duration),width:Some(1920),height:Some(1080),
+            frame_rate:Some(30.0),frame_rate_fraction:Some("30/1".into()),video_codec:Some("h264".into()),
+            audio_codec:None,has_audio:false,used_count:0}
+    }
     fn fixture_asset(path: &Path, kind: &str, duration: Option<f64>, has_audio: bool) -> Asset {
         let metadata=fs::metadata(path).unwrap();
         Asset {
@@ -1400,6 +1899,37 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
     #[test]
+    fn intro_segments_respect_minimum_and_maximum_when_the_total_allows_it() {
+        let videos=(0..8).map(|index|intro_video(&format!("clip-{index}"),8.0)).collect::<Vec<_>>();
+        let settings=ProjectIntroSettings{min_clip_seconds:2.0,max_clip_seconds:4.0,..Default::default()};
+        let clips=plan_project_intro_clips(&videos,10.0,settings).unwrap();
+        assert_eq!(clips.len(),5);
+        assert!(clips.iter().all(|clip|clip.duration>=1.999&&clip.duration<=4.001));
+        assert_eq!(clips.iter().map(|clip|clip.asset.path.as_str()).collect::<HashSet<_>>().len(),5);
+        assert!((clips.iter().map(|clip|clip.duration).sum::<f64>()-10.0).abs()<0.001);
+    }
+
+    #[test]
+    fn intro_uses_one_short_segment_when_the_entire_narration_is_below_the_minimum() {
+        let videos=vec![intro_video("one",5.0),intro_video("two",4.0)];
+        let settings=ProjectIntroSettings{min_clip_seconds:2.0,max_clip_seconds:4.0,..Default::default()};
+        let clips=plan_project_intro_clips(&videos,1.5,settings).unwrap();
+        assert_eq!(clips.len(),1);
+        assert!((clips[0].duration-1.5).abs()<0.001);
+    }
+
+    #[test]
+    fn intro_increases_segment_count_to_slow_short_sources_without_breaking_minimum() {
+        let videos=vec![intro_video("short-a",0.25),intro_video("short-b",0.5)];
+        let settings=ProjectIntroSettings{min_clip_seconds:2.0,max_clip_seconds:30.0,..Default::default()};
+        let clips=plan_project_intro_clips(&videos,12.0,settings).unwrap();
+        assert_eq!(clips.len(),3);
+        assert!(clips.iter().all(|clip|clip.duration>=1.999&&clip.duration<=30.001));
+        assert!(clips.iter().all(|clip|(0.0625..=16.0).contains(&clip.speed)));
+        assert_eq!(clips.iter().map(|clip|clip.asset.path.as_str()).collect::<HashSet<_>>().len(),2);
+    }
+
+    #[test]
     fn project_intro_slug_is_lowercase_and_project_specific() {
         assert_eq!(project_intro_slug("CYN"),"cyn");
         assert_eq!(project_intro_slug("Another Project"),"another-project");
@@ -1409,20 +1939,28 @@ mod tests {
     #[test]
     fn project_intro_folder_matches_only_the_selected_project_without_projects_subfolder() {
         let desktop=std::env::temp_dir().join(format!("c-builder-intro-folders-{}",random_seed()));
-        let cyn=desktop.join("Scene builder").join("intro").join("cyn");
+        let intro_root=desktop.join("Scene builder").join("intro");
+        let cyn=intro_root.join("CyN");
         fs::create_dir_all(&cyn).unwrap();
         let expected=cyn.canonicalize().unwrap();
+        let canonical_root=intro_root.canonicalize().unwrap();
         assert_eq!(project_intro_folder(&desktop,"CYN").unwrap(),Some(expected.clone()));
+        assert_eq!(project_intro_folder(&desktop,"cyN").unwrap(),Some(expected.clone()));
         assert_eq!(project_intro_folder(&desktop,"Another Project").unwrap(),None);
+        assert!(!is_project_intro_path(&canonical_root));
         assert!(is_project_intro_path(&expected));
         assert!(!is_project_intro_path(&desktop.join("Scene builder").join("clips")));
+        fs::write(cyn.join("test.mp4"),b"fixture").unwrap();
+        assert!(project_intro_available_in_root(&canonical_root,"cyn"));
+        assert!(!project_intro_available_in_root(&canonical_root,"another project"));
+        assert!(load_project_intro_from_root(&canonical_root,"another project",ProjectIntroSettings::default()).unwrap().is_none());
         fs::remove_dir_all(desktop).unwrap();
     }
     #[test]
     fn project_intro_audio_tracks_and_main_narration_are_offset_without_truncation() {
         let root=std::env::temp_dir().join(format!("c-builder-intro-native-{}",random_seed()));
         fs::create_dir_all(&root).unwrap();
-        let video=root.join("intro clips.mp4");
+        let video=root.join("test.mp4");
         let intro_voice=root.join("intro narration.mp3");
         let music=root.join("intro music.mp3");
         let body=root.join("body.jpg");
@@ -1430,7 +1968,8 @@ mod tests {
         for path in [&video,&intro_voice,&music,&body,&narration] {fs::write(path,b"fixture").unwrap();}
         let intro=ProjectIntro {
             folder:root.canonicalize().unwrap().to_string_lossy().into_owned(),
-            video:fixture_asset(&video,"video",Some(15.0),true),
+            clips:vec![ProjectIntroClip{asset:fixture_asset(&video,"video",Some(15.0),true),source_start:0.0,duration:15.0,speed:1.0}],
+            duration:15.0,automatic_duration:15.0,
             narration:Some(fixture_audio(&intro_voice,8.0)),
             music:Some(fixture_audio(&music,30.0)),
         };
@@ -1451,14 +1990,15 @@ mod tests {
     fn project_intro_without_narration_keeps_video_audio_and_music_confined_to_intro() {
         let root=std::env::temp_dir().join(format!("c-builder-intro-audio-{}",random_seed()));
         fs::create_dir_all(&root).unwrap();
-        let video=root.join("intro clips.mp4");
+        let video=root.join("test.mp4");
         let music=root.join("intro music.mp3");
         let body=root.join("body.jpg");
         let narration=root.join("main narration.mp3");
         for path in [&video,&music,&body,&narration] {fs::write(path,b"fixture").unwrap();}
         let intro=ProjectIntro {
             folder:root.canonicalize().unwrap().to_string_lossy().into_owned(),
-            video:fixture_asset(&video,"video",Some(15.0),true),narration:None,
+            clips:vec![ProjectIntroClip{asset:fixture_asset(&video,"video",Some(15.0),true),source_start:0.0,duration:15.0,speed:1.0}],
+            duration:15.0,automatic_duration:15.0,narration:None,
             music:Some(fixture_audio(&music,30.0)),
         };
         let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,trim_us:0}];
@@ -1474,13 +2014,14 @@ mod tests {
     fn project_intro_video_only_keeps_its_original_audio_enabled() {
         let root=std::env::temp_dir().join(format!("c-builder-intro-video-{}",random_seed()));
         fs::create_dir_all(&root).unwrap();
-        let video=root.join("intro clips.mp4");
+        let video=root.join("test.mp4");
         let body=root.join("body.jpg");
         let narration=root.join("main narration.mp3");
         for path in [&video,&body,&narration] {fs::write(path,b"fixture").unwrap();}
         let intro=ProjectIntro {
             folder:root.canonicalize().unwrap().to_string_lossy().into_owned(),
-            video:fixture_asset(&video,"video",Some(15.0),true),narration:None,music:None,
+            clips:vec![ProjectIntroClip{asset:fixture_asset(&video,"video",Some(15.0),true),source_start:0.0,duration:15.0,speed:1.0}],
+            duration:15.0,automatic_duration:15.0,narration:None,music:None,
         };
         let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,trim_us:0}];
         let project=build_native_project_with_intro(&shots,&narration,10.0,"CYN",None,Some(&intro)).unwrap();
@@ -1517,6 +2058,23 @@ mod tests {
         p.seed+=1;
         assert_ne!(key,preview_plan_key(&assets,None,60.,"voice.wav","","",&p));
     }
+    #[test]
+    fn intro_automatically_uses_available_groups_when_no_saved_selection_exists() {
+        let normal=image("body");
+        let mut first=intro_video("intro-a",20.0);
+        first.keyword="Opening".into();
+        let mut second=intro_video("intro-b",20.0);
+        second.keyword="Closing".into();
+        let mut profile=Profile::default();
+        profile.video_intro_seconds=5;
+        let result=plan_profile_with_intro(&[normal],Some(&[first.clone(),second.clone()]),30.0,"","",&profile);
+        assert!(result.is_ok());
+        let (shots,_)=result.unwrap();
+        let intro_shots=shots.iter().filter(|shot|shot.start_us<5_000_000).collect::<Vec<_>>();
+        assert!(!intro_shots.is_empty());
+        assert!(intro_shots.iter().all(|shot|shot.asset.path==first.path||shot.asset.path==second.path));
+    }
+
     #[test]
     fn intro_keyword_budget_uses_only_selected_dedicated_clips(){
         use concat_project::planning::{KeywordSelection,Profile};
@@ -1662,6 +2220,72 @@ mod tests {
         assert_eq!(rows["Eagles"],KeywordSelection{selected:true,weight:65});
         assert_eq!(rows["Chiefs"],KeywordSelection{selected:false,weight:0});
     }
+
+    #[test]
+    fn same_library_refresh_reapplies_narration_matches_and_preserves_manual_weights() {
+        use concat_project::planning::{KeywordSelection, Profile};
+
+        let analysis = crate::c_builder_intelligence::NarrationAnalysis {
+            segments:vec![crate::c_builder_intelligence::TranscriptSegment {
+                id:"s1".into(), has_source_id:true, start_us:0, end_us:10_000_000,
+                text:"Eagles and Packers".into(),
+            }],
+            context:String::new(), signature:"same-library-refresh".into(), has_segment_ids:true,
+        };
+        let mut eagles = image("eagles");
+        eagles.keyword = "Eagles".into();
+        let mut state = State {
+            assets:vec![eagles.clone()],
+            narration_analysis:Some(analysis),
+            ..Default::default()
+        };
+
+        assert_eq!(state.apply_narration_intelligence().unwrap(), 1);
+        state.manual_image_overrides = BTreeMap::from([
+            ("Eagles".into(), KeywordSelection { selected:true, weight:60 }),
+        ]);
+        let mut packers = image("packers");
+        packers.keyword = "Packers".into();
+        state.assets = vec![eagles, packers];
+
+        // A completed first pass must not suppress a refresh of the same folder.
+        assert_eq!(state.apply_narration_intelligence().unwrap(), 0);
+        state.invalidate_narration_matching();
+        assert_eq!(state.apply_narration_intelligence().unwrap(), 2);
+
+        let profile = Profile::from_json(&state.profile_json).unwrap();
+        let selection = profile.media_selection.unwrap();
+        assert_eq!(selection.images["Eagles"], KeywordSelection { selected:true, weight:60 });
+        assert_eq!(selection.images["Packers"], KeywordSelection { selected:true, weight:40 });
+    }
+
+
+    #[test]
+    fn precomputed_narration_alignment_applies_without_reparsing_json() {
+        let mut eagles = image("eagles");
+        eagles.keyword = "Eagles".into();
+        let mut state = State {
+            assets:vec![eagles],
+            ..Default::default()
+        };
+        let alignment = crate::c_builder_intelligence::KeywordAlignment {
+            segments:vec![crate::c_builder_intelligence::SegmentKeywords {
+                start_us:0, end_us:5_000_000,
+                groups:BTreeSet::from(["Eagles".to_owned()]),
+            }],
+            image_scores:BTreeMap::from([("Eagles".to_owned(), 1)]),
+            video_scores:BTreeMap::new(),
+            matched_groups:1,
+        };
+
+        assert_eq!(state.apply_narration_alignment(alignment).unwrap(), 1);
+        let profile = concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        let selection = profile.media_selection.unwrap();
+        assert_eq!(selection.images["Eagles"].weight, 100);
+        assert!(state.auto_selection_applied);
+        assert!(state.narration_alignment.is_some());
+    }
+
     #[test]
     fn keyword_suffixes_preserve_base() {
         assert_eq!(keyword(Path::new("Alex Eala_001.jpg")), "Alex Eala");
@@ -1888,7 +2512,16 @@ mod tests {
 pub struct State {
     pub project_name:String,
     pub project_intro_available:bool,
+    /// Saved project-intro clip range and automatic/manual total duration.
+    pub intro_settings:ProjectIntroSettings,
+    pub intro_settings_saved:bool,
+    /// Refreshed from the project's intro narration and discovered video clips.
+    pub project_intro_narration_duration:f64,
+    pub project_intro_auto_duration:f64,
+    pub project_intro_clip_count:usize,
     pub name_overridden:bool,
+    /// The compact autosave confirmation shown beside the project-name field.
+    pub name_save_status:String,
     pub auto_name:String,
     pub folder: String,
     pub assets: Vec<Asset>,
@@ -1901,11 +2534,14 @@ pub struct State {
     pub intro_scan_done:usize,
     pub intro_scan_total:usize,
     pub intro_scanning:bool,
-    pub remembered_intro_weights:BTreeMap<String,u32>,
     pub keyword_summary: String,
     pub narration: String,
     pub duration: Option<f64>,
     pub status: String,
+    /// Visible phase of the most recent C Builder generation.
+    pub generation_stage: String,
+    /// Zero-based active phase: planning, assembly, archival, then complete.
+    pub generation_step: i32,
     pub scanning: bool,
     pub scan_done: usize,
     pub scan_total: usize,
@@ -1919,6 +2555,10 @@ pub struct State {
     /// Explicit user edits take precedence over every narration-derived refresh.
     pub manual_image_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
     pub manual_video_overrides: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    /// Cross-project preferences learned from explicit user corrections.
+    pub learned_image_rules: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    pub learned_video_rules: BTreeMap<String, concat_project::planning::KeywordSelection>,
+    pub learned_videos_enabled: Option<bool>,
     /// Explicit video-enable preference; None means infer from available matches.
     pub manual_videos_enabled: Option<bool>,
     pub preview: String,
@@ -1932,6 +2572,10 @@ pub struct State {
     pub auto_selection_applied: bool,
     /// C Builder's new-project background music controls.
     pub music_settings: BackgroundMusicSettings,
+    /// Whether the current Timeline Planning values were persisted successfully.
+    pub planning_settings_saved: bool,
+    /// Whether the current background music values were persisted successfully.
+    pub music_settings_saved: bool,
 }
 fn merge_manual_keyword_overrides(
     automatic:&mut BTreeMap<String,concat_project::planning::KeywordSelection>,
@@ -1964,6 +2608,68 @@ fn merge_manual_keyword_overrides(
         automatic.insert(keyword,KeywordSelection{selected:true,weight});
     }
     Ok(())
+}
+
+/// Canonical key for cross-project learning: case and punctuation changes
+/// should not split the same named media group into separate preferences.
+pub fn learned_keyword_key(value:&str)->String{
+    let mut output=String::new();
+    let mut pending_space=false;
+    for character in value.chars().flat_map(char::to_lowercase){
+        if character.is_alphanumeric(){
+            if pending_space&&!output.is_empty(){output.push(' ');}
+            output.push(character);
+            pending_space=false;
+        }else if !output.is_empty(){
+            pending_space=true;
+        }
+    }
+    if output.is_empty(){value.trim().to_lowercase()}else{output}
+}
+
+/// Fit cross-project learned weights to a bounded share of the current
+/// library's budget. The remaining share stays available for newly encountered
+/// groups, while current-project manual edits are applied afterward at full priority.
+fn learned_rules_for_library(
+    rules:&BTreeMap<String,concat_project::planning::KeywordSelection>,
+    available:&BTreeSet<String>,
+    budget:u32,
+)->BTreeMap<String,concat_project::planning::KeywordSelection>{
+    use concat_project::planning::KeywordSelection;
+    let mut available_by_key=BTreeMap::<String,Vec<String>>::new();
+    for keyword in available {
+        available_by_key.entry(learned_keyword_key(keyword)).or_default().push(keyword.clone());
+    }
+    let mut applicable=BTreeMap::new();
+    for (keyword,row) in rules {
+        if let Some(actuals)=available_by_key.get(&learned_keyword_key(keyword)) {
+            let count=actuals.len() as u32;
+            let base=row.weight/count.max(1);
+            let remainder=row.weight%count.max(1);
+            for (index,actual) in actuals.iter().enumerate() {
+                applicable.insert(actual.clone(),concat_project::planning::KeywordSelection {
+                    selected:row.selected,
+                    weight:if row.selected {base+(((index as u32)<remainder) as u32)} else {0},
+                });
+            }
+        }
+    }
+    let total:u128=applicable.values().filter(|row|row.selected)
+        .map(|row|row.weight as u128).sum();
+    if total<=budget as u128 || total==0{return applicable;}
+    let mut shares=applicable.iter().filter(|(_,row)|row.selected&&row.weight>0)
+        .map(|(keyword,row)|{
+            let numerator=budget as u128*row.weight as u128;
+            (keyword.clone(),(numerator/total) as u32,numerator%total)
+        }).collect::<Vec<_>>();
+    let allocated:u32=shares.iter().map(|row|row.1).sum();
+    let mut order=(0..shares.len()).collect::<Vec<_>>();
+    order.sort_by(|a,b|shares[*b].2.cmp(&shares[*a].2).then_with(||shares[*a].0.cmp(&shares[*b].0)));
+    for index in order.into_iter().take((budget-allocated) as usize){shares[index].1+=1;}
+    for (keyword,weight,_) in shares {
+        applicable.insert(keyword,KeywordSelection{selected:true,weight});
+    }
+    applicable
 }
 
 impl State {
@@ -2029,9 +2735,21 @@ impl State {
     pub fn remember_manual_selection(&mut self, selection: &concat_project::planning::MediaSelection) {
         let mut selection = selection.clone();
         selection.normalize();
-        self.manual_image_overrides = selection.images;
-        self.manual_video_overrides = selection.videos;
+        self.manual_image_overrides = selection.images.clone();
+        self.manual_video_overrides = selection.videos.clone();
+        self.learned_image_rules.extend(selection.images.into_iter()
+            .map(|(keyword,row)|(learned_keyword_key(&keyword),row)));
+        self.learned_video_rules.extend(selection.videos.into_iter()
+            .map(|(keyword,row)|(learned_keyword_key(&keyword),row)));
         self.manual_videos_enabled = Some(selection.videos_enabled);
+        self.learned_videos_enabled = Some(selection.videos_enabled);
+    }
+
+    /// A media-library scan can change available groups even when its folder
+    /// path is unchanged. Recompute narration matches without clearing manual edits.
+    pub fn invalidate_narration_matching(&mut self) {
+        self.auto_selection_applied = false;
+        self.narration_alignment = None;
     }
 
     pub fn apply_intro_report(&mut self, report: ScanReport) {
@@ -2043,7 +2761,6 @@ impl State {
         self.intro_status = format!("Intro library ready: {} videos; {} probed, {} cached, {} errors", report.videos(), report.probed, report.reused, report.failures.len());
         self.intro_scan_done = report.assets.len() + report.failures.len();
         self.intro_scan_total = self.intro_scan_done;
-        self.intro_folder = report.root.to_string_lossy().into_owned();
         self.intro_probed = report.probed;
         self.intro_reused = report.reused;
         self.intro_assets = report.assets;
@@ -2053,22 +2770,21 @@ impl State {
         weights.get(keyword).copied().unwrap_or(0)
     }
 
-    /// Apply the narration-derived initial selection once media groups are known.
-    /// Later manual checkbox/slider edits are never overwritten by background work.
-    pub fn apply_narration_intelligence(&mut self) -> Result<usize, String> {
+    /// Apply a precomputed narration alignment. Fuzzy matching is performed by
+    /// the caller's background worker; this method only merges selections and updates UI state.
+    pub fn apply_narration_alignment(
+        &mut self,
+        alignment: crate::c_builder_intelligence::KeywordAlignment,
+    ) -> Result<usize, String> {
         if self.auto_selection_applied || self.assets.is_empty() {
             return Ok(0);
         }
-        let Some(analysis) = self.narration_analysis.as_ref() else {
-            return Ok(0);
-        };
-        let alignment = crate::c_builder_intelligence::match_assets(analysis, &self.assets);
         let current = if self.profile_json.trim().is_empty() {
             concat_project::planning::Profile::default()
         } else {
             concat_project::planning::Profile::from_json(&self.profile_json)?
         };
-        let videos_enabled = self.manual_videos_enabled.unwrap_or_else(|| {
+        let videos_enabled = self.manual_videos_enabled.or(self.learned_videos_enabled).unwrap_or_else(|| {
             current.media_selection.as_ref()
                 .filter(|selection| !selection.videos.is_empty())
                 .map_or(!alignment.video_scores.is_empty(), |selection| selection.videos_enabled)
@@ -2079,6 +2795,12 @@ impl State {
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
         let available_videos=self.assets.iter().filter(|asset|asset.kind=="video")
             .map(|asset|asset.keyword.clone()).collect::<BTreeSet<_>>();
+        // Learned preferences seed future projects; corrections made in the
+        // current project take precedence over those long-term defaults.
+        let learned_images=learned_rules_for_library(&self.learned_image_rules,&available_images,70);
+        let learned_videos=learned_rules_for_library(&self.learned_video_rules,&available_videos,70);
+        merge_manual_keyword_overrides(&mut selection.images,&learned_images,&available_images)?;
+        merge_manual_keyword_overrides(&mut selection.videos,&learned_videos,&available_videos)?;
         merge_manual_keyword_overrides(&mut selection.images,&self.manual_image_overrides,&available_images)?;
         merge_manual_keyword_overrides(&mut selection.videos,&self.manual_video_overrides,&available_videos)?;
         let matched = alignment.matched_groups;
@@ -2092,6 +2814,19 @@ impl State {
         self.preview_shots.clear();
         self.preview_plan_key.clear();
         Ok(matched)
+    }
+
+    /// Synchronous convenience wrapper for tests and non-UI callers. GUI
+    /// selection flows should precompute alignment on a worker and call the method above.
+    pub fn apply_narration_intelligence(&mut self) -> Result<usize, String> {
+        if self.auto_selection_applied || self.assets.is_empty() {
+            return Ok(0);
+        }
+        let Some(analysis) = self.narration_analysis.as_ref() else {
+            return Ok(0);
+        };
+        let alignment = crate::c_builder_intelligence::match_assets(analysis, &self.assets);
+        self.apply_narration_alignment(alignment)
     }
 
     pub fn forget_keyword_weight(&mut self, video: bool, keyword: &str) {
@@ -2114,12 +2849,6 @@ impl State {
         }
         for (keyword, row) in &selection.videos {
             self.remembered_video_weights.insert(keyword.clone(), row.weight);
-        }
-        if let Some(intro)=profile.intro_selection.as_mut() {
-            intro.normalize();
-            for (keyword,row) in &intro.videos {
-                self.remembered_intro_weights.insert(keyword.clone(),row.weight);
-            }
         }
         self.profile_json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
         self.preview_shots.clear();

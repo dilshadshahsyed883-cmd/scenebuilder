@@ -7,8 +7,10 @@ import { Param, ParamFormat } from "../inspector/controls.slint";
 
 component CField inherits Rectangle {
     in property <string> placeholder;
+    in property <bool> field-enabled: true;
     in-out property <string> value;
     callback edited(value:string);
+    callback committed(value:string);
     height: 32px;
     border-radius: Theme.r;
     border-width: 1px;
@@ -20,10 +22,13 @@ component CField inherits Rectangle {
         width: parent.width - 16px;
         height: self.preferred-height;
         single-line: true;
+        enabled: root.field-enabled;
         color: Theme.fg;
         font-size: Theme.fs;
         text <=> root.value;
         edited=>{root.edited(self.text);}
+        accepted=>{root.committed(self.text);}
+        changed has-focus => { if (!self.has-focus) { root.committed(self.text); } }
     }
     if root.value == "" && !input.has-focus: Text {
         x: 8px;
@@ -37,30 +42,17 @@ component CField inherits Rectangle {
 
 component TuneField inherits VerticalLayout {
     in property <string> caption;
+    in property <bool> field-enabled: true;
     in-out property <string> value;
+    callback committed(value:string);
     spacing: 3px;
     Text { text: root.caption; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-    CField { value <=> root.value; }
+    CField { field-enabled:root.field-enabled; value <=> root.value; committed(value)=>{root.committed(value);} }
 }
 
 export component CBuilderPane inherits VerticalLayout {
     in property <string> media-folder;
-    in property <string> intro-folder;
     in property <int> intro-count;
-    in property <int> intro-probed;
-    in property <int> intro-reused;
-    in property <string> intro-summary;
-    in property <string> intro-status;
-    in property <int> intro-scan-done;
-    in property <int> intro-scan-total;
-    in property <bool> intro-scanning;
-    in property <[CBuilderKeywordData]> intro-keywords;
-    in property <string> intro-selection-summary;
-    callback import-intro-folder();
-    callback refresh-intro-folder();
-    callback clear-intro-folder();
-    callback intro-keyword-changed(json:string,keyword:string,selected:bool,weight:int);
-    callback equalize-intro-keywords(json:string);
     in property <string> narration;
     in property <string> status;
     in property <string> keywords;
@@ -73,9 +65,27 @@ export component CBuilderPane inherits VerticalLayout {
     in property <bool> busy;
     in property <bool> generating;
     in property <string> profile;
+    in property <bool> planning-saved:false;
+    in property <bool> music-saved:false;
     in property <float> plan-opening:65;
     in property <float> plan-closing:5;
     in property <float> plan-intro:0;
+    in property <bool> intro-automatic-duration:true;
+    in property <string> intro-manual-duration:"0";
+    in property <string> intro-min-clip-seconds:"2";
+    in property <string> intro-max-clip-seconds:"4";
+    in property <float> intro-narration-duration:0;
+    in property <float> intro-auto-duration:0;
+    in property <bool> intro-settings-saved:true;
+    property <bool> tune-intro-automatic:root.intro-automatic-duration;
+    property <string> tune-intro-manual:root.intro-manual-duration;
+    property <string> tune-intro-min:root.intro-min-clip-seconds;
+    property <string> tune-intro-max:root.intro-max-clip-seconds;
+    changed intro-automatic-duration => { root.tune-intro-automatic = root.intro-automatic-duration; }
+    changed intro-manual-duration => { root.tune-intro-manual = root.intro-manual-duration; }
+    changed intro-min-clip-seconds => { root.tune-intro-min = root.intro-min-clip-seconds; }
+    changed intro-max-clip-seconds => { root.tune-intro-max = root.intro-max-clip-seconds; }
+    callback intro-settings-changed(automatic:bool, manual:string, minimum:string, maximum:string);
     property <float> intro-max: Math.floor(root.narration-duration / 3);
     property <float> tune-intro: Math.min(root.plan-intro, root.intro-max);
     changed plan-intro => { root.tune-intro = Math.min(root.plan-intro,root.intro-max); }
@@ -146,11 +156,22 @@ export component CBuilderPane inherits VerticalLayout {
     in-out property <int> page: 0;
     in property <string> project-name;
     in property <bool> project-intro-available;
-    in property <bool> name-overridden;
+    in property <string> name-save-status;
     in property <string> name-preview;
     in property <bool> can-generate: true;
+    in property <bool> used-pending;
+    in property <bool> readiness-name;
+    in property <bool> readiness-narration;
+    in property <bool> readiness-media;
+    in property <bool> readiness-selection;
+    in property <bool> readiness-planning;
+    in property <bool> readiness-output;
+    in property <int> readiness-intro;
+    in property <int> readiness-music;
+    in property <bool> readiness-ready;
+    in property <bool> readiness-pending;
+    in property <string> readiness-message;
     callback project-name-edited(value:string);
-    callback reset-project-name();
     property <string> edited-name: root.project-name;
     changed project-name=>{root.edited-name=root.project-name;}
     property <string> images-weights: "";
@@ -163,68 +184,30 @@ export component CBuilderPane inherits VerticalLayout {
     if root.page == 0: VerticalLayout {
         spacing: 10px;
         alignment: start;
-        // Shared rows keep corresponding controls aligned even when one
-        // library has a longer path, more groups or wrapped status text.
+        // Keep the main media-library controls aligned while paths and status text wrap.
         GridLayout {
-            spacing-horizontal: 16px;
             spacing-vertical: 10px;
             Text { row:0; col:0; horizontal-stretch:1; text:"Media Library"; color:Theme.fg; font-size:Theme.fs-lg; font-weight:Theme.weight-title; vertical-alignment:top; }
-            Rectangle { row:0; col:1; rowspan:9; width:1px; background:Theme.line; }
-            Text { row:0; col:2; horizontal-stretch:1; text:"Intro Clips Library"; color:Theme.fg; font-size:Theme.fs-lg; font-weight:Theme.weight-title; vertical-alignment:top; }
             HorizontalLayout {
                 row:1; col:0; spacing:6px;
                 Button { label:"Import Folder"; enabled:!root.busy; clicked=>{root.import-folder();} }
                 Button { label:"Refresh"; enabled:!root.busy && root.media-folder!=""; clicked=>{root.refresh-folder();} }
-            }
-            HorizontalLayout {
-                row:1; col:2; spacing:6px;
-                Button { label:"Import Folder"; enabled:!root.busy; clicked=>{root.import-intro-folder();} }
-                Button { label:"Refresh"; enabled:!root.busy && root.intro-folder!=""; clicked=>{root.refresh-intro-folder();} }
-                Button { label:"Clear"; enabled:!root.busy && root.intro-folder!=""; clicked=>{root.clear-intro-folder();} }
             }
             Text {
                 row:2; col:0; vertical-alignment:top;
                 text:root.media-folder==""?"Choose a media folder. Successful generation moves consumed media into used/Project Name/.":root.media-folder;
                 color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
             }
-            Text {
-                row:2; col:2; vertical-alignment:top;
-                text:root.intro-folder==""?"Optional intro-only folder. Otherwise normal media supplies the intro.":root.intro-folder;
-                color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
-            }
             Text { row:3; col:0; vertical-alignment:top; text:"Images: \{root.image-count}     Videos: \{root.video-count}"; color:Theme.fg; font-size:Theme.fs; }
-            Text { row:3; col:2; vertical-alignment:top; text:"Videos: "+root.intro-count; color:Theme.fg; font-size:Theme.fs; }
             Text { row:4; col:0; vertical-alignment:top; text:"New/changed probed: \{root.cache-probed}     Reused from cache: \{root.cache-reused}"; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
-            Text { row:4; col:2; vertical-alignment:top; text:"New/changed probed: "+root.intro-probed+"    Reused from cache: "+root.intro-reused; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
             Rectangle {
                 row:5; col:0; height:8px; border-radius:4px; background:Theme.field;
                 Rectangle { width:parent.width*(root.scan-total>0?Math.min(1.0,root.scan-done*1.0/root.scan-total):0.0); height:parent.height; border-radius:4px; background:Theme.accent; }
             }
-            Rectangle {
-                row:5; col:2; height:8px; border-radius:4px; background:Theme.field;
-                Rectangle { width:parent.width*(root.intro-scan-total>0?Math.min(1.0,root.intro-scan-done*1.0/root.intro-scan-total):0.0); height:parent.height; border-radius:4px; background:Theme.accent; }
-            }
             Text {
                 row:6; col:0; vertical-alignment:top;
-                text:root.busy&&!root.generating&&!root.intro-scanning?"Scanning media: \{root.scan-done} / \{root.scan-total}":root.status;
+                text:root.busy&&!root.generating&&root.scan-total>root.scan-done?"Scanning media: \{root.scan-done} / \{root.scan-total}":root.status;
                 color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
-            }
-            Text {
-                row:6; col:2; vertical-alignment:top;
-                text:root.intro-scanning?"Scanning intro videos: \{root.intro-scan-done} / \{root.intro-scan-total}":root.intro-status;
-                color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
-            }
-            Text { row:7; col:0; vertical-alignment:top; text:"Keyword groups"; color:Theme.fg; font-weight:Theme.weight-title; }
-            Text { row:7; col:2; vertical-alignment:top; text:"Keyword groups"; color:Theme.fg; font-weight:Theme.weight-title; }
-            Text {
-                row:8; col:0; vertical-alignment:top;
-                text:root.keywords==""?"Import a folder to view image/video groups.":root.keywords;
-                color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
-            }
-            VerticalLayout {
-                row:8; col:2; alignment:start; spacing:10px;
-                Text { text:root.intro-summary==""?"Import a folder to view intro video groups.":root.intro-summary; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
-                Text { text:"Consumed intro clips move into this library's used/Project Name/."; color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap; }
             }
         }
         Text {
@@ -234,9 +217,6 @@ export component CBuilderPane inherits VerticalLayout {
     }
     if root.page == 2: CBuilderSelectionPanel {
         images: root.image-keywords; videos: root.video-keywords; videos-enabled: root.videos-enabled;
-        intro-configured:root.intro-folder!="";intro-videos:root.intro-keywords;intro-summary:root.intro-selection-summary;
-        intro-changed(keyword,selected,weight)=>{root.intro-keyword-changed(root.edited-profile,keyword,selected,weight);}
-        equalize-intro=>{root.equalize-intro-keywords(root.edited-profile);}
         overall-video-ratio:root.overall-video-ratio; ratio-changed(value)=>{root.ratio-changed(value);}
         busy: root.busy; image-summary: root.image-selection-summary; video-summary: root.video-selection-summary;
         changed(video, keyword, selected, weight) => { root.keyword-changed(root.edited-profile, video, keyword, selected, weight); }
@@ -253,76 +233,165 @@ export component CBuilderPane inherits VerticalLayout {
             Button { label: "Select Audio"; enabled: !root.busy; clicked => { root.choose-narration(); } }
             Text { text: "Duration: \{Math.round(root.narration-duration * 100) / 100}s";
                 color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; }
-            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text { text: "Project name"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    CField { horizontal-stretch: 1; max-width: 520px; value <=> root.edited-name; placeholder: "From narration"; edited(value)=>{root.project-name-edited(value);} }
+                    if root.name-save-status != "": Text {
+                        text: root.name-save-status;
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Button { label: "Media Selection"; enabled: !root.busy; clicked => { root.page = 2; } }
         }
         Text { text: root.narration == "" ? "Select an MP3/WAV narration." : root.narration;
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-        Text { text: "Project name"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-        CField { max-width: 520px; value <=> root.edited-name; placeholder: "From narration"; edited(value)=>{root.project-name-edited(value);} }
-        HorizontalLayout {
-            spacing: 8px;
-            Button { label: "Use Audio Name"; enabled: !root.busy && root.narration != ""; clicked => { root.reset-project-name(); } }
-            Button { label: "Media Selection"; enabled: !root.busy; clicked => { root.page = 2; } }
-            Rectangle { horizontal-stretch: 1; }
-        }
         Text { text: root.name-preview; color: Theme.fg-muted; wrap: word-wrap; font-size: Theme.fs-sm; }
 
+        Rectangle { height: 1px; background: Theme.line; }
+        Text { text: "Project Intro"; color: Theme.fg; font-weight: Theme.weight-title; }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                label: root.tune-intro-automatic ? "Duration: Automatic" : "Duration: Manual";
+                enabled: !root.busy;
+                clicked => {
+                    root.tune-intro-automatic = !root.tune-intro-automatic;
+                    root.intro-settings-changed(root.tune-intro-automatic, root.tune-intro-manual,
+                        root.tune-intro-min, root.tune-intro-max);
+                }
+            }
+            Text {
+                text: root.project-intro-available
+                    ? "Intro narration: \{Math.round(root.intro-narration-duration*100)/100}s · Automatic total: \{Math.round(root.intro-auto-duration*100)/100}s"
+                    : "No valid clips in this project's intro folder; intro is off.";
+                color: Theme.fg-muted; font-size: Theme.fs-sm; vertical-alignment: center; wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            TuneField {
+                max-width: 170px; caption: "Video min duration (s)"; value <=> root.tune-intro-min; field-enabled:!root.busy;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
+            }
+            TuneField {
+                max-width: 170px; caption: "Video max duration (s)"; value <=> root.tune-intro-max; field-enabled:!root.busy;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
+            }
+            TuneField {
+                max-width: 190px; caption: "Total intro duration (s)"; value <=> root.tune-intro-manual;
+                field-enabled:!root.busy && !root.tune-intro-automatic;
+                committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,value,root.tune-intro-min,root.tune-intro-max);}
+            }
+            Text { text:root.intro-settings-saved?"Saved":""; color:Theme.fg-muted; font-size:Theme.fs-sm; vertical-alignment:center; }
+            Rectangle { horizontal-stretch:1; }
+        }
+        Text {
+            text: "This project intro plays before the main narration. Automatic duration follows intro narration when present; otherwise it uses the available clips. Manual duration cannot be shorter than narration. The planner uses as many eligible clips as fit the configured minimum and maximum; short footage is slowed down when needed. If the entire intro is shorter than the minimum, one segment preserves the exact narration duration.";
+            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+        }
         Rectangle { height: 1px; background: Theme.line; }
         Text { text: "Timeline Planning"; color: Theme.fg; font-weight: Theme.weight-title; }
         Text { text: "Video distribution across timeline · %"; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 16px;
-            Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; }
-            Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; }
-            Param { label: "Video-only intro (0 = off)"; value <=> root.tune-intro; rail: true; minimum:0; maximum:Math.max(1,root.intro-max); step:1; unit:"s"; fmt:ParamFormat.steps; enabled: !root.busy && root.intro-max > 0; horizontal-stretch:1; }
-        }
-        Text { text: "Shot duration range · seconds"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-        HorizontalLayout {
-            spacing: 8px;
-            TuneField { max-width: 215px; caption: "Image min"; value <=> root.tune-image-min; }
-            TuneField { max-width: 215px; caption: "Image max"; value <=> root.tune-image-max; }
-            TuneField { max-width: 215px; caption: "Video min"; value <=> root.tune-video-min; }
-            TuneField { max-width: 215px; caption: "Video max"; value <=> root.tune-video-max; }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        Text { text: "Humanized sequence · 0 run limit = unlimited"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
-        HorizontalLayout {
-            spacing: 8px;
-            TuneField { max-width: 215px; caption: "Max video run"; value <=> root.tune-max-videos; }
-            TuneField { max-width: 215px; caption: "Max image run"; value <=> root.tune-max-images; }
-            TuneField { max-width: 215px; caption: "Repeat cooldown"; value <=> root.tune-cooldown; }
-            TuneField { max-width: 215px; caption: "Random seed"; value <=> root.tune-seed; }
-            Rectangle { horizontal-stretch: 1; }
+            Param { label: "Opening video %"; value <=> root.tune-opening; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, value, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            Param { label: "Ending video %"; value <=> root.tune-closing; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy; horizontal-stretch:1; changed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, value, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
         }
         HorizontalLayout {
-            spacing: 8px;
-            Button { label: "Apply Planning Settings"; primary: true; enabled: !root.busy;
-                clicked => {
-                    root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro,
+            spacing: 16px;
+            Param {
+                label: "Main narration video-only intro (0 = off)";
+                value <=> root.tune-intro;
+                rail: true;
+                minimum: 0;
+                maximum: Math.max(1, root.intro-max);
+                step: 1;
+                unit: "s";
+                fmt: ParamFormat.steps;
+                enabled: !root.busy && root.intro-count > 0 && root.intro-max > 0;
+                accent-active: root.tune-intro > 0 && root.intro-count > 0;
+                horizontal-stretch: 1;
+                changed(value) => {
+                    root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, value,
                         root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max,
                         root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed);
                 }
             }
-            Rectangle { horizontal-stretch: 1; }
         }
-        Text { text: "Apply settings before previewing. Applied settings are remembered; overall video ratio and keyword shares are controlled from Media Selection.";
-            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
-
-        Rectangle { height: 1px; background: Theme.line; }
-        Text { text: "Background Music"; color: Theme.fg; font-weight: Theme.weight-title; }
         HorizontalLayout {
             spacing: 10px;
-            Button { label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
-                enabled: !root.busy; clicked => { root.tune-music-enabled = !root.tune-music-enabled; } }
-            Param { label: "Normal volume"; value <=> root.tune-music-normal; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; }
-            Param { label: "During supporting clips"; value <=> root.tune-music-supporting; rail: true; minimum:0; maximum:100; step:1; unit:"%"; fmt:ParamFormat.steps; enabled: !root.busy && root.tune-music-enabled; horizontal-stretch:1; }
+            Text {
+                text: "Background Music";
+                color: Theme.fg;
+                font-weight: Theme.weight-title;
+                vertical-alignment: center;
+            }
+            Button {
+                label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled";
+                primary: root.tune-music-enabled;
+                enabled: !root.busy;
+                clicked => {
+                    root.tune-music-enabled = !root.tune-music-enabled;
+                    root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, root.tune-music-supporting);
+                }
+            }
+            Param {
+                label: "Normal volume";
+                value <=> root.tune-music-normal;
+                rail: true; minimum: 0; maximum: 100; step: 1; unit: "%"; fmt: ParamFormat.steps;
+                enabled: !root.busy && root.tune-music-enabled;
+                horizontal-stretch: 1;
+                changed(value) => { root.music-settings-changed(root.tune-music-enabled, value, root.tune-music-supporting); }
+            }
+            Param {
+                label: "During supporting clips";
+                value <=> root.tune-music-supporting;
+                rail: true; minimum: 0; maximum: 100; step: 1; unit: "%"; fmt: ParamFormat.steps;
+                enabled: !root.busy && root.tune-music-enabled;
+                horizontal-stretch: 1;
+                changed(value) => { root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, value); }
+            }
+            Text {
+                text: root.music-saved ? "Saved" : "";
+                color: Theme.fg-muted;
+                font-size: Theme.fs-sm;
+                vertical-alignment: center;
+            }
         }
+        Text {
+            text: "One shared music.mp3 is loaded automatically from Scene builder/music. Ducking transitions are automatic.";
+            color: Theme.fg-muted;
+            font-size: Theme.fs-sm;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+
+        Text { text: "Shot duration range · seconds    |    Humanized sequence · 0 run limit = unlimited"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
         HorizontalLayout {
-            Button { label: "Apply Music Settings"; enabled: !root.busy;
-                clicked => { root.music-settings-changed(root.tune-music-enabled, root.tune-music-normal, root.tune-music-supporting); } }
+            spacing: 8px;
+            TuneField { max-width: 215px; caption: "Image min"; value <=> root.tune-image-min; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, value, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Image max"; value <=> root.tune-image-max; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, value, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Video min"; value <=> root.tune-video-min; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, value, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Video max"; value <=> root.tune-video-max; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, value, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Max video run"; value <=> root.tune-max-videos; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, value, root.tune-max-images, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Max image run"; value <=> root.tune-max-images; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, value, root.tune-cooldown, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Repeat cooldown"; value <=> root.tune-cooldown; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, value, root.tune-seed); } }
+            TuneField { max-width: 215px; caption: "Random seed"; value <=> root.tune-seed; committed(value) => { root.tune-profile(root.edited-profile, root.tune-opening, root.tune-closing, root.tune-intro, root.tune-image-min, root.tune-image-max, root.tune-video-min, root.tune-video-max, root.tune-max-videos, root.tune-max-images, root.tune-cooldown, value); } }
             Rectangle { horizontal-stretch: 1; }
         }
-        Text { text: "One shared music.mp3 is loaded automatically from Scene builder/music. Ducking transitions are automatic.";
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: root.planning-saved ? "Saved" : ""; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Text { text: "Planning settings save automatically. Overall video ratio and keyword shares are controlled from Media Selection.";
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
 
         Rectangle { height: 1px; background: Theme.line; }
@@ -337,11 +406,46 @@ export component CBuilderPane inherits VerticalLayout {
         }
         Text { text: root.preview == "" ? "Preview a deterministic plan before generating." : root.preview;
             color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+        if !root.generating: VerticalLayout {
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 11px;
+                Text { text: root.readiness-name ? "✓ Name" : "✕ Name"; color: root.readiness-name ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-narration ? "✓ Narration" : "✕ Narration"; color: root.readiness-narration ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.busy && !root.generating ? "◷ Media" : root.readiness-media ? "✓ Media" : "✕ Media"; color: root.busy && !root.generating ? "#D9A441" : root.readiness-media ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-pending && !root.readiness-selection ? "◷ Selection" : root.readiness-selection ? "✓ Selection" : "✕ Selection"; color: root.readiness-pending && !root.readiness-selection ? "#D9A441" : root.readiness-selection ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-planning ? "✓ Planning" : "✕ Planning"; color: root.readiness-planning ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-output ? "✓ Output" : "✕ Output"; color: root.readiness-output ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
+                Text {
+                    text: root.readiness-intro == 2 ? "◷ Intro" : root.readiness-intro == 3 ? "✕ Intro" : root.readiness-intro == 1 ? "✓ Intro" : "– Intro Off";
+                    color: root.readiness-intro == 2 ? "#D9A441" : root.readiness-intro == 3 ? Theme.danger : root.readiness-intro == 1 ? "#35C979" : Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                }
+                Text {
+                    text: root.readiness-music == 1 ? "✓ Music" : root.readiness-music == 2 ? "○ Music Optional" : "– Music Off";
+                    color: root.readiness-music == 1 ? "#35C979" : Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.readiness-ready ? "✓ READY" : root.readiness-pending ? "◷ CHECKING" : root.used-pending ? "✕ RETRY ARCHIVE" : "✕ NOT READY";
+                    color: root.readiness-ready ? "#35C979" : root.readiness-pending ? "#D9A441" : Theme.danger;
+                    font-size: Theme.fs-sm;
+                    font-weight: Theme.weight-title;
+                }
+            }
+            if !root.readiness-ready && !root.readiness-pending: Text {
+                text: root.readiness-message;
+                color: Theme.fg-muted;
+                font-size: Theme.fs-sm;
+                wrap: word-wrap;
+            }
+        }
         HorizontalLayout {
             Button {
                 label: "Generate Native Concat Timeline";
                 primary: true;
-                enabled: root.can-generate && !root.busy && (root.image-count + root.video-count) > 0 && root.narration != "";
+                enabled: root.can-generate && root.readiness-ready && !root.busy && (root.image-count + root.video-count) > 0 && root.narration != "";
                 clicked => {
                     root.generate-project(root.edited-name, root.images-weights,
                         root.videos-weights, root.video-coverage, root.edited-profile);

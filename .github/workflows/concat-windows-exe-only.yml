@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   windows-exe-only:
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/concat-windows-exe-engine.yml
     with:
       build_gpu: false

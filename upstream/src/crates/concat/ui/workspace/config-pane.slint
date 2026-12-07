@@ -947,7 +947,8 @@ export component ConfigPane inherits Rectangle {
                 height: 1px;
                 background: Theme.line;
             }
-            if (LibraryFocus.page == 2 || LibraryFocus.page == 9) &&
+            // Keep saved-default controls on Color effects; Particles retain their explicit Apply actions only.
+            if LibraryFocus.page == 2 &&
                 LibraryFocus.selected-id != "" && LibraryFocus.selected-id != "__none_effect__" &&
                 ParticleBulk.draft-id == LibraryFocus.selected-id: EffectDefaultBar { }
                     if LibraryFocus.page == 2 && LibraryFocus.selected-id != "" && LibraryFocus.selected-id != "__none_effect__": Button {

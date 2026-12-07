@@ -97,6 +97,45 @@ pub const OUTPUTS: [(i32, i32); 6] = [
 /// splits both floor at this, as the engine's own `MIN_CLIP_DURATION` does.
 pub const MIN_DURATION: f32 = 1.0 / 60.0;
 
+#[derive(Clone, Debug)]
+pub(crate) struct CBuilderReadiness {
+    pub name: bool,
+    pub narration: bool,
+    pub media: bool,
+    pub selection: bool,
+    pub planning: bool,
+    pub output: bool,
+    /// 0 = off, 1 = ready, 2 = scanning, 3 = invalid selection/configuration.
+    pub intro: i32,
+    /// 0 = off, 1 = available, 2 = missing but optional.
+    pub music: i32,
+    pub pending: bool,
+    pub ready: bool,
+    pub message: String,
+}
+
+fn c_builder_output_folder_available(path: &std::path::Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let mut current = path;
+    loop {
+        match std::fs::metadata(current) {
+            Ok(metadata) => return metadata.is_dir(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let parent = current.parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                if parent == current {
+                    return false;
+                }
+                current = parent;
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 /// The three lane heights, in logical pixels.
 ///
 /// Picture gets the tallest because a filmstrip is the one thing that needs
@@ -663,7 +702,6 @@ pub struct DropPlan {
 pub struct Models {
     pub cb_image_keywords: Rc<VecModel<crate::ui::CBuilderKeywordData>>,
     pub cb_video_keywords: Rc<VecModel<crate::ui::CBuilderKeywordData>>,
-    pub cb_intro_keywords:Rc<VecModel<crate::ui::CBuilderKeywordData>>,
     pub tabs: Rc<VecModel<TimelineTabData>>,
     pub tracks: Rc<VecModel<TrackData>>,
     pub clips: Rc<VecModel<ClipData>>,
@@ -762,7 +800,6 @@ impl Models {
         Self {
             cb_image_keywords: Rc::new(VecModel::default()),
             cb_video_keywords: Rc::new(VecModel::default()),
-            cb_intro_keywords:Rc::new(VecModel::default()),
             tabs: Rc::new(VecModel::default()),
             tracks: Rc::new(VecModel::default()),
             clips: Rc::new(VecModel::default()),
@@ -892,6 +929,8 @@ pub struct Studio {
     pub cb_playback_preview:Option<c_builder_preview::PreviewSession>,
     pub cb_generated_project: String,
     pub cb_output_folder: String,
+    /// Debounced persistence for the C Builder project-name field.
+    cb_name_save_timer: slint::Timer,
     pub c_builder: crate::c_builder::State,
     /// Decoded art by media id, and the ids a worker is decoding for.
     pub peaks: HashMap<String, Arc<Pyramid>>,
@@ -2431,8 +2470,30 @@ impl Studio {
             .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
             .or(Some(0.7));
         let cb_saved_folder=shared_workspace.as_ref().map(|p|p.join("clips")).filter(|p|p.is_dir()).map(|p|p.to_string_lossy().into_owned()).or_else(||prefs.c_builder_media_folder.clone()).unwrap_or_default();
-        let cb_saved_intro_folder=shared_workspace.as_ref().map(|p|p.join("intro")).filter(|p|p.is_dir()).map(|p|p.to_string_lossy().into_owned()).or_else(||prefs.c_builder_intro_folder.clone()).unwrap_or_default();
+        let cb_saved_intro_folder=shared_workspace.as_ref().map(|p|p.join("intro").to_string_lossy().into_owned())
+            .or_else(||prefs.c_builder_intro_folder.clone())
+            .or_else(||dirs::desktop_dir().map(|p|p.join("Scene builder").join("intro").to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let cb_saved_project_name=prefs.c_builder_project_name.clone().unwrap_or_default();
+        let cb_saved_name_overridden=prefs.c_builder_name_overridden&&!cb_saved_project_name.trim().is_empty();
+        let cb_saved_name_status=if cb_saved_project_name.trim().is_empty(){String::new()}else{"Saved".to_owned()};
         let cb_saved_planning=serde_json::to_string_pretty(&crate::c_builder::load_planning_settings(&host.dirs.config)).unwrap_or_default();
+        let planning_path=host.dirs.config.join("c-builder-planning.json");
+        let cb_planning_settings_saved=planning_path.is_file()||planning_path.with_extension("json.backup").is_file();
+        let cb_saved_music_settings=prefs.c_builder_music_settings.clone().unwrap_or_default();
+        let cb_music_settings_saved=prefs.c_builder_music_settings.is_some();
+        // Keep learned C Builder rules beside the shared media workspace so
+        // the GUI and shared-folder MCP adapter use the same preferences.
+        let cb_rules_directory=shared_workspace.as_deref().unwrap_or(&host.dirs.config);
+        let (cb_intelligence_rules,cb_intelligence_rules_error)=match crate::c_builder::load_intelligence_rules(cb_rules_directory) {
+            Ok(rules)=>(rules,None),
+            Err(error)=>(crate::c_builder::IntelligenceRules::default(),Some(error)),
+        };
+        let (cb_intro_settings,cb_intro_settings_error)=match crate::c_builder::load_project_intro_settings(cb_rules_directory) {
+            Ok(settings)=>(settings,None),
+            Err(error)=>(crate::c_builder::ProjectIntroSettings::default(),Some(error)),
+        };
+        let cb_intro_settings_saved=crate::c_builder::project_intro_settings_saved(cb_rules_directory);
         let mut studio = Self {
             prefs,
             transition_draft_duration,
@@ -2451,10 +2512,23 @@ impl Studio {
             cb_generation_cancel:None,cb_pending_used:None,
             cb_home:false, cb_generated_project:String::new(), cb_output_folder,
             cb_playback_preview:None,
+            cb_name_save_timer:slint::Timer::default(),
             c_builder: crate::c_builder::State {
+                project_name:cb_saved_project_name,
+                name_overridden:cb_saved_name_overridden,
+                name_save_status:cb_saved_name_status,
                 folder: cb_saved_folder,
                 intro_folder:cb_saved_intro_folder,
                 profile_json: cb_saved_planning,
+                learned_image_rules:cb_intelligence_rules.images,
+                learned_video_rules:cb_intelligence_rules.videos,
+                learned_videos_enabled:cb_intelligence_rules.videos_enabled,
+                music_settings:cb_saved_music_settings,
+                intro_settings:cb_intro_settings,
+                intro_settings_saved:cb_intro_settings_saved&&cb_intro_settings_error.is_none(),
+                intro_status:cb_intro_settings_error.map(|error|format!("Intro settings reset to defaults: {error}")).unwrap_or_default(),
+                planning_settings_saved:cb_planning_settings_saved,
+                music_settings_saved:cb_music_settings_saved,
                 ..Default::default()
             },
             peaks: HashMap::new(),
@@ -2566,6 +2640,9 @@ impl Studio {
             tripped_strokes: HashSet::new(),
             host,
         };
+        if let Some(error)=cb_intelligence_rules_error {
+            studio.notify(&format!("Saved C Builder learning rules could not be loaded: {error}"),true);
+        }
         studio.handle(crate::panes::Msg::Settings(
             crate::panes::settings::SettingsMsg::Restore,
         ));
@@ -11378,18 +11455,24 @@ impl Studio {
         app.global::<crate::ui::CanvasPresets>()
             .set_favourites(ModelRc::new(VecModel::from(canvas_stars)));
         editor.set_cb_media_folder(self.c_builder.folder.clone().into());
-        editor.set_cb_intro_folder(self.c_builder.intro_folder.clone().into());
         editor.set_cb_intro_count(self.c_builder.intro_assets.len().min(i32::MAX as usize) as i32);
-        editor.set_cb_intro_summary(self.c_builder.intro_summary.clone().into());
-        editor.set_cb_intro_status(self.c_builder.intro_status.clone().into());
-        editor.set_cb_intro_scan_done(self.c_builder.intro_scan_done.min(i32::MAX as usize) as i32);
-        editor.set_cb_intro_scan_total(self.c_builder.intro_scan_total.min(i32::MAX as usize) as i32);
-        editor.set_cb_intro_scanning(self.c_builder.intro_scanning);
-        editor.set_cb_intro_probed(self.c_builder.intro_probed.min(i32::MAX as usize) as i32);
-        editor.set_cb_intro_reused(self.c_builder.intro_reused.min(i32::MAX as usize) as i32);
         editor.set_cb_narration(self.c_builder.narration.clone().into());
         editor.set_cb_duration(self.c_builder.duration.unwrap_or_default() as f32);
         editor.set_cb_status(self.c_builder.status.clone().into());
+        editor.set_cb_generation_stage(self.c_builder.generation_stage.clone().into());
+        editor.set_cb_generation_step(self.c_builder.generation_step);
+        let readiness = self.c_builder_readiness(self.c_builder_profile(""));
+        editor.set_cb_readiness_name(readiness.name);
+        editor.set_cb_readiness_narration(readiness.narration);
+        editor.set_cb_readiness_media(readiness.media);
+        editor.set_cb_readiness_selection(readiness.selection);
+        editor.set_cb_readiness_planning(readiness.planning);
+        editor.set_cb_readiness_output(readiness.output);
+        editor.set_cb_readiness_intro(readiness.intro);
+        editor.set_cb_readiness_music(readiness.music);
+        editor.set_cb_readiness_ready(readiness.ready);
+        editor.set_cb_readiness_pending(readiness.pending);
+        editor.set_cb_readiness_message(readiness.message.into());
         editor.set_cb_keywords(self.c_builder.keyword_summary.clone().into());
         editor.set_cb_image_count(self.c_builder.images().min(i32::MAX as usize) as i32);
         editor.set_cb_video_count(self.c_builder.videos().min(i32::MAX as usize) as i32);
@@ -11400,17 +11483,33 @@ impl Studio {
         editor.set_cb_busy(self.c_builder.scanning);
         editor.set_cb_project_name(self.c_builder.project_name.as_str().into());
         editor.set_cb_project_intro_available(self.c_builder.project_intro_available);
+        editor.set_cb_intro_automatic_duration(self.c_builder.intro_settings.automatic_duration);
+        let intro_manual_display=if self.c_builder.intro_settings.manual_duration_seconds>0.0 {
+            self.c_builder.intro_settings.manual_duration_seconds
+        } else {
+            self.c_builder.project_intro_auto_duration.max(self.c_builder.project_intro_narration_duration).max(2.0)
+        };
+        editor.set_cb_intro_manual_duration(format!("{:.2}",intro_manual_display).into());
+        editor.set_cb_intro_min_clip_seconds(format!("{:.2}",self.c_builder.intro_settings.min_clip_seconds).into());
+        editor.set_cb_intro_max_clip_seconds(format!("{:.2}",self.c_builder.intro_settings.max_clip_seconds).into());
+        editor.set_cb_intro_narration_duration(self.c_builder.project_intro_narration_duration as f32);
+        editor.set_cb_intro_auto_duration(self.c_builder.project_intro_auto_duration as f32);
+        editor.set_cb_intro_settings_saved(self.c_builder.intro_settings_saved);
         editor.set_cb_music_enabled(self.c_builder.music_settings.enabled);
         editor.set_cb_music_normal_volume((self.c_builder.music_settings.normal_volume * 100.0) as f32);
         editor.set_cb_music_supporting_volume((self.c_builder.music_settings.supporting_volume * 100.0) as f32);
-        editor.set_cb_name_overridden(self.c_builder.name_overridden);
+        editor.set_cb_planning_saved(self.c_builder.planning_settings_saved);
+        editor.set_cb_music_saved(self.c_builder.music_settings_saved);
+        editor.set_cb_name_save_status(self.c_builder.name_save_status.clone().into());
         editor.set_cb_name_preview(self.c_builder.naming_preview().into());
         let selection_profile=self.c_builder_profile("").unwrap_or_default();
         editor.set_cb_profile(serde_json::to_string_pretty(&selection_profile).unwrap_or_default().into());
         editor.set_cb_preview(self.c_builder.preview.clone().into());
         editor.set_cb_plan_opening((selection_profile.curve.first().map_or(0.65,|a|a.video)*100.).round() as f32);
         editor.set_cb_plan_closing((selection_profile.curve.last().map_or(0.05,|a|a.video)*100.).round() as f32);
-        editor.set_cb_plan_intro(selection_profile.video_intro_seconds.min((self.c_builder.duration.unwrap_or(0.0)/3.0).floor() as u32) as f32);
+        editor.set_cb_plan_intro(if self.c_builder.intro_assets.is_empty(){0.0}else{
+            selection_profile.video_intro_seconds.min((self.c_builder.duration.unwrap_or(0.0)/3.0).floor() as u32) as f32
+        });
         editor.set_cb_plan_image_min(format!("{}",selection_profile.image_seconds[0]).into());
         editor.set_cb_plan_image_max(format!("{}",selection_profile.image_seconds[1]).into());
         editor.set_cb_plan_video_min(format!("{}",selection_profile.video_seconds[0]).into());
@@ -11424,10 +11523,6 @@ impl Studio {
         let(videos,video_summary)=self.c_builder_keyword_rows(true,&selection_profile);
         sync(&models.cb_image_keywords, images);
         sync(&models.cb_video_keywords, videos);
-        let(intro,intro_summary)=self.c_builder_intro_rows(&selection_profile);
-        sync(&models.cb_intro_keywords,intro);
-        editor.set_cb_intro_keywords(models.cb_intro_keywords.clone().into());
-        editor.set_cb_intro_selection_summary(intro_summary.into());
         editor.set_cb_image_keywords(models.cb_image_keywords.clone().into());
         editor.set_cb_video_keywords(models.cb_video_keywords.clone().into());
         editor.set_cb_image_selection_summary(image_summary.into());editor.set_cb_video_selection_summary(video_summary.into());
@@ -14327,6 +14422,183 @@ impl Studio {
     }
 
     /// A row of a bin card's menu, for the media it was opened on.
+    pub(crate) fn c_builder_rules_directory(&self)->std::path::PathBuf {
+        #[cfg(windows)]
+        if let Some(root)=dirs::desktop_dir().map(|path|path.join("Scene builder")).filter(|path|path.is_dir()) {
+            return root;
+        }
+        self.host.dirs.config.clone()
+    }
+    pub(crate) fn refresh_c_builder_learned_rules(&mut self) {
+        match crate::c_builder::load_intelligence_rules(&self.c_builder_rules_directory()) {
+            Ok(rules)=>{
+                self.c_builder.learned_image_rules=rules.images;
+                self.c_builder.learned_video_rules=rules.videos;
+                self.c_builder.learned_videos_enabled=rules.videos_enabled;
+            }
+            Err(error)=>self.notify(&format!("Could not refresh shared C Builder learning rules: {error}"),true),
+        }
+    }
+    pub(crate) fn c_builder_readiness(
+        &self,
+        profile_result: Result<concat_project::planning::Profile, String>,
+    ) -> CBuilderReadiness {
+        let name = !self.c_builder.effective_name().trim().is_empty();
+        let duration = self.c_builder.duration.filter(|value| value.is_finite() && *value > 0.0);
+        let narration_path = std::path::PathBuf::from(&self.c_builder.narration);
+        let narration = !self.c_builder.narration.trim().is_empty()
+            && narration_path.is_file()
+            && duration.is_some();
+
+        let scanning = self.c_builder.scanning && self.cb_generation_cancel.is_none();
+        let narration_matching_pending = self.c_builder.narration_analysis.is_some()
+            && self.c_builder.narration_alignment.is_none();
+        let pending = scanning || self.c_builder.intro_scanning || narration_matching_pending;
+
+        let media_folder = std::path::PathBuf::from(&self.c_builder.folder);
+        let media = !scanning && media_folder.is_dir() && !self.c_builder.assets.is_empty();
+
+        let mut profile_error = None;
+        let mut profile = match profile_result {
+            Ok(profile) => Some(profile),
+            Err(error) => {
+                profile_error = Some(error);
+                None
+            }
+        };
+        if let Some(profile) = profile.as_mut() {
+            // Match generation: without additional intro assets the video-only
+            // intro is disabled; the project's fixed intro movie remains optional.
+            if self.c_builder.intro_assets.is_empty() {
+                profile.video_intro_seconds = 0;
+            }
+            if let Err(error) = crate::c_builder_intelligence::prepare_profile_with_alignment(
+                profile,
+                self.c_builder.narration_alignment.as_ref(),
+                self.prefs.c_builder_video_ratio.unwrap_or(30),
+            ) {
+                profile_error = Some(error);
+            }
+        }
+
+        let planning = profile.as_ref().is_some_and(|profile| {
+            profile_error.is_none()
+                && profile.validate().is_ok()
+                && duration.is_none_or(|duration| {
+                    f64::from(profile.video_intro_seconds) <= (duration / 3.0).floor()
+                })
+        });
+
+        let selection = if planning && media {
+            profile.as_ref()
+                .and_then(|profile| profile.media_selection.as_ref())
+                .is_some_and(|selection| {
+                    let image_selected = self.c_builder.assets.iter().any(|asset| {
+                        asset.kind == "image"
+                            && selection.images.get(&asset.keyword)
+                                .is_some_and(|row| row.selected && row.weight > 0)
+                    });
+                    let video_selected = selection.videos_enabled
+                        && self.c_builder.assets.iter().any(|asset| {
+                            asset.kind == "video"
+                                && selection.videos.get(&asset.keyword)
+                                    .is_some_and(|row| row.selected && row.weight > 0)
+                        });
+                    image_selected || video_selected
+                })
+        } else {
+            false
+        };
+
+        let wants_video_intro = profile.as_ref().is_some_and(|profile| {
+            profile.video_intro_seconds > 0 && !self.c_builder.intro_assets.is_empty()
+        });
+        let intro = if self.c_builder.intro_scanning {
+            2
+        } else if wants_video_intro {
+            let valid = profile.as_ref().is_some_and(|profile| {
+                // Project intro clips are selected automatically; legacy explicit
+                // selections are honored by the planner when they still match.
+                let selected = self.c_builder.intro_assets.iter().any(|asset| asset.kind == "video");
+                let duration_valid = duration.is_some_and(|duration| {
+                    f64::from(profile.video_intro_seconds) <= (duration / 3.0).floor()
+                });
+                let normal = std::path::PathBuf::from(&self.c_builder.folder);
+                let intro_root = std::path::PathBuf::from(&self.c_builder.intro_folder);
+                selected && duration_valid && crate::check_cb_libraries(&normal, &intro_root).is_ok()
+            });
+            if valid { 1 } else { 3 }
+        } else if self.c_builder.project_intro_available {
+            1
+        } else {
+            0
+        };
+
+        let output_path = std::path::PathBuf::from(&self.cb_output_folder);
+        let output = c_builder_output_folder_available(&output_path);
+        let music_available = dirs::desktop_dir().map(|desktop| {
+            let source = crate::c_builder::background_music_source(&desktop);
+            source.get("available").and_then(|value| value.as_bool()).unwrap_or(false)
+        }).unwrap_or(false);
+        let music = if !self.c_builder.music_settings.enabled {
+            0
+        } else if music_available {
+            1
+        } else {
+            2
+        };
+
+        let ready = name
+            && narration
+            && media
+            && selection
+            && planning
+            && output
+            && intro != 2
+            && intro != 3
+            && !pending
+            && self.cb_pending_used.is_none()
+            && self.cb_generation_cancel.is_none();
+
+        let message = if pending {
+            "Waiting for media scanning or narration matching to finish".to_owned()
+        } else if self.cb_pending_used.is_some() {
+            "Retry the blocked used-media step before generating another timeline".to_owned()
+        } else if !name {
+            "Enter a valid project name".to_owned()
+        } else if !narration {
+            "Select a valid narration audio file".to_owned()
+        } else if !media {
+            "Select and scan a media folder containing usable files".to_owned()
+        } else if !selection {
+            "Select at least one available image or enabled video keyword with a positive share".to_owned()
+        } else if !planning {
+            profile_error.unwrap_or_else(|| "Review timeline planning settings and intro duration".to_owned())
+        } else if intro == 3 {
+            "No usable intro videos are available in this project's intro folder".to_owned()
+        } else if !output {
+            "Choose an output folder that exists or can be created".to_owned()
+        } else if self.cb_generation_cancel.is_some() {
+            "Generation is already in progress".to_owned()
+        } else {
+            "Ready to generate".to_owned()
+        };
+
+        CBuilderReadiness {
+            name,
+            narration,
+            media,
+            selection,
+            planning,
+            output,
+            intro,
+            music,
+            pending,
+            ready,
+            message,
+        }
+    }
+
     fn c_builder_profile(&self,json:&str)->Result<concat_project::planning::Profile,String> {
         let source=if json.trim().is_empty(){self.c_builder.profile_json.as_str()}else{json};
         if source.trim().is_empty(){Ok(Default::default())}else{concat_project::planning::Profile::from_json(source)}
@@ -14343,11 +14615,19 @@ impl Studio {
         // change_keyword redistributes the full 100% budget among peers.
         // Persist the whole resulting allocation, not only the slider's row.
         let rows=if video{&selection.videos}else{&selection.images};
-        let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
-        overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+        if video {
+            self.c_builder.manual_video_overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+            self.c_builder.learned_video_rules.extend(rows.iter().map(|(name,row)|(crate::c_builder::learned_keyword_key(name),row.clone())));
+        } else {
+            self.c_builder.manual_image_overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+            self.c_builder.learned_image_rules.extend(rows.iter().map(|(name,row)|(crate::c_builder::learned_keyword_key(name),row.clone())));
+        }
         // A deliberate user edit takes precedence over any later background scan completion.
         if !selected { self.c_builder.forget_keyword_weight(video, keyword); }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
+            self.notify(&format!("Keyword choice applied, but learning rule could not be saved: {error}"),true);
+        }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
     }
@@ -14357,41 +14637,19 @@ impl Studio {
         let selection=profile.media_selection.get_or_insert_with(Default::default);
         selection.equalize(video);
         let rows=if video{&selection.videos}else{&selection.images};
-        let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
-        overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+        if video {
+            self.c_builder.manual_video_overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+            self.c_builder.learned_video_rules.extend(rows.iter().map(|(keyword,row)|(crate::c_builder::learned_keyword_key(keyword),row.clone())));
+        } else {
+            self.c_builder.manual_image_overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+            self.c_builder.learned_image_rules.extend(rows.iter().map(|(keyword,row)|(crate::c_builder::learned_keyword_key(keyword),row.clone())));
+        }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
+            self.notify(&format!("Keyword weights applied, but learning rule could not be saved: {error}"),true);
+        }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
-    }
-    pub fn set_c_builder_intro_keyword(&mut self,json:&str,keyword:&str,selected:bool,weight:i32){
-        if self.c_builder.scanning{return;}
-        if !self.c_builder.intro_assets.iter().any(|a|a.keyword==keyword){self.notify("Intro keyword is no longer available; refresh the intro library",true);return;}
-        let mut profile=match self.c_builder_profile(json){Ok(p)=>p,Err(e)=>{self.notify(&e,true);return;}};
-        profile.intro_selection.get_or_insert_with(Default::default).change_keyword(true,keyword,selected,weight.clamp(0,100) as u32);
-        if !selected{self.c_builder.remembered_intro_weights.remove(keyword);}
-        self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
-        self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
-        self.apply_within("c-builder-media-selection",Command::SetPlanningProfile{profile:serde_json::to_value(profile).unwrap_or_default()});
-    }
-    pub fn equalize_c_builder_intro(&mut self,json:&str){
-        if self.c_builder.scanning{return;}
-        let mut profile=match self.c_builder_profile(json){Ok(p)=>p,Err(e)=>{self.notify(&e,true);return;}};
-        profile.intro_selection.get_or_insert_with(Default::default).equalize(true);
-        self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
-        self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
-        self.apply_within("c-builder-media-selection",Command::SetPlanningProfile{profile:serde_json::to_value(profile).unwrap_or_default()});
-    }
-    fn c_builder_intro_rows(&self,profile:&concat_project::planning::Profile)->(Vec<crate::ui::CBuilderKeywordData>,String){
-        let mut groups=std::collections::BTreeMap::<&str,usize>::new();
-        for a in &self.c_builder.intro_assets{*groups.entry(&a.keyword).or_default()+=1;}
-        let mut selection=profile.intro_selection.clone().unwrap_or_default();selection.normalize();
-        let rows:Vec<_>=groups.into_iter().map(|(keyword,available)|{
-            let selected=selection.videos.get(keyword);
-            crate::ui::CBuilderKeywordData{keyword:keyword.into(),available:available.min(i32::MAX as usize) as i32,selected:selected.is_some_and(|s|s.selected),weight:selected.filter(|s|s.selected).map_or_else(||self.c_builder.remembered_intro_weights.get(keyword).copied().unwrap_or(0) as f32,|s|s.weight as f32)}
-        }).collect();
-        let count=rows.iter().filter(|r|r.selected&&r.weight>0.).count();
-        let total:u32=rows.iter().filter(|r|r.selected&&r.weight>0.).map(|r|r.weight as u32).sum();
-        (rows,format!("{count} active intro groups · {total}% allocated"))
     }
     pub fn set_c_builder_videos_enabled(&mut self,json:&str,on:bool) {
         if self.c_builder.scanning{return;}
@@ -14400,7 +14658,11 @@ impl Studio {
         selection.normalize();
         selection.videos_enabled=on;
         self.c_builder.manual_videos_enabled=Some(on);
+        self.c_builder.learned_videos_enabled=Some(on);
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
+            self.notify(&format!("Video preference applied, but learning rule could not be saved: {error}"),true);
+        }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
     }

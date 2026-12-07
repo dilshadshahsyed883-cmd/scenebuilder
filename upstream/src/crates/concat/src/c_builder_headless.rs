@@ -320,9 +320,11 @@ pub struct Snapshot {
     desktop:PathBuf, media:PathBuf, intro:Option<PathBuf>, project_intro:Option<c_builder::ProjectIntro>,
     supporting:Option<PathBuf>, supporting_assets:Vec<Asset>, supporting_assigned:usize,
     narration:PathBuf, json_path:PathBuf, audio_stamp:(u64,u64), transcript_hash:String, story:String,
-    duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
+    duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>,
+    intro_settings:c_builder::ProjectIntroSettings, revision:String,
     failures:usize, profile:Profile,
-    analysis:Option<crate::c_builder_intelligence::NarrationAnalysis>,
+    alignment:Option<crate::c_builder_intelligence::KeywordAlignment>,
+    rules_signature:String,
     music_source:Value,
 }
 impl Snapshot {
@@ -348,7 +350,8 @@ impl Snapshot {
         let normalized=portable_narration(transcript_value,duration)?;
         let normalization=normalized["normalization"].clone();
         let opening=opening(&normalized,duration)?;
-        let project_intro=c_builder::load_project_intro(&desktop,&story)?;
+        let intro_settings=c_builder::load_project_intro_settings(&library)?;
+        let project_intro=c_builder::load_project_intro(&desktop,&story,intro_settings)?;
         let supporting=supporting_folder(&library,&story)?;
         let intro=match fs::symlink_metadata(library.join("intro")) {
             Ok(_)=>Some(direct_dir(&library,"intro")?),
@@ -374,20 +377,45 @@ impl Snapshot {
         if let Some(root)=&intro{for a in &intros{assert_asset(a,root)?;}}
         if let Some(root)=&supporting{for a in &supporting_assets{assert_asset(a,root)?;}}
         let project_intro_revision=project_intro.as_ref().map(|intro|json!({
-            "video":[&intro.video.path,intro.video.size,intro.video.modified_ns],
+            "clips":intro.clips.iter().map(|clip|json!([
+                &clip.asset.path,clip.asset.size,clip.asset.modified_ns,
+                clip.source_start,clip.duration,clip.speed
+            ])).collect::<Vec<_>>(),
+            "duration":intro.duration,
+            "automaticDuration":intro.automatic_duration,
             "narration":intro.narration.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns])),
             "music":intro.music.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns]))
         }));
         let music_source=c_builder::background_music_source(&desktop);
+        let learned=crate::c_builder::load_intelligence_rules(&library)?;
+        let rules_signature=format!("{:x}",Sha256::digest(serde_json::to_vec(&learned).map_err(err)?));
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
-            story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,project_intro_revision,&music_source,c_builder::BackgroundMusicSettings::default(),c_builder::random_seed()
+            story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,
+            project_intro_revision,&intro_settings,&music_source,&rules_signature,c_builder::BackgroundMusicSettings::default(),c_builder::random_seed()
         ])).map_err(err)?));
         let analysis=crate::c_builder_intelligence::load_for_audio(&narration,duration)?;
+        // Match once during inspection and retain the immutable result for the
+        // generation request; large narration sidecars should not be rescanned.
+        let alignment=analysis.as_ref().map(|parsed|
+            crate::c_builder_intelligence::match_assets(parsed,&normal.assets));
         let mut profile=Profile::default();
-        crate::c_builder_intelligence::prepare_profile(&mut profile,&normal.assets,analysis.as_ref(),30)?;
+        if let Some(alignment)=alignment.as_ref() {
+            // Headless MCP uses the same learned keyword preferences as the GUI.
+            let mut state=crate::c_builder::State {
+                assets:normal.assets.clone(),
+                learned_image_rules:learned.images,
+                learned_video_rules:learned.videos,
+                learned_videos_enabled:learned.videos_enabled,
+                ..Default::default()
+            };
+            state.apply_narration_alignment(alignment.clone())?;
+            profile=Profile::from_json(&state.profile_json)?;
+        } else {
+            crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,None,30)?;
+        }
         let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
-            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,analysis,music_source};
+            assets:normal.assets,intros,intro_settings,revision,failures:failures+supporting_failures+normal.failures.len(),profile,alignment,rules_signature,music_source};
         let page=s.page(0)?;Ok((Some(s),page))
     }
     pub fn story(&self)->&str{&self.story}
@@ -402,6 +430,7 @@ impl Snapshot {
             .map(|root|supporting_inventory(&self.supporting_assets,root)).unwrap_or_default();
         Ok(json!({"revision":self.revision,"story":self.story,"durationSeconds":self.duration,
             "musicSettings":c_builder::BackgroundMusicSettings::default(),"musicSource":self.music_source,
+            "introSettings":self.intro_settings,
             "supportingFolder":self.supporting,"supportingClips":supporting_rows,
             "supportingCount":self.supporting_assets.len(),"assignedSupportingClipCount":self.supporting_assigned,
             "supportingImages":self.supporting_assets.iter().filter(|a|a.kind=="image").count(),
@@ -409,7 +438,10 @@ impl Snapshot {
             "maxIntroSeconds":(self.duration/3.0).floor(),"opening":self.opening,
             "normalization":self.normalization,"timelineGenerationReady":true,
             "projectIntro":self.project_intro.as_ref().map(|intro|json!({
-                "durationSeconds":intro.duration(),"hasNarration":intro.narration.is_some(),"hasMusic":intro.music.is_some()
+                "durationSeconds":intro.duration(),"automaticDurationSeconds":intro.automatic_duration,
+                "videoCount":intro.clips.iter().map(|clip|clip.asset.path.as_str()).collect::<BTreeSet<_>>().len(),
+                "clipSegmentCount":intro.clips.len(),
+                "hasNarration":intro.narration.is_some(),"hasMusic":intro.music.is_some()
             })),
             "introVideos":rows,"introCount":self.intros.len(),"nextOffset":if next<self.intros.len(){Some(next)}else{None},
             "normalImages":self.assets.iter().filter(|a|a.kind=="image").count(),
@@ -418,6 +450,15 @@ impl Snapshot {
     }
     pub fn generate(&self,revision:&str,seconds:u32,ids:&[usize],profile:Option<Profile>,music_settings:Option<c_builder::BackgroundMusicSettings>)->Result<Value,String>{
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
+        let library=self.media.parent().ok_or("Media library has no parent folder")?;
+        if crate::c_builder::load_project_intro_settings(library)?!=self.intro_settings {
+            return Err("Project intro settings changed; inspect again".into());
+        }
+        let current_rules=crate::c_builder::load_intelligence_rules(library)?;
+        let current_rules_signature=format!("{:x}",Sha256::digest(serde_json::to_vec(&current_rules).map_err(err)?));
+        if current_rules_signature!=self.rules_signature {
+            return Err("C Builder learned keyword preferences changed; inspect again".into());
+        }
         let music_settings=music_settings.unwrap_or_default().validate()?;
         if c_builder::background_music_source(&self.desktop)!=self.music_source {
             return Err("Shared music changed; inspect again".into());
@@ -428,8 +469,11 @@ impl Snapshot {
         if let Some(root)=&self.supporting{for a in &self.supporting_assets{assert_asset(a,root)?;}}
         let (value,hash)=transcript(&self.json_path)?;if hash!=self.transcript_hash{return Err("Narration JSON changed; inspect again".into());}
         if validate_supporting_json(&value,self.duration,self.supporting.as_deref(),&self.supporting_assets)?!=self.supporting_assigned{return Err("Supporting JSON changed; inspect again".into());}
+        let explicit_profile=profile.is_some();
+        let explicit_selection=profile.as_ref().is_some_and(|value|value.media_selection.is_some());
         let mut p=profile.unwrap_or_else(||self.profile.clone());
-        let alignment=crate::c_builder_intelligence::prepare_profile(&mut p,&self.assets,self.analysis.as_ref(),30)?;
+        let alignment=self.alignment.clone();
+        crate::c_builder_intelligence::prepare_profile_with_alignment(&mut p,alignment.as_ref(),30)?;
         let (p,selected)=intro_plan(p,self.duration,seconds,ids,&self.intros)?;
         let (base,base_summary)=crate::c_builder_intelligence::plan_profile(&self.assets,Some(&selected),self.duration,"","",&p,alignment.as_ref())?;
         verify_pools(&base,p.video_intro_seconds,&selected,&self.assets)?;
@@ -466,6 +510,23 @@ impl Snapshot {
             .map(|root|(root.clone(),intro.clone(),archive_cache.0.join("intro-cache.json")));
         let supporting_job=self.supporting.as_ref().filter(|_|!support.is_empty())
             .map(|root|(root.clone(),support.clone(),archive_cache.0.join("supporting-cache.json")));
+        // Explicit MCP profile submissions are user corrections. Learn them
+        // only after the native project has been written successfully.
+        let learning_rules_error=if explicit_profile && explicit_selection {
+            if let Some(selection)=p.media_selection.as_ref() {
+                let mut learned_state=crate::c_builder::State {
+                    learned_image_rules:current_rules.images,
+                    learned_video_rules:current_rules.videos,
+                    learned_videos_enabled:current_rules.videos_enabled,
+                    ..Default::default()
+                };
+                learned_state.remember_manual_selection(selection);
+                crate::c_builder::save_intelligence_rules(
+                    self.media.parent().ok_or("Media library has no parent folder")?,
+                    &learned_state
+                ).err()
+            } else {None}
+        } else {None};
         let finish=crate::c_builder_used::finish_all_libraries(
             &self.media,&project,&normal,&archive_cache.0.join("normal-cache.json"),
             intro_job.as_ref(),supporting_job.as_ref(),&std::sync::atomic::AtomicBool::new(false));
@@ -480,7 +541,9 @@ impl Snapshot {
             "durationSeconds":total+self.project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration),"narrationDurationSeconds":self.duration,
             "supportingDurationSeconds":assembly.as_ref().map_or(0.0,|a|a.supporting_duration_us() as f64/1e6),
             "supportingClipCount":assembly.as_ref().map_or(0,|a|a.placements.len()),"shotCount":shots.len(),"summary":summary,
-            "verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,"usedMediaExpectedCount":expected,"usedMediaError":used_media_error}))
+            "verified":archived,"sourcesMoved":archived,"usedMediaMovedCount":moved,"usedMediaExpectedCount":expected,"usedMediaError":used_media_error,
+            "learningRulesSaved":learning_rules_error.is_none()&&explicit_profile&&explicit_selection,
+            "learningRulesError":learning_rules_error}))
     }
 
 }
