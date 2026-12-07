@@ -1331,58 +1331,57 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 studio.c_builder.narration_alignment = None;
                 studio.c_builder.auto_selection_applied = false;
                 studio.c_builder.status = "Processing narration and matching JSON...".into();
-                let groups=studio.c_builder.assets.iter().map(|asset|asset.keyword.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+                let assets=studio.c_builder.assets.clone();
                 host::spawn(
                     move || {
                         let duration = c_builder::narration_seconds(&path)?;
                         let intelligence = c_builder_intelligence::load_for_audio(&path,duration);
-                        let analysis = match &intelligence {
-                            Ok(parsed) => c_builder::analyze_narration_segments(&path,parsed.as_ref(),None,&groups),
-                            Err(error) => c_builder::analyze_narration_segments(&path,None,Some(error.clone()),&groups),
+                        // Fuzzy caption matching can be expensive for large JSON files;
+                        // keep it on this worker rather than repeating it on the UI thread.
+                        let alignment = match &intelligence {
+                            Ok(Some(parsed)) if !assets.is_empty() =>
+                                Some(c_builder_intelligence::match_assets(parsed,&assets)),
+                            _ => None,
                         };
-                        Ok::<_, String>((path, duration, analysis, intelligence))
+                        Ok::<_, String>((path, duration, intelligence, alignment))
                     },
                     |studio, _, _, outcome| {
                         studio.c_builder.scanning = false;
                         match outcome {
-                            Ok((path, duration, analysis, intelligence)) => {
+                            Ok((path, duration, intelligence, alignment)) => {
                                 studio.c_builder.choose_narration_name(&path);
                                 studio.c_builder.project_intro_available=c_builder_project_intro_available(&studio.c_builder.effective_name());
                                 studio.c_builder.narration = path.to_string_lossy().into_owned();
                                 studio.c_builder.duration = Some(duration);
                                 studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();studio.c_builder.preview_plan_key.clear();
-                                let no_sidecar = matches!(&intelligence, Ok(None));
-                                let intelligence_status = match intelligence {
+                                match intelligence {
                                     Ok(Some(parsed)) => {
+                                        let segment_count=parsed.segments.len();
+                                        let has_segment_ids=parsed.has_segment_ids;
                                         studio.c_builder.narration_analysis = Some(parsed);
-                                        if studio.c_builder.assets.is_empty() {
+                                        let intelligence_status = if studio.c_builder.assets.is_empty() {
                                             "JSON processed; keyword matching will finish when the media library is ready.".to_owned()
-                                        } else {
-                                            match studio.c_builder.apply_narration_intelligence() {
+                                        } else if let Some(alignment)=alignment {
+                                            match studio.c_builder.apply_narration_alignment(alignment) {
                                                 Ok(count) => format!("{count} available keyword groups auto-selected."),
                                                 Err(error) => {
                                                     studio.notify(&format!("Narration keyword selection failed: {error}"),true);
                                                     format!("Keyword selection failed: {error}")
                                                 }
                                             }
-                                        }
+                                        } else {
+                                            "JSON processed; narration matching is pending.".to_owned()
+                                        };
+                                        studio.c_builder.status = format!("Narration ready: {duration:.2}s · JSON Completed · {segment_count} segments · {segment_count} captions{} · {intelligence_status}",
+                                            if has_segment_ids{" · segment IDs verified"}else{" · segment IDs missing"});
                                     }
-                                    Ok(None) => "No matching JSON sidecar; normal media selection remains available.".to_owned(),
+                                    Ok(None) => {
+                                        studio.c_builder.status = format!("Narration ready: {duration:.2}s · No matching JSON sidecar; normal media selection remains available.");
+                                    }
                                     Err(error) => {
-                                        studio.notify(&format!("Narration JSON could not be prepared for media matching: {error}"),true);
-                                        format!("JSON media matching unavailable: {error}")
+                                        studio.c_builder.status = format!("Narration ready: {duration:.2}s · JSON Failed: {error}");
+                                        studio.notify(&format!("Narration JSON processing failed: {error}"),true);
                                     }
-                                };
-                                if no_sidecar {
-                                    studio.c_builder.status = format!("Narration ready: {duration:.2}s · {intelligence_status}");
-                                } else if analysis.status=="Completed" {
-                                    studio.c_builder.status = format!("Narration ready: {duration:.2}s · JSON Completed · {} segments · {} captions{} · {intelligence_status}",
-                                        analysis.segment_count,analysis.caption_count,
-                                        if analysis.has_segment_ids{" · segment IDs verified"}else{" · segment IDs missing"});
-                                } else {
-                                    let error=analysis.error.unwrap_or_else(||"Unknown narration JSON error".into());
-                                    studio.c_builder.status=format!("Narration ready: {duration:.2}s · JSON Failed: {error}");
-                                    studio.notify(&format!("Narration JSON processing failed: {error}"),true);
                                 }
                             }
                             Err(error) => {
@@ -3741,9 +3740,10 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
     studio.c_builder.scan_total = 0;
     studio.c_builder.status = "Scanning media...".into();
     let cache_path = studio.host.dirs.data.join("c-builder-media-cache.json");
+    let narration_analysis=studio.c_builder.narration_analysis.clone();
     host::spawn(
         move || {
-            c_builder::scan(&folder, &cache_path, |done, total| {
+            let report=c_builder::scan(&folder, &cache_path, |done, total| {
                 if done == 0 || done == total || done % 8 == 0 {
                     let expected = folder_label.clone();
                     host::on_ui(move |studio, _, _| {
@@ -3753,12 +3753,15 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
                         }
                     });
                 }
-            })
+            })?;
+            let alignment=narration_analysis.as_ref()
+                .map(|analysis|c_builder_intelligence::match_assets(analysis,&report.assets));
+            Ok::<_,String>((report,alignment))
         },
         |studio, _, _, result| {
             studio.c_builder.scanning = false;
             match result {
-                Ok(report) => {
+                Ok((report,alignment)) => {
                     studio.c_builder.folder = report.root.to_string_lossy().into_owned();
                     studio.c_builder.keyword_summary = report.keywords();
                     studio.c_builder.assets = report.assets;
@@ -3767,8 +3770,8 @@ fn c_builder_scan(studio: &mut Studio, folder: std::path::PathBuf) {
                     studio.c_builder.removed = report.removed;
                     studio.c_builder.scan_done = studio.c_builder.assets.len() + report.failures.len();
                     studio.c_builder.scan_total = studio.c_builder.scan_done;
-                    let auto_selected = if studio.c_builder.narration_analysis.is_some() {
-                        match studio.c_builder.apply_narration_intelligence() {
+                    let auto_selected = if let Some(alignment)=alignment {
+                        match studio.c_builder.apply_narration_alignment(alignment) {
                             Ok(count) => Some(count),
                             Err(error) => { studio.notify(&format!("Narration keyword selection: {error}"), true); None }
                         }
