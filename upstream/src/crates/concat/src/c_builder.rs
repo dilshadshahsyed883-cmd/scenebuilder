@@ -2231,13 +2231,14 @@ fn learned_rules_for_library(
     budget:u32,
 )->BTreeMap<String,concat_project::planning::KeywordSelection>{
     use concat_project::planning::KeywordSelection;
-    let available_by_key=available.iter().map(|keyword|{
-        (learned_keyword_key(keyword),keyword.clone())
-    }).collect::<BTreeMap<_,_>>();
+    let mut available_by_key=BTreeMap::<String,Vec<String>>::new();
+    for keyword in available {
+        available_by_key.entry(learned_keyword_key(keyword)).or_default().push(keyword.clone());
+    }
     let mut applicable=BTreeMap::new();
     for (keyword,row) in rules {
-        if let Some(actual)=available_by_key.get(&learned_keyword_key(keyword)) {
-            applicable.insert(actual.clone(),row.clone());
+        if let Some(actuals)=available_by_key.get(&learned_keyword_key(keyword)) {
+            for actual in actuals {applicable.insert(actual.clone(),row.clone());}
         }
     }
     let total:u128=applicable.values().filter(|row|row.selected)
