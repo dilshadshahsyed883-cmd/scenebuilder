@@ -843,14 +843,11 @@ fn direct_child_project_dir(parent: &Path, project_name: &str) -> Result<Option<
     }
     Ok(found)
 }
-fn direct_child_file(parent: &Path, name: &str, required: bool) -> Result<Option<PathBuf>, String> {
+fn direct_child_file(parent: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     let candidate = parent.join(name);
     let metadata = match fs::symlink_metadata(&candidate) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !required => return Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("Project intro is missing required file: {}", candidate.display()));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", candidate.display())),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -875,7 +872,7 @@ pub fn shared_music_folder(desktop: &Path) -> Result<Option<PathBuf>, String> {
 }
 pub fn shared_background_music_path(desktop: &Path) -> Result<Option<PathBuf>, String> {
     let Some(folder) = shared_music_folder(desktop)? else { return Ok(None); };
-    direct_child_file(&folder, "music.mp3", false)
+    direct_child_file(&folder, "music.mp3")
 }
 pub fn load_shared_background_music(desktop: &Path) -> Result<Option<IntroAudio>, String> {
     shared_background_music_path(desktop)?
@@ -981,9 +978,9 @@ fn load_project_intro_in_folder(
     }
     if videos.is_empty() { return Ok(None); }
 
-    let narration = direct_child_file(folder, "intro narration.mp3", false)?
+    let narration = direct_child_file(folder, "intro narration.mp3")?
         .and_then(|path| probe_intro_audio(&path).ok());
-    let music = direct_child_file(folder, "intro music.mp3", false)?
+    let music = direct_child_file(folder, "intro music.mp3")?
         .and_then(|path| probe_intro_audio(&path).ok());
 
     let automatic_duration = narration.as_ref().map_or_else(
