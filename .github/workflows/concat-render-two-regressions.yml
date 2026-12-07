@@ -1,10 +1,6 @@
 name: Concat renderer — two targeted regressions
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/concat-render-two-regressions.yml'
   workflow_dispatch:
 
 permissions:
@@ -12,6 +8,7 @@ permissions:
 
 jobs:
   two-render-tests:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
