@@ -258,7 +258,7 @@ impl Studio {
                     .map_err(|error|ApiError::new(ErrorCode::Refused,error))?;
                 if let Some(selection)=parsed.media_selection.as_ref(){
                     self.c_builder.remember_manual_selection(selection);
-                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
                         self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
                     }
                 }
@@ -273,7 +273,7 @@ impl Studio {
             "c_builder_preview" => {
                 if let Some(selection)=parsed.media_selection.as_ref(){
                     self.c_builder.remember_manual_selection(selection);
-                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
                         self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
                     }
                 }
@@ -301,7 +301,7 @@ impl Studio {
                 }
                 if let Some(selection)=parsed.media_selection.as_ref(){
                     self.c_builder.remember_manual_selection(selection);
-                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+                    if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
                         self.notify(&format!("Selection applied, but learning rules could not be saved: {error}"),true);
                     }
                 }
