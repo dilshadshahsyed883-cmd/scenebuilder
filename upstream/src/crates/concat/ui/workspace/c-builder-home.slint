@@ -12,6 +12,8 @@ export component CBuilderHome inherits Rectangle {
     in property <bool> generating;
     in property <bool> used-pending;
     property <int> page:0;
+    property <string> generation-stage: Editor.cb-generation-stage;
+    property <int> generation-step: Editor.cb-generation-step;
     callback cancel-generation();
     callback retry-used();
     callback return-home(profile:string);
@@ -26,6 +28,92 @@ export component CBuilderHome inherits Rectangle {
             Text { text: "C Builder  /  Home"; color: Theme.fg; font-size: Theme.fs-lg;
                 vertical-alignment: center; horizontal-stretch: 1; }
             if root.generating: Button { label: "Cancel"; clicked => { root.cancel-generation(); } }
+        }
+        if root.generating || root.generation-stage != "": Rectangle {
+            background: Theme.panel;
+            border-radius: Theme.r-xs;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 7px;
+                HorizontalLayout {
+                    Text {
+                        text: root.generation-stage == "completed" ? "Generation complete" :
+                            root.generation-stage == "failed" ? "Generation failed" :
+                            root.generation-stage == "cancelled" ? "Generation cancelled" :
+                            root.generation-stage == "cancelling" ? "Cancelling generation..." :
+                            "Generating project";
+                        color: root.generation-stage == "failed" ? Theme.danger : Theme.fg;
+                        font-size: Theme.fs-sm;
+                        font-weight: Theme.weight-title;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if Editor.cb-busy: Text {
+                        text: "IN PROGRESS";
+                        color: Theme.accent;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.r-xs;
+                        background: Theme.well;
+                        Rectangle {
+                            x: 0; y: 0; width: parent.width; height: 3px;
+                            background: root.generation-stage == "failed" && root.generation-step == 0 ? Theme.danger :
+                                root.generation-stage == "cancelled" && root.generation-step == 0 ? Theme.line :
+                                root.generation-step >= 0 ? Theme.accent : Theme.line;
+                        }
+                        Text { x: 8px; y: 8px; text: "1  Planning"; color: Theme.fg; font-size: Theme.fs-sm; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.r-xs;
+                        background: Theme.well;
+                        Rectangle {
+                            x: 0; y: 0; width: parent.width; height: 3px;
+                            background: root.generation-stage == "failed" && root.generation-step == 1 ? Theme.danger :
+                                root.generation-stage == "cancelled" && root.generation-step == 1 ? Theme.line :
+                                root.generation-step >= 1 ? Theme.accent : Theme.line;
+                        }
+                        Text { x: 8px; y: 8px; text: "2  Assembly"; color: Theme.fg; font-size: Theme.fs-sm; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.r-xs;
+                        background: Theme.well;
+                        Rectangle {
+                            x: 0; y: 0; width: parent.width; height: 3px;
+                            background: root.generation-stage == "failed" && root.generation-step == 2 ? Theme.danger :
+                                root.generation-stage == "cancelled" && root.generation-step == 2 ? Theme.line :
+                                root.generation-step >= 2 ? Theme.accent : Theme.line;
+                        }
+                        Text { x: 8px; y: 8px; text: "3  Archival"; color: Theme.fg; font-size: Theme.fs-sm; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.r-xs;
+                        background: Theme.well;
+                        Rectangle {
+                            x: 0; y: 0; width: parent.width; height: 3px;
+                            background: root.generation-stage == "completed" ? Theme.accent : Theme.line;
+                        }
+                        Text { x: 8px; y: 8px; text: "4  Complete"; color: Theme.fg; font-size: Theme.fs-sm; }
+                    }
+                }
+                Text {
+                    text: Editor.cb-status;
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                }
+            }
         }
         HorizontalLayout {
             spacing: 8px;
