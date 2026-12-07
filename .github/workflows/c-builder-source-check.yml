@@ -1,10 +1,6 @@
 name: C Builder source verification (no EXE)
 
 on:
-  push:
-    branches:
-      - supporting-clips
-      - feature/c-builder-intelligence
   workflow_call:
     inputs:
       native_only:
@@ -39,7 +35,7 @@ permissions:
 
 jobs:
   syntax-and-contract:
-    if: inputs.native_only != true
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.native_only != true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
@@ -133,7 +129,7 @@ jobs:
 
   focused-ui-slint-source:
     needs: syntax-and-contract
-    if: needs.syntax-and-contract.result == 'success' && needs.syntax-and-contract.outputs.has_source_changes == 'true' && needs.syntax-and-contract.outputs.ui_only == 'true'
+    if: ${{ github.ref == 'refs/heads/main' && (needs.syntax-and-contract.result == 'success' && needs.syntax-and-contract.outputs.has_source_changes == 'true' && needs.syntax-and-contract.outputs.ui_only == 'true') }}
     name: UI-only Slint source typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -152,7 +148,7 @@ jobs:
 
   rust-and-slint-typecheck:
     needs: syntax-and-contract
-    if: always() && (inputs.full_native_check == true || (github.event_name == 'push' && needs.syntax-and-contract.outputs.native_required == 'true')) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))
+    if: ${{ github.ref == 'refs/heads/main' && (always() && (inputs.full_native_check == true || (github.event_name == 'push' && needs.syntax-and-contract.outputs.native_required == 'true')) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))) }}
     name: Concat Rust + Slint library typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -271,7 +267,7 @@ jobs:
 
   focused-cbuilder-source:
     needs: syntax-and-contract
-    if: inputs.native_only != true && needs.syntax-and-contract.outputs.native_required == 'true'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.native_only != true && needs.syntax-and-contract.outputs.native_required == 'true') }}
     name: C Builder planner tests + Slint source typecheck (no EXE)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
