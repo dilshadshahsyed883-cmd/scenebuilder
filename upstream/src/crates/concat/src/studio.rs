@@ -2527,7 +2527,7 @@ impl Studio {
                 learned_videos_enabled:cb_intelligence_rules.videos_enabled,
                 music_settings:cb_saved_music_settings,
                 intro_settings:cb_intro_settings,
-                intro_settings_saved:cb_intro_settings_saved,
+                intro_settings_saved:cb_intro_settings_saved&&cb_intro_settings_error.is_none(),
                 intro_status:cb_intro_settings_error.map(|error|format!("Intro settings reset to defaults: {error}")).unwrap_or_default(),
                 planning_settings_saved:cb_planning_settings_saved,
                 music_settings_saved:cb_music_settings_saved,
