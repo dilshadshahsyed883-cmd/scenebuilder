@@ -2205,6 +2205,23 @@ fn merge_manual_keyword_overrides(
     Ok(())
 }
 
+/// Canonical key for cross-project learning: case and punctuation changes
+/// should not split the same named media group into separate preferences.
+pub fn learned_keyword_key(value:&str)->String{
+    let mut output=String::new();
+    let mut pending_space=false;
+    for character in value.chars().flat_map(char::to_lowercase){
+        if character.is_alphanumeric(){
+            if pending_space&&!output.is_empty(){output.push(' ');}
+            output.push(character);
+            pending_space=false;
+        }else if !output.is_empty(){
+            pending_space=true;
+        }
+    }
+    output
+}
+
 /// Fit cross-project learned weights to a bounded share of the current
 /// library's budget. The remaining share stays available for newly encountered
 /// groups, while current-project manual edits are applied afterward at full priority.
@@ -2214,8 +2231,15 @@ fn learned_rules_for_library(
     budget:u32,
 )->BTreeMap<String,concat_project::planning::KeywordSelection>{
     use concat_project::planning::KeywordSelection;
-    let mut applicable=rules.iter().filter(|(keyword,_)|available.contains(*keyword))
-        .map(|(keyword,row)|(keyword.clone(),row.clone())).collect::<BTreeMap<_,_>>();
+    let available_by_key=available.iter().map(|keyword|{
+        (learned_keyword_key(keyword),keyword.clone())
+    }).collect::<BTreeMap<_,_>>();
+    let mut applicable=BTreeMap::new();
+    for (keyword,row) in rules {
+        if let Some(actual)=available_by_key.get(&learned_keyword_key(keyword)) {
+            applicable.insert(actual.clone(),row.clone());
+        }
+    }
     let total:u128=applicable.values().filter(|row|row.selected)
         .map(|row|row.weight as u128).sum();
     if total<=budget as u128 || total==0{return applicable;}
@@ -2299,8 +2323,10 @@ impl State {
         selection.normalize();
         self.manual_image_overrides = selection.images.clone();
         self.manual_video_overrides = selection.videos.clone();
-        self.learned_image_rules.extend(selection.images);
-        self.learned_video_rules.extend(selection.videos);
+        self.learned_image_rules.extend(selection.images.into_iter()
+            .map(|(keyword,row)|(learned_keyword_key(&keyword),row)));
+        self.learned_video_rules.extend(selection.videos.into_iter()
+            .map(|(keyword,row)|(learned_keyword_key(&keyword),row)));
         self.manual_videos_enabled = Some(selection.videos_enabled);
         self.learned_videos_enabled = Some(selection.videos_enabled);
     }
