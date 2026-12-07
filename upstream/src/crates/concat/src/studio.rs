@@ -14348,11 +14348,19 @@ impl Studio {
         // change_keyword redistributes the full 100% budget among peers.
         // Persist the whole resulting allocation, not only the slider's row.
         let rows=if video{&selection.videos}else{&selection.images};
-        let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
-        overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+        if video {
+            self.c_builder.manual_video_overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+            self.c_builder.learned_video_rules.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+        } else {
+            self.c_builder.manual_image_overrides.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+            self.c_builder.learned_image_rules.extend(rows.iter().map(|(name,row)|(name.clone(),row.clone())));
+        }
         // A deliberate user edit takes precedence over any later background scan completion.
         if !selected { self.c_builder.forget_keyword_weight(video, keyword); }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+            self.notify(&format!("Keyword choice applied, but learning rule could not be saved: {error}"),true);
+        }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
     }
@@ -14362,9 +14370,17 @@ impl Studio {
         let selection=profile.media_selection.get_or_insert_with(Default::default);
         selection.equalize(video);
         let rows=if video{&selection.videos}else{&selection.images};
-        let overrides=if video{&mut self.c_builder.manual_video_overrides}else{&mut self.c_builder.manual_image_overrides};
-        overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+        if video {
+            self.c_builder.manual_video_overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+            self.c_builder.learned_video_rules.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+        } else {
+            self.c_builder.manual_image_overrides.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+            self.c_builder.learned_image_rules.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
+        }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+            self.notify(&format!("Keyword weights applied, but learning rule could not be saved: {error}"),true);
+        }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
     }
@@ -14405,7 +14421,11 @@ impl Studio {
         selection.normalize();
         selection.videos_enabled=on;
         self.c_builder.manual_videos_enabled=Some(on);
+        self.c_builder.learned_videos_enabled=Some(on);
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+            self.notify(&format!("Video preference applied, but learning rule could not be saved: {error}"),true);
+        }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
         self.apply_within("c-builder-media-selection",Command::SetPlanningProfile {profile:serde_json::to_value(profile).unwrap_or_default()});
     }
