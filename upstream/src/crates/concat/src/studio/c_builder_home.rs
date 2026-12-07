@@ -75,12 +75,25 @@ impl Studio {
                     self.c_builder.assets=scan.assets;self.c_builder.probed=scan.probed;self.c_builder.reused=scan.reused;self.c_builder.removed=scan.removed;
                 }
                 self.cb_pending_used=None;
+                // Archival changes the available media groups even without a
+                // full rescan. Rebuild automatic matches while preserving GUI/MCP edits.
+                self.c_builder.invalidate_narration_matching();
+                let auto_selected = if self.c_builder.narration_analysis.is_some() {
+                    match self.c_builder.apply_narration_intelligence() {
+                        Ok(count) => Some(count),
+                        Err(error) => {
+                            self.notify(&format!("Project saved; narration keyword refresh failed: {error}"), true);
+                            None
+                        }
+                    }
+                } else { None };
                 if let Err(error) = self.c_builder.preserve_keyword_selections_after_build() {
                     self.notify(&format!("Project saved; keyword selection preservation failed: {error}"), true);
                 }
-                self.c_builder.status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
+                self.c_builder.status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}{}",
                     report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
-                    finish.cache_warning.map(|e|format!(" Cache warning: {e}")).unwrap_or_default());
+                    finish.cache_warning.map(|e|format!(" Cache warning: {e}")).unwrap_or_default(),
+                    auto_selected.map_or_else(String::new,|count|format!(" {count} narration-matched groups refreshed.")));
                 if supporting_refreshed{self.c_builder.status.push_str(" Supporting clips inventory refreshed.");}
                 self.notify("C Builder project and used media verified. Open in Editor when ready.",false);
             }
