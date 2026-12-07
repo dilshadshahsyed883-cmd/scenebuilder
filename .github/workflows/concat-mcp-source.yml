@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   scope:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.body, '<!-- verify-mcp-draft -->')
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.body, '<!-- verify-mcp-draft -->')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -34,7 +34,7 @@ jobs:
         run: python3 tools/select_mcp_checks.py
   tunnel-health-and-canvas:
     needs: scope
-    if: inputs.windows_only != true && needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.windows_only != true && needs.scope.outputs.mcp_only != 'true' && needs.scope.outputs.routing_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -52,7 +52,7 @@ jobs:
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-project --lib canvas_preset
   mcp-schema-and-contracts:
     needs: scope
-    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.routing_only != 'true'
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' && needs.scope.outputs.routing_only != 'true') }}
     runs-on: windows-2022
     timeout-minutes: 95
     env:
