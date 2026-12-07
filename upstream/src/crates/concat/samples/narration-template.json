@@ -1,5 +1,6 @@
 {
   "title": "Replace with your project title",
+  "supportingClipsVersion": 1,
   "segments": [
     {
       "id": "segment-001",
@@ -12,6 +13,17 @@
       "start": 3.0,
       "end": 6.0,
       "text": "Replace this with the narration text for the next section."
+    }
+  ],
+  "supportingClips": [
+    {
+      "mediaFilename": "example-supporting-video.mp4",
+      "sourceStartSeconds": 0.0,
+      "sourceEndSeconds": 2.5,
+      "placement": {
+        "type": "after_segment",
+        "segmentIndex": 0
+      }
     }
   ]
 }
