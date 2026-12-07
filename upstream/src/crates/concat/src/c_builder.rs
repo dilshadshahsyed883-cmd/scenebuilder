@@ -1701,6 +1701,33 @@ mod tests {
         assert_eq!(selection.images["Packers"], KeywordSelection { selected:true, weight:40 });
     }
 
+
+    #[test]
+    fn precomputed_narration_alignment_applies_without_reparsing_json() {
+        let mut eagles = image("eagles");
+        eagles.keyword = "Eagles".into();
+        let mut state = State {
+            assets:vec![eagles],
+            ..Default::default()
+        };
+        let alignment = crate::c_builder_intelligence::KeywordAlignment {
+            segments:vec![crate::c_builder_intelligence::SegmentKeywords {
+                start_us:0, end_us:5_000_000,
+                groups:BTreeSet::from(["Eagles".to_owned()]),
+            }],
+            image_scores:BTreeMap::from([("Eagles".to_owned(), 1)]),
+            video_scores:BTreeMap::new(),
+            matched_groups:1,
+        };
+
+        assert_eq!(state.apply_narration_alignment(alignment).unwrap(), 1);
+        let profile = concat_project::planning::Profile::from_json(&state.profile_json).unwrap();
+        let selection = profile.media_selection.unwrap();
+        assert_eq!(selection.images["Eagles"].weight, 100);
+        assert!(state.auto_selection_applied);
+        assert!(state.narration_alignment.is_some());
+    }
+
     #[test]
     fn keyword_suffixes_preserve_base() {
         assert_eq!(keyword(Path::new("Alex Eala_001.jpg")), "Alex Eala");
