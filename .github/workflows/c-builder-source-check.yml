@@ -135,7 +135,7 @@ jobs:
           print('C Builder source contracts PASS — no Windows executable built')
           PY
       - name: Validate C Builder linked sliders and planning form contracts
-        if: steps.scope.outputs.native_required == 'true'
+        if: steps.scope.outputs.native_required == 'true' && inputs.ui_test_filter != 'skip'
         env:
           UI_TEST_FILTER: ${{ inputs.ui_test_filter }}
         run: |
