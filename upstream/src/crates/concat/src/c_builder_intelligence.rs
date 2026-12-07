@@ -468,8 +468,14 @@ pub fn plan_profile(
         assets, intro_assets, duration, image_weights, video_weights, &effective,
     )?;
     if let Some(alignment) = alignment {
+        let unmatched = unmatched_shots(&shots, assets, intro_assets, alignment, &effective);
         let count = align_shots(&mut shots, assets, intro_assets, alignment, &effective);
         if count > 0 { summary.push_str(&format!("\nNarration-aligned shots: {count}")); }
+        if unmatched > 0 {
+            summary.push_str(&format!(
+                "\nNo selected matching media for {unmatched} shots; the original planner selections were retained."
+            ));
+        }
     }
     Ok((shots, summary))
 }
@@ -551,6 +557,52 @@ fn preferred_asset<'a>(
     }).count();
     let choice = (seed.wrapping_add((shot_index as u64).wrapping_mul(17)) % tied as u64) as usize;
     Some(ranked[choice].0)
+}
+
+/// Count eligible body shots for which no selected narration-matched asset
+/// exists. These shots retain the original planner selection and are reported
+/// in the preview instead of being silently presented as narration-aligned.
+fn unmatched_shots(
+    shots: &[Shot],
+    assets: &[Asset],
+    intro_assets: Option<&[Asset]>,
+    alignment: &KeywordAlignment,
+    profile: &Profile,
+) -> usize {
+    let Some(selection)=profile.media_selection.as_ref() else { return 0; };
+    let offset_us=u64::from(profile.video_intro_seconds).saturating_mul(1_000_000);
+    let mut video_usage=BTreeMap::<String,usize>::new();
+    for shot in shots.iter().filter(|shot|shot.asset.kind=="video") {
+        *video_usage.entry(shot.asset.path.clone()).or_default()+=1;
+    }
+    let mut unmatched=0usize;
+    for shot in shots {
+        if shot.start_us<offset_us
+            || intro_assets.is_some_and(|pool|pool.iter().any(|asset|asset.path==shot.asset.path))
+            || profile.pins.iter().any(|pin|pin.start_us<shot.end_us()
+                && pin.start_us.saturating_add(pin.duration_us)>shot.start_us) {
+            continue;
+        }
+        let is_video=shot.asset.kind=="video";
+        if !is_video && shot.asset.kind!="image" {continue;}
+        if is_video && !selection.videos_enabled {continue;}
+        let selected=if is_video{&selection.videos}else{&selection.images};
+        let weights=overlapping_group_weights(shot,alignment,offset_us);
+        let has_candidate=weights.iter().any(|(keyword,overlap)|{
+            if *overlap==0 || !selected.get(keyword).is_some_and(|row|row.selected&&row.weight>0) {
+                return false;
+            }
+            assets.iter().any(|asset|{
+                asset.keyword==*keyword && asset.kind==shot.asset.kind
+                    && (!is_video || asset.path==shot.asset.path || !video_usage.contains_key(&asset.path))
+                    && (!is_video || asset.duration.is_some_and(|duration|{
+                        duration.is_finite() && duration*1_000_000.0+1.0>=shot.duration_us as f64
+                    }))
+            })
+        });
+        if !has_candidate {unmatched=unmatched.saturating_add(1);}
+    }
+    unmatched
 }
 
 /// Reassign only the visual source of each already-planned shot. Shot timing,
