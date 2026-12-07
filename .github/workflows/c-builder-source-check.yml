@@ -359,7 +359,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 16
       matrix: ${{ fromJSON(needs.plan-native-tests.outputs.matrix) }}
     env:
       ORT_VERSION: "1.28.0"
