@@ -1282,7 +1282,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         let project_name=studio.c_builder.effective_name();
         let root=std::path::PathBuf::from(&studio.c_builder.intro_folder);
         studio.c_builder.project_intro_available=c_builder_project_intro_available(&root,&project_name);
-        if !root.as_os_str().is_empty(){c_builder_intro_scan(studio,root);}
+        if !root.as_os_str().is_empty(){c_builder_intro_scan(&mut studio,root);}
     }));
     editor.on_cb_choose_narration(|| {
         #[cfg(windows)]
