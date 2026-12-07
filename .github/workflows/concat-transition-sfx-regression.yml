@@ -1,13 +1,11 @@
 name: Transition SFX targeted regression
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/concat-transition-sfx-regression.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   sfx:
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/concat-windows-regression.yml
     with:
       group: export-sfx
