@@ -206,7 +206,7 @@ export component CBuilderPane inherits VerticalLayout {
             }
             Text {
                 row:6; col:0; vertical-alignment:top;
-                text:root.busy&&!root.generating?"Scanning media: \{root.scan-done} / \{root.scan-total}":root.status;
+                text:root.busy&&!root.generating&&root.scan-total>root.scan-done?"Scanning media: \{root.scan-done} / \{root.scan-total}":root.status;
                 color:Theme.fg-muted; font-size:Theme.fs-sm; wrap:word-wrap;
             }
         }
