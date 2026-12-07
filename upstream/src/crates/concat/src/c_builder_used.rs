@@ -416,7 +416,7 @@ fn finish_kind(library:&Path,project:&Path,consumed:&[PathBuf],cache:&Path,cance
         let names:Vec<_>=report.entries.iter().map(|e|e.original.to_string_lossy().into_owned()).collect();
         if let Err(e)=crate::c_builder::mark_used(cache,&names){warnings.push(e);}
         let scan=if intro{
-            let project_name=project.file_name().unwrap_or_default().to_string_lossy();
+            let project_name=project.file_name().map(|name|name.to_string_lossy()).unwrap_or_default();
             crate::c_builder::scan_project_intro(library,&project_name,cache,|_,_|{})
         }else{
             crate::c_builder::scan(library,cache,|_,_|{}).map(Some)

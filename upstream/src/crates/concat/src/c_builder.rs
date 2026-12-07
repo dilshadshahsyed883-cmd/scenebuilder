@@ -1584,6 +1584,7 @@ mod tests {
         fs::write(cyn.join("intro clips.mp4"),b"fixture").unwrap();
         assert!(project_intro_available_in_root(&canonical_root,"cyn"));
         assert!(!project_intro_available_in_root(&canonical_root,"another project"));
+        assert!(load_project_intro_from_root(&canonical_root,"another project").unwrap().is_none());
         fs::remove_dir_all(desktop).unwrap();
     }
     #[test]
