@@ -100,6 +100,9 @@ fn supporting_anchor(placement:&Value,row:&Value,segments:&[Value],ends:&[f64],
     }
 }
 fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,assets:&[Asset])->Result<usize,String>{
+    if crate::c_builder_input::is_v2(value) {
+        return crate::c_builder_input::resolve_v2(value,duration,folder,assets).map(|clips|clips.len());
+    }
     let Some(raw)=value.get("supportingClips") else{return Ok(0)};
     let rows=raw.as_array().ok_or("supportingClips must be an array")?;
     if rows.len()>500{return Err("A maximum of 500 supporting clips is allowed".into());}
@@ -167,6 +170,16 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
     Ok(rows.len())
 }
 fn supporting_placements(value:&Value,folder:Option<&Path>,assets:&[Asset])->Result<Vec<c_builder::SupportingPlacement>,String>{
+    if crate::c_builder_input::is_v2(value) {
+        let duration=value["narration"]["durationSeconds"].as_f64()
+            .ok_or("V2 input is missing narration.durationSeconds")?;
+        return crate::c_builder_input::resolve_v2(value,duration,folder,assets)
+            .map(|clips|clips.into_iter().map(|clip|c_builder::SupportingPlacement{
+                asset:clip.asset,media_filename:clip.media_filename,
+                source_start_us:clip.source_start_us,source_end_us:clip.source_end_us,
+                segment_index:clip.order,anchor_us:clip.anchor_us,
+            }).collect());
+    }
     let Some(rows)=value.get("supportingClips").and_then(Value::as_array) else{return Ok(Vec::new())};
     if rows.is_empty(){return Ok(Vec::new());}
     let folder=folder.ok_or("Supporting folder missing")?;

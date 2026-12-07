@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://concat.invalid/schemas/c-builder-input-v2.schema.json",
   "title": "C Builder Timeline Input V2",
   "type": "object",
   "additionalProperties": false,

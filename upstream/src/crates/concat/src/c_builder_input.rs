@@ -95,6 +95,14 @@ fn required_string<'a>(value: &'a Value, key: &str, context: &str) -> Result<&'a
         .ok_or_else(|| format!("{context}.{key} is required"))
 }
 
+fn reject_unknown(value: &Value, allowed: &[&str], context: &str) -> Result<(), String> {
+    let object = value.as_object().ok_or_else(|| format!("{context} must be an object"))?;
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("{context} contains unsupported field {key}"));
+    }
+    Ok(())
+}
+
 fn time_value(value: &Value, edge: &str) -> Option<f64> {
     let seconds_key = format!("{edge}Seconds");
     let millis_key = format!("{edge}Ms");
@@ -259,11 +267,19 @@ pub fn resolve_v2(
         || value.get("version").and_then(Value::as_u64) != Some(INPUT_VERSION) {
         return Err("Unsupported C Builder input schema or version".into());
     }
+    let validation = value.get("validation").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let strict = validation.get("strict").and_then(Value::as_bool).unwrap_or(true);
+    if strict {
+        reject_unknown(value, &["schema","version","project","narration","media","scenes","timeline","clips","constraints","validation"], "root")?;
+        reject_unknown(&validation, &["strict","checkMediaFiles"], "validation")?;
+    }
     let project = value.get("project").ok_or("V2 input is missing project metadata")?;
+    if strict { reject_unknown(project, &["id","name"], "project")?; }
     required_string(project, "id", "project")?;
     required_string(project, "name", "project")?;
 
     let narration = value.get("narration").ok_or("V2 input is missing narration")?;
+    if strict { reject_unknown(narration, &["durationSeconds","segments","words","title","topic","subject","description","language"], "narration")?; }
     if let Some(declared) = narration.get("durationSeconds").and_then(Value::as_f64) {
         if !declared.is_finite() || (declared - narration_duration).abs() > 0.05 {
             return Err("Input narration.durationSeconds does not match the selected audio duration".into());
@@ -282,13 +298,29 @@ pub fn resolve_v2(
         }
         let start = time_value(segment, "start").ok_or_else(|| format!("Narration segment {id} has no start time"))?;
         let end = time_value(segment, "end").ok_or_else(|| format!("Narration segment {id} has no end time"))?;
-        if start < previous_start || end <= start || end > narration_duration + 0.001 {
-            return Err(format!("Narration segment {id} has invalid or unordered timestamps"));
+        let text = segment.get("text").or_else(|| segment.get("caption")).or_else(|| segment.get("content"))
+            .and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+        if start < previous_start || end <= start || end > narration_duration + 0.001 || text.is_none() {
+            return Err(format!("Narration segment {id} has invalid timestamps or missing text"));
         }
         previous_start = start;
     }
 
     let timeline = value.get("timeline").ok_or("V2 input is missing timeline")?;
+    if strict { reject_unknown(timeline, &["timebase","durationSeconds","frameRate","width","height","tracks"], "timeline")?; }
+    if let Some(rate) = timeline.get("frameRate").and_then(Value::as_f64) {
+        if !rate.is_finite() || !(1.0..=240.0).contains(&rate) {
+            return Err("timeline.frameRate must be between 1 and 240".into());
+        }
+    }
+    for key in ["width","height"] {
+        if let Some(size) = timeline.get(key) {
+            match size.as_u64() {
+                Some(n) if n > 0 && n <= 32_768 => {},
+                _ => return Err(format!("timeline.{key} must be a positive integer no greater than 32768")),
+            }
+        }
+    }
     if required_string(timeline, "timebase", "timeline")? != "seconds" {
         return Err("timeline.timebase must be seconds".into());
     }
@@ -302,14 +334,20 @@ pub fn resolve_v2(
         return Err("The current C Builder timeline adapter supports exactly one video track for supporting clips".into());
     }
     let track = &tracks[0];
+    if strict { reject_unknown(track, &["id","kind","order"], "timeline.tracks[0]")?; }
     let track_id = required_string(track, "id", "timeline.tracks[0]")?.to_owned();
     if required_string(track, "kind", "timeline.tracks[0]")? != "video" {
         return Err("The supporting-clip track must have kind video".into());
     }
 
     let constraints = value.get("constraints").cloned().unwrap_or_else(|| serde_json::json!({}));
-    let max_clips = optional_usize(&constraints, "maxClips", MAX_CLIPS, "constraints")?.min(MAX_CLIPS);
+    if strict { reject_unknown(&constraints, &["maxClips","clipDuration","mediaReuse","allowOverlaps"], "constraints")?; }
+    let max_clips = optional_usize(&constraints, "maxClips", MAX_CLIPS, "constraints")?;
+    if max_clips == 0 || max_clips > MAX_CLIPS {
+        return Err("constraints.maxClips must be between 1 and 500".into());
+    }
     let clip_duration = constraints.get("clipDuration").cloned().unwrap_or_else(|| serde_json::json!({}));
+    if strict { reject_unknown(&clip_duration, &["minSeconds","maxSeconds"], "constraints.clipDuration")?; }
     let min_clip = optional_number(&clip_duration, "minSeconds", 0.1, "constraints.clipDuration")?;
     let max_clip = optional_number(&clip_duration, "maxSeconds", 120.0, "constraints.clipDuration")?;
     if min_clip <= 0.0 || max_clip < min_clip || max_clip > MAX_SECONDS {
@@ -319,11 +357,11 @@ pub fn resolve_v2(
         return Err("The current C Builder timeline adapter does not support overlapping supporting clips".into());
     }
     let reuse = constraints.get("mediaReuse").cloned().unwrap_or_else(|| serde_json::json!({}));
+    if strict { reject_unknown(&reuse, &["defaultMaxUses"], "constraints.mediaReuse")?; }
     let default_max_uses = optional_usize(&reuse, "defaultMaxUses", 1, "constraints.mediaReuse")?;
     if default_max_uses == 0 || default_max_uses > MAX_CLIPS {
         return Err("constraints.mediaReuse.defaultMaxUses must be between 1 and 500".into());
     }
-    let validation = value.get("validation").cloned().unwrap_or_else(|| serde_json::json!({}));
     if validation.get("checkMediaFiles").and_then(Value::as_bool) == Some(false) {
         return Err("C Builder requires validation.checkMediaFiles=true so media references can be verified".into());
     }
@@ -334,17 +372,26 @@ pub fn resolve_v2(
         Some(folder.ok_or("Supporting clips folder for this project was not found")?)
     } else { folder };
     let mut media = BTreeMap::<String, (String, Asset, usize)>::new();
+    let mut media_files = BTreeSet::new();
     for (index, row) in media_rows.iter().enumerate() {
+        if strict { reject_unknown(row, &["id","file","kind","durationSeconds","maxUses","hasAudio"], &format!("media[{index}]"))?; }
         let id = required_string(row, "id", &format!("media[{index}]"))?.to_owned();
         let filename = required_string(row, "file", &format!("media[{index}]"))?.to_owned();
         if !safe_relative_media_path(&filename) {
             return Err(format!("Media {id} has an unsafe relative file path"));
         }
         let root = folder.ok_or("Supporting clips folder for this project was not found")?;
+        if !media_files.insert(filename.to_lowercase()) {
+            return Err(format!("Media file {filename} is declared more than once under different IDs"));
+        }
         let asset = media_asset(&filename, root, assets)?.clone();
-        if let Some(kind) = row.get("kind").and_then(Value::as_str) {
-            if kind != asset.kind {
-                return Err(format!("Media {id} kind does not match scanned file {filename}"));
+        let kind = required_string(row, "kind", &format!("media {id}"))?;
+        if kind != asset.kind {
+            return Err(format!("Media {id} kind does not match scanned file {filename}"));
+        }
+        if let Some(has_audio) = row.get("hasAudio").and_then(Value::as_bool) {
+            if has_audio != asset.has_audio {
+                return Err(format!("Media {id} hasAudio does not match scanned media {filename}"));
             }
         }
         if let Some(declared) = row.get("durationSeconds").and_then(Value::as_f64) {
@@ -372,6 +419,7 @@ pub fn resolve_v2(
     let mut scene_membership = BTreeMap::<String, String>::new();
     let mut ordered_scenes = Vec::new();
     for (index, scene) in scene_rows.iter().enumerate() {
+        if strict { reject_unknown(scene, &["id","name","order","startSeconds","endSeconds","clipIds"], &format!("scenes[{index}]"))?; }
         let id = required_string(scene, "id", &format!("scenes[{index}]"))?.to_owned();
         let order = optional_usize(scene, "order", index + 1, &format!("scene {id}"))?;
         if order == 0 || !scene_orders.insert(order) {
@@ -411,16 +459,15 @@ pub fn resolve_v2(
     if clip_rows.len() > max_clips {
         return Err(format!("Input contains {} clips; constraints.maxClips allows {max_clips}", clip_rows.len()));
     }
-    if clip_rows.is_empty() {
-        return Ok(Vec::new());
-    }
     let words = word_rows(value).map(Vec::as_slice);
     let mut clip_ids = BTreeSet::new();
     let mut clip_orders = BTreeMap::<String, BTreeSet<usize>>::new();
+    let mut clip_order_by_id = BTreeMap::<String, BTreeMap<String, usize>>::new();
     let mut media_uses = BTreeMap::<String, usize>::new();
     let mut resolved = Vec::with_capacity(clip_rows.len());
 
     for (index, clip) in clip_rows.iter().enumerate() {
+        if strict { reject_unknown(clip, &["id","sceneId","trackId","mediaId","order","role","placement","source","durationSeconds","speed","transform","animation","transitions","audio","provenance","reason","originalDialogue"], &format!("clips[{index}]"))?; }
         let clip_id = required_string(clip, "id", &format!("clips[{index}]"))?.to_owned();
         if !clip_ids.insert(clip_id.clone()) {
             return Err(format!("Duplicate clip id: {clip_id}"));
@@ -440,6 +487,7 @@ pub fn resolve_v2(
             || !clip_orders.entry(scene_id.to_owned()).or_default().insert(order) {
             return Err(format!("Clip {clip_id} has a duplicate or invalid order within scene {scene_id}"));
         }
+        clip_order_by_id.entry(scene_id.to_owned()).or_default().insert(clip_id.clone(), order);
         let declared_track = required_string(clip, "trackId", &format!("clip {clip_id}"))?;
         if declared_track != track_id {
             return Err(format!("Clip {clip_id} references unsupported or unknown track {declared_track}"));
@@ -454,6 +502,7 @@ pub fn resolve_v2(
         }
 
         let source = clip.get("source").ok_or_else(|| format!("Clip {clip_id} requires source in/out points"))?;
+        if strict { reject_unknown(source, &["inSeconds","outSeconds","basis"], &format!("clip {clip_id}.source"))?; }
         let source_start = finite_number(source, "inSeconds", &format!("clip {clip_id}.source"))?;
         let source_end = finite_number(source, "outSeconds", &format!("clip {clip_id}.source"))?;
         let basis = source.get("basis").and_then(Value::as_str).unwrap_or("local_media_file");
@@ -484,6 +533,37 @@ pub fn resolve_v2(
         validate_neutral_clip_features(clip, &clip_id)?;
 
         let placement = clip.get("placement").ok_or_else(|| format!("Clip {clip_id} requires a placement"))?;
+        if strict { reject_unknown(placement, &["type","timeSeconds","anchorSeconds","segmentId","segmentIndex","wordIndex"], &format!("clip {clip_id}.placement"))?; }
+        if strict {
+            if let Some(transform) = clip.get("transform") {
+                reject_unknown(transform, &["fit","crop"], &format!("clip {clip_id}.transform"))?;
+                if let Some(crop) = transform.get("crop").filter(|v| !v.is_null()) {
+                    reject_unknown(crop, &["x","y","width","height"], &format!("clip {clip_id}.transform.crop"))?;
+                }
+            }
+            if let Some(animation) = clip.get("animation") {
+                reject_unknown(animation, &["preset"], &format!("clip {clip_id}.animation"))?;
+            }
+            if let Some(transitions) = clip.get("transitions") {
+                reject_unknown(transitions, &["in","out"], &format!("clip {clip_id}.transitions"))?;
+                for edge in ["in","out"] {
+                    if let Some(transition) = transitions.get(edge) {
+                        reject_unknown(transition, &["type","durationSeconds"], &format!("clip {clip_id}.transitions.{edge}"))?;
+                    }
+                }
+            }
+            if let Some(audio) = clip.get("audio") {
+                reject_unknown(audio, &["mode","volume","fadeInSeconds","fadeOutSeconds"], &format!("clip {clip_id}.audio"))?;
+            }
+            if let Some(provenance) = clip.get("provenance") {
+                reject_unknown(provenance, &["sourceId","sourceTimestamp","originalSourceStartSeconds","originalSourceEndSeconds"], &format!("clip {clip_id}.provenance"))?;
+                if provenance.get("originalSourceStartSeconds").is_some() || provenance.get("originalSourceEndSeconds").is_some() {
+                    let start = finite_number(provenance, "originalSourceStartSeconds", &format!("clip {clip_id}.provenance"))?;
+                    let end = finite_number(provenance, "originalSourceEndSeconds", &format!("clip {clip_id}.provenance"))?;
+                    if start < 0.0 || end <= start { return Err(format!("Clip {clip_id} has an invalid original-source provenance range")); }
+                }
+            }
+        }
         let anchor = placement_anchor(placement, segments, words, narration_duration, &clip_id)?;
         if anchor < *scene_start - 0.001 || anchor > *scene_end + 0.001 {
             return Err(format!("Clip {clip_id} placement falls outside scene {scene_id}"));
@@ -503,6 +583,14 @@ pub fn resolve_v2(
     if scene_membership.len() != clip_ids.len()
         || scene_membership.keys().any(|id| !clip_ids.contains(id)) {
         return Err("Every scene clipIds entry must reference exactly one declared clip".into());
+    }
+    for (scene_id, (_, _, declared_ids, _)) in &scenes {
+        let order_map = clip_order_by_id.get(scene_id);
+        let mut ordered_ids = declared_ids.clone();
+        ordered_ids.sort_by_key(|id| order_map.and_then(|map| map.get(id)).copied().unwrap_or(usize::MAX));
+        if ordered_ids.as_slice() != declared_ids.as_slice() {
+            return Err(format!("Scene {scene_id} clipIds order must match each clip's order field"));
+        }
     }
     resolved.sort_by_key(|clip| (clip.anchor_us, clip.order));
     Ok(resolved)
