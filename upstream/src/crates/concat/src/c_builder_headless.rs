@@ -387,8 +387,22 @@ impl Snapshot {
         // generation request; large narration sidecars should not be rescanned.
         let alignment=analysis.as_ref().map(|parsed|
             crate::c_builder_intelligence::match_assets(parsed,&normal.assets));
+        let learned=crate::c_builder::load_intelligence_rules(&library)?;
         let mut profile=Profile::default();
-        crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,alignment.as_ref(),30)?;
+        if let Some(alignment)=alignment.as_ref() {
+            // Headless MCP uses the same learned keyword preferences as the GUI.
+            let mut state=crate::c_builder::State {
+                assets:normal.assets.clone(),
+                learned_image_rules:learned.images,
+                learned_video_rules:learned.videos,
+                learned_videos_enabled:learned.videos_enabled,
+                ..Default::default()
+            };
+            state.apply_narration_alignment(alignment.clone())?;
+            profile=Profile::from_json(&state.profile_json)?;
+        } else {
+            crate::c_builder_intelligence::prepare_profile_with_alignment(&mut profile,None,30)?;
+        }
         let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
             assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,alignment,music_source};
