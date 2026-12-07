@@ -2761,6 +2761,15 @@ fn learned_rules_for_library(
 }
 
 impl State {
+    /// An audio selection starts discovery for that audio, not a previous file.
+    /// Retain an existing custom transcript only when reselecting the same audio.
+    pub fn prepare_audio_json_selection(&mut self,audio:&Path) {
+        let changed=!self.narration.eq_ignore_ascii_case(&audio.to_string_lossy());
+        let missing=!self.narration_json.trim().is_empty()&&fs::symlink_metadata(&self.narration_json)
+            .is_err_and(|error|error.kind()==std::io::ErrorKind::NotFound);
+        if changed||missing {self.narration_json.clear();}
+    }
+
     /// Use the selected narration stem as the default project name unless the
     /// user has explicitly overridden it.
     pub fn choose_narration_name(&mut self, narration: &Path) {
@@ -3079,5 +3088,21 @@ mod section_audio_tests {
         assert_eq!((voices[1].id.as_str(),voices[1].source_start,voices[1].start,voices[1].duration),("c8s1",3.,7.,1.));
         assert_eq!((voices[2].id.as_str(),voices[2].source_start,voices[2].start,voices[2].duration),("c8s2",0.,8.,6.));
         assert!(!project.media.iter().any(|media|media.id=="voice"));
+    }
+}
+
+#[cfg(test)]
+mod audio_json_selection_tests {
+    use super::*;
+    #[test]
+    fn selecting_audio_does_not_reuse_an_unrelated_or_missing_transcript(){
+        let root=std::env::temp_dir().join(format!("cb-json-selection-{}",random_seed()));fs::create_dir(&root).unwrap();
+        let first=root.join("first.mp3");let second=root.join("second.mp3");let custom=root.join("custom.json");fs::write(&custom,b"{}").unwrap();
+        let mut state=State{narration:first.to_string_lossy().into_owned(),narration_json:custom.to_string_lossy().into_owned(),..Default::default()};
+        state.prepare_audio_json_selection(&first);assert!(!state.narration_json.is_empty());
+        state.prepare_audio_json_selection(&second);assert!(state.narration_json.is_empty());
+        state.narration_json=root.join("missing.json").to_string_lossy().into_owned();
+        state.prepare_audio_json_selection(&first);assert!(state.narration_json.is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 }

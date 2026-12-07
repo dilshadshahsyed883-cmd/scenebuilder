@@ -8,7 +8,7 @@ Use `narration-template.json` as a reusable starting format for any C Builder pr
 2. Choose **Select JSON** and pick your edited transcript JSON.
 3. C Builder validates the selected file and matches its segment text against the currently available media keyword groups.
 4. The same selected JSON is used for supporting-clip placements and narration caption sidecars during preview and generation.
-5. The selected JSON remains selected when you change narration audio. Choose another JSON file whenever you want to change the transcript/placements.
+5. Selecting a different narration audio clears the prior JSON selection and discovers that audio's same-stem sidecar. Reselecting the same audio keeps a valid custom JSON selection. Select JSON again when you want to attach a different reusable transcript.
 
 ## Transcript format
 
@@ -138,3 +138,14 @@ script matching; it does not manufacture word timing or caption sidecars. Use
 `before_segment` require a real timestamped transcript. If neither text nor a
 transcript is supplied, manual media selection remains available. A referenced
 transcript that is missing or invalid is still an error.
+
+## Audio-only fallback
+
+Select Audio does not require a transcript JSON. If the automatic same-stem JSON
+is absent, audio processing continues without an error and media selection stays
+manual. Existing manual keyword shares are preserved by the planner. An available
+valid sidecar is still loaded for automatic relevant-media matching. Malformed or
+unreadable JSON is not treated as missing, and an explicitly selected missing JSON
+still reports an error. Unused supporting media is not scanned when no placement
+instructions exist; merely having a supporting-clips folder cannot make an
+otherwise valid audio-only preview or native generation fail.

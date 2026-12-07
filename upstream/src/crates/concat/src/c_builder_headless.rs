@@ -805,10 +805,25 @@ pub(crate) fn supporting_library_for_audio(media_folder:&Path,narration:&Path)->
      main_shots: &[Shot],
      selected_json: Option<&Path>,
  ) -> Result<Option<c_builder::SupportingAssembly>, String> {
-     let Some(folder) = supporting_library_for_audio(media_folder,narration)? else { return Ok(None); };
      let default_json = narration.with_extension("json");
      let json_path = selected_json.unwrap_or(&default_json);
+     match fs::symlink_metadata(json_path) {
+         Err(error) if error.kind()==std::io::ErrorKind::NotFound&&selected_json.is_none()=>return Ok(None),
+         Err(error)=>return Err(format!("Could not read narration JSON: {error}")),
+         Ok(metadata) if !metadata.is_file()||metadata.file_type().is_symlink()=>return Err("Narration JSON must be a regular file".into()),
+         Ok(_)=>{},
+     }
      let (value, _) = transcript(json_path)?;
+     if !crate::c_builder_input::is_v2(&value) {
+         match value.get("supportingClips") {
+             None=>return Ok(None),
+             Some(rows) if rows.as_array().is_some_and(|rows|rows.is_empty())=>return Ok(None),
+             Some(rows) if !rows.is_array()=>return Err("supportingClips must be an array".into()),
+             Some(_)=>{},
+         }
+     }
+     let folder=supporting_library_for_audio(media_folder,narration)?
+         .ok_or("Supporting clips are declared but their project folder was not found")?;
      let scratch = Scratch::create()?;
      let report = c_builder::scan(&folder, &scratch.0.join("supporting.json"), |_, _| {})?;
      let desktop=dirs::desktop_dir().or_else(||media_folder.parent().and_then(Path::parent).map(Path::to_path_buf))
@@ -946,4 +961,40 @@ pub(crate) fn write_package_captions(package:&crate::c_builder_package::ProjectP
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod audio_only_supporting_tests {
+    use super::*;
+    #[test]
+    fn no_json_skips_even_an_existing_supporting_library_without_probing_it(){
+        let scratch=Scratch::create().unwrap();let library=scratch.0.join("Scene builder");
+        let media=library.join("clips");let supporting=library.join("Supporting clips/voice");
+        fs::create_dir_all(&media).unwrap();fs::create_dir_all(&supporting).unwrap();
+        fs::write(supporting.join("broken.mp4"),b"not a real video").unwrap();
+        let audio=library.join("voice.mp3");fs::write(&audio,b"audio fixture").unwrap();
+        assert!(assemble_gui_supporting(&media,&audio,10.0,&[],None).unwrap().is_none());
+        assert!(verify_narration_selection(&audio,10.0,None,Some(file_stamp(&audio).unwrap()),None).is_ok());
+        assert!(PreparedNarration::optional_for_json(&audio,None,10.0).unwrap().is_none());
+        let image=media.join("main.jpg");fs::write(&image,b"image fixture").unwrap();
+        let identity=file_stamp(&image).unwrap();
+        let asset:Asset=serde_json::from_value(json!({"path":image.canonicalize().unwrap(),"keyword":"manual","kind":"image",
+            "size":identity.0,"modified_ns":identity.1,"has_audio":false})).unwrap();
+        let shots=[Shot{asset,start_us:0,duration_us:10_000_000,trim_us:0}];
+        let output=library.join("output");fs::create_dir(&output).unwrap();
+        let generated=c_builder::write_native_with_music_and_sidecars(&shots,&audio,10.0,&output,"Audio only",None,None,None,None,
+            c_builder::BackgroundMusicSettings{enabled:false,..Default::default()},|_|Ok(())).unwrap();
+        assert!(generated.join("concat.json").is_file());assert!(audio.is_file());assert!(image.is_file());
+        assert!(assemble_gui_supporting(&media,&audio,10.0,&[],Some(&audio.with_extension("json"))).is_err());
+    }
+    #[test]
+    fn transcript_without_supporting_placements_does_not_scan_unused_supporting_media(){
+        let scratch=Scratch::create().unwrap();let audio=scratch.0.join("voice.mp3");
+        fs::write(audio.with_extension("json"),br#"{"segments":[{"start":0,"end":3,"text":"Narration"}]}"#).unwrap();
+        // This nonexistent library would error if optional supporting discovery ran.
+        let media=scratch.0.join("no-library");
+        assert!(assemble_gui_supporting(&media,&audio,10.0,&[],None).unwrap().is_none());
+        fs::write(audio.with_extension("json"),br#"{"supportingClips":{}}"#).unwrap();
+        assert!(assemble_gui_supporting(&media,&audio,10.0,&[],None).is_err());
+    }
 }

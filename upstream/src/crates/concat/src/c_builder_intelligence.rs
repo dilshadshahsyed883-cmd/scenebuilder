@@ -69,7 +69,16 @@ fn transcript_rows(value: &Value) -> Option<&Vec<Value>> {
 /// Canonical parser and validator for every C Builder narration-JSON consumer.
 /// The sidecar is optional; when present, every row must pass the same validation.
 pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<NarrationAnalysis>, String> {
-    load_from_json_path(&audio.with_extension("json"), duration_seconds)
+    if !duration_seconds.is_finite() || duration_seconds <= 0.0 || duration_seconds > 86_400.0 {
+        return Err("Narration duration is outside the supported range".into());
+    }
+    let path=audio.with_extension("json");
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+        // Only an absent automatic sidecar is optional. Explicit selections,
+        // unreadable files, invalid JSON and unsafe files still report errors.
+        _=>load_from_json_path(&path,duration_seconds),
+    }
 }
 
 /// Load a reusable narration transcript JSON selected independently of the
@@ -1716,3 +1725,34 @@ mod tests {
 
 }
 
+
+#[cfg(test)]
+mod audio_only_sidecar_tests {
+    use super::*;
+    #[test]
+    fn missing_automatic_json_allows_manual_media_selection_but_explicit_missing_json_errors(){
+        let root=std::env::temp_dir().join(format!("cb-audio-only-{}",crate::c_builder::random_seed()));
+        fs::create_dir(&root).unwrap();let audio=root.join("voice.mp3");fs::write(&audio,b"audio fixture").unwrap();
+        assert!(load_for_audio(&audio,10.0).unwrap().is_none());
+        assert!(load_from_json_path(&audio.with_extension("json"),10.0).is_err());
+        assert!(load_for_audio(&audio,0.0).is_err());
+        let mut profile=Profile::default();
+        profile.media_selection=Some(MediaSelection{images:BTreeMap::from([("tennis".into(),KeywordSelection{selected:true,weight:100})]),..Default::default()});
+        let selection=profile.media_selection.clone();
+        prepare_profile_with_alignment(&mut profile,None,30).unwrap();
+        assert_eq!(profile.media_selection,selection);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn available_json_still_loads_for_matching_and_invalid_json_is_not_silenced(){
+        let root=std::env::temp_dir().join(format!("cb-auto-json-{}",crate::c_builder::random_seed()));fs::create_dir(&root).unwrap();
+        let audio=root.join("voice.mp3");let json=audio.with_extension("json");
+        fs::write(&json,r#"{"segments":[{"start":0,"end":3,"text":"Philadelphia Eagles"}]}"#).unwrap();
+        let analysis=load_for_audio(&audio,10.0).unwrap().unwrap();assert_eq!(analysis.segments[0].text,"Philadelphia Eagles");
+        let image:Asset=serde_json::from_value(serde_json::json!({"path":"eagles.jpg","keyword":"Philadelphia Eagles","kind":"image","size":1,"modified_ns":1,"has_audio":false})).unwrap();
+        let alignment=match_assets(&analysis,&[image]);
+        assert!(alignment.image_scores.get("Philadelphia Eagles").is_some_and(|score|*score>0));
+        fs::write(&json,b"not JSON").unwrap();assert!(load_for_audio(&audio,10.0).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -1308,6 +1308,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                         .or_else(||dirs::desktop_dir().map(|p|p.join("Scene builder").join("intro").to_string_lossy().into_owned())).unwrap_or_default();
                 }
                 studio.c_builder.input_error.clear();
+                studio.c_builder.prepare_audio_json_selection(&path);
                 let selected_path=path.to_string_lossy().into_owned();
                 if !studio.c_builder.narration.eq_ignore_ascii_case(&selected_path) {
                     studio.c_builder.manual_image_overrides.clear();
