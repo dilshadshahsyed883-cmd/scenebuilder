@@ -295,11 +295,11 @@ export component CBuilderPane inherits VerticalLayout {
         HorizontalLayout {
             spacing: 8px;
             TuneField {
-                max-width: 170px; caption: "Clip minimum (s)"; value <=> root.tune-intro-min; field-enabled:!root.busy;
+                max-width: 170px; caption: "Video min duration (s)"; value <=> root.tune-intro-min; field-enabled:!root.busy;
                 committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,value,root.tune-intro-max);}
             }
             TuneField {
-                max-width: 170px; caption: "Clip maximum (s)"; value <=> root.tune-intro-max; field-enabled:!root.busy;
+                max-width: 170px; caption: "Video max duration (s)"; value <=> root.tune-intro-max; field-enabled:!root.busy;
                 committed(value)=>{root.intro-settings-changed(root.tune-intro-automatic,root.tune-intro-manual,root.tune-intro-min,value);}
             }
             TuneField {
