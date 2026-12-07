@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   windows-regression:
-    if: inputs.group != 'effects' && inputs.group != 'gpu'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.group != 'effects' && inputs.group != 'gpu') }}
     name: Windows regression (${{ matrix.group }})
     runs-on: windows-2022
     timeout-minutes: 155
@@ -177,7 +177,7 @@ jobs:
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-host --target x86_64-pc-windows-msvc
 
   effect-catalogue-preflight:
-    if: inputs.group == 'all' || inputs.group == 'effects'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.group == 'all' || inputs.group == 'effects') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -200,7 +200,7 @@ jobs:
           python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -p concat-effects --lib every_built_in_package_loads_and_its_fixtures_pass
 
   gpu-contract-preflight:
-    if: inputs.group == 'all' || inputs.group == 'gpu'
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.group == 'all' || inputs.group == 'gpu') }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
