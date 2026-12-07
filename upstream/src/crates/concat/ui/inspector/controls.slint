@@ -155,6 +155,7 @@ export component Rail inherits Rectangle {
     /// restored on double-click
     in property <float> default-value: root.minimum;
     in property <bool> enabled: true;
+    in property <bool> accent-active: true;
 
     callback changed(value: float);
 
@@ -201,7 +202,7 @@ export component Rail inherits Rectangle {
             width: root.inset + root.usable * root.percent;
             height: parent.height;
             border-radius: parent.border-radius;
-            background: Theme.accent;
+            background: root.accent-active ? Theme.accent : Theme.line;
         }
     }
 
@@ -342,6 +343,8 @@ export component Param inherits VerticalLayout {
     in property <float> default-value: root.minimum;
     in property <ParamFormat> fmt;
     in property <bool> enabled: true;
+    /// Whether the rail fill uses the active accent or the neutral track colour.
+    in property <bool> accent-active: true;
     /// Ride the Rail — for the one setting a section is named after, not
     /// for a list of knobs.
     in property <bool> rail: false;
@@ -443,6 +446,7 @@ export component Param inherits VerticalLayout {
 
         Rail {
             horizontal-stretch: 1;
+            accent-active: root.accent-active;
             value <=> root.value;
             minimum: root.minimum;
             maximum: root.maximum;
