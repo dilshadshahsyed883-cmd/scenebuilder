@@ -1276,31 +1276,6 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             c_builder_scan(&mut studio, folder);
         }
     }));
-    editor.on_cb_import_intro_folder(||{
-        #[cfg(not(any(target_os="android",target_os="ios")))]
-        host::after_dialog(||rfd::FileDialog::new().set_title("C Builder - Import Intro Clips Folder").pick_folder(),|studio,_,_,folder|{
-            if studio.c_builder.scanning||studio.cb_pending_used.is_some(){return;}
-            if let Err(e)=check_cb_libraries(&std::path::PathBuf::from(&studio.c_builder.folder),&folder){studio.notify(&e,true);return;}
-            studio.prefs.c_builder_intro_folder=Some(folder.to_string_lossy().into_owned());studio.prefs.save(&studio.host.dirs);
-            c_builder_intro_scan(studio,folder);
-        });
-    });
-    editor.on_cb_refresh_intro_folder(on_window!(|studio|{
-        if !studio.c_builder.scanning&&studio.cb_pending_used.is_none()&&!studio.c_builder.intro_folder.is_empty(){
-            let folder=std::path::PathBuf::from(&studio.c_builder.intro_folder);c_builder_intro_scan(&mut studio,folder);
-        }
-    }));
-    editor.on_cb_clear_intro_folder(on_window!(|studio|{
-        if studio.c_builder.scanning||studio.cb_pending_used.is_some(){return;}
-        studio.prefs.c_builder_intro_folder=None;studio.prefs.save(&studio.host.dirs);
-        studio.c_builder.intro_folder.clear();studio.c_builder.intro_assets.clear();studio.c_builder.intro_summary.clear();
-        studio.c_builder.intro_probed=0;studio.c_builder.intro_reused=0;studio.c_builder.intro_scan_done=0;studio.c_builder.intro_scan_total=0;
-        studio.c_builder.project_intro_available=false;studio.c_builder.project_intro_narration_duration=0.0;
-        studio.c_builder.project_intro_auto_duration=0.0;studio.c_builder.project_intro_clip_count=0;
-        studio.c_builder.intro_status.clear();studio.c_builder.preview.clear();studio.c_builder.preview_shots.clear();
-    }));
-    editor.on_cb_intro_keyword_changed(on_window!(|studio,json:SharedString,keyword:SharedString,selected:bool,weight:i32|{studio.set_c_builder_intro_keyword(&json,&keyword,selected,weight);}));
-    editor.on_cb_equalize_intro_keywords(on_window!(|studio,json:SharedString|{studio.equalize_c_builder_intro(&json);}));
     editor.on_cb_project_name_edited(on_window!(|studio,name:SharedString|{
         studio.c_builder.edit_project_name(&name);
         studio.schedule_c_builder_name_save();
