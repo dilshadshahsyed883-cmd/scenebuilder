@@ -1,0 +1,219 @@
+{
+  "schema": "concat.cbuilder.timeline-input",
+  "version": 2,
+  "project": {
+    "id": "example-story",
+    "name": "Example Story"
+  },
+  "narration": {
+    "durationSeconds": 12,
+    "segments": [
+      {
+        "id": "segment-001",
+        "start": 0,
+        "end": 3,
+        "text": "The opening narration establishes the story."
+      },
+      {
+        "id": "segment-002",
+        "start": 3,
+        "end": 12,
+        "text": "The second section develops the story and conclusion."
+      }
+    ],
+    "words": [
+      {
+        "index": 0,
+        "segmentId": "segment-001",
+        "start": 0,
+        "end": 0.5,
+        "text": "The"
+      },
+      {
+        "index": 1,
+        "segmentId": "segment-001",
+        "start": 0.5,
+        "end": 1,
+        "text": "opening"
+      },
+      {
+        "index": 2,
+        "segmentId": "segment-001",
+        "start": 1,
+        "end": 1.5,
+        "text": "narration"
+      }
+    ]
+  },
+  "media": [
+    {
+      "id": "media-001",
+      "file": "S1C1.mp4",
+      "kind": "video",
+      "durationSeconds": 8,
+      "maxUses": 1
+    },
+    {
+      "id": "media-002",
+      "file": "S1C2.mp4",
+      "kind": "video",
+      "durationSeconds": 5,
+      "maxUses": 1
+    }
+  ],
+  "scenes": [
+    {
+      "id": "scene-001",
+      "name": "Opening",
+      "order": 1,
+      "startSeconds": 0,
+      "endSeconds": 3,
+      "clipIds": [
+        "clip-001"
+      ]
+    },
+    {
+      "id": "scene-002",
+      "name": "Development",
+      "order": 2,
+      "startSeconds": 3,
+      "endSeconds": 12,
+      "clipIds": [
+        "clip-002"
+      ]
+    }
+  ],
+  "timeline": {
+    "timebase": "seconds",
+    "durationSeconds": 12,
+    "frameRate": 30,
+    "width": 1920,
+    "height": 1080,
+    "tracks": [
+      {
+        "id": "video-support",
+        "kind": "video",
+        "order": 1
+      }
+    ]
+  },
+  "clips": [
+    {
+      "id": "clip-001",
+      "sceneId": "scene-001",
+      "trackId": "video-support",
+      "mediaId": "media-001",
+      "order": 1,
+      "role": "supporting",
+      "placement": {
+        "type": "after_word",
+        "wordIndex": 2
+      },
+      "source": {
+        "inSeconds": 0,
+        "outSeconds": 6,
+        "basis": "local_media_file"
+      },
+      "durationSeconds": 6,
+      "speed": 1,
+      "transform": {
+        "fit": "native",
+        "crop": {
+          "x": 0,
+          "y": 0,
+          "width": 1,
+          "height": 1
+        }
+      },
+      "animation": {
+        "preset": "none"
+      },
+      "transitions": {
+        "in": {
+          "type": "cut",
+          "durationSeconds": 0
+        },
+        "out": {
+          "type": "cut",
+          "durationSeconds": 0
+        }
+      },
+      "audio": {
+        "mode": "source",
+        "volume": 1,
+        "fadeInSeconds": 0,
+        "fadeOutSeconds": 0
+      },
+      "provenance": {
+        "sourceId": "SRC-001",
+        "sourceTimestamp": "01:26-01:32",
+        "originalSourceStartSeconds": 86,
+        "originalSourceEndSeconds": 92
+      },
+      "reason": "Place after the narration word that completes the opening thought."
+    },
+    {
+      "id": "clip-002",
+      "sceneId": "scene-002",
+      "trackId": "video-support",
+      "mediaId": "media-002",
+      "order": 1,
+      "role": "supporting",
+      "placement": {
+        "type": "after_segment",
+        "segmentId": "segment-002"
+      },
+      "source": {
+        "inSeconds": 0,
+        "outSeconds": 5,
+        "basis": "local_media_file"
+      },
+      "durationSeconds": 5,
+      "speed": 1,
+      "transform": {
+        "fit": "native"
+      },
+      "animation": {
+        "preset": "none"
+      },
+      "transitions": {
+        "in": {
+          "type": "cut",
+          "durationSeconds": 0
+        },
+        "out": {
+          "type": "cut",
+          "durationSeconds": 0
+        }
+      },
+      "audio": {
+        "mode": "source",
+        "volume": 1,
+        "fadeInSeconds": 0,
+        "fadeOutSeconds": 0
+      },
+      "provenance": {
+        "sourceId": "SRC-002",
+        "sourceTimestamp": "00:45-00:50",
+        "originalSourceStartSeconds": 45,
+        "originalSourceEndSeconds": 50
+      },
+      "reason": "Close the second narration scene with the matching source clip."
+    }
+  ],
+  "constraints": {
+    "maxClips": 500,
+    "clipDuration": {
+      "minSeconds": 1,
+      "maxSeconds": 30
+    },
+    "mediaReuse": {
+      "defaultMaxUses": 1
+    },
+    "allowOverlaps": false
+  },
+  "validation": {
+    "strict": true,
+    "checkMediaFiles": true
+  }
+}

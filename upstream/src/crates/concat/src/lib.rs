@@ -35,6 +35,7 @@ mod ui {
 mod batch_volume;
 mod chips;
 mod c_builder;
+mod c_builder_input;
 mod c_builder_intelligence;
 mod c_builder_used;#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod c_builder_headless;

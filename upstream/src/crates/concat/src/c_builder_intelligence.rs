@@ -60,10 +60,7 @@ fn time_us(row: &Value, seconds_key: &str, millis_key: &str, duration_us: u64) -
 }
 
 fn transcript_rows(value: &Value) -> Option<&Vec<Value>> {
-    value.get("segments").and_then(Value::as_array)
-        .or_else(|| value.get("cues").and_then(Value::as_array))
-        .or_else(|| value.get("sourceSegments").and_then(Value::as_array))
-        .or_else(|| value.as_array())
+    crate::c_builder_input::transcript_rows(value)
 }
 
 /// Read the audio's same-stem JSON sidecar. A missing sidecar is normal and
@@ -95,8 +92,9 @@ pub fn load_from_json_path(json_path: &Path, duration_seconds: f64) -> Result<Op
     let bytes = fs::read(json_path).map_err(|error| format!("Could not read narration JSON: {error}"))?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Narration JSON is invalid: {error}"))?;
+    let normalized = crate::c_builder_input::transcript_payload(&value);
     let duration_us = (duration_seconds * 1_000_000.0).round() as u64;
-    let rows = transcript_rows(&value).ok_or("Narration JSON contains no segments, cues or sourceSegments")?;
+    let rows = transcript_rows(&normalized).ok_or("Narration JSON contains no segments, cues or sourceSegments")?;
     if rows.is_empty() || rows.len() > 100_000 {
         return Err("Narration JSON has an invalid segment count".into());
     }
@@ -129,7 +127,7 @@ pub fn load_from_json_path(json_path: &Path, duration_seconds: f64) -> Result<Op
         previous_start = start_us;
     }
     let context = ["title", "topic", "subject", "description"]
-        .iter().filter_map(|key| value.get(*key).and_then(Value::as_str))
+        .iter().filter_map(|key| normalized.get(*key).and_then(Value::as_str))
         .collect::<Vec<_>>().join(" ");
     let context = context.chars().take(8192).collect::<String>();
     let mut hasher = DefaultHasher::new();

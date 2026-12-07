@@ -65,6 +65,9 @@ fn supporting_inventory(assets:&[Asset],root:&Path)->Vec<Value>{
     }).collect()
 }
 fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,assets:&[Asset])->Result<usize,String>{
+    if crate::c_builder_input::is_v2(value) {
+        return crate::c_builder_input::resolve_v2(value,duration,folder,assets).map(|clips|clips.len());
+    }
     let Some(raw)=value.get("supportingClips") else{return Ok(0)};
     let rows=raw.as_array().ok_or("supportingClips must be an array")?;
     if rows.len()>500{return Err("A maximum of 500 supporting clips is allowed".into());}
@@ -126,6 +129,13 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
 }
 
 fn supporting_placements(value:&Value,folder:Option<&Path>,assets:&[Asset])->Result<Vec<c_builder::SupportingPlacement>,String>{
+ if crate::c_builder_input::is_v2(value) {
+  return crate::c_builder_input::resolve_v2(value,0.0_f64.max(value["narration"]["durationSeconds"].as_f64().unwrap_or(0.0)),folder,assets)
+   .map(|clips|clips.into_iter().map(|clip|c_builder::SupportingPlacement{
+    asset:clip.asset,media_filename:clip.media_filename,source_start_us:clip.source_start_us,
+    source_end_us:clip.source_end_us,segment_index:clip.order,anchor_us:clip.anchor_us,
+   }).collect());
+ }
  let Some(rows)=value.get("supportingClips").and_then(Value::as_array) else{return Ok(Vec::new())};
  if rows.is_empty(){return Ok(Vec::new());} let folder=folder.ok_or("Supporting folder missing")?;
  let segments=value.get("segments").and_then(Value::as_array).or_else(||value.get("cues").and_then(Value::as_array)).or_else(||value.get("sourceSegments").and_then(Value::as_array)).or_else(||value.as_array()).ok_or("Transcript segments missing")?;
@@ -169,9 +179,8 @@ fn transcript(path:&Path)->Result<(Value,String),String>{
 mod narration_timing;
 
 fn opening(v:&Value, duration:f64)->Result<Value,String>{
-    let rows=v.get("segments").and_then(Value::as_array)
-        .or_else(||v.get("cues").and_then(Value::as_array))
-        .or_else(||v.as_array()).ok_or("Expected timestamped narration segments or cues")?;
+    let rows=crate::c_builder_input::transcript_rows(v)
+        .ok_or("Expected timestamped narration segments or cues")?;
     let max=(duration/3.0).floor().min(120.0);
     let mut out=Vec::new();let mut previous=0.0;let mut chars=0;
     for row in rows {
@@ -266,7 +275,8 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  // and shared-folder headless C Builder.
  fn portable_narration(value:Value,duration:f64)->Result<Value,String>{
     let duration_ms=(duration*1000.0).round() as u64;
-    let mut portable=narration_timing::import_transcript(&value,duration_ms)?;
+    let normalized=crate::c_builder_input::transcript_payload(&value);
+    let mut portable=narration_timing::import_transcript(&normalized,duration_ms)?;
     portable["timeBase"]=json!("source-clip-playback-ms");
     portable["durationMs"]=json!(duration_ms);
     Ok(portable)
