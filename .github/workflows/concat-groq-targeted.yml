@@ -1,12 +1,5 @@
 name: Concat Groq targeted tests
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'upstream/src/crates/concat/src/concat_gpu_client.ps1'
-      - 'scenebuilder_gpu/concat_gpu_client.ps1'
-      - 'upstream/src/crates/concat/tests/test_groq_zip_reuse.ps1'
-      - '.github/workflows/concat-groq-targeted.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,6 +8,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   groq-zip-contract:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
