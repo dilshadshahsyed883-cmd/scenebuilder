@@ -198,14 +198,27 @@ fn token_matches(keyword: &str, caption: &str) -> bool {
         || (keyword_len >= 5 && caption_len >= 5 && phonetic_code(keyword) == phonetic_code(caption))
 }
 
-fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
+fn occurrence_count_exact(keyword: &str, caption: &[String]) -> u64 {
     let phrase = tokens(keyword);
     if phrase.is_empty() || caption.is_empty() { return 0; }
-    // Match acronyms (e.g. NFL) against the initials of an existing multi-word media group.
+    // Match a multi-word group against its spoken acronym (e.g. NFL).
     if phrase.len() >= 2 {
         let acronym = phrase.iter().filter_map(|word| word.chars().next()).collect::<String>();
         if acronym.len() >= 2 && caption.iter().any(|word| *word == acronym) {
             return 1;
+        }
+    }
+    // Also match a short media-group acronym against the spoken expanded name.
+    if phrase.len() == 1 && phrase[0].chars().count() >= 2 && phrase[0].chars().count() <= 6 {
+        for start in 0..caption.len() {
+            for length in 2..=5 {
+                let end = start.saturating_add(length);
+                if end > caption.len() { break; }
+                let acronym = caption[start..end].iter()
+                    .filter_map(|word| word.chars().next())
+                    .collect::<String>();
+                if acronym == phrase[0] { return 1; }
+            }
         }
     }
     let mut count = 0u64;
@@ -221,14 +234,17 @@ fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
                 break;
             }
         }
-        if matched {
-            count += 1;
-            continue;
-        }
+        if matched { count = count.saturating_add(1); }
     }
+    count
+}
+
+/// Alias fallback for callers that have no competing media-group vocabulary.
+/// The full library matcher below applies the stricter uniqueness check itself.
+fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
+    let count = occurrence_count_exact(keyword, caption);
     if count > 0 { return count; }
-    // A distinctive final name is a useful alias ("Eagles" for
-    // "Philadelphia Eagles", or a surname for a full name).
+    let phrase = tokens(keyword);
     if phrase.len() > 1 {
         if let Some(last) = phrase.last().filter(|word| word.chars().count() >= 5) {
             return caption.iter().filter(|word| token_matches(last, word)).count() as u64;
@@ -280,6 +296,17 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         if asset.kind == "image" { entry.0 = true; }
         if asset.kind == "video" { entry.1 = true; }
     }
+    // A surname/final-word alias is only safe when it identifies one available
+    // group. Otherwise "Eagles" could incorrectly select several city/team groups.
+    let mut alias_owners = BTreeMap::<String, usize>::new();
+    for keyword in groups.keys() {
+        let phrase=tokens(keyword);
+        if phrase.len()>1 {
+            if let Some(last)=phrase.last().filter(|word|word.chars().count()>=5) {
+                *alias_owners.entry(last.clone()).or_default()+=1;
+            }
+        }
+    }
     let mut alignment = KeywordAlignment::default();
     let mut quarters = BTreeMap::<String, BTreeSet<u8>>::new();
     let mut coverage = BTreeMap::<String, u64>::new();
@@ -296,7 +323,16 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
             groups: BTreeSet::new(),
         };
         for keyword in groups.keys() {
-            let count = occurrence_count(keyword, &caption);
+            let exact_count=occurrence_count_exact(keyword,&caption);
+            let count=if exact_count>0 {
+                exact_count
+            } else {
+                let phrase=tokens(keyword);
+                phrase.last()
+                    .filter(|last|phrase.len()>1 && last.chars().count()>=5
+                        && alias_owners.get(*last).copied()==Some(1))
+                    .map_or(0,|last|caption.iter().filter(|word|token_matches(last,word)).count() as u64)
+            };
             if count == 0 { continue; }
             matched.groups.insert(keyword.clone());
             *coverage.entry(keyword.clone()).or_default() += 1;
