@@ -511,9 +511,10 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         };
         for (keyword, count) in &segment_matches[segment_index] {
             let confidence=segment_confidence[segment_index].get(keyword).copied().unwrap_or(100);
-            alignment.confidence_by_segment.insert(
-                (segment.start_us,segment.end_us,keyword.clone()),confidence
-            );
+            alignment.confidence_by_segment
+                .entry((segment.start_us,segment.end_us,keyword.clone()))
+                .and_modify(|existing|*existing=(*existing).max(confidence))
+                .or_insert(confidence);
             *coverage.entry(keyword.clone()).or_default() += 1;
             duration_ranges.entry(keyword.clone()).or_default()
                 .push((segment.start_us, segment.end_us));
