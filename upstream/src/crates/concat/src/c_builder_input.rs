@@ -56,7 +56,7 @@ pub fn transcript_payload(value: &Value) -> Value {
     let Some(rows) = transcript_rows(value) else { return value.clone(); };
     let mut normalized = serde_json::Map::new();
     normalized.insert("segments".into(), Value::Array(rows.clone()));
-    if let Some(words) = word_rows(value) {
+    if let Some(words) = word_rows(value).filter(|words| !words.is_empty()) {
         normalized.insert("words".into(), Value::Array(words.clone()));
     }
     for key in ["title", "topic", "subject", "description", "language"] {
@@ -712,5 +712,14 @@ mod tests {
         let normalized = transcript_payload(&value);
         assert!(normalized.get("segments").and_then(Value::as_array).is_some());
         assert!(normalized.get("words").and_then(Value::as_array).is_some());
+    }
+
+    #[test]
+    fn empty_word_array_falls_back_to_segment_timing() {
+        let (mut value, _, _) = fixture();
+        value["narration"]["words"] = json!([]);
+        let normalized = transcript_payload(&value);
+        assert!(normalized.get("words").is_none());
+        assert!(normalized.get("segments").and_then(Value::as_array).is_some());
     }
 }
