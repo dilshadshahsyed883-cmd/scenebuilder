@@ -14474,7 +14474,8 @@ impl Studio {
             }
             let intro_root=std::path::PathBuf::from(&self.c_builder.intro_folder);
             if self.c_builder.project_intro_available&&!intro_root.as_os_str().is_empty(){
-                match crate::c_builder::load_project_intro_from_root(&intro_root,self.c_builder.effective_name(),self.c_builder.intro_settings){
+                let project_name=self.c_builder.effective_name();
+                match crate::c_builder::load_project_intro_from_root(&intro_root,project_name.as_str(),self.c_builder.intro_settings){
                     Ok(Some(project_intro))=>{
                         let fixed:std::collections::BTreeSet<_>=project_intro.clips.iter().map(|clip|clip.asset.path.as_str()).collect();
                         eligible_intro_assets.retain(|asset|!fixed.contains(asset.path.as_str()));
@@ -14505,7 +14506,7 @@ impl Studio {
             profile.as_ref().and_then(|profile|profile.media_selection.as_ref()).is_some_and(|selection|{
                 let image_selected=self.c_builder.assets.iter().any(|asset|asset.kind=="image"
                     &&selection.images.get(&asset.keyword).is_some_and(|row|row.selected&&row.weight>0));
-                let min_video=profile.video_seconds[0];
+                let min_video=profile.as_ref().map_or(0.0,|profile|profile.video_seconds[0]);
                 let video_selected=selection.videos_enabled&&self.c_builder.assets.iter().any(|asset|{
                     asset.kind=="video"&&asset.duration.is_some_and(|seconds|seconds.is_finite()&&seconds>=min_video)
                         &&selection.videos.get(&asset.keyword).is_some_and(|row|row.selected&&row.weight>0)
@@ -14635,8 +14636,9 @@ impl Studio {
         let mut intro_assets=self.c_builder.intro_assets.clone();
         let intro_root=std::path::PathBuf::from(&self.c_builder.intro_folder);
         if self.c_builder.project_intro_available&&!intro_root.as_os_str().is_empty(){
+            let project_name=self.c_builder.effective_name();
             if let Ok(Some(project_intro))=crate::c_builder::load_project_intro_from_root(
-                &intro_root,self.c_builder.effective_name(),self.c_builder.intro_settings){
+                &intro_root,project_name.as_str(),self.c_builder.intro_settings){
                 let fixed:std::collections::BTreeSet<_>=project_intro.clips.iter().map(|clip|clip.asset.path.as_str()).collect();
                 intro_assets.retain(|asset|!fixed.contains(asset.path.as_str()));
             }
