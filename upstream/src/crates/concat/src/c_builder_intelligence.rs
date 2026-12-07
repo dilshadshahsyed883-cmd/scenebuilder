@@ -42,6 +42,11 @@ pub struct KeywordAlignment {
     pub image_scores: BTreeMap<String, u64>,
     pub video_scores: BTreeMap<String, u64>,
     pub matched_groups: usize,
+    /// Match confidence keyed by transcript interval and media keyword (0–100).
+    pub confidence_by_segment: BTreeMap<(u64, u64, String), u8>,
+    /// Distinct media terms whose phonetic code collides with another term.
+    /// Fuzzy matching is disabled for these terms; exact matches still work.
+    pub ambiguous_phonetic_terms: usize,
 }
 
 fn time_us(row: &Value, seconds_key: &str, millis_key: &str, duration_us: u64) -> Option<u64> {
@@ -201,36 +206,64 @@ fn phonetic_code(word: &str) -> String {
     code
 }
 
-fn token_matches(keyword: &str, caption: &str) -> bool {
-    if keyword == caption { return true; }
+fn token_match_confidence(keyword: &str, caption: &str, allow_fuzzy: bool) -> u8 {
+    if keyword == caption { return 100; }
+    if !allow_fuzzy { return 0; }
     let keyword_len = keyword.chars().count();
     let caption_len = caption.chars().count();
-    if keyword_len.min(caption_len) < 4 { return false; }
+    if keyword_len.min(caption_len) < 4 { return 0; }
     let limit = if keyword_len.max(caption_len) >= 9 { 2 } else { 1 };
-    edit_distance_within(keyword, caption, limit)
-        || adjacent_transposition(keyword,caption)
-        || (keyword_len >= 5 && caption_len >= 5 && phonetic_code(keyword) == phonetic_code(caption))
+    if edit_distance_within(keyword, caption, limit) { return 92; }
+    if adjacent_transposition(keyword,caption) { return 90; }
+    if keyword_len >= 5 && caption_len >= 5 {
+        let left=phonetic_code(keyword);
+        let right=phonetic_code(caption);
+        if !left.is_empty() && left==right { return 72; }
+    }
+    0
 }
 
-fn matched_phrase_end_indices(phrase: &[String], caption: &[String]) -> Vec<usize> {
-    let mut ends = Vec::new();
+#[derive(Clone, Copy, Debug)]
+struct PhraseMatch {
+    end: usize,
+    confidence: u8,
+}
+
+fn matched_phrase_matches(
+    phrase: &[String],
+    caption: &[String],
+    ambiguous_phonetic_tokens: &BTreeSet<String>,
+) -> Vec<PhraseMatch> {
+    let mut matches = Vec::new();
+    if phrase.is_empty() || caption.is_empty() { return matches; }
     let mut start = 0usize;
     while start < caption.len() {
         let mut cursor = start;
         let mut last_match = None;
+        let mut phrase_confidence = 100u8;
         let mut matched = true;
         for word in phrase {
             let end = (cursor + 3).min(caption.len());
-            if let Some(found) = (cursor..end).find(|index| token_matches(word, &caption[*index])) {
-                cursor = found + 1;
-                last_match = Some(found);
+            let allow_fuzzy = !ambiguous_phonetic_tokens.contains(word);
+            let found = (cursor..end)
+                .filter_map(|index| {
+                    let confidence=token_match_confidence(word,&caption[index],allow_fuzzy);
+                    (confidence>0).then_some((index,confidence))
+                })
+                .max_by(|left,right| left.1.cmp(&right.1).then_with(|| right.0.cmp(&left.0)));
+            if let Some((index,confidence)) = found {
+                cursor = index + 1;
+                last_match = Some(index);
+                phrase_confidence = phrase_confidence.min(confidence);
             } else {
                 matched = false;
                 break;
             }
         }
         if matched {
-            if let Some(index) = last_match { ends.push(index); }
+            if let Some(index) = last_match {
+                matches.push(PhraseMatch{end:index,confidence:phrase_confidence});
+            }
             // Advance past the complete match so one spoken name is not
             // counted again from each of the preceding two window positions.
             start = cursor;
@@ -238,8 +271,9 @@ fn matched_phrase_end_indices(phrase: &[String], caption: &[String]) -> Vec<usiz
             start += 1;
         }
     }
-    ends
+    matches
 }
+
 
 fn safe_phrase_acronym(acronym: &str) -> bool {
     acronym.chars().count() >= 3
@@ -251,15 +285,19 @@ fn safe_phrase_acronym(acronym: &str) -> bool {
             "way" | "who" | "why" | "yes" | "yet" | "you")
 }
 
-fn occurrence_count_exact_tokens(phrase: &[String], caption: &[String]) -> u64 {
-    if phrase.is_empty() || caption.is_empty() { return 0; }
+fn occurrence_matches(
+    phrase: &[String],
+    caption: &[String],
+    ambiguous_phonetic_tokens: &BTreeSet<String>,
+) -> (u64, u8) {
+    if phrase.is_empty() || caption.is_empty() { return (0, 0); }
     // Multi-word initials are accepted only when they are long enough to be
     // a meaningful acronym. Two-letter initials such as "IS", "AS" and "NO"
     // collide with ordinary words and must never create media matches.
     if phrase.len() >= 2 {
         let acronym = phrase.iter().filter_map(|word| word.chars().next()).collect::<String>();
         if safe_phrase_acronym(&acronym) && caption.iter().any(|word| *word == acronym) {
-            return 1;
+            return (1, 96);
         }
     }
     // Also match a short media-group acronym against the spoken expanded name.
@@ -271,11 +309,19 @@ fn occurrence_count_exact_tokens(phrase: &[String], caption: &[String]) -> u64 {
                 let acronym = caption[start..end].iter()
                     .filter_map(|word| word.chars().next())
                     .collect::<String>();
-                if acronym == phrase[0] { return 1; }
+                if acronym == phrase[0] { return (1, 96); }
             }
         }
     }
-    matched_phrase_end_indices(phrase, caption).len() as u64
+    let matches=matched_phrase_matches(phrase,caption,ambiguous_phonetic_tokens);
+    if matches.is_empty() { return (0, 0); }
+    let confidence=matches.iter().map(|matched|u64::from(matched.confidence)).sum::<u64>()
+        / matches.len() as u64;
+    (matches.len() as u64,confidence as u8)
+}
+
+fn occurrence_count_exact_tokens(phrase: &[String], caption: &[String]) -> u64 {
+    occurrence_matches(phrase,caption,&BTreeSet::new()).0
 }
 
 fn occurrence_count_exact(keyword: &str, caption: &[String]) -> u64 {
@@ -297,6 +343,7 @@ fn occurrence_count(keyword: &str, caption: &[String]) -> u64 {
     }
     0
 }
+
 
 /// Shared matcher used by JSON analysis and weighted media alignment.
 pub fn caption_matches_group(caption: &str, group: &str) -> bool {
@@ -347,10 +394,25 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let group_phrases=groups.keys().map(|keyword|(keyword.clone(),tokens(keyword)))
         .collect::<BTreeMap<_,_>>();
 
+    // A phonetic code shared by distinct media terms is ambiguous. Keep exact
+    // spelling matches, but disable all fuzzy matching for those terms so a
+    // spoken near-match cannot activate two unrelated media groups.
+    let mut phonetic_owners=BTreeMap::<String,BTreeSet<String>>::new();
+    for word in group_phrases.values().flat_map(|phrase|phrase.iter()) {
+        if word.chars().count() >= 5 {
+            let code=phonetic_code(word);
+            if !code.is_empty() {
+                phonetic_owners.entry(code).or_default().insert(word.clone());
+            }
+        }
+    }
+    let ambiguous_phonetic_tokens=phonetic_owners.values()
+        .filter(|owners|owners.len()>1)
+        .flat_map(|owners|owners.iter().cloned())
+        .collect::<BTreeSet<_>>();
+
     // A misspelled surname is accepted only after the same spelling has been
     // observed as part of a successful full-name match in this narration.
-    // This preserves "Jalen Hertz" -> "Jalen Hurts" without allowing common
-    // words such as "stage", "peers" or "swiftly" to match unrelated surnames.
     let mut alias_variants = BTreeMap::<String, BTreeSet<String>>::new();
     for (keyword, phrase) in &group_phrases {
         if phrase.len() > 1 {
@@ -362,30 +424,36 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
 
     // Resolve full phrases first and learn only the final-token spellings that
     // occur in those full-phrase matches. Potential surname-only fuzzy matches
-    // are held until the learned variants can disambiguate them.
+    // are held until the learned variants can be proven unique across the library.
     let mut segment_matches = vec![BTreeMap::<String, u64>::new(); analysis.segments.len()];
-    let mut pending_alias_matches = Vec::<(usize, String, BTreeMap<String, u64>)>::new();
+    let mut segment_confidence = vec![BTreeMap::<String, u8>::new(); analysis.segments.len()];
+    let mut pending_alias_matches = Vec::<(usize, String, BTreeMap<String, (u64, u8)>)>::new();
     for (segment_index, segment) in analysis.segments.iter().enumerate() {
         let caption = tokens(&segment.text);
         for keyword in groups.keys() {
             let phrase = &group_phrases[keyword];
-            let exact_count = occurrence_count_exact_tokens(phrase, &caption);
-            if exact_count > 0 {
-                segment_matches[segment_index].insert(keyword.clone(), exact_count);
+            let (match_count,confidence)=occurrence_matches(phrase,&caption,&ambiguous_phonetic_tokens);
+            if match_count > 0 {
+                segment_matches[segment_index].insert(keyword.clone(), match_count);
+                segment_confidence[segment_index].insert(keyword.clone(),confidence);
                 if phrase.len() > 1 {
                     if let Some(variants) = alias_variants.get_mut(keyword) {
-                        for index in matched_phrase_end_indices(phrase, &caption) {
-                            variants.insert(caption[index].clone());
+                        for matched in matched_phrase_matches(phrase,&caption,&ambiguous_phonetic_tokens) {
+                            variants.insert(caption[matched.end].clone());
                         }
                     }
                 }
             } else if let Some(last) = phrase.last()
                 .filter(|last| phrase.len() > 1 && last.chars().count() >= 5)
             {
-                let mut candidates = BTreeMap::<String, u64>::new();
+                let mut candidates = BTreeMap::<String, (u64, u8)>::new();
+                let allow_fuzzy=!ambiguous_phonetic_tokens.contains(last);
                 for word in &caption {
-                    if token_matches(last, word) {
-                        *candidates.entry(word.clone()).or_default() += 1;
+                    let confidence=token_match_confidence(last,word,allow_fuzzy);
+                    if confidence>0 {
+                        let entry=candidates.entry(word.clone()).or_default();
+                        entry.0=entry.0.saturating_add(1);
+                        entry.1=entry.1.max(confidence);
                     }
                 }
                 if !candidates.is_empty() {
@@ -404,20 +472,29 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     }
     for (segment_index, keyword, candidates) in pending_alias_matches {
         let Some(variants) = alias_variants.get(&keyword) else { continue; };
-        let mut count = 0u64;
-        for (candidate, occurrences) in candidates {
+        let mut count=0u64;
+        let mut confidence_total=0u128;
+        for (candidate,(occurrences,confidence)) in candidates {
             if variants.contains(&candidate)
                 && alias_variant_owners.get(&candidate).copied() == Some(1)
             {
-                count = count.saturating_add(occurrences);
+                count=count.saturating_add(occurrences);
+                confidence_total=confidence_total.saturating_add(
+                    u128::from(occurrences)*u128::from(confidence)
+                );
             }
         }
-        if count > 0 {
-            segment_matches[segment_index].insert(keyword, count);
+        if count>0 {
+            segment_matches[segment_index].insert(keyword.clone(),count);
+            segment_confidence[segment_index].insert(
+                keyword,
+                (confidence_total/u128::from(count)).min(100) as u8
+            );
         }
     }
 
     let mut alignment = KeywordAlignment::default();
+    alignment.ambiguous_phonetic_terms=ambiguous_phonetic_tokens.len();
     let mut quarters = BTreeMap::<String, BTreeSet<u8>>::new();
     let mut coverage = BTreeMap::<String, u64>::new();
     let mut duration_ranges = BTreeMap::<String, Vec<(u64, u64)>>::new();
@@ -427,17 +504,21 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let duration = analysis.segments.iter().map(|segment|segment.end_us).max().unwrap_or(1).max(1);
 
     for (segment_index, segment) in analysis.segments.iter().enumerate() {
-        let mut matched = SegmentKeywords {
+        let matched = SegmentKeywords {
             start_us: segment.start_us,
             end_us: segment.end_us,
-            groups: BTreeSet::new(),
+            groups: segment_matches[segment_index].keys().cloned().collect(),
         };
         for (keyword, count) in &segment_matches[segment_index] {
-            matched.groups.insert(keyword.clone());
+            let confidence=segment_confidence[segment_index].get(keyword).copied().unwrap_or(100);
+            alignment.confidence_by_segment.insert(
+                (segment.start_us,segment.end_us,keyword.clone()),confidence
+            );
             *coverage.entry(keyword.clone()).or_default() += 1;
             duration_ranges.entry(keyword.clone()).or_default()
                 .push((segment.start_us, segment.end_us));
-            *mentions.entry(keyword.clone()).or_default() += *count;
+            let weighted_mentions=count.saturating_mul(u64::from(confidence)).saturating_add(50)/100;
+            *mentions.entry(keyword.clone()).or_default() += weighted_mentions.max(1);
             let quarter = ((segment.start_us.saturating_mul(4) / duration).min(3)) as u8;
             quarters.entry(keyword.clone()).or_default().insert(quarter);
             if emphasis(&segment.text) {
@@ -460,7 +541,7 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         let spread = quarters.get(&keyword).map_or(0, |set| set.len() as u64);
         let emphasis_score = emphasized.get(&keyword).copied().unwrap_or(0);
         let phrase = &group_phrases[&keyword];
-        let context_exact = occurrence_count_exact_tokens(phrase, &context_tokens);
+        let context_exact = occurrence_matches(phrase,&context_tokens,&ambiguous_phonetic_tokens).0;
         let context_count = if context_exact > 0 {
             context_exact
         } else {
@@ -579,6 +660,12 @@ pub fn plan_profile(
         let unmatched = unmatched_shots(&shots, assets, intro_assets, alignment, &effective);
         let count = align_shots(&mut shots, assets, intro_assets, alignment, &effective);
         if count > 0 { summary.push_str(&format!("\nNarration-aligned shots: {count}")); }
+        if alignment.ambiguous_phonetic_terms>0 {
+            summary.push_str(&format!(
+                "\nAmbiguity guard: {} media keyword terms share phonetic codes; fuzzy matches for those terms were ignored.",
+                alignment.ambiguous_phonetic_terms
+            ));
+        }
         if let Some(selection)=effective.media_selection.as_ref() {
             let offset_us=u64::from(effective.video_intro_seconds).saturating_mul(1_000_000);
             summary.push_str("\nSelection reasoning (first 12 body shots):");
@@ -598,9 +685,10 @@ pub fn plan_profile(
                     .filter(|overlap|*overlap>0)
                     .filter(|_|selected.get(&shot.asset.keyword).is_some_and(|row|row.selected&&row.weight>0)) {
                     let row=&selected[&shot.asset.keyword];
+                    let confidence=overlapping_group_confidence(shot,alignment,&shot.asset.keyword,offset_us);
                     summary.push_str(&format!(
-                        "\nShot {}: {} matches narration for {:.1}s ({}% selection share).",
-                        index+1,shot.asset.keyword,overlap as f64/1_000_000.0,row.weight
+                        "\nShot {}: {} matches narration for {:.1}s ({}% match confidence; {}% selection share).",
+                        index+1,shot.asset.keyword,overlap as f64/1_000_000.0,confidence,row.weight
                     ));
                 } else {
                     summary.push_str(&format!(
@@ -657,6 +745,30 @@ fn overlapping_group_weights(
     ranges.into_iter().map(|(keyword, intervals)| {
         (keyword, u128::from(union_duration_us(intervals)))
     }).collect()
+}
+
+fn overlapping_group_confidence(
+    shot: &Shot,
+    alignment: &KeywordAlignment,
+    keyword: &str,
+    narration_offset_us: u64,
+) -> u8 {
+    let shot_start=shot.start_us.saturating_sub(narration_offset_us);
+    let shot_end=shot.end_us().saturating_sub(narration_offset_us);
+    let mut weighted=0u128;
+    let mut total=0u128;
+    for segment in &alignment.segments {
+        if !segment.groups.contains(keyword) { continue; }
+        let start=shot_start.max(segment.start_us);
+        let end=shot_end.min(segment.end_us);
+        if end<=start { continue; }
+        let overlap=u128::from(end-start);
+        let confidence=u128::from(alignment.confidence_by_segment
+            .get(&(segment.start_us,segment.end_us,keyword.to_owned())).copied().unwrap_or(100));
+        weighted=weighted.saturating_add(overlap.saturating_mul(confidence));
+        total=total.saturating_add(overlap);
+    }
+    if total==0 { 0 } else { (weighted/total).min(100) as u8 }
 }
 
 /// Rank candidates by timeline variety, prior use, trim waste and resolution.
@@ -1152,6 +1264,55 @@ mod tests {
         assert!(!result.segments[0].groups.contains("Kansas City Chiefs"));
     }
     #[test]
+    fn phonetic_collisions_are_ignored_instead_of_matching_multiple_groups() {
+        let analysis=NarrationAnalysis{
+            segments:vec![TranscriptSegment{id:"collision".into(),has_source_id:true,
+                start_us:0,end_us:5_000_000,text:"Jalen Herts was discussed".into()}],
+            context:String::new(),signature:"phonetic-collision".into(),has_segment_ids:true
+        };
+        let assets=vec![
+            asset("/hurts.jpg","Jalen Hurts","image",None),
+            asset("/hertz.jpg","Jalen Hertz","image",None),
+        ];
+        let alignment=match_assets(&analysis,&assets);
+        assert!(!alignment.segments[0].groups.contains("Jalen Hurts"));
+        assert!(!alignment.segments[0].groups.contains("Jalen Hertz"));
+        assert!(alignment.ambiguous_phonetic_terms>=2);
+    }
+
+    #[test]
+    fn exact_spelling_wins_over_a_competing_phonetic_group() {
+        let analysis=NarrationAnalysis{
+            segments:vec![TranscriptSegment{id:"exact".into(),has_source_id:true,
+                start_us:0,end_us:5_000_000,text:"Jalen Hertz was discussed".into()}],
+            context:String::new(),signature:"phonetic-exact-winner".into(),has_segment_ids:true
+        };
+        let assets=vec![
+            asset("/hurts.jpg","Jalen Hurts","image",None),
+            asset("/hertz.jpg","Jalen Hertz","image",None),
+        ];
+        let alignment=match_assets(&analysis,&assets);
+        assert!(!alignment.segments[0].groups.contains("Jalen Hurts"));
+        assert!(alignment.segments[0].groups.contains("Jalen Hertz"));
+        assert_eq!(alignment.confidence_by_segment[&(0,5_000_000,"Jalen Hertz".into())],100);
+    }
+
+    #[test]
+    fn unique_phonetic_matches_are_retained_with_lower_confidence() {
+        let analysis=NarrationAnalysis{
+            segments:vec![TranscriptSegment{id:"phonetic".into(),has_source_id:true,
+                start_us:0,end_us:5_000_000,text:"Jalen Hertz was discussed".into()}],
+            context:String::new(),signature:"phonetic-confidence".into(),has_segment_ids:true
+        };
+        let assets=vec![asset("/hurts.jpg","Jalen Hurts","image",None)];
+        let alignment=match_assets(&analysis,&assets);
+        assert!(alignment.segments[0].groups.contains("Jalen Hurts"));
+        let confidence=alignment.confidence_by_segment[&(0,5_000_000,"Jalen Hurts".into())];
+        assert!(confidence<100);
+        assert!(confidence>=70);
+    }
+
+    #[test]
     fn automatic_selection_allocates_images_and_videos_separately_to_one_hundred(){
         let mut alignment=KeywordAlignment::default();
         alignment.image_scores=BTreeMap::from([("A".into(),3),("B".into(),1)]);
@@ -1175,7 +1336,8 @@ mod tests {
     fn alignment_respects_manual_deselection_and_video_enable_switch(){
         let alignment=KeywordAlignment{
             segments:vec![SegmentKeywords{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
-            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
+            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1,
+            confidence_by_segment:BTreeMap::new(),ambiguous_phonetic_terms:0
         };
         let source=asset("/generic.mp4","Generic","video",Some(10.0));
         let relevant=asset("/jalen.mp4","Jalen Hurts","video",Some(10.0));
@@ -1225,7 +1387,8 @@ mod tests {
     fn alignment_skips_video_sources_shorter_than_planned_shot(){
         let alignment=KeywordAlignment{
             segments:vec![SegmentKeywords{start_us:0,end_us:8_000_000,groups:BTreeSet::from(["Eagles".to_owned()])}],
-            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
+            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1,
+            confidence_by_segment:BTreeMap::new(),ambiguous_phonetic_terms:0
         };
         let source=asset("/generic.mp4","Generic","video",Some(10.0));
         let short=asset("/eagles-short.mp4","Eagles","video",Some(2.0));
@@ -1242,7 +1405,8 @@ mod tests {
     fn alignment_never_replaces_project_intro_assets(){
         let alignment=KeywordAlignment{
             segments:vec![SegmentKeywords{start_us:0,end_us:5_000_000,groups:BTreeSet::from(["Jalen Hurts".to_owned()])}],
-            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1
+            image_scores:BTreeMap::new(),video_scores:BTreeMap::new(),matched_groups:1,
+            confidence_by_segment:BTreeMap::new(),ambiguous_phonetic_terms:0
         };
         let intro=asset("/intro.mp4","Intro","video",Some(8.0));
         let relevant=asset("/jalen.mp4","Jalen Hurts","video",Some(8.0));
