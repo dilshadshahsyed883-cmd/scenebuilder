@@ -79,7 +79,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
             "Repeat cooldown", "Random seed",
         ):
             self.assertIn(label, self.pane)
-        self.assertIn("Planning settings save automatically", self.pane)
+        self.assertNotIn("Planning settings save automatically", self.pane)
         self.assertIn('root.planning-saved ? "Saved" : ""', self.pane)
         for label in ("Planning profile","Profile name","Advanced / Edit JSON","Pin Preview Shot","Clear Pins","Delete Saved",'label: "Store"','label: "Duplicate"','label: "Rename"','label: "Import"','label: "Export"'):
             self.assertNotIn(label,self.pane)
@@ -182,8 +182,20 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('key==studio.c_builder.preview_plan_key',self.lib)
         self.assertIn('studio.builder_preview_close()',self.lib)
 
+    def test_compact_intro_music_and_readiness_controls(self):
+        self.assertIn('label: root.tune-intro-enabled ? "Intro: Enabled" : "Intro: Disabled"', self.pane)
+        self.assertIn('primary: root.tune-intro-enabled', self.pane)
+        self.assertIn('root.intro-settings-changed(root.tune-intro-enabled', self.pane)
+        self.assertIn('label: root.tune-music-enabled ? "Music: Enabled" : "Music: Disabled"', self.pane)
+        self.assertIn('primary: root.tune-music-enabled', self.pane)
+        self.assertIn('component ReadinessChip', self.pane)
+        self.assertIn('ReadinessChip { label: "Name"', self.pane)
+        self.assertNotIn('This project intro plays before the main narration.', self.pane)
+        self.assertNotIn('One shared music.mp3 is loaded automatically', self.pane)
+        self.assertNotIn('Narration & project', self.pane)
+
     def test_video_only_intro_is_wired(self):
-        self.assertIn('label: "Main narration video-only intro (0 = off)"', self.pane)
+        self.assertIn('label: "Main narration intro (s)"', self.pane)
         self.assertIn('Math.floor(root.narration-duration / 3)', self.pane)
         self.assertIn('root.tune-closing, root.tune-intro,', self.pane)
         self.assertIn('plan-intro: Editor.cb-plan-intro', self.home)
@@ -212,9 +224,9 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertNotIn("scan_intro(library,cache", finish_intro)
         self.assertIn('project_intro.as_ref()', self.lib)
         self.assertIn('project-intro-available', self.pane)
-        self.assertIn('Total intro duration (s)', self.pane)
-        self.assertIn('Video min duration (s)', self.pane)
-        self.assertIn('Video max duration (s)', self.pane)
+        self.assertIn('caption: "Total (s)"', self.pane)
+        self.assertIn('caption: "Min (s)"', self.pane)
+        self.assertIn('caption: "Max (s)"', self.pane)
         self.assertIn('cb-intro-settings-changed', self.editor)
         self.assertIn('editor.on_cb_intro_settings_changed', self.lib)
         self.assertIn('load_project_intro_settings', self.studio)
