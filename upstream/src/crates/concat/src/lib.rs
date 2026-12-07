@@ -4148,7 +4148,6 @@ fn c_builder_intro_scan(studio:&mut Studio,root:std::path::PathBuf){
     let worker_project=project_name.clone();
     let progress_root=root_label.clone();
     let progress_project=project_name.clone();
-    let result_root=root.clone();
     let result_root_label=root_label.clone();
     let result_project=project_name.clone();
     host::spawn(move||{
