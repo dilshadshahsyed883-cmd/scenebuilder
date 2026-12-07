@@ -147,7 +147,8 @@ jobs:
           UI_TEST_FILTER: ${{ inputs.ui_test_filter }}
         run: |
           if [ -n "$UI_TEST_FILTER" ]; then
-            python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py $UI_TEST_FILTER
+            read -r -a ui_filters <<< "$UI_TEST_FILTER"
+            python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py "${ui_filters[@]}"
           else
             python3 upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py
           fi
@@ -177,7 +178,7 @@ jobs:
 
   plan-native-tests:
     needs: syntax-and-contract
-    if: ${{ github.ref == 'refs/heads/main' && (always() && (inputs.full_native_check == true || (github.event_name == 'push' && needs.syntax-and-contract.outputs.native_required == 'true')) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped')) }}
+    if: ${{ github.ref == 'refs/heads/main' && (always() && (inputs.full_native_check == true || (github.event_name == 'push' && needs.syntax-and-contract.outputs.native_required == 'true')) && (needs.syntax-and-contract.result == 'success' || (inputs.native_only == true && needs.syntax-and-contract.result == 'skipped'))) }}
     name: Plan isolated native regression jobs
     runs-on: ubuntu-24.04
     outputs:
