@@ -635,10 +635,11 @@ fn deduplicate_video_repeats(
     for (shot_index,shot) in shots.iter_mut().enumerate() {
         if shot.asset.kind!="video" {continue;}
         let original_path=shot.asset.path.clone();
-        if let Some(count)=remaining_usage.get_mut(&original_path) {
+        let remove_old=if let Some(count)=remaining_usage.get_mut(&original_path) {
             *count=count.saturating_sub(1);
-            if *count==0 {remaining_usage.remove(&original_path);}
-        }
+            *count==0
+        } else {false};
+        if remove_old {remaining_usage.remove(&original_path);}
         let is_intro=shot.start_us<offset_us;
         let source_pool=if is_intro {intro_assets.unwrap_or(&[])} else {assets};
         let selection=if is_intro {
@@ -849,15 +850,21 @@ pub fn align_shots(
 
         if asset.path != shot.asset.path {
             if is_video {
-                let count = video_usage.get_mut(&shot.asset.path).expect("planned video reserved");
-                *count -= 1;
-                if *count == 0 { video_usage.remove(&shot.asset.path); }
-                *video_usage.entry(asset.path.clone()).or_default() += 1;
+                let remove_old={
+                    let count=video_usage.get_mut(&shot.asset.path).expect("planned video reserved");
+                    *count-=1;
+                    *count==0
+                };
+                if remove_old {video_usage.remove(&shot.asset.path);}
+                *video_usage.entry(asset.path.clone()).or_default()+=1;
             } else {
-                let count = image_usage.get_mut(&shot.asset.path).expect("planned image reserved");
-                *count -= 1;
-                if *count == 0 { image_usage.remove(&shot.asset.path); }
-                *image_usage.entry(asset.path.clone()).or_default() += 1;
+                let remove_old={
+                    let count=image_usage.get_mut(&shot.asset.path).expect("planned image reserved");
+                    *count-=1;
+                    *count==0
+                };
+                if remove_old {image_usage.remove(&shot.asset.path);}
+                *image_usage.entry(asset.path.clone()).or_default()+=1;
             }
         }
         shot.asset = asset;
