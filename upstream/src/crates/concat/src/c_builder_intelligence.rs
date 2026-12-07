@@ -164,6 +164,19 @@ fn edit_distance_within(left: &str, right: &str, limit: usize) -> bool {
     previous[b.len()] <= limit
 }
 
+fn adjacent_transposition(left: &str, right: &str) -> bool {
+    let a=left.chars().collect::<Vec<_>>();
+    let b=right.chars().collect::<Vec<_>>();
+    if a.len()!=b.len() || a.len()<4 {return false;}
+    let differences=a.iter().zip(&b).enumerate()
+        .filter_map(|(index,(left,right))|(left!=right).then_some(index))
+        .collect::<Vec<_>>();
+    differences.len()==2
+        && differences[1]==differences[0]+1
+        && a[differences[0]]==b[differences[1]]
+        && a[differences[1]]==b[differences[0]]
+}
+
 fn phonetic_code(word: &str) -> String {
     let mut chars = word.chars().filter(|character| character.is_ascii_alphabetic());
     let Some(first) = chars.next() else { return String::new(); };
@@ -195,6 +208,7 @@ fn token_matches(keyword: &str, caption: &str) -> bool {
     if keyword_len.min(caption_len) < 4 { return false; }
     let limit = if keyword_len.max(caption_len) >= 9 { 2 } else { 1 };
     edit_distance_within(keyword, caption, limit)
+        || adjacent_transposition(keyword,caption)
         || (keyword_len >= 5 && caption_len >= 5 && phonetic_code(keyword) == phonetic_code(caption))
 }
 
