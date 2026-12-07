@@ -4358,7 +4358,7 @@ fn c_builder_load_input(studio:&mut Studio,path:std::path::PathBuf,folder:bool){
                 let kind=if package.sections.len()>1{"Section project"}else{"Single narration project"};
                 let summary=format!("{kind} — {}: {} audio(s), {:.2}s narration, {} supporting clips. {}",
                     package.name,package.sections.len(),package.duration(),package.placements.len(),
-                    if package.analysis.is_some(){"Transcripts validated."}else{"No transcript; manual media selection available."});
+                    if package.analysis.is_some(){"Narration text ready; available transcripts validated."}else{"No transcript; manual media selection available."});
                 studio.c_builder.project_package=Some(package);
                 if let Some(alignment)=alignment{
                     if let Err(error)=studio.c_builder.apply_narration_alignment(alignment){studio.notify(&error,true);}

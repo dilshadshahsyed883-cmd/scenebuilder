@@ -107,3 +107,34 @@ Headless MCP uses the same resolver via optional `projectFolder` on
 `projectFolder` and `story` are mutually exclusive. The folder must be within the
 connection's authorized roots. GUI, Live MCP preview/generation and Headless MCP
 share the native section assembly and supporting-clip engine.
+
+## Ordered sections without authored timestamps
+
+Use `project-ordered-sections-template.json` in the project root when Narration
+contains several audio/transcript pairs. Replace the example filenames with the
+actual filenames. The `sections` array is playback order. A supporting clip's
+`sectionId` identifies which narration audio it follows; `placement.type` can be
+`after_section` or `before_section`. No timestamp or transcript segment index is
+needed for these boundaries. The app measures the complete audio duration and
+converts the section boundary onto the existing narration timeline.
+
+The example plays section_001, S1C1, section_002, S1C2, then section_003. Supporting
+videos play their full measured length when source trims are omitted. Existing
+`sourceStartSeconds`/`sourceEndSeconds` trims remain available; still images need
+`durationSeconds` (or an explicit source end) to specify display length. Multiple
+supporting clips at a shared boundary keep their order in the supportingClips
+array. Narration audio is not dropped or overlapped, and captions use the original
+section transcripts. Those transcripts still contain audio-derived timestamps;
+the root JSON needs ordering only.
+
+This extends the existing project schema, not the proposed
+`concat.cbuilder.sequence` schema. Text-only sequence JSON remains unsupported.
+
+For ordered section audios without separate transcript files, `transcript` may be
+omitted and `text` may contain the exact section script. The planner can match
+visual keywords across that section's measured duration. This is section-level
+script matching; it does not manufacture word timing or caption sidecars. Use
+`after_section`/`before_section` for these sections. `after_segment` and
+`before_segment` require a real timestamped transcript. If neither text nor a
+transcript is supplied, manual media selection remains available. A referenced
+transcript that is missing or invalid is still an error.

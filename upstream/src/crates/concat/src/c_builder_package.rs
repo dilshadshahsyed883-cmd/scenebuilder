@@ -76,6 +76,57 @@ fn reject_unknown(value:&Value,allowed:&[&str])->Result<(),String>{
     let object=value.as_object().ok_or("Expected a JSON object")?;
     if let Some(key)=object.keys().find(|key|!allowed.contains(&key.as_str())){return Err(format!("Unsupported project instruction: {key}"));}Ok(())
 }
+/// Resolve section-local placement from the already measured narration source.
+/// Boundary placements need no authored timestamps or transcript row indices.
+fn placement_anchor(placement:&Value,section:&Section)->Result<f64,String>{
+    reject_unknown(placement,&["type","segmentIndex","segmentId","timeSeconds"])?;
+    let anchor=match str_field(placement,"type")?{
+        kind @ ("before_section"|"after_section")=>{
+            reject_unknown(placement,&["type"])?;
+            if kind=="before_section"{0.0}else{section.source.duration_us as f64/1e6}
+        },
+        "at_time"=>number(placement,"timeSeconds")?,
+        kind @ ("after_segment"|"before_segment")=>{
+            if section.transcript.is_none(){return Err("Segment placement requires a timestamped transcript; use after_section for script-only sections".into());}
+            let analysis=section.analysis.as_ref().ok_or("Supporting segment placement requires a transcript")?;
+            let segment=if let Some(id)=placement.get("segmentId").and_then(Value::as_str){analysis.segments.iter().find(|s|s.id==id)}else{
+                placement.get("segmentIndex").and_then(Value::as_u64).and_then(|i|usize::try_from(i).ok()).and_then(|i|analysis.segments.get(i))
+            }.ok_or("Unknown supporting placement segment")?;
+            if kind=="after_segment"{segment.end_us as f64/1e6}else{segment.start_us as f64/1e6}
+        },
+        other=>return Err(format!("Unsupported supporting placement type: {other}")),
+    };
+    if anchor<0.0||anchor>section.source.duration_us as f64/1e6+0.001{return Err("Supporting placement is outside its section audio".into());}
+    Ok(anchor.min(section.source.duration_us as f64/1e6))
+}
+/// Full videos use their measured length; optional trims keep the existing contract.
+/// Stills need an explicit display duration because no duration can be probed.
+fn supporting_source_range(row:&Value,asset:&cb::Asset)->Result<(f64,f64),String>{
+    if !matches!(asset.kind.as_str(),"video"|"image"){return Err("Unsupported supporting media type".into());}
+    let start=if row.get("sourceStartSeconds").is_some(){number(row,"sourceStartSeconds")?}else{0.0};
+    let measured=asset.duration.filter(|duration|duration.is_finite()&&*duration>0.0);
+    if asset.kind=="video"&&measured.is_none(){return Err(format!("Supporting video has no usable duration: {}",asset.path));}
+    let display_duration=row.get("durationSeconds").map(|_|number(row,"durationSeconds")).transpose()?;
+    let end=if row.get("sourceEndSeconds").is_some(){number(row,"sourceEndSeconds")?}
+        else if let Some(duration)=display_duration{start+duration}
+        else if asset.kind=="video"{measured.ok_or("Supporting video has no measured duration")?}
+        else{return Err("Supporting still image requires durationSeconds or sourceEndSeconds".into());};
+    if display_duration.is_some_and(|duration|duration<=0.0||(duration-(end-start)).abs()>0.000_001){return Err("Supporting durationSeconds conflicts with its source range".into());}
+    if start<0.0||end<=start||(end*1e6).round()<=(start*1e6).round()||end>86_400.0
+        ||asset.kind=="video"&&measured.is_some_and(|duration|end>duration+0.001)
+        ||asset.kind=="image"&&start!=0.0{
+        return Err(format!("Invalid local source trim for {}",asset.path));
+    }
+    Ok((start,end))
+}
+/// Script-only text supports section-level visual matching, not fabricated word captions.
+fn script_section_analysis(id:&str,text:Option<&str>,duration_us:u64)->Result<Option<intelligence::NarrationAnalysis>,String>{
+    let Some(text)=text else{return Ok(None);};
+    if text.trim().is_empty()||text.len()>65_536{return Err("Section text must be non-empty and no larger than 64 KiB".into());}
+    Ok(Some(intelligence::NarrationAnalysis{segments:vec![intelligence::TranscriptSegment{
+        id:id.into(),has_source_id:false,start_us:0,end_us:duration_us,text:text.to_owned()}],
+        context:String::new(),signature:format!("{:x}",Sha256::digest(format!("{id}:{duration_us}:{text}"))),has_segment_ids:false}))
+}
 impl ProjectPackage {
     pub fn duration(&self)->f64{self.sections.iter().map(|s|s.source.duration_us).sum::<u64>() as f64/1e6}
     pub fn sources(&self)->Vec<cb::NarrationSource>{self.sections.iter().map(|s|s.source.clone()).collect()}
@@ -118,7 +169,7 @@ impl ProjectPackage {
     }
     fn empty(root:Option<PathBuf>,name:String)->Self{Self{root,name,manifest:None,sections:Vec::new(),analysis:None,
         supporting_folder:None,placements:Vec::new(),planning:None,identities:Vec::new()}}
-    fn add_section(&mut self,id:String,audio:PathBuf,transcript:Option<PathBuf>)->Result<(),String>{
+    fn add_section(&mut self,id:String,audio:PathBuf,transcript:Option<PathBuf>,script_text:Option<&str>)->Result<(),String>{
         if !is_audio(&audio){return Err("Section audio must be a supported audio file".into());}
         let before=stamp(&audio)?;
         let seconds=cb::narration_seconds(&audio)?;
@@ -126,7 +177,8 @@ impl ProjectPackage {
         let duration_us=(seconds*1e6).round() as u64;
         let offset_us=self.sections.iter().map(|s|s.source.duration_us).sum::<u64>();
         if duration_us==0||offset_us+duration_us>86_400_000_000{return Err("Total narration must be between 0 and 24 hours".into());}
-        let analysis=transcript.as_ref().map(|path|intelligence::load_from_json_path(path,duration_us as f64/1e6)).transpose()?.flatten();
+        let analysis=if let Some(path)=transcript.as_ref(){intelligence::load_from_json_path(path,duration_us as f64/1e6)?}
+            else{script_section_analysis(&id,script_text,duration_us)?};
         if let Some(path)=transcript.as_ref(){self.remember(path,true)?;}
         self.remember(&audio,false)?;
         if stamp(&audio)?!=before{return Err("Section audio changed while loading".into());}
@@ -143,8 +195,11 @@ impl ProjectPackage {
                 }
             }
         }
-        if !segments.is_empty(){self.analysis=Some(intelligence::NarrationAnalysis{segments,context:context.join(" "),
-            signature:format!("{:x}",Sha256::digest(format!("{:?}",self.identities).as_bytes())),has_segment_ids:true});}
+        if !segments.is_empty(){
+            let has_segment_ids=segments.iter().all(|segment|segment.has_source_id);
+            self.analysis=Some(intelligence::NarrationAnalysis{segments,context:context.join(" "),
+                signature:format!("{:x}",Sha256::digest(format!("{:?}",self.identities).as_bytes())),has_segment_ids});
+        }
     }
     pub fn load(root:&Path,selected_manifest:Option<&Path>,cache:&Path)->Result<Self,String>{
         let root=root.canonicalize().map_err(|e|e.to_string())?;
@@ -167,13 +222,14 @@ impl ProjectPackage {
             if rows.is_empty()||rows.len()>500{return Err("Project must contain between 1 and 500 sections".into());}
             let mut ids=BTreeSet::new();let mut used_audio=BTreeSet::new();
             for row in rows {
-                reject_unknown(row,&["id","audio","transcript"])?;
+                reject_unknown(row,&["id","audio","transcript","text"])?;
                 let id=str_field(row,"id")?.to_owned();
                 if !ids.insert(id.clone()){return Err(format!("Duplicate section ID: {id}"));}
                 let audio=reference(&narration,str_field(row,"audio")?)?;
                 if !used_audio.insert(audio.clone()){return Err("Section audio is referenced more than once".into());}
-                let transcript=reference(&narration,str_field(row,"transcript")?)?;
-                package.add_section(id,audio,Some(transcript))?;
+                let transcript=row.get("transcript").map(|_|reference(&narration,str_field(row,"transcript")?)).transpose()?;
+                let script_text=row.get("text").map(|_|str_field(row,"text")).transpose()?;
+                package.add_section(id,audio,transcript,script_text)?;
             }
             if let Some(planning)=value.get("planning") {
                 let profile=concat_project::planning::Profile::from_json(&planning.to_string())?;
@@ -188,7 +244,7 @@ impl ProjectPackage {
             }
             let audio=unique(narration_files.iter().filter(|p|is_audio(p)).cloned().collect(),"narration audios without section ordering")?.ok_or("Narration folder contains no audio")?;
             let transcript=matching_transcript(&audio,&narration_files)?;
-            package.add_section("S1".into(),audio,transcript)?;
+            package.add_section("S1".into(),audio,transcript,None)?;
         }
         package.finish_analysis();
         package.supporting_folder=cb::direct_child_dir_case_insensitive(&root,"Supporting clips")?;
@@ -207,7 +263,7 @@ impl ProjectPackage {
                 .ok_or("No matching audio found beside the transcript; select its audio first")?
         };
         let mut package=Self::empty(None,audio.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-        package.add_section("S1".into(),audio,Some(path))?;package.finish_analysis();Ok(package)
+        package.add_section("S1".into(),audio,Some(path),None)?;package.finish_analysis();Ok(package)
     }
     fn resolve_placements(&mut self,value:&Value,cache:&Path)->Result<(),String>{
         let wants=crate::c_builder_input::is_v2(value)||value.get("supportingClips").is_some_and(|v|v.as_array().is_none_or(|r|!r.is_empty()));
@@ -223,29 +279,15 @@ impl ProjectPackage {
             if rows.len()>500{return Err("At most 500 supporting clips are allowed".into());}
             if value.get("schema").and_then(Value::as_str)!=Some(SCHEMA)&&value["supportingClipsVersion"].as_u64()!=Some(1){return Err("supportingClipsVersion must be 1".into());}
             for (order,row) in rows.iter().enumerate(){
-                reject_unknown(row,&["sectionId","mediaFilename","sourceStartSeconds","sourceEndSeconds","placement"])?;
+                reject_unknown(row,&["sectionId","mediaFilename","sourceStartSeconds","sourceEndSeconds","durationSeconds","placement"])?;
                 let section=if let Some(id)=row.get("sectionId").and_then(Value::as_str){self.sections.iter().find(|s|s.id==id).ok_or_else(||format!("Unknown section: {id}"))?}
                     else if self.sections.len()==1{&self.sections[0]}else{return Err("Supporting clip requires sectionId".into());};
                 let filename=str_field(row,"mediaFilename")?;
                 let path=reference(folder,filename)?;
                 let asset=report.assets.iter().find(|asset|Path::new(&asset.path)==path).ok_or_else(||format!("Unsupported supporting media: {filename}"))?.clone();
-                let start=number(row,"sourceStartSeconds")?;let end=number(row,"sourceEndSeconds")?;
-                if asset.kind=="video"&&!asset.duration.is_some_and(|duration|duration.is_finite()&&duration>0.0){return Err(format!("Supporting video has no usable duration: {filename}"));}
-                if start<0.0||end<=start||(end*1e6).round()<=(start*1e6).round()||end>86_400.0||asset.duration.is_some_and(|d|end>d+0.001)||asset.kind=="image"&&start!=0.0{return Err(format!("Invalid local source trim for {filename}"));}
+                let (start,end)=supporting_source_range(row,&asset)?;
                 let placement=row.get("placement").ok_or("Missing supporting placement")?;
-                reject_unknown(placement,&["type","segmentIndex","segmentId","timeSeconds"])?;
-                let anchor=match str_field(placement,"type")?{
-                    "at_time"=>number(placement,"timeSeconds")?,
-                    kind @ ("after_segment"|"before_segment")=>{
-                        let analysis=section.analysis.as_ref().ok_or("Supporting segment placement requires a transcript")?;
-                        let segment=if let Some(id)=placement.get("segmentId").and_then(Value::as_str){analysis.segments.iter().find(|s|s.id==id)}else{
-                            placement.get("segmentIndex").and_then(Value::as_u64).and_then(|i|usize::try_from(i).ok()).and_then(|i|analysis.segments.get(i))
-                        }.ok_or("Unknown supporting placement segment")?;
-                        if kind=="after_segment"{segment.end_us as f64/1e6}else{segment.start_us as f64/1e6}
-                    },
-                    other=>return Err(format!("Unsupported supporting placement type: {other}")),
-                };
-                if anchor<0.0||anchor>section.source.duration_us as f64/1e6+0.001{return Err("Supporting placement is outside its section audio".into());}
+                let anchor=placement_anchor(placement,section)?;
                 self.placements.push(cb::SupportingPlacement{asset,media_filename:filename.into(),source_start_us:(start*1e6).round() as u64,
                     source_end_us:(end*1e6).round() as u64,segment_index:order,anchor_us:section.source.offset_us+(anchor*1e6).round().min(section.source.duration_us as f64) as u64});
             }
@@ -294,5 +336,94 @@ mod tests {
         let mut package=ProjectPackage::empty(None,"story".into());package.remember(&path,true).unwrap();
         fs::write(&path,b"{\"segments\":{}}").unwrap();assert!(package.verify().is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod ordered_section_tests {
+    use super::*;
+    fn section(id:&str,offset_us:u64,duration_us:u64)->Section{
+        Section{id:id.into(),source:cb::NarrationSource{path:format!("{id}.mp3").into(),offset_us,duration_us},transcript:None,analysis:None}
+    }
+    fn asset(name:&str,kind:&str,duration:Option<f64>)->cb::Asset{
+        serde_json::from_value(json!({"path":name,"keyword":"story","kind":kind,"size":1,"modified_ns":1,"duration":duration,
+            "width":1920,"height":1080,"frame_rate":30.0,"frame_rate_fraction":"30/1","video_codec":"h264","audio_codec":"aac","has_audio":kind=="video","used_count":0})).unwrap()
+    }
+    #[test]
+    fn boundary_placements_use_measured_section_duration_without_transcript(){
+        let first=section("N1",0,4_250_000);let second=section("N2",4_250_000,6_500_000);
+        assert_eq!(placement_anchor(&json!({"type":"after_section"}),&first).unwrap(),4.25);
+        assert_eq!(placement_anchor(&json!({"type":"before_section"}),&second).unwrap(),0.0);
+        assert_eq!(second.source.offset_us+(placement_anchor(&json!({"type":"after_section"}),&second).unwrap()*1e6).round() as u64,10_750_000);
+        assert!(placement_anchor(&json!({"type":"after_section","timeSeconds":99}),&first).is_err());
+        assert!(placement_anchor(&json!({"type":"after_section","segmentIndex":0}),&first).is_err());
+    }
+    #[test]
+    fn untrimmed_videos_use_actual_duration_and_explicit_trims_still_validate(){
+        let video=asset("S1C1.mp4","video",Some(7.125));
+        assert_eq!(supporting_source_range(&json!({}),&video).unwrap(),(0.0,7.125));
+        assert_eq!(supporting_source_range(&json!({"sourceStartSeconds":2,"sourceEndSeconds":5}),&video).unwrap(),(2.0,5.0));
+        assert!(supporting_source_range(&json!({"sourceEndSeconds":8}),&video).is_err());
+        assert!(supporting_source_range(&json!({"sourceStartSeconds":7.125}),&video).is_err());
+        assert!(supporting_source_range(&json!({"sourceEndSeconds":5,"durationSeconds":4}),&video).is_err());
+        assert!(supporting_source_range(&json!({}),&asset("broken.mp4","video",None)).is_err());
+    }
+    #[test]
+    fn stills_require_an_explicit_display_length(){
+        let image=asset("photo.jpg","image",None);
+        assert!(supporting_source_range(&json!({}),&image).is_err());
+        assert_eq!(supporting_source_range(&json!({"durationSeconds":4}),&image).unwrap(),(0.0,4.0));
+        assert!(supporting_source_range(&json!({"durationSeconds":0}),&image).is_err());
+    }
+    #[test]
+    fn ordered_boundary_clips_preserve_audio_and_json_order_on_expanded_timeline(){
+        let sections=[section("N1",0,4_000_000),section("N2",4_000_000,6_000_000)];
+        let body=cb::Shot{asset:asset("body.jpg","image",None),start_us:0,duration_us:10_000_000,trim_us:0};
+        let mut placements=Vec::new();
+        for (order,(index,kind,name,length)) in [(0,"after_section","S1C1.mp4",3.0),(1,"before_section","S1C2.mp4",2.0),(1,"after_section","S2C1.mp4",1.5)].iter().enumerate(){
+            let section=&sections[*index];let media=asset(name,"video",Some(*length));
+            let (start,end)=supporting_source_range(&json!({}),&media).unwrap();
+            placements.push(cb::SupportingPlacement{asset:media,media_filename:name.to_string(),source_start_us:(start*1e6).round() as u64,
+                source_end_us:(end*1e6).round() as u64,segment_index:order,
+                anchor_us:section.source.offset_us+(placement_anchor(&json!({"type":kind}),section).unwrap()*1e6).round() as u64});
+        }
+        let assembled=cb::assemble_supporting_clips(&[body],10.0,&placements).unwrap();
+        assert_eq!(assembled.total_duration_us,16_500_000);
+        assert_eq!(assembled.narration_parts.iter().map(|p|p.duration_us).sum::<u64>(),10_000_000);
+        assert_eq!(assembled.narration_parts[1].source_start_us,4_000_000);
+        assert_eq!(assembled.narration_parts[1].timeline_start_us,9_000_000);
+        assert_eq!(assembled.placements.iter().map(|p|p.media_filename.as_str()).collect::<Vec<_>>(),vec!["S1C1.mp4","S1C2.mp4","S2C1.mp4"]);
+    }
+    #[test]
+    fn timestamp_and_segment_placements_remain_available(){
+        let mut part=section("N1",0,10_000_000);
+        part.transcript=Some("N1.json".into());
+        part.analysis=Some(intelligence::NarrationAnalysis{segments:vec![intelligence::TranscriptSegment{
+            id:"seg1".into(),has_source_id:true,start_us:1_000_000,end_us:3_000_000,text:"Narration".into()}],
+            context:String::new(),signature:String::new(),has_segment_ids:true});
+        assert_eq!(placement_anchor(&json!({"type":"at_time","timeSeconds":2.5}),&part).unwrap(),2.5);
+        assert_eq!(placement_anchor(&json!({"type":"after_segment","segmentId":"seg1"}),&part).unwrap(),3.0);
+        assert_eq!(placement_anchor(&json!({"type":"before_segment","segmentIndex":0}),&part).unwrap(),1.0);
+        assert!(placement_anchor(&json!({"type":"at_time","timeSeconds":11}),&part).is_err());
+    }
+}
+
+#[cfg(test)]
+mod script_section_tests {
+    use super::*;
+    #[test]
+    fn script_text_is_preserved_with_only_a_measured_section_span(){
+        let text="First paragraph.\n\nSecond paragraph stays unchanged.";
+        let parsed=script_section_analysis("section_001",Some(text),50_112_000).unwrap().unwrap();
+        assert_eq!(parsed.segments.len(),1);assert_eq!(parsed.segments[0].text,text);
+        assert_eq!(parsed.segments[0].end_us,50_112_000);assert!(!parsed.has_segment_ids);
+        let section=Section{id:"section_001".into(),source:cb::NarrationSource{path:"section_001.mp3".into(),offset_us:0,duration_us:50_112_000},transcript:None,analysis:Some(parsed)};
+        assert_eq!(placement_anchor(&json!({"type":"after_section"}),&section).unwrap(),50.112);
+        assert!(placement_anchor(&json!({"type":"after_segment","segmentIndex":0}),&section).is_err());
+    }
+    #[test]
+    fn missing_script_text_leaves_manual_selection_available_without_fake_transcript(){
+        assert!(script_section_analysis("N1",None,1_000_000).unwrap().is_none());
+        assert!(script_section_analysis("N1",Some("   "),1_000_000).is_err());
     }
 }
