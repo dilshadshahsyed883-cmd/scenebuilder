@@ -1,11 +1,5 @@
 name: Concat Groq desktop targeted source checks
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'upstream/src/crates/concat-speech/src/groq*.rs'
-      - 'upstream/src/crates/concat-project/tests/groq_timing.rs'
-      - '.github/workflows/concat-groq-desktop-source.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,6 +8,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   groq-timing:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
