@@ -351,7 +351,7 @@ jobs:
 
   native-test-matrix:
     needs: plan-native-tests
-    if: ${{ needs.plan-native-tests.result == 'success' && needs.plan-native-tests.outputs.has_tests == 'true' }}
+    if: ${{ needs.plan-native-tests.result == 'success' }}
     name: Native verification — ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -369,3 +369,18 @@ jobs:
       - name: Run isolated regression suite
         working-directory: ${{ matrix.working_directory }}
         run: ${{ matrix.command }}
+  native-verification-gate:
+    needs: [plan-native-tests, native-test-matrix]
+    if: ${{ always() }}
+    name: Require every selected native suite to pass
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail closed if the native matrix did not execute successfully
+        env:
+          PLAN_RESULT: ${{ needs.plan-native-tests.result }}
+          MATRIX_RESULT: ${{ needs.native-test-matrix.result }}
+        run: |
+          echo "Planner result: $PLAN_RESULT"
+          echo "Native matrix result: $MATRIX_RESULT"
+          test "$PLAN_RESULT" = "success"
+          test "$MATRIX_RESULT" = "success"
