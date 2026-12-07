@@ -1,1 +1,1 @@
-Temporary trigger marker for one-time main-branch C Builder and MCP verification. Updated after correcting the stale CI source-contract assertion; remove after the verification and EXE build are complete.
+Temporary trigger marker for one-time main-branch C Builder and MCP verification. Updated after correcting the stale source-contract and auto-save UI assertions; remove after the verification and EXE build are complete.

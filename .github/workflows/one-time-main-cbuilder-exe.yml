@@ -1,3 +1,4 @@
+# Retry trigger: source-contract assertions now match the C Builder auto-save UI.
 # Retry trigger: the stale lib.rs source-contract assertion has been corrected.
 name: One-time main C Builder verification and EXE build
 
