@@ -4137,6 +4137,7 @@ fn c_builder_intro_scan(studio:&mut Studio,root:std::path::PathBuf){
         return;
     }
     if let Err(error)=check_cb_libraries(&std::path::PathBuf::from(&studio.c_builder.folder),&root){
+        studio.c_builder.project_intro_available=false;
         studio.c_builder.intro_status=error.clone();studio.notify(&error,true);return;
     }
     studio.c_builder.scanning=true;studio.c_builder.intro_scanning=true;
