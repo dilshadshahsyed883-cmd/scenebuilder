@@ -91,7 +91,6 @@ pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<Narr
     }
     let mut segments = Vec::with_capacity(rows.len());
     let mut previous_start = 0_u64;
-    let mut previous_end = 0_u64;
     let mut has_segment_ids = true;
     for (index, row) in rows.iter().enumerate() {
         let text = row.get("text").or_else(|| row.get("caption")).or_else(|| row.get("content"))
@@ -102,7 +101,9 @@ pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<Narr
             .ok_or_else(|| format!("Segment {index} has an invalid start timestamp"))?;
         let end_us = time_us(row, "end", "endMs", duration_us)
             .ok_or_else(|| format!("Segment {index} has an invalid end timestamp"))?;
-        if end_us <= start_us || start_us < previous_start || end_us < previous_end {
+        // Segments must be ordered by start time, but their end times may
+        // overlap or nest. Matching later unions intervals to avoid double-counting.
+        if end_us <= start_us || start_us < previous_start {
             return Err(format!("Segment {index} has invalid, unordered or reversed timestamps"));
         }
         let source_id = row.get("id").or_else(|| row.get("segmentId"))
@@ -115,7 +116,6 @@ pub fn load_for_audio(audio: &Path, duration_seconds: f64) -> Result<Option<Narr
             start_us, end_us, text: text.to_owned(),
         });
         previous_start = start_us;
-        previous_end = end_us;
     }
     let context = ["title", "topic", "subject", "description"]
         .iter().filter_map(|key| value.get(*key).and_then(Value::as_str))
@@ -318,7 +318,7 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let mut mentions = BTreeMap::<String, u64>::new();
     let mut emphasized = BTreeMap::<String, u64>::new();
     let context_tokens = tokens(&analysis.context);
-    let duration = analysis.segments.last().map_or(1, |segment| segment.end_us.max(1));
+    let duration = analysis.segments.iter().map(|segment|segment.end_us).max().unwrap_or(1).max(1);
     for segment in &analysis.segments {
         let caption = tokens(&segment.text);
         let mut matched = SegmentKeywords {
