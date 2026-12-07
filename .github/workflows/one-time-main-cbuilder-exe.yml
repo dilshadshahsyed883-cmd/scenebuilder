@@ -1,18 +1,17 @@
-# Main-branch verification: every suite is isolated in a matrix job (max five concurrent).
-# Re-run full main verification after the C Builder Slint readiness-chip length fix.
-# Retry after correcting the stale Timeline Builder navigation contract assertion.
-# Retry with the approved compact music controls instead of the removed section heading.
-# Re-run full verification on the duration-guard fix (110228f4).
-# Workflow YAML and Actions expressions passed actionlint validation.
-# A workflow_dispatch with a specific native_test_filter retries only those suites.
-# The Windows EXE is built only after the selected verification run succeeds.
-name: One-time main C Builder verification and EXE build
+# Main-branch C Builder UI/native verification: each native suite runs in an isolated matrix job.
+# C Builder Slint UI, its linked UI contract tests, and shared controls must always trigger verification.
+# The Windows EXE is built only after the complete verification workflow succeeds.
+name: Main C Builder verification and EXE build
 
 on:
   push:
     branches: [main]
     paths:
       - ".github/workflows/one-time-main-cbuilder-exe.yml"
+      - "upstream/src/crates/concat/ui/workspace/c-builder.slint"
+      - "upstream/src/crates/concat/ui/workspace/c-builder-home.slint"
+      - "upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py"
+      - "upstream/src/crates/concat/ui/inspector/controls.slint"
   workflow_dispatch:
     inputs:
       native_test_filter:
