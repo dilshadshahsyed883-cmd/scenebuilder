@@ -113,6 +113,7 @@ pub fn save_intelligence_rules(config:&Path,state:&State)->Result<(),String>{
     let path=config.join("c-builder-intelligence-rules.json");
     fs::create_dir_all(config).map_err(|error|format!("Could not create C Builder settings folder: {error}"))?;
     let bytes=serde_json::to_vec_pretty(&rules).map_err(|error|error.to_string())?;
+    if bytes.len()>2*1024*1024{return Err("C Builder intelligence rules exceed the 2 MiB limit".into());}
     let tmp=path.with_extension("pending");
     let backup=path.with_extension("backup");
     fs::write(&tmp,bytes).map_err(|error|format!("Could not write C Builder intelligence rules: {error}"))?;
