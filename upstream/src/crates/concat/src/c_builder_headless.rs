@@ -64,10 +64,42 @@ fn supporting_inventory(assets:&[Asset],root:&Path)->Vec<Value>{
             "width":a.width,"height":a.height})
     }).collect()
 }
-fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,assets:&[Asset])->Result<usize,String>{
-    if crate::c_builder_input::is_v2(value) {
-        return crate::c_builder_input::resolve_v2(value,duration,folder,assets).map(|clips|clips.len());
+fn supporting_segments(value:&Value)->Result<&[Value],String>{
+    value.get("segments").and_then(Value::as_array)
+        .or_else(||value.get("cues").and_then(Value::as_array))
+        .or_else(||value.get("sourceSegments").and_then(Value::as_array))
+        .or_else(||value.as_array()).map(Vec::as_slice)
+        .ok_or("Transcript must contain timestamped segments or cues")
+}
+fn timestamp_seconds(row:&Value,seconds:&str,millis:&str)->Option<f64>{
+    row.get(seconds).and_then(Value::as_f64)
+        .or_else(||row.get(millis).and_then(Value::as_f64).map(|value|value/1000.0))
+}
+fn supporting_anchor(placement:&Value,row:&Value,segments:&[Value],ends:&[f64],
+    words:&[(f64,usize)],duration:f64)->Result<(f64,usize),String>{
+    match placement["type"].as_str(){
+        Some("after_segment")=>{
+            let index=placement["segmentIndex"].as_u64().ok_or("placement.segmentIndex must be a zero-based integer")? as usize;
+            let anchor=*ends.get(index).ok_or("Transcript segment index out of range")?;
+            Ok((anchor,index))
+        },
+        Some("at_time")=>{
+            let anchor=placement.get("anchorSeconds").or_else(||row.get("anchorSeconds"))
+                .and_then(Value::as_f64).ok_or("placement.anchorSeconds is required for at_time placement")?;
+            if !anchor.is_finite()||anchor<0.0||anchor>duration+0.001{return Err("Supporting anchorSeconds is outside narration duration".into());}
+            let index=ends.iter().position(|end|*end>=anchor).unwrap_or_else(||segments.len().saturating_sub(1));
+            Ok((anchor,index))
+        },
+        Some("after_word")=>{
+            let index=placement.get("afterWordIndex").or_else(||placement.get("wordIndex"))
+                .and_then(Value::as_u64).ok_or("placement.afterWordIndex must be a zero-based integer")? as usize;
+            let (anchor,segment)=*words.get(index).ok_or("placement.afterWordIndex is outside the timestamped word list")?;
+            Ok((anchor,segment))
+        },
+        _=>Err("placement.type must be after_segment, after_word or at_time".into())
     }
+}
+fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,assets:&[Asset])->Result<usize,String>{
     let Some(raw)=value.get("supportingClips") else{return Ok(0)};
     let rows=raw.as_array().ok_or("supportingClips must be an array")?;
     if rows.len()>500{return Err("A maximum of 500 supporting clips is allowed".into());}
@@ -76,23 +108,32 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
         return Err("supportingClipsVersion must be 1".into());
     }
     let folder=folder.ok_or("Supporting clips folder for this project was not found")?;
-    let segments=value.get("segments").and_then(Value::as_array)
-        .or_else(||value.get("cues").and_then(Value::as_array))
-        .or_else(||value.get("sourceSegments").and_then(Value::as_array))
-        .or_else(||value.as_array()).ok_or("Transcript must contain timestamped segments or cues")?;
+    let segments=supporting_segments(value)?;
+    if segments.is_empty(){return Err("Transcript contains no timestamped segments".into());}
     let mut ends=Vec::with_capacity(segments.len());
     let mut previous_start=0.0f64;
-    let mut previous_end=0.0f64;
-    for seg in segments{
-        let time=|s:&str,ms:&str|seg.get(s).and_then(Value::as_f64)
-            .or_else(||seg.get(ms).and_then(Value::as_f64).map(|v|v/1000.0));
-        let start=time("start","startMs").ok_or("Transcript segment is missing start")?;
-        let end=time("end","endMs").ok_or("Transcript segment is missing end")?;
-        if !start.is_finite()||!end.is_finite()||start<previous_start||end<=start||end<previous_end||end>duration+0.001{
+    let mut words=Vec::<(f64,usize)>::new();
+    for (segment_index,seg) in segments.iter().enumerate(){
+        let start=timestamp_seconds(seg,"start","startMs").ok_or("Transcript segment is missing start")?;
+        let end=timestamp_seconds(seg,"end","endMs").ok_or("Transcript segment is missing end")?;
+        if !start.is_finite()||!end.is_finite()||start<previous_start||end<=start||end>duration+0.001{
             return Err("Transcript segment timestamps are invalid or outside narration duration".into());
         }
-        previous_start=start;previous_end=end;ends.push(end);
+        previous_start=start;ends.push(end);
+        if let Some(word_rows)=seg.get("words").and_then(Value::as_array){
+            let mut previous_word_end=start;
+            for word in word_rows{
+                let word_start=timestamp_seconds(word,"start","startMs").ok_or("Narration word is missing start")?;
+                let word_end=timestamp_seconds(word,"end","endMs").ok_or("Narration word is missing end")?;
+                if !word_start.is_finite()||!word_end.is_finite()||word_start<start-0.001
+                    ||word_end>end+0.001||word_end<=word_start||word_start<previous_word_end{
+                    return Err("Narration word timestamps are invalid or outside their segment".into());
+                }
+                words.push((word_end,segment_index));previous_word_end=word_end;
+            }
+        }
     }
+    let mut used_videos=BTreeSet::<String>::new();
     for (i,row) in rows.iter().enumerate(){
         let name=row.get("mediaFilename").and_then(Value::as_str).ok_or("Supporting clip missing mediaFilename")?;
         let path=Path::new(name);
@@ -106,6 +147,9 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
         }).collect();
         if matches.len()!=1{return Err(format!("Supporting media missing or ambiguous: {name}"));}
         let asset=matches[0];
+        if asset.kind=="video"&&!used_videos.insert(asset.path.clone()){
+            return Err(format!("Supporting video is assigned more than once: {name}"));
+        }
         let start=row.get("sourceStartSeconds").and_then(Value::as_f64).ok_or("Missing sourceStartSeconds")?;
         let end=row.get("sourceEndSeconds").and_then(Value::as_f64).ok_or("Missing sourceEndSeconds")?;
         if !start.is_finite()||!end.is_finite()||start<0.0||end<=start{
@@ -116,39 +160,46 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
                 .ok_or_else(||format!("Source duration unavailable for {name}"))?;
             if end>source_duration+0.001{return Err(format!("Source end exceeds media duration: {name}"));}
         }else if asset.kind=="image"{
-            if start!=0.0{return Err(format!("Still image sourceStartSeconds must be zero: {name}"));}
+            if start!=0.0{return Err("Still image sourceStartSeconds must be zero".into());}
         }else{return Err(format!("Unsupported supporting media type: {name}"));}
-        let placement=&row["placement"];
-        if placement["type"].as_str()!=Some("after_segment"){
-            return Err(format!("Invalid placement type for {name}"));
-        }
-        let index=placement["segmentIndex"].as_u64().ok_or("placement.segmentIndex must be a zero-based integer")? as usize;
-        if index>=ends.len(){return Err(format!("Transcript segment index out of range for {name}"));}
+        supporting_anchor(&row["placement"],row,segments,&ends,&words,duration)?;
     }
     Ok(rows.len())
 }
-
 fn supporting_placements(value:&Value,folder:Option<&Path>,assets:&[Asset])->Result<Vec<c_builder::SupportingPlacement>,String>{
- if crate::c_builder_input::is_v2(value) {
-  return crate::c_builder_input::resolve_v2(value,0.0_f64.max(value["narration"]["durationSeconds"].as_f64().unwrap_or(0.0)),folder,assets)
-   .map(|clips|clips.into_iter().map(|clip|c_builder::SupportingPlacement{
-    asset:clip.asset,media_filename:clip.media_filename,source_start_us:clip.source_start_us,
-    source_end_us:clip.source_end_us,segment_index:clip.order,anchor_us:clip.anchor_us,
-   }).collect());
- }
- let Some(rows)=value.get("supportingClips").and_then(Value::as_array) else{return Ok(Vec::new())};
- if rows.is_empty(){return Ok(Vec::new());} let folder=folder.ok_or("Supporting folder missing")?;
- let segments=value.get("segments").and_then(Value::as_array).or_else(||value.get("cues").and_then(Value::as_array)).or_else(||value.get("sourceSegments").and_then(Value::as_array)).or_else(||value.as_array()).ok_or("Transcript segments missing")?;
- let mut out=Vec::new(); for row in rows{
-  let name=row["mediaFilename"].as_str().ok_or("mediaFilename missing")?;
-  let asset=assets.iter().find(|a|Path::new(&a.path).strip_prefix(folder).ok().is_some_and(|p|p.to_string_lossy().replace('\\',"/").eq_ignore_ascii_case(name))).ok_or("Supporting asset missing")?.clone();
-  let start=row["sourceStartSeconds"].as_f64().ok_or("sourceStartSeconds missing")?;
-  let end=row["sourceEndSeconds"].as_f64().ok_or("sourceEndSeconds missing")?;
-  let index=row["placement"]["segmentIndex"].as_u64().ok_or("segmentIndex missing")? as usize;
-  let seg=&segments[index];let anchor=seg["end"].as_f64().or_else(||seg["endMs"].as_f64().map(|v|v/1000.0)).ok_or("Segment end missing")?;
-  out.push(c_builder::SupportingPlacement{asset,media_filename:name.into(),source_start_us:(start*1e6).round() as u64,source_end_us:(end*1e6).round() as u64,segment_index:index,anchor_us:(anchor*1e6).round() as u64});
- } Ok(out)
+    let Some(rows)=value.get("supportingClips").and_then(Value::as_array) else{return Ok(Vec::new())};
+    if rows.is_empty(){return Ok(Vec::new());}
+    let folder=folder.ok_or("Supporting folder missing")?;
+    let segments=supporting_segments(value)?;
+    let mut ends=Vec::with_capacity(segments.len());
+    let mut words=Vec::<(f64,usize)>::new();
+    for (segment_index,seg) in segments.iter().enumerate(){
+        let end=timestamp_seconds(seg,"end","endMs").ok_or("Segment end missing")?;
+        ends.push(end);
+        if let Some(word_rows)=seg.get("words").and_then(Value::as_array){
+            for word in word_rows{
+                let word_end=timestamp_seconds(word,"end","endMs").ok_or("Word end missing")?;
+                words.push((word_end,segment_index));
+            }
+        }
+    }
+    let duration=ends.iter().copied().fold(0.0f64,f64::max);
+    let mut out=Vec::with_capacity(rows.len());
+    for row in rows{
+        let name=row["mediaFilename"].as_str().ok_or("mediaFilename missing")?;
+        let asset=assets.iter().find(|a|Path::new(&a.path).strip_prefix(folder).ok()
+            .is_some_and(|p|p.to_string_lossy().replace('\\',"/").eq_ignore_ascii_case(name)))
+            .ok_or("Supporting asset missing")?.clone();
+        let start=row["sourceStartSeconds"].as_f64().ok_or("sourceStartSeconds missing")?;
+        let end=row["sourceEndSeconds"].as_f64().ok_or("sourceEndSeconds missing")?;
+        let (anchor,segment_index)=supporting_anchor(&row["placement"],row,segments,&ends,&words,duration)?;
+        out.push(c_builder::SupportingPlacement{asset,media_filename:name.into(),
+            source_start_us:(start*1e6).round() as u64,source_end_us:(end*1e6).round() as u64,
+            segment_index,anchor_us:(anchor*1e6).round() as u64});
+    }
+    Ok(out)
 }
+
 fn stories(dir:&Path)->Result<Vec<String>,String>{
     let mut result=Vec::new();
     for e in fs::read_dir(dir).map_err(err)? {
@@ -160,11 +211,37 @@ fn stories(dir:&Path)->Result<Vec<String>,String>{
     }
     result.sort();result.dedup();Ok(result)
 }
-fn file_stamp(path:&Path)->Result<(u64,u64),String>{
+pub(crate) fn file_stamp(path:&Path)->Result<(u64,u64),String>{
     let m=fs::metadata(path).map_err(err)?;
     let ns=m.modified().map_err(err)?.duration_since(UNIX_EPOCH).map_err(err)?.as_nanos();
     Ok((m.len(),u64::try_from(ns).map_err(err)?))
 }
+
+pub(crate) fn verify_narration_selection(audio:&Path,duration:f64,selected_json:Option<&Path>,
+    expected_audio_stamp:Option<(u64,u64)>,expected_json_signature:Option<&str>)->Result<(),String>{
+    let expected=expected_audio_stamp.ok_or("Narration selection identity is missing; select the audio again")?;
+    if file_stamp(audio)?!=expected{return Err("Narration audio changed after selection; reselect it before generating".into());}
+    let default_json=audio.with_extension("json");
+    let path=selected_json.unwrap_or(&default_json);
+    match fs::symlink_metadata(path){
+        Ok(meta)=>{
+            if !meta.is_file()||meta.file_type().is_symlink(){return Err("Narration JSON must remain a regular file".into());}
+            let parsed=crate::c_builder_intelligence::load_from_json_path(path,duration)?
+                .ok_or("Narration JSON contains no usable transcript")?;
+            if expected_json_signature!=Some(parsed.signature.as_str()){
+                return Err("Narration JSON changed after keyword matching; select it again".into());
+            }
+        },
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{
+            if selected_json.is_some()||expected_json_signature.is_some(){
+                return Err("Selected narration JSON is missing; select it again".into());
+            }
+        },
+        Err(e)=>return Err(err(e)),
+    }
+    Ok(())
+}
+
 fn transcript(path:&Path)->Result<(Value,String),String>{
     let mut bytes=Vec::new();
     fs::File::open(path).map_err(err)?.take(16*1024*1024+1).read_to_end(&mut bytes).map_err(err)?;
@@ -202,7 +279,7 @@ fn opening(v:&Value, duration:f64)->Result<Value,String>{
 }
 // Older headless projects referenced library files in place. Never move
 // a source that an existing project in either the new or legacy folder still references.
-fn existing_sources(desktop:&Path)->Result<BTreeSet<PathBuf>,String>{
+pub(crate) fn existing_sources(desktop:&Path,extra_output:Option<&Path>)->Result<BTreeSet<PathBuf>,String>{
     let mut sources=BTreeSet::new();
     let mut outputs=Vec::new();
     for (parent,name) in [(desktop.to_path_buf(),"Concat"),(desktop.join("Scene builder"),"Projects")] {
@@ -219,40 +296,50 @@ fn existing_sources(desktop:&Path)->Result<BTreeSet<PathBuf>,String>{
         }
         outputs.push(direct_dir(&parent,name)?);
     }
-    for output in outputs {
-    for entry in fs::read_dir(&output).map_err(err)?{
-        let entry=entry.map_err(err)?;
-        if !entry.file_type().map_err(err)?.is_dir(){continue;}
-        let dir=entry.path();
-        if dir.canonicalize().map_err(err)?!=dir{return Err("Unsafe existing project folder".into());}
-        let mut manifest=dir.join("concat.json");
-        if !manifest.exists(){manifest=dir.join("wolfcut.json");}
-        if !manifest.exists(){continue;}
-        let meta=fs::symlink_metadata(&manifest).map_err(err)?;
-        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>128*1024*1024{
-            return Err(format!("Cannot safely inspect existing project: {}",dir.display()));
+    if let Some(extra)=extra_output{
+        match fs::symlink_metadata(extra){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(err(e)),
+            Ok(meta)=>{
+                if meta.file_type().is_symlink()||!meta.is_dir(){return Err("Configured project output must be a real directory".into());}
+                let actual=extra.canonicalize().map_err(err)?;
+                if !outputs.contains(&actual){outputs.push(actual);}
+            }
         }
-        let mut bytes=Vec::new();
-        fs::File::open(&manifest).map_err(err)?.take(128*1024*1024+1).read_to_end(&mut bytes).map_err(err)?;
-        if bytes.len()>128*1024*1024{return Err("Existing project manifest too large".into());}
-        let doc:Value=serde_json::from_slice(&bytes).map_err(err)?;
-        let media=doc["media"].as_array().ok_or("Existing project missing media table")?;
-        for item in media{
-            if let Some(raw)=item["path"].as_str().filter(|s|!s.is_empty()){
-                let p=PathBuf::from(raw);
-                let p=if p.is_absolute(){p}else{dir.join(p)};
-                match p.canonicalize(){
-                    Ok(p)=>{sources.insert(p);},
-                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-                    Err(e)=>return Err(err(e)),
+    }
+    for output in outputs {
+        for entry in fs::read_dir(&output).map_err(err)?{
+            let entry=entry.map_err(err)?;
+            if !entry.file_type().map_err(err)?.is_dir(){continue;}
+            let dir=entry.path();
+            if dir.canonicalize().map_err(err)?!=dir{return Err("Unsafe existing project folder".into());}
+            let mut manifest=dir.join("concat.json");
+            if !manifest.exists(){manifest=dir.join("wolfcut.json");}
+            if !manifest.exists(){continue;}
+            let meta=fs::symlink_metadata(&manifest).map_err(err)?;
+            if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>128*1024*1024{
+                return Err(format!("Cannot safely inspect existing project: {}",dir.display()));
+            }
+            let mut bytes=Vec::new();
+            fs::File::open(&manifest).map_err(err)?.take(128*1024*1024+1).read_to_end(&mut bytes).map_err(err)?;
+            if bytes.len()>128*1024*1024{return Err("Existing project manifest too large".into());}
+            let doc:Value=serde_json::from_slice(&bytes).map_err(err)?;
+            let media=doc["media"].as_array().ok_or("Existing project missing media table")?;
+            for item in media{
+                if let Some(raw)=item["path"].as_str().filter(|s|!s.is_empty()){
+                    let p=PathBuf::from(raw);
+                    let p=if p.is_absolute(){p}else{dir.join(p)};
+                    match p.canonicalize(){
+                        Ok(p)=>{sources.insert(p);},
+                        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                        Err(e)=>return Err(err(e)),
+                    }
                 }
             }
         }
     }
-    }
     Ok(sources)
 }
-
 fn assert_asset(asset:&Asset,root:&Path)->Result<(),String>{
     let path=Path::new(&asset.path);
     if path.canonicalize().map_err(err)?!=path || !path.starts_with(root)
@@ -286,6 +373,7 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     portable:Value,
     input:PathBuf,
     transcript_hash:String,
+    duration:f64,
  }
  impl PreparedNarration {
     pub(crate) fn optional_for_audio(audio:&Path,duration:f64)->Result<Option<Self>,String>{
@@ -305,21 +393,43 @@ impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
         let (value,transcript_hash)=transcript(&path)?;
         let portable=portable_narration(value,duration)?;
         if file_stamp(audio)?!=audio_stamp{return Err("Narration audio changed during preparation".into());}
-        Ok(Some(Self{audio_stamp,portable,input:path,transcript_hash}))
+        Ok(Some(Self{audio_stamp,portable,input:path,transcript_hash,duration}))
     }
-    pub(crate) fn write(self,audio:&Path,project:&Path,source_clip_id:&str)->Result<(),String>{
+    pub(crate) fn write(self,audio:&Path,project:&Path,source_clip_id:&str,
+        supporting:Option<&c_builder::SupportingAssembly>)->Result<(),String>{
         if file_stamp(audio)?!=self.audio_stamp{return Err("Narration audio changed during generation".into());}
         if transcript(&self.input)?.1!=self.transcript_hash{return Err("Narration JSON changed during generation".into());}
-        write_bound_sidecar(self.portable,self.audio_stamp,project,source_clip_id)
+        if let Some(plan)=supporting{
+            let first=source_clip_id.strip_prefix('c').and_then(|value|value.parse::<usize>().ok())
+                .ok_or("Invalid first narration clip ID")?;
+            if plan.narration_parts.is_empty(){return Err("Supporting timeline contains no narration parts".into());}
+            for (index,part) in plan.narration_parts.iter().enumerate(){
+                let clip_id=format!("c{}",first+index);
+                let part_duration=part.duration_us as f64/1_000_000.0;
+                let source_start=part.source_start_us as f64/1_000_000.0;
+                let projected=narration_timing::import_transcript_window(
+                    &self.portable,self.duration,source_start,part_duration,1.0)?;
+                if projected["cues"].as_array().is_some_and(|cues|!cues.is_empty()){
+                    write_bound_sidecar(projected.clone(),self.audio_stamp,project,&clip_id,
+                        &format!("narration.{clip_id}.captions.json"))?;
+                    if index==0{
+                        write_bound_sidecar(projected,self.audio_stamp,project,&clip_id,"narration.captions.json")?;
+                    }
+                }
+            }
+            Ok(())
+        }else{
+            write_bound_sidecar(self.portable,self.audio_stamp,project,source_clip_id,"narration.captions.json")
+        }
     }
  }
- fn write_bound_sidecar(mut portable:Value,audio_stamp:(u64,u64),project:&Path,source_clip_id:&str)->Result<(),String>{
+ fn write_bound_sidecar(mut portable:Value,audio_stamp:(u64,u64),project:&Path,source_clip_id:&str,filename:&str)->Result<(),String>{
             let fields=portable.as_object_mut().ok_or("Expected portable narration object")?;
             fields.remove("sourceBinding");
             fields.insert("sourceClipId".into(),json!(source_clip_id));
             fields.insert("builderAudioStamp".into(),json!({"bytes":audio_stamp.0,"modifiedNs":audio_stamp.1}));
             let bytes=serde_json::to_vec(&portable).map_err(err)?;
-            let destination=project.join("narration.captions.json");
+            let destination=project.join(filename);
             let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&destination).map_err(err)?;
             use std::io::Write;
             if let Err(e)=file.write_all(&bytes).and_then(|_|file.sync_all()){
@@ -377,14 +487,19 @@ impl Snapshot {
             let r=c_builder::scan_intro_root(root,&scratch.0.join("intro.json"),|_,_|{})?;
             (r.assets, r.failures.len())
         }else{(Vec::new(),0)};
-        let (supporting_assets,supporting_failures)=if let Some(root)=&supporting {
+        let (mut supporting_assets,supporting_failures)=if let Some(root)=&supporting {
             let r=c_builder::scan(root,&scratch.0.join("supporting.json"),|_,_|{})?;
             (r.assets,r.failures.len())
         }else{(Vec::new(),0)};
-        let supporting_assigned=validate_supporting_json(&transcript(&json_path)?.0,duration,supporting.as_deref(),&supporting_assets)?;
-        let protected=existing_sources(&desktop)?;
+        let protected=existing_sources(&desktop,None)?;
         normal.assets.retain(|a|!protected.contains(Path::new(&a.path)));
         intros.retain(|a|!protected.contains(Path::new(&a.path)));
+        supporting_assets.retain(|a|!protected.contains(Path::new(&a.path)));
+        if let Some(project_intro)=project_intro.as_ref(){
+            let fixed_intro_paths:BTreeSet<_>=project_intro.clips.iter().map(|clip|clip.asset.path.as_str()).collect();
+            intros.retain(|asset|!fixed_intro_paths.contains(asset.path.as_str()));
+        }
+        let supporting_assigned=validate_supporting_json(&transcript(&json_path)?.0,duration,supporting.as_deref(),&supporting_assets)?;
         if normal.assets.is_empty(){return Err("No unused visuals in clips; existing project sources are protected".into());}
         for a in &normal.assets{assert_asset(a,&media)?;}
         if let Some(root)=&intro{for a in &intros{assert_asset(a,root)?;}}
@@ -507,7 +622,7 @@ impl Snapshot {
         }
         let project=c_builder::write_native_with_music_and_sidecars(shots,&self.narration,total,&output,&self.story,Some(&p),self.project_intro.as_ref(),assembly.as_ref(),music.as_ref(),music_settings,
             |folder|{
-                prepared.write(&self.narration,folder,&source_clip_id)?;
+                prepared.write(&self.narration,folder,&source_clip_id,assembly.as_ref())?;
                 use std::io::Write;
                 let mut file=fs::OpenOptions::new().write(true).create_new(true)
                     .open(folder.join("planning-profile.json")).map_err(err)?;
@@ -586,9 +701,14 @@ pub(crate) fn supporting_library_for_audio(media_folder:&Path,narration:&Path)->
      let (value, _) = transcript(json_path)?;
      let scratch = Scratch::create()?;
      let report = c_builder::scan(&folder, &scratch.0.join("supporting.json"), |_, _| {})?;
-     for asset in &report.assets { assert_asset(asset, &folder)?; }
-     validate_supporting_json(&value, duration, Some(&folder), &report.assets)?;
-     let placements = supporting_placements(&value, Some(&folder), &report.assets)?;
+     let desktop=dirs::desktop_dir().or_else(||media_folder.parent().and_then(Path::parent).map(Path::to_path_buf))
+         .ok_or("Desktop folder unavailable for existing-project media protection")?;
+     let protected=existing_sources(&desktop,None)?;
+     let mut assets=report.assets;
+     assets.retain(|asset|!protected.contains(Path::new(&asset.path)));
+     for asset in &assets { assert_asset(asset, &folder)?; }
+     validate_supporting_json(&value, duration, Some(&folder), &assets)?;
+     let placements = supporting_placements(&value, Some(&folder), &assets)?;
      if placements.is_empty() { return Ok(None); }
      Ok(Some(c_builder::assemble_supporting_clips(main_shots, duration, &placements)?))
  }

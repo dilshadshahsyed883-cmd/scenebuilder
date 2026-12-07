@@ -654,7 +654,7 @@ pub fn assemble_supporting_clips(main_shots:&[Shot],duration:f64,placements:&[Su
     let narration_duration_us=(duration*1_000_000.0).round() as u64;
     validate(main_shots,narration_duration_us)?;
     let mut ordered=placements.to_vec();
-    ordered.sort_by_key(|p|(p.anchor_us,p.segment_index,p.media_filename.clone()));
+    ordered.sort_by_key(|p|p.anchor_us);
     let mut shots=Vec::with_capacity(main_shots.len()+ordered.len());
     let mut narration_parts=Vec::with_capacity(ordered.len()+1);
     let(mut source_cursor,mut timeline_cursor,mut index)=(0_u64,0_u64,0_usize);
@@ -1248,7 +1248,7 @@ fn intro_audio_item(asset: &IntroAudio, id: String) -> MediaItem {
 pub fn supporting_music_duck_intervals(plan: Option<&SupportingAssembly>) -> Vec<(u64, u64)> {
     let Some(plan) = plan else { return Vec::new(); };
     let mut placements = plan.placements.iter().collect::<Vec<_>>();
-    placements.sort_by_key(|p| (p.anchor_us, p.segment_index, p.media_filename.as_str()));
+    placements.sort_by_key(|p| p.anchor_us);
     let mut added = 0_u64;
     let mut intervals: Vec<(u64, u64)> = Vec::new();
     for placement in placements {
@@ -1272,6 +1272,7 @@ pub fn supporting_music_duck_intervals(plan: Option<&SupportingAssembly>) -> Vec
 
 /// C Builder background music uses a dedicated track below narration and intro audio.
 const BACKGROUND_MUSIC_TRACK_ID: &str = "T5";
+const MAX_BACKGROUND_MUSIC_CLIPS: usize = 10_000;
 
 /// Add source-bounded shared background-music repeats on T5, after the intro and across the
 /// complete expanded narration timeline. Ducking keyframes affect this clip only.
@@ -1315,6 +1316,10 @@ pub fn add_background_music(
     let total_end = intro_duration + narration_timeline_duration;
     if !total_end.is_finite() || total_end <= intro_duration {
         return Err("Invalid background music end boundary".into());
+    }
+    let repeat_count=(narration_timeline_duration/audio.duration).ceil();
+    if !repeat_count.is_finite()||repeat_count>MAX_BACKGROUND_MUSIC_CLIPS as f64 {
+        return Err(format!("Background music would require more than {MAX_BACKGROUND_MUSIC_CLIPS} repeat clips; use a longer music source"));
     }
     let media_id = format!("m{}", project.media.len() + 1);
     project.media.push(intro_audio_item(audio, media_id.clone()));
@@ -1577,8 +1582,18 @@ pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,durati
             voice.media_id=id;timeline.clips.push(Arc::new(voice));clip_number+=1;
         }
         if let(Some(audio),Some(id))=(&intro.music,intro_music_id){
-            let mut music=Clip::blank(format!("c{clip_number}"),"T4",ClipKind::Audio,"intro music.mp3",0.0,audio.duration.min(intro_duration));
-            music.media_id=id;timeline.clips.push(Arc::new(music));clip_number+=1;
+            let repeats=(intro_duration/audio.duration).ceil();
+            if !repeats.is_finite()||repeats>MAX_BACKGROUND_MUSIC_CLIPS as f64 {
+                return Err(format!("Intro music would require more than {MAX_BACKGROUND_MUSIC_CLIPS} repeat clips; use a longer music source"));
+            }
+            let mut offset=0.0;
+            while offset<intro_duration {
+                let clip_duration=audio.duration.min(intro_duration-offset);
+                if clip_duration<=0.0{return Err("Intro music repeat cannot advance timeline".into());}
+                let mut music=Clip::blank(format!("c{clip_number}"),"T4",ClipKind::Audio,"intro music.mp3",offset,clip_duration);
+                music.media_id=id.clone();timeline.clips.push(Arc::new(music));
+                clip_number+=1;offset+=clip_duration;
+            }
         }
     }
     for shot in visual_shots{

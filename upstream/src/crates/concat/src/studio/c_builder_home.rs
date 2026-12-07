@@ -131,7 +131,10 @@ impl Studio {
                     +pending.intro.as_ref().map_or(0,|(_,sources,_)|sources.len())
                     +pending.supporting.as_ref().map_or(0,|(_,sources,_)|sources.len());
                 self.c_builder.status=format!("Project retained at {}. Used-media completion is not confirmed; {} cached media entries; {} sources require retry or recovery. {error}",pending.project.display(),self.c_builder.assets.len(),pending_count);
-                self.cb_pending_used=if cancelled && pending.intro.is_none(){None}else{Some(pending)};
+                let has_pending_sources=!pending.sources.is_empty()
+                    ||pending.intro.as_ref().is_some_and(|(_,sources,_)|!sources.is_empty())
+                    ||pending.supporting.as_ref().is_some_and(|(_,sources,_)|!sources.is_empty());
+                self.cb_pending_used=if cancelled&&!has_pending_sources{None}else{Some(pending)};
                 self.notify(&error,true);
             }
         }

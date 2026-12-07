@@ -10,7 +10,9 @@ pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
     if value["timeBase"].is_null() {
         if value.get("words").is_some() {
             let imported=import_raw_words(value,limit)?;
-            if let Some(segments)=value.get("segments") { import_segments(segments,limit)?; }
+            if let Some(segments)=value.get("segments").or_else(||value.get("cues")).or_else(||value.get("sourceSegments")) {
+                import_segments(segments,limit)?;
+            }
             return Ok(imported);
         }
         return import_segments(value,limit);
@@ -114,6 +116,71 @@ pub fn import_transcript_for_clip(value:&Value,media_duration:Option<f64>,
     Ok(mapped)
 }
 
+/// Project a complete narration transcript onto one source-time window.
+/// This is used by C Builder when supporting clips split a narration into parts.
+pub fn import_transcript_window(value:&Value,original_duration:f64,source_start:f64,
+    playback_duration:f64,speed:f64)->Result<Value,String>{
+    if !original_duration.is_finite()||original_duration<=0.0||original_duration>14400.0
+        ||!source_start.is_finite()||source_start<0.0||!playback_duration.is_finite()
+        ||playback_duration<=0.0||playback_duration>14400.0
+        ||!speed.is_finite()||!(0.01..=100.0).contains(&speed){
+        return Err("Invalid narration source window".into());
+    }
+    let original_limit=(original_duration*1000.0).round() as u64;
+    let full=import_transcript(value,original_limit)?;
+    project_full_transcript(full,original_duration,source_start,playback_duration,speed)
+}
+fn project_full_transcript(full:Value,original_duration:f64,source_start:f64,
+    playback_duration:f64,speed:f64)->Result<Value,String>{
+    let limit=(playback_duration*1000.0).round() as u64;
+    if limit==0{return Err("Invalid narration duration".into());}
+    let window_end=source_start+playback_duration*speed;
+    if !window_end.is_finite()||window_end>original_duration+0.05||source_start>=original_duration{
+        return Err("Narration playback window exceeds original media duration".into());
+    }
+    if source_start==0.0&&speed==1.0&&limit==(original_duration*1000.0).round() as u64{return Ok(full);}
+    let project=|a:u64,b:u64|->Result<Option<(u64,u64)>,String>{
+        let start=(a as f64/1000.0).max(source_start);
+        let end=(b as f64/1000.0).min(window_end);
+        if end<=start{return Ok(None);}
+        let x=(((start-source_start)/speed)*1000.0).round().clamp(0.0,limit as f64) as u64;
+        let y=(((end-source_start)/speed)*1000.0).round().clamp(0.0,limit as f64) as u64;
+        if y<=x{return Err("Narration interval cannot be represented at this playback speed".into());}
+        Ok(Some((x,y)))
+    };
+    let cues=full["cues"].as_array().ok_or("Missing validated narration cues")?;
+    let mut mapped=if full["timing"]=="segment-timestamps"{
+        let mut segments=Vec::new();
+        for cue in cues{
+            if let Some((a,b))=project(cue["startMs"].as_u64().ok_or("Missing segment start")?,
+                cue["endMs"].as_u64().ok_or("Missing segment end")?)?{
+                segments.push(json!({"startMs":a,"endMs":b,"text":cue["text"]}));
+            }
+        }
+        if segments.is_empty(){json!({"version":1,"timing":"segment-timestamps","cues":[]})}
+        else{import_segments(&json!(segments),limit)?}
+    }else{
+        let mut words=Vec::new();
+        for cue in cues{
+            for word in cue["words"].as_array().ok_or("Missing validated words")?{
+                if let Some((a,b))=project(word["startMs"].as_u64().ok_or("Missing word start")?,
+                    word["endMs"].as_u64().ok_or("Missing word end")?)?{
+                    words.push(json!({"text":word["text"],"startMs":a,"endMs":b}));
+                }
+            }
+        }
+        if words.is_empty(){json!({"version":1,"timing":"imported-word-timestamps","cues":[]})}
+        else{
+            let mut transcript=make_transcript(&words)?;
+            transcript["timing"]=json!("imported-word-timestamps");
+            if !valid_transcript(&transcript,limit){return Err("Invalid projected narration timings".into());}
+            transcript
+        }
+    };
+    if let Some(report)=full.get("normalization"){mapped["normalization"]=report.clone();}
+    Ok(mapped)
+}
+
 #[cfg(test)]
 mod clip_import_tests {
     use super::*;
@@ -154,21 +221,27 @@ mod clip_import_tests {
 fn import_segments(value:&Value,duration:u64)->Result<Value,String>{
     let rows=value.get("segments").and_then(Value::as_array)
         .or_else(||value.get("cues").and_then(Value::as_array))
+        .or_else(||value.get("sourceSegments").and_then(Value::as_array))
         .or_else(||value.as_array()).ok_or("No timed narration segments")?;
     if rows.is_empty()||rows.len()>1_000_000{return Err("Invalid segment count".into());}
     let mut cues=Vec::new();
     let mut prev=0;
     for row in rows {
         let ms=|seconds:&str,millis:&str|->Option<u64>{
-            if let Some(ms)=row.get(millis){return ms.as_u64();}
+            if let Some(value)=row.get(millis){
+                let value=value.as_f64()?;
+                return (value.is_finite()&&value>=0.0&&value<=duration as f64+0.5)
+                    .then(||value.round().min(duration as f64) as u64);
+            }
             let s=row.get(seconds)?.as_f64()?;
             (s.is_finite()&&s>=0.0&&s*1000.0<=duration as f64+0.5).then(||(s*1000.0).round() as u64)
         };
         let start=ms("start","startMs").ok_or("Missing segment start")?;
         let end=ms("end","endMs").ok_or("Missing segment end")?;
-        let text=row["text"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
-        if start<prev||end<=start||end>duration{return Err("Invalid, overlapping or out-of-range segments".into());}
-        prev=end;
+        let text=row.get("text").or_else(||row.get("caption")).or_else(||row.get("content"))
+            .and_then(Value::as_str).filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
+        if start<prev||end<=start||end>duration{return Err("Invalid, unordered or out-of-range segments".into());}
+        prev=start;
         cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
     }
     Ok(json!({"version":1,"timing":"segment-timestamps","cues":cues}))
@@ -294,17 +367,17 @@ fn cue(words: &[Value]) -> Value {
 pub fn valid_transcript(value: &Value, limit: u64) -> bool {
     let Some(cues) = value["cues"].as_array() else { return false; };
     if value["version"].as_u64()!=Some(1) || cues.is_empty() || cues.len()>1_000_000 { return false; }
-    let mut prev=0;
+    let mut previous_start=0;
     for cue in cues {
         let (Some(start),Some(end),Some(text),Some(words))=(cue["startMs"].as_u64(),cue["endMs"].as_u64(),cue["text"].as_str(),cue["words"].as_array()) else {return false;};
-        if start<prev || end<=start || end>limit || text.trim().is_empty() || text.len()>8192 || words.is_empty() || words.len()>10_000 {return false;}
+        if start<previous_start || end<=start || end>limit || text.trim().is_empty() || text.len()>8192 || words.is_empty() || words.len()>10_000 {return false;}
         let mut word_end=start;
         for word in words {
             let (Some(a),Some(b),Some(t))=(word["startMs"].as_u64(),word["endMs"].as_u64(),word["text"].as_str()) else {return false;};
             if a<word_end || b<=a || b>end || t.trim().is_empty() || t.len()>1024 {return false;}
             word_end=b;
         }
-        prev=end;
+        previous_start=start;
     }
     true
 }

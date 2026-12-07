@@ -948,7 +948,8 @@ fn unmatched_shots(
         let selected=if is_video{&selection.videos}else{&selection.images};
         let weights=overlapping_group_weights(shot,alignment,offset_us);
         let has_candidate=weights.iter().any(|(keyword,overlap)|{
-            if *overlap==0 || !selected.get(keyword).is_some_and(|row|row.selected&&row.weight>0) {
+            if *overlap==0 || !selected.get(keyword).is_some_and(|row|row.selected&&row.weight>0)
+                || overlapping_group_confidence(shot,alignment,keyword,offset_us)<MIN_NARRATION_MATCH_CONFIDENCE {
                 return false;
             }
             assets.iter().any(|asset|{
@@ -963,6 +964,9 @@ fn unmatched_shots(
     }
     unmatched
 }
+
+/// Confidence below this level is treated as ambiguous and cannot replace a planned shot.
+const MIN_NARRATION_MATCH_CONFIDENCE: u8 = 35;
 
 /// Reassign only the visual source of each already-planned shot. Shot timing,
 /// image/video mix, duration settings and the native timeline engine remain
@@ -1027,6 +1031,8 @@ pub fn align_shots(
             let Some(row) = selected.get(&keyword).filter(|row| row.selected && row.weight > 0) else {
                 continue;
             };
+            let confidence=overlapping_group_confidence(shot,alignment,&keyword,narration_offset_us);
+            if confidence < MIN_NARRATION_MATCH_CONFIDENCE { continue; }
             let pool: Vec<&Asset> = assets.iter().filter(|asset| {
                 asset.keyword == keyword
                     && asset.kind == shot.asset.kind
@@ -1035,7 +1041,8 @@ pub fn align_shots(
                         duration.is_finite() && duration * 1_000_000.0 + 1.0 >= shot.duration_us as f64
                     }))
             }).collect();
-            let group_weight = overlap_us.saturating_mul(u128::from(row.weight));
+            let group_weight = overlap_us.saturating_mul(u128::from(row.weight))
+                .saturating_mul(u128::from(confidence)) / 100;
             if group_weight > 0 && !pool.is_empty() {
                 candidates.push((keyword, group_weight, pool));
             }

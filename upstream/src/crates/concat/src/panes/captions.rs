@@ -873,7 +873,8 @@ impl CaptionsPane {
         let dir=PathBuf::from(session.path());
         let media=studio.project().media_by_id(&clip.media_id).ok_or("Narration media missing")?;
         let audio=source_path(&dir,&media.path);
-        let mut candidates=vec![dir.join(format!("{}.captions.json",file_stem(studio))),dir.join("narration.captions.json")];
+        let mut candidates=vec![dir.join(format!("narration.{}.captions.json",clip.id)),
+            dir.join(format!("{}.captions.json",file_stem(studio))),dir.join("narration.captions.json")];
         if let Some(stem)=Path::new(&audio).file_stem().and_then(|s|s.to_str()){
             candidates.push(dir.join(format!("{stem}.json")));
         }
@@ -888,7 +889,15 @@ impl CaptionsPane {
         }
         for path in candidates {
             match std::fs::symlink_metadata(&path){
-                Ok(_)=>return Ok(Some(path)),
+                Ok(meta)=>{
+                    if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>32*1024*1024{
+                        return Err("Local narration JSON must be a regular file up to 32 MiB".into());
+                    }
+                    let bytes=std::fs::read(&path).map_err(|e|format!("Cannot read local narration JSON: {e}"))?;
+                    let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|format!("Invalid local narration JSON: {e}"))?;
+                    if value.get("sourceClipId").and_then(serde_json::Value::as_str).is_some_and(|bound|bound!=clip.id){continue;}
+                    return Ok(Some(path));
+                },
                 Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
                 Err(e)=>return Err(format!("Cannot inspect local narration JSON: {e}")),
             }
