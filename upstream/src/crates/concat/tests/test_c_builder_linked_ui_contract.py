@@ -72,7 +72,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
 
     def test_compact_planning_form_is_wired_to_backend(self):
         for label in (
-            "Media Library", "Timeline Builder", "Media Selection", "Preview Plan", "Reroll",
+            "Media Library", "Media Selection", "Preview Plan", "Reroll",
             "Generate Native Concat Timeline",
             "Opening video %", "Ending video %", "Image min", "Image max",
             "Video min", "Video max", "Max video run", "Max image run",
@@ -88,8 +88,9 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("save_planning_settings",self.lib)
         self.assertIn("load_planning_settings",self.studio)
         self.assertIn("simplify_planning",self.lib)
-        for label in ("Select Audio","root.name-preview","root.name-save-status","root.status","root.narration-duration"):
+        for label in ("Select Audio","root.name-save-status","root.status","root.narration-duration"):
             self.assertIn(label,self.pane)
+        self.assertNotIn("root.name-preview",self.pane)
         self.assertNotIn("Use Audio Name",self.pane)
         self.assertLess(self.pane.index('label: "Select Audio"'),self.pane.index('Text { text: "Project name"'))
         self.assertLess(self.pane.index('Text { text: "Project name"'),self.pane.index('label: "Media Selection"'))
