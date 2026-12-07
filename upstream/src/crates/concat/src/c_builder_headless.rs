@@ -323,6 +323,7 @@ pub struct Snapshot {
     duration:f64, opening:Value, normalization:Value, assets:Vec<Asset>, intros:Vec<Asset>, revision:String,
     failures:usize, profile:Profile,
     alignment:Option<crate::c_builder_intelligence::KeywordAlignment>,
+    rules_signature:String,
     music_source:Value,
 }
 impl Snapshot {
@@ -379,15 +380,17 @@ impl Snapshot {
             "music":intro.music.as_ref().map(|a|json!([&a.path,a.size,a.modified_ns]))
         }));
         let music_source=c_builder::background_music_source(&desktop);
+        let learned=crate::c_builder::load_intelligence_rules(&library)?;
+        let rules_signature=format!("{:x}",Sha256::digest(serde_json::to_vec(&learned).map_err(err)?));
         let revision=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
-            story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,project_intro_revision,&music_source,c_builder::BackgroundMusicSettings::default(),c_builder::random_seed()
+            story,audio_stamp,transcript_hash,&normal.assets,&intros,&supporting,&supporting_assets,
+            project_intro_revision,&music_source,&rules_signature,c_builder::BackgroundMusicSettings::default(),c_builder::random_seed()
         ])).map_err(err)?));
         let analysis=crate::c_builder_intelligence::load_for_audio(&narration,duration)?;
         // Match once during inspection and retain the immutable result for the
         // generation request; large narration sidecars should not be rescanned.
         let alignment=analysis.as_ref().map(|parsed|
             crate::c_builder_intelligence::match_assets(parsed,&normal.assets));
-        let learned=crate::c_builder::load_intelligence_rules(&library)?;
         let mut profile=Profile::default();
         if let Some(alignment)=alignment.as_ref() {
             // Headless MCP uses the same learned keyword preferences as the GUI.
@@ -405,7 +408,7 @@ impl Snapshot {
         }
         let s=Self{desktop,media,intro,project_intro,supporting,supporting_assets,supporting_assigned,
             narration,json_path,audio_stamp,transcript_hash,story,duration,opening,normalization,
-            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,alignment,music_source};
+            assets:normal.assets,intros,revision,failures:failures+supporting_failures+normal.failures.len(),profile,alignment,rules_signature,music_source};
         let page=s.page(0)?;Ok((Some(s),page))
     }
     pub fn story(&self)->&str{&self.story}
@@ -436,6 +439,13 @@ impl Snapshot {
     }
     pub fn generate(&self,revision:&str,seconds:u32,ids:&[usize],profile:Option<Profile>,music_settings:Option<c_builder::BackgroundMusicSettings>)->Result<Value,String>{
         if revision!=self.revision{return Err("Stale builder revision; inspect again".into());}
+        let current_rules=crate::c_builder::load_intelligence_rules(
+            self.media.parent().ok_or("Media library has no parent folder")?
+        )?;
+        let current_rules_signature=format!("{:x}",Sha256::digest(serde_json::to_vec(&current_rules).map_err(err)?));
+        if current_rules_signature!=self.rules_signature {
+            return Err("C Builder learned keyword preferences changed; inspect again".into());
+        }
         let music_settings=music_settings.unwrap_or_default().validate()?;
         if c_builder::background_music_source(&self.desktop)!=self.music_source {
             return Err("Shared music changed; inspect again".into());
