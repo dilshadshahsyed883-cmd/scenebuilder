@@ -18,6 +18,9 @@ on:
       ui_test_filter:
         type: string
         default: ''
+      native_test_filter:
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       native_only:
@@ -36,6 +39,10 @@ on:
         description: Optional space-separated C Builder UI contract test names to run selectively
         type: string
         default: ''
+      native_test_filter:
+        description: Optional comma-separated native test names; all runs every selected stage test
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -232,26 +239,45 @@ jobs:
           stem="sherpa-onnx-v$version-linux-x64-static-lib"
           echo "SHERPA_ONNX_LIB_DIR=$PWD/sherpa/$stem/lib" >> "$GITHUB_ENV"
       - name: Check Concat application/library + Slint bindings (no EXE artifact)
-        if: steps.native.outputs.compile == 'true'
+        if: steps.native.outputs.compile == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'compile'))
         working-directory: upstream/src
         run: cargo check -p concat --lib --locked -j 2
-      - name: Run MCP production and transaction regressions (manual full native check)
-        if: steps.native.outputs.mcp == 'true'
+      - name: MCP transaction tests
+        if: steps.native.outputs.mcp == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'mcp-transaction'))
         working-directory: upstream/src
-        run: |
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-project --lib transaction_tests
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --lib
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib host::live_access_tests
-      - name: Run native C Builder mixed-media regression tests
-        if: steps.native.outputs.builder == 'true'
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-project --lib transaction_tests
+      - name: MCP library tests
+        if: steps.native.outputs.mcp == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'mcp-lib'))
         working-directory: upstream/src
-        run: |
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 keyword_budget_tests
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 video_only_intro_exact_boundary_and_remaining_ratio
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder::tests
-          python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder_intelligence::tests
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat-mcp --lib
+      - name: MCP production report tests
+        if: steps.native.outputs.mcp == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'mcp-production'))
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib studio::live_production::production_report_tests
+      - name: MCP live access tests
+        if: steps.native.outputs.mcp == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'mcp-live-access'))
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 -p concat --lib host::live_access_tests
+      - name: C Builder keyword budget tests
+        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-keyword-budget'))
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 keyword_budget_tests
+      - name: C Builder intro boundary tests
+        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-intro-boundary'))
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 video_only_intro_exact_boundary_and_remaining_ratio
+      - name: C Builder intro pool isolation tests
+        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-intro-pool'))
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword
+      - name: C Builder core tests
+        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-core'))
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder::tests
+      - name: C Builder intelligence tests
+        if: steps.native.outputs.builder == 'true' && (inputs.native_test_filter == 'all' || contains(inputs.native_test_filter, 'builder-intelligence'))
+        working-directory: upstream/src
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 c_builder_intelligence::tests
       - name: Additional bulk editor regressions
         if: steps.native.outputs.builder == 'true' && inputs.targeted_only != true
         working-directory: upstream/src
