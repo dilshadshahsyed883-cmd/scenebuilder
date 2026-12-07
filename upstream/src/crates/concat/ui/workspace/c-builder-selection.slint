@@ -33,14 +33,25 @@ component KeywordTile inherits Rectangle {
 
     body-touch := TouchArea {
         x: 0px; y: 0px;
-        width: root.width - chip.width - 8px;
+        width: 22px;
         height: root.height;
         enabled: !root.busy;
         mouse-cursor: pointer;
         clicked => {
             root.details-requested = true;
             root.changed(!root.entry.selected, Math.round(root.entry.weight));
+        }
+    }
+    details-touch := TouchArea {
+        x: 24px; y: 0px;
+        width: Math.max(0px, root.width - chip.width - 32px);
+        height: root.height;
+        enabled: !root.busy;
+        mouse-cursor: pointer;
+        clicked => {
+            root.details-requested = true;
             if root.insufficient { details-popup.show(); }
+            else { root.changed(!root.entry.selected, Math.round(root.entry.weight)); }
         }
     }
     Rectangle {
