@@ -485,6 +485,38 @@ pub fn plan_profile(
         let unmatched = unmatched_shots(&shots, assets, intro_assets, alignment, &effective);
         let count = align_shots(&mut shots, assets, intro_assets, alignment, &effective);
         if count > 0 { summary.push_str(&format!("\nNarration-aligned shots: {count}")); }
+        if let Some(selection)=effective.media_selection.as_ref() {
+            let offset_us=u64::from(effective.video_intro_seconds).saturating_mul(1_000_000);
+            summary.push_str("\nSelection reasoning (first 12 body shots):");
+            let mut explained=0usize;
+            for (index,shot) in shots.iter().enumerate() {
+                if explained>=12 {break;}
+                if shot.start_us<offset_us
+                    || effective.pins.iter().any(|pin|pin.start_us<shot.end_us()
+                        && pin.start_us.saturating_add(pin.duration_us)>shot.start_us) {
+                    continue;
+                }
+                let is_video=shot.asset.kind=="video";
+                if is_video&&!selection.videos_enabled {continue;}
+                let selected=if is_video{&selection.videos}else{&selection.images};
+                let weights=overlapping_group_weights(shot,alignment,offset_us);
+                if let Some(overlap)=weights.get(&shot.asset.keyword).copied()
+                    .filter(|overlap|*overlap>0)
+                    .filter(|_|selected.get(&shot.asset.keyword).is_some_and(|row|row.selected&&row.weight>0)) {
+                    let row=&selected[&shot.asset.keyword];
+                    summary.push_str(&format!(
+                        "\nShot {}: {} matches narration for {:.1}s ({}% selection share).",
+                        index+1,shot.asset.keyword,overlap as f64/1_000_000.0,row.weight
+                    ));
+                } else {
+                    summary.push_str(&format!(
+                        "\nShot {}: {} retained as fallback; no selected matching keyword covered this narration interval.",
+                        index+1,shot.asset.keyword
+                    ));
+                }
+                explained+=1;
+            }
+        }
         if unmatched > 0 {
             summary.push_str(&format!(
                 "\nNo narration-matched asset was available for {unmatched} shots; existing planner footage was retained where no related match existed."
