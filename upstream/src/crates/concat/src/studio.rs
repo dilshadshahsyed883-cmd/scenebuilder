@@ -2436,7 +2436,10 @@ impl Studio {
             .or_else(||dirs::desktop_dir().map(|p|p.join("Scene builder").join("intro").to_string_lossy().into_owned()))
             .unwrap_or_default();
         let cb_saved_planning=serde_json::to_string_pretty(&crate::c_builder::load_planning_settings(&host.dirs.config)).unwrap_or_default();
-        let (cb_intelligence_rules,cb_intelligence_rules_error)=match crate::c_builder::load_intelligence_rules(&host.dirs.config) {
+        // Keep learned C Builder rules beside the shared media workspace so
+        // the GUI and shared-folder MCP adapter use the same preferences.
+        let cb_rules_directory=shared_workspace.as_deref().unwrap_or(&host.dirs.config);
+        let (cb_intelligence_rules,cb_intelligence_rules_error)=match crate::c_builder::load_intelligence_rules(cb_rules_directory) {
             Ok(rules)=>(rules,None),
             Err(error)=>(crate::c_builder::IntelligenceRules::default(),Some(error)),
         };
@@ -14342,6 +14345,13 @@ impl Studio {
     }
 
     /// A row of a bin card's menu, for the media it was opened on.
+    pub(crate) fn c_builder_rules_directory(&self)->std::path::PathBuf {
+        #[cfg(windows)]
+        if let Some(root)=dirs::desktop_dir().map(|path|path.join("Scene builder")).filter(|path|path.is_dir()) {
+            return root;
+        }
+        self.host.dirs.config.clone()
+    }
     fn c_builder_profile(&self,json:&str)->Result<concat_project::planning::Profile,String> {
         let source=if json.trim().is_empty(){self.c_builder.profile_json.as_str()}else{json};
         if source.trim().is_empty(){Ok(Default::default())}else{concat_project::planning::Profile::from_json(source)}
@@ -14368,7 +14378,7 @@ impl Studio {
         // A deliberate user edit takes precedence over any later background scan completion.
         if !selected { self.c_builder.forget_keyword_weight(video, keyword); }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
-        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
             self.notify(&format!("Keyword choice applied, but learning rule could not be saved: {error}"),true);
         }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
@@ -14388,7 +14398,7 @@ impl Studio {
             self.c_builder.learned_image_rules.extend(rows.iter().map(|(keyword,row)|(keyword.clone(),row.clone())));
         }
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
-        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
             self.notify(&format!("Keyword weights applied, but learning rule could not be saved: {error}"),true);
         }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
@@ -14433,7 +14443,7 @@ impl Studio {
         self.c_builder.manual_videos_enabled=Some(on);
         self.c_builder.learned_videos_enabled=Some(on);
         self.c_builder.profile_json=serde_json::to_string_pretty(&profile).unwrap_or_default();
-        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.host.dirs.config,&self.c_builder) {
+        if let Err(error)=crate::c_builder::save_intelligence_rules(&self.c_builder_rules_directory(),&self.c_builder) {
             self.notify(&format!("Video preference applied, but learning rule could not be saved: {error}"),true);
         }
         self.c_builder.preview.clear();self.c_builder.preview_shots.clear();
