@@ -14674,10 +14674,21 @@ impl Studio {
         for asset in self.c_builder.assets.iter().filter(|a|(a.kind=="video")==video){*groups.entry(&asset.keyword).or_default()+=1;}
         let mut selection=profile.media_selection.clone().unwrap_or_default();
         selection.normalize(); // legacy 100/100/100/100 is shown as 25/25/25/25
+        let mut effective=profile.clone();
+        effective.media_selection=Some(selection.clone());
+        // Use the same deterministic planner as generation so each group reports
+        // the number of timeline shots it is expected to supply, not its weight.
+        let mut required_by_group=HashMap::<String,usize>::new();
+        if let Ok((shots,_))=crate::c_builder::plan_profile(&self.c_builder.assets,self.c_builder.duration,"","",&effective) {
+            for shot in shots.into_iter().filter(|shot|(shot.asset.kind=="video")==video) {
+                *required_by_group.entry(shot.asset.keyword).or_default()+=1;
+            }
+        }
         let selections=if video{&selection.videos}else{&selection.images};
         let rows:Vec<_>=groups.into_iter().map(|(keyword,available)|{
             let selected=selections.get(keyword);
             crate::ui::CBuilderKeywordData {keyword:keyword.into(),available:available.min(i32::MAX as usize) as i32,
+                required:required_by_group.get(keyword).copied().unwrap_or(0).min(i32::MAX as usize) as i32,
                 selected:selected.is_some_and(|s|s.selected),weight:selected.filter(|s|s.selected).map_or_else(||self.c_builder.remembered_keyword_weight(video,keyword) as f32,|s|s.weight as f32)}
         }).collect();
         let count=rows.iter().filter(|r|r.selected&&r.weight>0.).count();
