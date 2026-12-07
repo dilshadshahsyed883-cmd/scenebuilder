@@ -1,5 +1,5 @@
 # Main-branch verification: every suite is isolated in a matrix job (max five concurrent).
-# Workflow syntax is checked independently before this verification pipeline proceeds.
+# Workflow YAML and Actions expressions passed actionlint validation.
 # A workflow_dispatch with a specific native_test_filter retries only those suites.
 # The Windows EXE is built only after the selected verification run succeeds.
 name: One-time main C Builder verification and EXE build
