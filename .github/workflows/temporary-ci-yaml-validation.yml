@@ -1,0 +1,30 @@
+name: Temporary CI workflow syntax validation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/c-builder-source-check.yml"
+      - ".github/actions/setup-native-rust/action.yml"
+      - ".github/workflows/one-time-main-cbuilder-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse workflow and composite-action YAML
+        run: |
+          ruby -e 'require "yaml"; ARGV.each { |f| YAML.load_file(f, aliases: true); puts "YAML OK: #{f}" }' \
+            .github/workflows/c-builder-source-check.yml \
+            .github/workflows/one-time-main-cbuilder-exe.yml \
+            .github/actions/setup-native-rust/action.yml
+      - name: Validate GitHub Actions expressions and workflow contracts
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/c-builder-source-check.yml .github/workflows/one-time-main-cbuilder-exe.yml
