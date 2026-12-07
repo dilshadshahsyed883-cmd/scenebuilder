@@ -2219,7 +2219,7 @@ pub fn learned_keyword_key(value:&str)->String{
             pending_space=true;
         }
     }
-    output
+    if output.is_empty(){value.trim().to_lowercase()}else{output}
 }
 
 /// Fit cross-project learned weights to a bounded share of the current
