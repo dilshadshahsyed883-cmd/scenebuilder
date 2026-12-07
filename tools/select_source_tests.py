@@ -66,6 +66,7 @@ def self_test():
          (True, {"animation", "layout", "caption"})),
         ([UI + "workspace/c-builder-selection.slint"], (True, {"builder"})),
         ([UI + "workspace/media-pane.slint"], (True, {"animation", "layout", "builder"})),
+        ([UI + "workspace/config-pane.slint"], (True, {"animation", "layout"})),
         ([UI + "theme/dark.slint"], (True, ALL)),
         ([UI + "start.slint", ROOT + "src/studio.rs"], (False, ALL)),
         (["cloud_render/scenebuilder/gpu/worker.py"], (False, ALL)),
