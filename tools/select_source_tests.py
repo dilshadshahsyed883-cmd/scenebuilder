@@ -31,10 +31,19 @@ CONTRACTS = {
 }
 ALL = set(CONTRACTS)
 IGNORED = ("docs/", "upstream/docs/", "scenebuilder-web/", ".github/release-requests/")
+NON_SOURCE = (".github/workflows/",)
+IGNORED_FILES = {"README.md", "CONTRIBUTING.md", "tools/select_source_tests.py"}
+
+def source_paths(paths):
+    return [p for p in paths if not p.startswith(IGNORED + NON_SOURCE)
+            and p not in IGNORED_FILES]
+
+def requires_native(paths):
+    relevant = source_paths(paths)
+    return any(not p.startswith(UI) or not p.endswith(".slint") for p in relevant)
 
 def classify(paths):
-    relevant = [p for p in paths if not p.startswith(IGNORED)
-                and p not in {"README.md", "CONTRIBUTING.md"}]
+    relevant = source_paths(paths)
     if not relevant or any(not p.startswith(UI) or not p.endswith(".slint")
                            for p in relevant):
         return False, ALL
@@ -67,7 +76,17 @@ def self_test():
     ]
     for paths, expected in cases:
         assert classify(paths) == expected, (paths, classify(paths), expected)
-    print(f"Source routing: {len(cases)} cases passed")
+    native_cases = [
+        ([UI + "workspace/config-pane.slint"], False),
+        ([ROOT + "src/studio.rs"], True),
+        (["docs/README.md"], False),
+        ([".github/workflows/c-builder-source-check.yml"], False),
+        (["tools/select_source_tests.py"], False),
+        ([], False),
+    ]
+    for paths, expected in native_cases:
+        assert requires_native(paths) is expected, (paths, requires_native(paths), expected)
+    print(f"Source routing: {len(cases)} UI cases and {len(native_cases)} native-scope cases passed")
 
 def main():
     parser = argparse.ArgumentParser()
@@ -79,6 +98,7 @@ def main():
     if args.self_test:
         return
     ui_only, groups = False, ALL
+    native_required, has_source_changes = True, True
     if args.base and args.head:
         try:
             raw = subprocess.check_output(
@@ -86,9 +106,17 @@ def main():
                  args.base, args.head, "--"])
             paths = [p.decode("utf-8") for p in raw.split(b"\0") if p]
             ui_only, groups = classify(paths)
+            relevant = source_paths(paths)
+            native_required = requires_native(paths)
+            has_source_changes = bool(relevant)
         except (OSError, subprocess.CalledProcessError, UnicodeError) as error:
             print(f"Diff unavailable; full source checks: {error}")
-    outputs = {"ui_only": ui_only, **{group: group in groups for group in sorted(ALL)}}
+    outputs = {
+        "ui_only": ui_only,
+        "native_required": native_required,
+        "has_source_changes": has_source_changes,
+        **{group: group in groups for group in sorted(ALL)},
+    }
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         for name, value in outputs.items():
             out.write(f"{name}={str(value).lower()}\n")
