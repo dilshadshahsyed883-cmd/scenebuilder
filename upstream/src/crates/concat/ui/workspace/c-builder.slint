@@ -410,26 +410,26 @@ export component CBuilderPane inherits VerticalLayout {
             spacing: 3px;
             HorizontalLayout {
                 spacing: 11px;
-                Text { text: root.readiness-name ? "✓ Name" : "✕ Name"; color: root.readiness-name ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
-                Text { text: root.readiness-narration ? "✓ Narration" : "✕ Narration"; color: root.readiness-narration ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
-                Text { text: root.busy && !root.generating ? "◷ Media" : root.readiness-media ? "✓ Media" : "✕ Media"; color: root.busy && !root.generating ? "#D9A441" : root.readiness-media ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
-                Text { text: root.readiness-pending && !root.readiness-selection ? "◷ Selection" : root.readiness-selection ? "✓ Selection" : "✕ Selection"; color: root.readiness-pending && !root.readiness-selection ? "#D9A441" : root.readiness-selection ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
-                Text { text: root.readiness-planning ? "✓ Planning" : "✕ Planning"; color: root.readiness-planning ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
-                Text { text: root.readiness-output ? "✓ Output" : "✕ Output"; color: root.readiness-output ? "#35C979" : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-name ? "✓ Name" : "✕ Name"; color: root.readiness-name ? #35C979 : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-narration ? "✓ Narration" : "✕ Narration"; color: root.readiness-narration ? #35C979 : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.busy && !root.generating ? "◷ Media" : root.readiness-media ? "✓ Media" : "✕ Media"; color: root.busy && !root.generating ? #D9A441 : root.readiness-media ? #35C979 : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-pending && !root.readiness-selection ? "◷ Selection" : root.readiness-selection ? "✓ Selection" : "✕ Selection"; color: root.readiness-pending && !root.readiness-selection ? #D9A441 : root.readiness-selection ? #35C979 : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-planning ? "✓ Planning" : "✕ Planning"; color: root.readiness-planning ? #35C979 : Theme.danger; font-size: Theme.fs-sm; }
+                Text { text: root.readiness-output ? "✓ Output" : "✕ Output"; color: root.readiness-output ? #35C979 : Theme.danger; font-size: Theme.fs-sm; }
                 Text {
                     text: root.readiness-intro == 2 ? "◷ Intro" : root.readiness-intro == 3 ? "✕ Intro" : root.readiness-intro == 1 ? "✓ Intro" : "– Intro Off";
-                    color: root.readiness-intro == 2 ? "#D9A441" : root.readiness-intro == 3 ? Theme.danger : root.readiness-intro == 1 ? "#35C979" : Theme.fg-muted;
+                    color: root.readiness-intro == 2 ? #D9A441 : root.readiness-intro == 3 ? Theme.danger : root.readiness-intro == 1 ? #35C979 : Theme.fg-muted;
                     font-size: Theme.fs-sm;
                 }
                 Text {
                     text: root.readiness-music == 1 ? "✓ Music" : root.readiness-music == 2 ? "○ Music Optional" : "– Music Off";
-                    color: root.readiness-music == 1 ? "#35C979" : Theme.fg-muted;
+                    color: root.readiness-music == 1 ? #35C979 : Theme.fg-muted;
                     font-size: Theme.fs-sm;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
                     text: root.readiness-ready ? "✓ READY" : root.readiness-pending ? "◷ CHECKING" : root.used-pending ? "✕ RETRY ARCHIVE" : "✕ NOT READY";
-                    color: root.readiness-ready ? "#35C979" : root.readiness-pending ? "#D9A441" : Theme.danger;
+                    color: root.readiness-ready ? #35C979 : root.readiness-pending ? #D9A441 : Theme.danger;
                     font-size: Theme.fs-sm;
                     font-weight: Theme.weight-title;
                 }

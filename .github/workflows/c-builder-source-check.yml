@@ -21,6 +21,9 @@ on:
       native_test_filter:
         type: string
         default: all
+      focused_source_filter:
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       native_only:
@@ -41,6 +44,10 @@ on:
         default: ''
       native_test_filter:
         description: Optional comma-separated native test names; all runs every selected stage test
+        type: string
+        default: all
+      focused_source_filter:
+        description: Select planner or Slint source test only, or all
         type: string
         default: all
 
@@ -165,6 +172,7 @@ jobs:
         with:
           key: "c-builder-issue-65-source"
       - name: Compile Slint source and bindings (no desktop executable)
+        if: inputs.focused_source_filter != 'planner'
         run: cargo check --locked -j 2 --manifest-path tools/slint-source-check/Cargo.toml
 
   rust-and-slint-typecheck:
@@ -322,6 +330,7 @@ jobs:
         with:
           key: "c-builder-issue-65-source"
       - name: C Builder cached planner, naming, used-media and linked slider tests
+        if: inputs.focused_source_filter != 'slint'
         run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- cargo test --locked -j 2 --manifest-path tools/cbuilder-source-check/Cargo.toml
       - name: Compile Slint source and bindings (no desktop executable)
         run: cargo check --locked -j 2 --manifest-path tools/slint-source-check/Cargo.toml
