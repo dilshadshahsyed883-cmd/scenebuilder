@@ -262,12 +262,14 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
     let mut alignment = KeywordAlignment::default();
     let mut quarters = BTreeMap::<String, BTreeSet<u8>>::new();
     let mut coverage = BTreeMap::<String, u64>::new();
+    let mut duration_coverage = BTreeMap::<String, u64>::new();
     let mut mentions = BTreeMap::<String, u64>::new();
     let mut emphasized = BTreeMap::<String, u64>::new();
     let context_tokens = tokens(&analysis.context);
     let duration = analysis.segments.last().map_or(1, |segment| segment.end_us.max(1));
     for segment in &analysis.segments {
         let caption = tokens(&segment.text);
+        let segment_duration_us = segment.end_us.saturating_sub(segment.start_us);
         let mut matched = SegmentKeywords {
             start_us: segment.start_us,
             end_us: segment.end_us,
@@ -278,6 +280,8 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
             if count == 0 { continue; }
             matched.groups.insert(keyword.clone());
             *coverage.entry(keyword.clone()).or_default() += 1;
+            let duration = duration_coverage.entry(keyword.clone()).or_default();
+            *duration = duration.saturating_add(segment_duration_us);
             *mentions.entry(keyword.clone()).or_default() += count;
             let quarter = ((segment.start_us.saturating_mul(4) / duration).min(3)) as u8;
             quarters.entry(keyword.clone()).or_default().insert(quarter);
@@ -294,9 +298,13 @@ pub fn match_assets(analysis: &NarrationAnalysis, assets: &[Asset]) -> KeywordAl
         let spread = quarters.get(&keyword).map_or(0, |set| set.len() as u64);
         let emphasis_score = emphasized.get(&keyword).copied().unwrap_or(0);
         let story_context_score = occurrence_count(&keyword, &context_tokens).saturating_mul(5);
-        // Frequency + coverage + spread + contextual emphasis + story metadata.
+        // Approximate time-on-topic from matched transcript segments. The cap
+        // prevents one unusually long caption from overwhelming every other signal.
+        let duration_score = (duration_coverage.get(&keyword).copied().unwrap_or(0) / 1_000_000).min(120);
+        // Frequency + coverage + time-on-topic + spread + contextual emphasis + story metadata.
         let score = frequency.saturating_mul(2)
             .saturating_add(coverage_score.saturating_mul(3))
+            .saturating_add(duration_score)
             .saturating_add(spread.saturating_mul(2))
             .saturating_add(emphasis_score.saturating_mul(2))
             .saturating_add(story_context_score)
@@ -971,6 +979,28 @@ mod tests {
 
         assert_eq!(align_shots(&mut shots, &assets, None, &alignment, &profile), 1);
         assert_eq!(shots[0].asset.path, "/eagles-near.mp4");
+    }
+
+    #[test]
+    fn automatic_keyword_scores_account_for_time_spent_on_each_topic() {
+        let analysis = NarrationAnalysis {
+            segments: vec![
+                TranscriptSegment { id:"eagles".into(), has_source_id:true,
+                    start_us:0, end_us:8_000_000, text:"Philadelphia Eagles".into() },
+                TranscriptSegment { id:"cowboys".into(), has_source_id:true,
+                    start_us:8_000_000, end_us:10_000_000, text:"Dallas Cowboys".into() },
+            ],
+            context:String::new(), signature:"duration-weighting".into(), has_segment_ids:true,
+        };
+        let assets = vec![
+            asset("/eagles.jpg", "Philadelphia Eagles", "image", None),
+            asset("/cowboys.jpg", "Dallas Cowboys", "image", None),
+        ];
+
+        let alignment = match_assets(&analysis, &assets);
+        assert!(
+            alignment.image_scores["Philadelphia Eagles"] > alignment.image_scores["Dallas Cowboys"]
+        );
     }
 
 }
