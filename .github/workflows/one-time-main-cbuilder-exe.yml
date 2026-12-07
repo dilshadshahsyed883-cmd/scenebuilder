@@ -1,4 +1,4 @@
-# Retry only the interrupted MCP production-report test. All other verified suites are skipped.
+# Retry only the interrupted MCP production-report test after correcting reusable-workflow YAML. All other verified suites are skipped.
 name: One-time main C Builder verification and EXE build
 
 on:
