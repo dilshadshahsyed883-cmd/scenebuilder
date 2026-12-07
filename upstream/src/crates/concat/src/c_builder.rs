@@ -1843,7 +1843,7 @@ mod tests {
         assert!(!is_project_intro_path(&canonical_root));
         assert!(is_project_intro_path(&expected));
         assert!(!is_project_intro_path(&desktop.join("Scene builder").join("clips")));
-        fs::write(cyn.join("intro clips.mp4"),b"fixture").unwrap();
+        fs::write(cyn.join("test.mp4"),b"fixture").unwrap();
         assert!(project_intro_available_in_root(&canonical_root,"cyn"));
         assert!(!project_intro_available_in_root(&canonical_root,"another project"));
         assert!(load_project_intro_from_root(&canonical_root,"another project",ProjectIntroSettings::default()).unwrap().is_none());
@@ -1853,7 +1853,7 @@ mod tests {
     fn project_intro_audio_tracks_and_main_narration_are_offset_without_truncation() {
         let root=std::env::temp_dir().join(format!("c-builder-intro-native-{}",random_seed()));
         fs::create_dir_all(&root).unwrap();
-        let video=root.join("intro clips.mp4");
+        let video=root.join("test.mp4");
         let intro_voice=root.join("intro narration.mp3");
         let music=root.join("intro music.mp3");
         let body=root.join("body.jpg");
@@ -1883,7 +1883,7 @@ mod tests {
     fn project_intro_without_narration_keeps_video_audio_and_music_confined_to_intro() {
         let root=std::env::temp_dir().join(format!("c-builder-intro-audio-{}",random_seed()));
         fs::create_dir_all(&root).unwrap();
-        let video=root.join("intro clips.mp4");
+        let video=root.join("test.mp4");
         let music=root.join("intro music.mp3");
         let body=root.join("body.jpg");
         let narration=root.join("main narration.mp3");
@@ -1907,7 +1907,7 @@ mod tests {
     fn project_intro_video_only_keeps_its_original_audio_enabled() {
         let root=std::env::temp_dir().join(format!("c-builder-intro-video-{}",random_seed()));
         fs::create_dir_all(&root).unwrap();
-        let video=root.join("intro clips.mp4");
+        let video=root.join("test.mp4");
         let body=root.join("body.jpg");
         let narration=root.join("main narration.mp3");
         for path in [&video,&body,&narration] {fs::write(path,b"fixture").unwrap();}
