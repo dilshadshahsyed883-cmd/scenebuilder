@@ -1662,6 +1662,45 @@ mod tests {
         assert_eq!(rows["Eagles"],KeywordSelection{selected:true,weight:65});
         assert_eq!(rows["Chiefs"],KeywordSelection{selected:false,weight:0});
     }
+
+    #[test]
+    fn same_library_refresh_reapplies_narration_matches_and_preserves_manual_weights() {
+        use concat_project::planning::{KeywordSelection, Profile};
+
+        let analysis = crate::c_builder_intelligence::NarrationAnalysis {
+            segments:vec![crate::c_builder_intelligence::TranscriptSegment {
+                id:"s1".into(), has_source_id:true, start_us:0, end_us:10_000_000,
+                text:"Eagles and Packers".into(),
+            }],
+            context:String::new(), signature:"same-library-refresh".into(), has_segment_ids:true,
+        };
+        let mut eagles = image("eagles");
+        eagles.keyword = "Eagles".into();
+        let mut state = State {
+            assets:vec![eagles.clone()],
+            narration_analysis:Some(analysis),
+            ..Default::default()
+        };
+
+        assert_eq!(state.apply_narration_intelligence().unwrap(), 1);
+        state.manual_image_overrides = BTreeMap::from([
+            ("Eagles".into(), KeywordSelection { selected:true, weight:60 }),
+        ]);
+        let mut packers = image("packers");
+        packers.keyword = "Packers".into();
+        state.assets = vec![eagles, packers];
+
+        // A completed first pass must not suppress a refresh of the same folder.
+        assert_eq!(state.apply_narration_intelligence().unwrap(), 0);
+        state.invalidate_narration_matching();
+        assert_eq!(state.apply_narration_intelligence().unwrap(), 2);
+
+        let profile = Profile::from_json(&state.profile_json).unwrap();
+        let selection = profile.media_selection.unwrap();
+        assert_eq!(selection.images["Eagles"], KeywordSelection { selected:true, weight:60 });
+        assert_eq!(selection.images["Packers"], KeywordSelection { selected:true, weight:40 });
+    }
+
     #[test]
     fn keyword_suffixes_preserve_base() {
         assert_eq!(keyword(Path::new("Alex Eala_001.jpg")), "Alex Eala");
@@ -2032,6 +2071,13 @@ impl State {
         self.manual_image_overrides = selection.images;
         self.manual_video_overrides = selection.videos;
         self.manual_videos_enabled = Some(selection.videos_enabled);
+    }
+
+    /// A media-library scan can change available groups even when its folder
+    /// path is unchanged. Recompute narration matches without clearing manual edits.
+    pub fn invalidate_narration_matching(&mut self) {
+        self.auto_selection_applied = false;
+        self.narration_alignment = None;
     }
 
     pub fn apply_intro_report(&mut self, report: ScanReport) {
