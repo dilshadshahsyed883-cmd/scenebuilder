@@ -2238,7 +2238,15 @@ fn learned_rules_for_library(
     let mut applicable=BTreeMap::new();
     for (keyword,row) in rules {
         if let Some(actuals)=available_by_key.get(&learned_keyword_key(keyword)) {
-            for actual in actuals {applicable.insert(actual.clone(),row.clone());}
+            let count=actuals.len() as u32;
+            let base=row.weight/count.max(1);
+            let remainder=row.weight%count.max(1);
+            for (index,actual) in actuals.iter().enumerate() {
+                applicable.insert(actual.clone(),concat_project::planning::KeywordSelection {
+                    selected:row.selected,
+                    weight:if row.selected {base+u32::from((index as u32)<remainder)} else {0},
+                });
+            }
         }
     }
     let total:u128=applicable.values().filter(|row|row.selected)
