@@ -2452,6 +2452,11 @@ impl Studio {
             Ok(rules)=>(rules,None),
             Err(error)=>(crate::c_builder::IntelligenceRules::default(),Some(error)),
         };
+        let (cb_intro_settings,cb_intro_settings_error)=match crate::c_builder::load_project_intro_settings(cb_rules_directory) {
+            Ok(settings)=>(settings,None),
+            Err(error)=>(crate::c_builder::ProjectIntroSettings::default(),Some(error)),
+        };
+        let cb_intro_settings_saved=crate::c_builder::project_intro_settings_saved(cb_rules_directory);
         let mut studio = Self {
             prefs,
             transition_draft_duration,
@@ -2482,6 +2487,9 @@ impl Studio {
                 learned_video_rules:cb_intelligence_rules.videos,
                 learned_videos_enabled:cb_intelligence_rules.videos_enabled,
                 music_settings:cb_saved_music_settings,
+                intro_settings:cb_intro_settings,
+                intro_settings_saved:cb_intro_settings_saved,
+                intro_status:cb_intro_settings_error.map(|error|format!("Intro settings reset to defaults: {error}")).unwrap_or_default(),
                 planning_settings_saved:cb_planning_settings_saved,
                 music_settings_saved:cb_music_settings_saved,
                 ..Default::default()
@@ -11434,6 +11442,13 @@ impl Studio {
         editor.set_cb_busy(self.c_builder.scanning);
         editor.set_cb_project_name(self.c_builder.project_name.as_str().into());
         editor.set_cb_project_intro_available(self.c_builder.project_intro_available);
+        editor.set_cb_intro_automatic_duration(self.c_builder.intro_settings.automatic_duration);
+        editor.set_cb_intro_manual_duration(format!("{:.2}",self.c_builder.intro_settings.manual_duration_seconds).into());
+        editor.set_cb_intro_min_clip_seconds(format!("{:.2}",self.c_builder.intro_settings.min_clip_seconds).into());
+        editor.set_cb_intro_max_clip_seconds(format!("{:.2}",self.c_builder.intro_settings.max_clip_seconds).into());
+        editor.set_cb_intro_narration_duration(self.c_builder.project_intro_narration_duration as f32);
+        editor.set_cb_intro_auto_duration(self.c_builder.project_intro_auto_duration as f32);
+        editor.set_cb_intro_settings_saved(self.c_builder.intro_settings_saved);
         editor.set_cb_music_enabled(self.c_builder.music_settings.enabled);
         editor.set_cb_music_normal_volume((self.c_builder.music_settings.normal_volume * 100.0) as f32);
         editor.set_cb_music_supporting_volume((self.c_builder.music_settings.supporting_volume * 100.0) as f32);
