@@ -88,8 +88,8 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('root.planning-saved ? "Saved" : ""', self.pane)
         for label in ("Planning profile","Profile name","Advanced / Edit JSON","Pin Preview Shot","Clear Pins","Delete Saved",'label: "Store"','label: "Duplicate"','label: "Rename"','label: "Import"','label: "Export"'):
             self.assertNotIn(label,self.pane)
-        self.assertIn('Param { label: "Opening video %"',self.pane)
-        self.assertIn('Param { label: "Ending video %"',self.pane)
+        self.assertIn('label: "Opening video %"',self.pane)
+        self.assertIn('label: "Ending video %"',self.pane)
         self.assertIn("save_planning_settings",self.lib)
         self.assertIn("load_planning_settings",self.studio)
         self.assertIn("simplify_planning",self.lib)
@@ -110,6 +110,24 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("callback cb-tune-profile(", self.editor)
         self.assertIn("editor.on_cb_tune_profile(", self.lib)
         self.assertIn("profile.validate()", self.lib)
+
+    def test_timeline_builder_uses_grouped_panels_and_usable_advanced_grid(self):
+        timeline = self.pane.split("if root.page == 1: VerticalLayout {", 1)[1]
+        self.assertGreaterEqual(timeline.count("background: Theme.panel;"), 6)
+        self.assertGreaterEqual(timeline.count("border-radius: Theme.r-lg;"), 6)
+        self.assertIn('text: "Timeline"', timeline)
+        self.assertIn('text: "Advanced timeline rules"', timeline)
+        self.assertIn("GridLayout {", timeline)
+        for cell in (
+            "row: 0; col: 0", "row: 0; col: 1", "row: 0; col: 2", "row: 0; col: 3",
+            "row: 1; col: 0", "row: 1; col: 1", "row: 1; col: 2", "row: 1; col: 3",
+        ):
+            self.assertIn(cell, timeline)
+        self.assertNotIn('TuneField { max-width: 215px;', timeline)
+        self.assertIn('width: 300px;', timeline)
+        self.assertIn('label: "Generate Native Concat Timeline"', timeline)
+        self.assertIn("root.music-settings-changed(root.tune-music-enabled", timeline)
+        self.assertIn("root.intro-settings-changed(root.tune-intro-enabled", timeline)
 
     def test_intro_library_ui_is_removed_but_project_scanning_remains(self):
         engine = (SRC / "c_builder.rs").read_text(encoding="utf-8")
