@@ -639,12 +639,14 @@ export component CBuilderPane inherits VerticalLayout {
                     color: Theme.fg-muted;
                     font-size: Theme.fs-sm;
                     wrap: word-wrap;
-                } else if root.generation-stage == "completed": Text {
+                }
+                if !root.generating && root.generation-stage == "completed": Text {
                     text: "Timeline generated successfully. Preview first, then open in Editor.";
                     color: Theme.green;
                     font-size: Theme.fs-sm;
                     wrap: word-wrap;
-                } else if root.status != "": Text {
+                }
+                if !root.generating && root.generation-stage != "completed" && root.status != "": Text {
                     text: root.status;
                     color: Theme.fg-muted;
                     font-size: Theme.fs-sm;
