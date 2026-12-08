@@ -113,6 +113,21 @@ impl BackgroundMusicSettings {
         }
         Ok(self)
     }
+    /// Disabled music is not a generation dependency. Sanitize stale volume
+    /// values instead of allowing them to block a timeline with no music.
+    pub fn validate_for_use(self) -> Result<Self, String> {
+        if self.enabled { return self.validate(); }
+        let defaults = Self::default();
+        Ok(Self {
+            enabled: false,
+            normal_volume: if self.normal_volume.is_finite() && (0.0..=1.0).contains(&self.normal_volume) {
+                self.normal_volume
+            } else { defaults.normal_volume },
+            supporting_volume: if self.supporting_volume.is_finite() && (0.0..=1.0).contains(&self.supporting_volume) {
+                self.supporting_volume
+            } else { defaults.supporting_volume },
+        })
+    }
 }
 
 /// Timing controls for the project-specific intro sourced from the
@@ -1338,7 +1353,7 @@ pub fn add_background_music(
     supporting: Option<&SupportingAssembly>,
     settings: BackgroundMusicSettings,
 ) -> Result<bool, String> {
-    let settings = settings.validate()?;
+    let settings = settings.validate_for_use()?;
     project.extra.insert("cBuilderBackgroundMusic".into(), serde_json::json!({
         "enabled": settings.enabled,
         "normalVolume": settings.normal_volume,
@@ -1760,6 +1775,16 @@ mod tests {
         fs::remove_file(&file).unwrap();
         assert_eq!(background_music_source(&desktop),absent);
         fs::remove_dir_all(&desktop).unwrap();
+    }
+    #[test]
+    fn disabled_music_sanitizes_invalid_volumes_without_blocking_generation() {
+        let disabled=BackgroundMusicSettings{enabled:false,normal_volume:f64::NAN,supporting_volume:2.0};
+        let safe=disabled.validate_for_use().unwrap();
+        assert!(!safe.enabled);
+        assert_eq!(safe.normal_volume,0.15);
+        assert_eq!(safe.supporting_volume,0.05);
+        assert!(BackgroundMusicSettings{enabled:true,normal_volume:f64::NAN,..Default::default()}
+            .validate_for_use().is_err());
     }
     #[test]
     fn music_controls_reject_out_of_range_and_unknown_inputs() {

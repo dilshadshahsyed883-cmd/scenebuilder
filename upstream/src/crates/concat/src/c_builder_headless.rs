@@ -688,7 +688,7 @@ impl Snapshot {
         if current_rules_signature!=self.rules_signature {
             return Err("C Builder learned keyword preferences changed; inspect again".into());
         }
-        let music_settings=music_settings.unwrap_or_default().validate()?;
+        let music_settings=music_settings.unwrap_or_default().validate_for_use()?;
         let current_music=self.package.as_ref().map(|p|p.music_source()).unwrap_or_else(||c_builder::background_music_source(&self.desktop));
         crate::c_builder_package::validate_music_source_if_enabled(music_settings.enabled,&current_music)?;
         if music_settings.enabled && current_music!=self.music_source {

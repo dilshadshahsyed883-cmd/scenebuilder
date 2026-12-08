@@ -1508,7 +1508,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             normal_volume: f64::from(normal).clamp(0.0,100.0)/100.0,
             supporting_volume: f64::from(supporting).clamp(0.0,100.0)/100.0,
         };
-        let settings=match settings.validate() {
+        let settings=match settings.validate_for_use() {
             Ok(settings)=>settings,
             Err(error)=>{studio.c_builder.music_settings_saved=false;studio.notify(&error,true);return;}
         };
