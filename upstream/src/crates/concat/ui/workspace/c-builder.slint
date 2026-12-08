@@ -157,6 +157,8 @@ export component CBuilderPane inherits VerticalLayout {
     callback keyword-changed(json: string, video: bool, keyword: string, selected: bool, weight: int);
     callback videos-toggled(json: string, on: bool);
     in property <string> preview;
+    property <bool> plan-text-visible: false;
+    changed preview => { if root.preview == "" { root.plan-text-visible = false; } }
     callback plan-profile(json: string, images: string, videos: string, action: string);
     out property <string> draft-profile: root.edited-profile;
     property <string> edited-profile: root.profile == "" ? "{\"version\":1,\"name\":\"Video-Heavy Opening\",\"curve\":[{\"at\":0,\"video\":0.65},{\"at\":0.25,\"video\":0.45},{\"at\":0.75,\"video\":0.2},{\"at\":1,\"video\":0.05}],\"imageSeconds\":[3,5],\"videoSeconds\":[2.5,4],\"maxVideos\":2,\"maxImages\":0,\"cooldown\":3,\"allowRepeats\":true,\"ratioBySeconds\":true,\"seed\":1}" : root.profile;
@@ -586,13 +588,13 @@ export component CBuilderPane inherits VerticalLayout {
                 spacing: 10px;
                 HorizontalLayout {
                     spacing: 8px;
-                    Button { label: "Preview Plan"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "preview"); } }
-                    Button { label: "Preview Intro"; enabled: !root.busy && (root.plan-intro > 0 || (root.tune-intro-enabled && root.project-intro-available)) && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile,root.images-weights,root.videos-weights,"intro"); } }
-                    Button { label: "Preview Video"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile,root.images-weights,root.videos-weights,"video"); } }
-                    Button { label: "Reroll"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "reroll"); } }
+                    Button { label: "Preview Plan"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-text-visible = true; root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "preview"); } }
+                    Button { label: "Preview Intro"; enabled: !root.busy && (root.plan-intro > 0 || (root.tune-intro-enabled && root.project-intro-available)) && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-text-visible = false; root.plan-profile(root.edited-profile,root.images-weights,root.videos-weights,"intro"); } }
+                    Button { label: "Preview Video"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-text-visible = false; root.plan-profile(root.edited-profile,root.images-weights,root.videos-weights,"video"); } }
+                    Button { label: "Reroll"; enabled: !root.busy && root.narration != "" && (root.image-count+root.video-count)>0; clicked => { root.plan-text-visible = false; root.plan-profile(root.edited-profile, root.images-weights, root.videos-weights, "reroll"); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                if root.preview != "": Text { text: root.preview; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                if root.plan-text-visible && root.preview != "": Text { text: root.preview; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
                 if !root.generating: VerticalLayout {
                     spacing: 7px;
                     HorizontalLayout {
@@ -628,6 +630,7 @@ export component CBuilderPane inherits VerticalLayout {
                         enabled: root.can-generate && root.readiness-ready && !root.busy
                             && (root.image-count + root.video-count) > 0 && root.narration != "";
                         clicked => {
+                            root.plan-text-visible = false;
                             root.generate-project(root.edited-name, root.images-weights,
                                 root.videos-weights, root.video-coverage, root.edited-profile);
                         }

@@ -209,6 +209,15 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn('key==studio.c_builder.preview_plan_key',self.lib)
         self.assertIn('studio.builder_preview_close()',self.lib)
 
+    def test_plan_text_is_only_shown_by_explicit_plan_preview(self):
+        self.assertIn("property <bool> plan-text-visible: false;", self.pane)
+        self.assertIn('if root.plan-text-visible && root.preview != "": Text', self.pane)
+        self.assertNotIn('if root.preview != "": Text', self.pane)
+        for label, visible in (("Preview Plan", "true"), ("Preview Intro", "false"),
+                               ("Preview Video", "false"), ("Reroll", "false")):
+            button = next(line for line in self.pane.splitlines() if f'label: "{label}"' in line)
+            self.assertIn(f"clicked => {{ root.plan-text-visible = {visible}; root.plan-profile(", button)
+
     def test_compact_intro_music_and_readiness_controls(self):
         self.assertIn('label: root.tune-intro-enabled ? "Intro: Enabled" : "Intro: Disabled"', self.pane)
         self.assertIn('primary: root.tune-intro-enabled', self.pane)
