@@ -1,4 +1,4 @@
-# SaladCloud Auto Worker (Concat Web only)
+# SaladCloud Auto Worker (Scene Builder Web only)
 
 GPU Config has a **Salad Connection Setup** section that opens when incomplete
 and collapses after configuration. Save the organization/project/container-group
@@ -74,7 +74,7 @@ to reconcile/retry; do not repeatedly click it while Salad is changing state.
 
 ## Dedicated group and access
 
-Use one replica dedicated to Concat Web, with Salad `autostart_policy=false`.
+Use one replica dedicated to Scene Builder Web, with Salad `autostart_policy=false`.
 The management API key needs GET group/instances, START, REALLOCATE and STOP
 permissions. A different replica count or enabled/unknown Salad autostart blocks
 automatic startup. Worker health must succeed before dispatch. Identifiers and
@@ -124,7 +124,7 @@ Run `python -m unittest tests.test_salad_auto_worker app.modules.concat.test_rou
 plus the essential/security regression suite. CI runs these tests without
 contacting live Salad/Drive or deploying anything.
 
-Only Concat Web changes. Do not merge the prior GPU image-progress branch,
+Only Scene Builder Web changes. Do not merge the prior GPU image-progress branch,
 change the `concat` GPU worker, rebuild its Docker image, select preferred
 machines, or track machine performance. Deploy only a reviewed, CI-verified
 exact `main` SHA, after separate live VPS approval. External API/Drive acceptance
