@@ -1,4 +1,4 @@
-# Planned Concat features — source integration
+# Planned Scene Builder features — source integration
 
 Integration branch: `integration/planned-features-source-20261117`; draft PR #56.
 
