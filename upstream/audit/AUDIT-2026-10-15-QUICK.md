@@ -1,4 +1,4 @@
-# Concat audit, 15 October 2026: the quick version
+# Scene Builder audit, 15 October 2026: the quick version
 
 The one-screen scorecard for [`AUDIT-2026-10-15.md`](AUDIT-2026-10-15.md).
 Code at `ab21457` (export at `11e1bd3`), 36 commits past the 12 October
