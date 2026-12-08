@@ -1,4 +1,4 @@
-# Performance report (Concat Web only)
+# Performance report (Scene Builder Web only)
 
 GPU Config → choose Last hour, Last 24 hours or Last 7 days → Download Report
 (.txt). This authenticated GET exports only the signed-in owner's data; no
