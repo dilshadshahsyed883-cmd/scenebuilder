@@ -1,4 +1,4 @@
-# Agent 4 — Concat Studio ownership and security audit
+# Agent 4 — Scene Builder Studio ownership and security audit
 
 **Date:** 2026-11-18  
 **Repository:** dilshadshahsyed883-cmd/vps1-deploy-control  
@@ -20,9 +20,9 @@
 - Scene Builder Studio grants currently enumerate song, short, copyright and voice (app.py lines 675-715). Concat Studio needs its own authorization mapping, **not** a Copyright Studio grant masquerading as a Concat Studio route.
 - production/scene_session_routes.py lines 17-66: trusted Nginx SSO subrequests forward the Scene-derived identity and replace inbound X-Auth-User/X-Is-Admin. A direct exposed backend or reverse-proxy route accepting untrusted client-supplied values would invalidate this trust boundary. Audit both canonical and legacy paths.
 - Copyright Uploader, apps/copyright-uploader/part01/lum_engine/standalone_app.py lines 284-382: its suite authentication reads the upstream identity headers. The new path must be reachable only through a proxy that sets those headers from a validated Scene session and strips client-provided copies. Do not accept username/owner from request body, query, copied link or X-Auth-User directly from the public internet.
-- Admin parity means an admin's ordinary Concat Studio UI and APIs are scoped to their own resources. A separate support/break-glass path, if needed later, requires additional authorization, audit and clearly named endpoints; do not implement generic admin bypass for Concat.
+- Admin parity means an admin's ordinary Scene Builder Studio UI and APIs are scoped to their own resources. A separate support/break-glass path, if needed later, requires additional authorization, audit and clearly named endpoints; do not implement generic admin bypass for Concat.
 
-**Existing unrelated legacy exception:** Scene's older job_ownership/reconcile_job_ownership implementation at app.py lines 965-1035 automatically assigns untracked Scene jobs to primary admin and allows admin bypass by default. This must NOT be reused as Concat's migration or read-authorization policy.
+**Existing unrelated legacy exception:** Scene's older job_ownership/reconcile_job_ownership implementation at app.py lines 965-1035 automatically assigns untracked Scene jobs to primary admin and allows admin bypass by default. This must NOT be reused as Scene Builder's migration or read-authorization policy.
 
 ## 2. Exact Cloud Render state and API change map
 
@@ -38,11 +38,11 @@
 | Direct Salad callback | POST /api/cloud-render/ingest/{job}/chunk | **P0:** middleware bypasses normal session (app.py lines 770-772), requiring the global X-Cloud-Render-Token. cloud_render.py lines 663-672 verify token but not a job-to-owner binding. Authenticate worker AND require server-held pending job, bound owner, remote ID, checksum/size, request state, idempotency and replay checks. Unknown jobs must be rejected or use an explicitly attributed trusted admission record; never infer owner from job string. |
 | Drive delivery | cloud_render.py lines 511-556; cloud_render_production.py DriveIntake/pull | Preserve canonical rclone identity, remote size/MD5 confirmation, verified MP4 checksums, path/symlink constraints and safe local cleanup. Copy Link must still resolve the authorized canonical asset when local file has already moved to Drive. |
 
-The current #767 Copy Link implementation builds an absolute same-host link to the existing /file endpoint in apps/scene-builder/part01/static/cloud_render.js. tests/test_cloud_render_copy_link.py proves the current behavior: a non-admin is denied; after verified Drive delivery and removal of the local MP4, the existing file link returns 404. **It does not yet supply a general owner-authorized Drive-aware Concat Uploader input.** This is an integration requirement, not an already shipped feature.
+The current #767 Copy Link implementation builds an absolute same-host link to the existing /file endpoint in apps/scene-builder/part01/static/cloud_render.js. tests/test_cloud_render_copy_link.py proves the current behavior: a non-admin is denied; after verified Drive delivery and removal of the local MP4, the existing file link returns 404. **It does not yet supply a general owner-authorized Drive-aware Scene Builder Uploader input.** This is an integration requirement, not an already shipped feature.
 
 ## 3. Copyright Uploader reuse map and risks
 
-| Surface | Source / exact existing behavior | Concat security requirement |
+| Surface | Source / exact existing behavior | Scene Builder security requirement |
 | --- | --- | --- |
 | Owner entity relationships | apps/copyright-uploader/part01/lum_engine/studio_tenants.py: studio_entity_owners with (entity_kind,entity_id) -> owner_username. require and allowed_ids enforce copyright-owner boundary; unassigned entities are not listed. | Preserve owner-only decisions for all roles, plus an app namespace for Concat if reusing the shared data store. Prevent B IDs from appearing in A's forms, imports or status APIs. |
 | **Critical admin bypass** | studio_tenants.py lines 77-99: is_admin bypass is permitted whenever LUM_ENGINE_INSTANCE != copyright. standalone_app.py lines 1060-1066 similarly bypasses project owner for non-copyright admins. | A new LUM_ENGINE_INSTANCE=concat would re-enable bypass. Explicit strict Concat policy is mandatory; do not depend on literal copyright string alone. |
@@ -58,9 +58,9 @@ The current #767 Copy Link implementation builds an absolute same-host link to t
 ## 4. Legacy-data preservation and migration specification
 
 1. **Inventory read-only first.** Back up SQLite files consistently (SQLite backup API / verified snapshot), capture schema and counts for production_jobs, files, staged ZIPs, final MP4s, Drive paths, config, Copyright projects/channels/Sheets and orphan records. Do not move/delete any data during audit. Production inventory remains **unverified** pending authorized host review.
-2. **Additive schema, idempotent migration.** Add owner identity to Concat job/media records and app namespace to uploader records using transactional changes with migration version. Prefer a stable Scene account ID plus normalized username snapshot if the existing identity system supports it; document rename/recreation handling. Maintain original job IDs, remote_id, hashes, queue state and file paths.
+2. **Additive schema, idempotent migration.** Add owner identity to Scene Builder job/media records and app namespace to uploader records using transactional changes with migration version. Prefer a stable Scene account ID plus normalized username snapshot if the existing identity system supports it; document rename/recreation handling. Maintain original job IDs, remote_id, hashes, queue state and file paths.
 3. **Proven attribution only.** Resolve historical owner based on authenticated creation evidence, recorded account association and verifiable operator review. Never derive owner from filename, Drive title, arbitrary URL, __default__, incoming header or an admin login. Do not copy Scene's legacy automatic-primary-admin assignment into Concat.
-4. **Quarantine unresolved records.** Ownerless/admin-era/ambiguous items remain intact but absent from all normal Concat lists, link resolution and worker admission. A separately auditable manual assignment interface may be planned later; no silent claim or transfer. Admin's standard owner view remains isolated.
+4. **Quarantine unresolved records.** Ownerless/admin-era/ambiguous items remain intact but absent from all normal Scene Builder lists, link resolution and worker admission. A separately auditable manual assignment interface may be planned later; no silent claim or transfer. Admin's standard owner view remains isolated.
 5. **Media linkage integrity.** An output inherits ownership from a verified production input/job; mismatched owner, job, hash, Drive reference or source retention blocks admission. In-progress render keeps pinned endpoint/credentials and expected hashes across restarts.
 6. **Recovery and rollback.** Dry-run count and checksum comparison first; perform migration with backup and rollback plan only in a later authorized integration phase. Re-running must not create duplicate owners, links or queue entries; failure restores DB state without deleting media or revoking credentials. Preserve canonical Drive Bridge configuration throughout.
 7. **Release gating.** Keep Cloud Render admin-only until all migrated/unresolved records have an enforceable disposition and negative security tests pass. Never open access merely because navigation is visible.
@@ -82,7 +82,7 @@ The current #767 Copy Link implementation builds an absolute same-host link to t
 - Source adapter accepts only the approved same-host Cloud Render video-link format; never general-purpose download. On admission, resolve the source under the requester's session, ensure verified completed MP4/authorized Drive provenance/sha and active retention pin, then persist immutable source identity.
 - Bind channel ID to owner before OAuth or upload; bind Sheets source and all imported channel mappings to owner; mask tokens. Shared client JSON remains safe to reuse but per-channel tokens must not be shared.
 - Add Queue is not Start Queue. Persistent manual-start state must survive restart and be owner+app-specific. Use existing worker with scoped claims and receipt reconciliation; preserve attempted-upload state on ambiguity.
-- Retain verified source through retries; only successful verified YouTube upload permits cleanup of transient staging, never delete canonical Concat media or another user's file. Enforce correct timezone/private+publishAt YouTube scheduling semantics.
+- Retain verified source through retries; only successful verified YouTube upload permits cleanup of transient staging, never delete canonical Scene Builder media or another user's file. Enforce correct timezone/private+publishAt YouTube scheduling semantics.
 
 ### Shared authorization abstraction to agree before Agent 2/3 merge
 
@@ -108,7 +108,7 @@ Two simulated non-admin users A/B and third user C=admin acting normally. Create
 | A selects B channel, OAuth session, client token, Sheet ID or Sheet-imported channel | Denied for every API and status/HTML list. Owner A's Google client may be shared, but never B's token. |
 | A controls B's upload queue/history or starts upload by syncing Sheets | Denied. Sheet sync only updates owned rows; admission is manual Start; no cross-app claim, even after restart. |
 | A and B submit same file and destination independently | Correct owner+source+channel duplicate prevention; foreign ownership never blocks by leaking identity. Retry after ambiguous remote result requires reconciliation, not blind re-upload. |
-| Media moves to Drive during Concat upload admission, or A cancels/fails while B is active | Verified canonical Drive fallback works through existing bridge; pin/retention prevents premature cleanup; failed/cancelled source preserved. |
+| Media moves to Drive during Scene Builder upload admission, or A cancels/fails while B is active | Verified canonical Drive fallback works through existing bridge; pin/retention prevents premature cleanup; failed/cancelled source preserved. |
 | Legacy migrations run twice, interrupted midway, then rolled back | No extra records, ownership transfer, credentials exposure, missing job ID, orphaned media, or queue loss. Ownerless rows remain quarantined. |
 | Admin/non-admin parity and SSO navigation | Same owner-level controls after gate clearance, no cross-owner API; old bookmarks safe and unrelated Studio permissions unchanged. |
 
@@ -118,10 +118,10 @@ Two simulated non-admin users A/B and third user C=admin acting normally. Create
 
 ## 7. Blockers and release decision
 
-**P0 — block access expansion:** ownerless Cloud files/jobs, global read/write APIs, shared GPU config/queue state, owner-unbound ingest, global Drive deduplication, current Copy Link's admin/local-only behavior, generic uploader admin bypass when using a new instance name, no app-scoped Concat uploader queue/history.
+**P0 — block access expansion:** ownerless Cloud files/jobs, global read/write APIs, shared GPU config/queue state, owner-unbound ingest, global Drive deduplication, current Copy Link's admin/local-only behavior, generic uploader admin bypass when using a new instance name, no app-scoped Scene Builder uploader queue/history.
 
 **P1 — integration hardening:** owner-aware legacy inventory/attribution and idempotent migration, pinned Drive-backed source handoff/retention, secure SSO routing, OAuth/Sheet mapping and queue claim scoping, timezone-safe YouTube scheduling.
 
 **Unknown until authorized host inspection:** which historical jobs/media are truly ownerless, producer/recipient account evidence, current credential associations, queue occupancy, filesystem permissions and actual production behavior. No conclusions about these runtime facts are claimed.
 
-**Security release gate:** Before allowing any non-admin Concat access: implement strict backend owner+app checks, migration/quarantine, callback binding and authorized media links; run actual two-user API/integration and negative tests with admin as a third ordinary owner; prove all checks in CI and targeted staging; only then separately authorize guarded production deployment. No audit branch merge or deployment is authorized here.
+**Security release gate:** Before allowing any non-admin Scene Builder access: implement strict backend owner+app checks, migration/quarantine, callback binding and authorized media links; run actual two-user API/integration and negative tests with admin as a third ordinary owner; prove all checks in CI and targeted staging; only then separately authorize guarded production deployment. No audit branch merge or deployment is authorized here.
