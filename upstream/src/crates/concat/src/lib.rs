@@ -1712,6 +1712,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_library_apply_color_grade(on_window!(|state, preset_id: SharedString, intensity: f32, images: bool, videos: bool, selected_only: bool| {
         state.apply_color_grading_preset(preset_id.as_str(), intensity as f64, images, videos, selected_only);
     }));
+    editor.on_library_clear_color_grade(on_window!(|state, images: bool, videos: bool, selected_only: bool| {
+        state.clear_color_grading(images, videos, selected_only);
+    }));
     editor.on_library_audition_filter(on_window!(|state, id: SharedString| {
         state.audition_catalogue(id.as_str());
     }));
@@ -4420,3 +4423,4 @@ fn c_builder_package_intro_scan(studio:&mut Studio){
 pub(crate) fn c_builder_selected_music_source(state:&c_builder::State)->serde_json::Value{
     state.project_package.as_ref().filter(|p|p.root.is_some()).map(|p|p.music_source()).unwrap_or_else(c_builder_music_source)
 }
+

@@ -386,6 +386,30 @@ fn effect_choices(
 }
 
 
+// Applying and clearing share the same protection for animated grading values.
+fn color_grade_is_protected(clip: &Clip) -> bool {
+    let adjustments: Vec<_> = clip.video_effects.iter()
+        .filter(|entry| entry.id == "concat.adjust")
+        .collect();
+    if adjustments.len() > 1 {
+        return true;
+    }
+    let adjustment_keyframed = adjustments.first().is_some_and(|entry| {
+        COLOR_GRADE_ADJUSTMENT_KEYS.iter().any(|key| {
+            let prefix = format!("{key}.");
+            entry.keys.iter().any(|(held, keys)|
+                !keys.is_empty() && (held.as_str() == *key || held.starts_with(&prefix))
+            )
+        })
+    });
+    let lut_keyframed = clip.video_effects.iter()
+        .filter(|entry| concat_effects::cinematic_luts::contains(&entry.id))
+        .any(|entry| entry.keys.iter().any(|(held, keys)|
+            !keys.is_empty() && (held.as_str() == "intensity" || held.starts_with("intensity."))
+        ));
+    adjustment_keyframed || lut_keyframed
+}
+
 fn color_grade_spec(
     id: &str,
 ) -> Option<(&'static str, &'static str, f64, &'static [(&'static str, f64)])> {
@@ -534,28 +558,7 @@ impl Studio {
 
             if eligible.is_empty() {
                 (Vec::new(), Some("No eligible image/video clips in this scope."))
-            } else if eligible.iter().any(|clip| {
-                let adjustments: Vec<_> = clip.video_effects.iter()
-                    .filter(|entry| entry.id == "concat.adjust")
-                    .collect();
-                if adjustments.len() > 1 {
-                    return true;
-                }
-                let adjustment_keyframed = adjustments.first().is_some_and(|entry| {
-                    COLOR_GRADE_ADJUSTMENT_KEYS.iter().any(|key| {
-                        let prefix = format!("{key}.");
-                        entry.keys.iter().any(|(held, keys)|
-                            !keys.is_empty() && (held.as_str() == *key || held.starts_with(&prefix))
-                        )
-                    })
-                });
-                let lut_keyframed = clip.video_effects.iter()
-                    .filter(|entry| concat_effects::cinematic_luts::contains(&entry.id))
-                    .any(|entry| entry.keys.iter().any(|(held, keys)|
-                        !keys.is_empty() && (held.as_str() == "intensity" || held.starts_with("intensity."))
-                    ));
-                adjustment_keyframed || lut_keyframed
-            }) {
+            } else if eligible.iter().any(|clip| color_grade_is_protected(clip)) {
                 (Vec::new(), Some("A target clip has keyframed color adjustments or LUT intensity. The preset was not applied to avoid overwriting those keyframes."))
             } else {
                 let commands = eligible.into_iter().filter_map(|clip| {
@@ -599,6 +602,60 @@ impl Studio {
         let changed = commands.len();
         self.apply(Command::Batch { commands });
         self.notify(&format!("Applied {name} color grading to {changed} clips."), false);
+    }
+
+    /// None's two explicit scopes share Apply's eligibility and one-step Undo.
+    pub fn clear_color_grading(&mut self, images: bool, videos: bool, selected_only: bool) {
+        if !images && !videos {
+            self.notify("Choose Images or Video Clips first.", true);
+            return;
+        }
+        self.flush_commit();
+        let selected: HashSet<_> = self.selection.iter().cloned().collect();
+        if selected_only && selected.is_empty() {
+            self.notify("Select timeline media first.", true);
+            return;
+        }
+        let (commands, protected) = {
+            let timeline = self.timeline();
+            let tracks: HashSet<_> = timeline.tracks.iter()
+                .filter(|track| track.visible && !self.locked(&track.id))
+                .map(|track| track.id.as_str()).collect();
+            let eligible: Vec<_> = timeline.clips.iter().filter(|clip|
+                self.bulk_visible_child(clip) && chosen_media_type(clip, images, videos)
+                    && tracks.contains(clip.track_id.as_str())
+                    && (!selected_only || selected.contains(&clip.id))
+            ).collect();
+            if eligible.iter().any(|clip| color_grade_is_protected(clip)) {
+                (Vec::new(), true)
+            } else {
+                let commands = eligible.into_iter().filter_map(|clip| {
+                    let mut chain = clip.video_effects.clone();
+                    chain.retain(|entry| !concat_effects::cinematic_luts::contains(&entry.id));
+                    for entry in chain.iter_mut().filter(|entry| entry.id == "concat.adjust") {
+                        for key in COLOR_GRADE_ADJUSTMENT_KEYS {
+                            entry.params.remove(*key);
+                        }
+                    }
+                    (chain != clip.video_effects).then(|| Command::UpdateClip {
+                        clip_id: clip.id.clone(),
+                        patch: ClipPatch { video_effects: Some(chain), ..ClipPatch::default() },
+                    })
+                }).collect::<Vec<_>>();
+                (commands, false)
+            }
+        };
+        if protected {
+            self.notify("A target clip has keyframed color values or multiple adjustment layers. Color grading was not cleared.", true);
+            return;
+        }
+        if commands.is_empty() {
+            self.notify("No eligible color grading changes in this scope.", false);
+            return;
+        }
+        let changed = commands.len();
+        self.apply(Command::Batch { commands });
+        self.notify(&format!("Cleared color grading from {changed} clips."), false);
     }
 
     fn gpu_picture_media(&self) -> HashSet<&str> {
@@ -1833,3 +1890,4 @@ mod mcp_adjustment_tests {
         assert!(serde_json::from_value::<ScopedAdjustment>(serde_json::json!({"unknown":1})).is_err());
     }
 }
+

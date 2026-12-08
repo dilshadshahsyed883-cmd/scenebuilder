@@ -195,9 +195,6 @@ export component Seat inherits Rectangle {
             apply-project-style(name) => { Editor.library-apply-project-style(name); }
             manage-project-style(mode, id, name) => { Editor.library-manage-project-style(mode, id, name); }
             add-adjustment(label) => { Editor.library-add-adjustment(label); }
-            apply-color-grade(id, intensity, images, videos, selected-only) => {
-                Editor.library-apply-color-grade(id, intensity, images, videos, selected-only);
-            }
             reload-packages => { Editor.library-reload-packages(); }
         }
 
@@ -541,3 +538,4 @@ export component Seat inherits Rectangle {
         }
     }
 }
+

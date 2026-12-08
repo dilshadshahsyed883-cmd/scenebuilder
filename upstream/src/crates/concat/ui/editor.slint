@@ -265,6 +265,11 @@ export global Editor {
     callback library-reload-packages();
     callback library-apply-cinematic-lut(id: string, mode: int, intensity: float, images: bool, videos: bool, selected-only: bool);
     callback library-apply-color-grade(preset-id: string, intensity: float, images: bool, videos: bool, selected-only: bool);
+    callback library-clear-color-grade(images: bool, videos: bool, selected-only: bool);
+    in-out property <float> color-grade-intensity: 75;
+    in-out property <int> color-grade-scope: 0;
+    in-out property <bool> color-grade-images: true;
+    in-out property <bool> color-grade-videos: true;
     in-out property <bool> lut-images: true;
     in-out property <bool> lut-videos: true;
     in-out property <int> lut-scope: 0;
@@ -656,3 +661,4 @@ export global Editor {
     in-out property <string> keys-pan;
     in-out property <string> keys-preview-axis;
 }
+

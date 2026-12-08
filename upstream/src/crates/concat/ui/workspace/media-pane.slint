@@ -2182,11 +2182,6 @@ export component MediaPane inherits Rectangle {
     in property <[CatalogueEntryData]> catalogue-lut-favorites;
     in property <[CatalogueEntryData]> catalogue-color-grading;
     property <bool> lut-favorites: false;
-    property <float> color-grade-intensity: 75;
-    property <int> color-grade-scope: 0;
-    property <bool> color-grade-images: true;
-    property <bool> color-grade-videos: true;
-    callback apply-color-grade(preset-id: string, intensity: float, images: bool, videos: bool, selected-only: bool);
     /// The adjustment layer's card.
     in property <image> adjustment-art;
     /// Effects and Filters pages: read the user's effects folder again.
@@ -3621,10 +3616,29 @@ export component MediaPane inherits Rectangle {
                         font-weight: Theme.weight-title;
                     }
                     Text {
-                        text: "Choose a ready-made look, adjust its strength, then apply it to the timeline.";
+                        text: "Choose a preset to configure and apply it in the inspector.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
+                    }
+                    Rectangle {
+                        height: 38px;
+                        width: 224px;
+                        border-radius: Theme.r-sm;
+                        border-width: 1px;
+                        border-color: LibraryFocus.page == 15 && LibraryFocus.selected-id == "__none_color_grade__" ? Theme.accent : Theme.line;
+                        background: LibraryFocus.page == 15 && LibraryFocus.selected-id == "__none_color_grade__" ? Theme.field-active : Theme.field;
+                        Button {
+                            x: 4px; y: 4px; width: parent.width - 8px; height: 30px;
+                            label: "None / No Color Grading";
+                            clicked => {
+                                LibraryFocus.page = 15;
+                                LibraryFocus.selected-id = "__none_color_grade__";
+                                LibraryFocus.selected-name = "None / No Color Grading";
+                                LibraryFocus.selected-category = "";
+                                LibraryFocus.selected-description = "Selecting None does not change the timeline. Use a Clear button to remove color grading.";
+                            }
+                        }
                     }
                     ShelfGrid {
                         entries: root.catalogue-color-grading;
@@ -3632,78 +3646,6 @@ export component MediaPane inherits Rectangle {
                         glyph: Glyph.sun;
                         inspect-only: true;
                         auditions: false;
-                    }
-                    if LibraryFocus.page == 15 && LibraryFocus.selected-id != "": VerticalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: LibraryFocus.selected-name;
-                            color: Theme.fg;
-                            font-size: Theme.fs-lg;
-                            font-weight: Theme.weight-title;
-                        }
-                        Text {
-                            text: LibraryFocus.selected-description;
-                            color: Theme.fg-muted;
-                            font-size: Theme.fs-sm;
-                            wrap: word-wrap;
-                        }
-                        Param {
-                            label: "Intensity";
-                            value <=> root.color-grade-intensity;
-                            minimum: 0;
-                            maximum: 100;
-                            step: 1;
-                            default-value: 75;
-                            fmt: ParamFormat.percent;
-                            rail: true;
-                        }
-                        Text {
-                            text: "Apply to";
-                            color: Theme.fg-muted;
-                            font-size: Theme.fs-sm;
-                        }
-                        SegmentedControl {
-                            options: ["Whole timeline", "Selected clips"];
-                            current: root.color-grade-scope;
-                            changed(index) => { root.color-grade-scope = index; }
-                        }
-                        HorizontalLayout {
-                            spacing: 14px;
-                            Check {
-                                checked: root.color-grade-images;
-                                toggled(on) => { root.color-grade-images = on; }
-                            }
-                            Text { text: "Images"; color: Theme.fg-muted; vertical-alignment: center; }
-                            Check {
-                                checked: root.color-grade-videos;
-                                toggled(on) => { root.color-grade-videos = on; }
-                            }
-                            Text { text: "Video Clips"; color: Theme.fg-muted; vertical-alignment: center; }
-                        }
-                        Button {
-                            label: "Apply Preset";
-                            enabled: GpuCompatibility.enabled && (root.color-grade-images || root.color-grade-videos);
-                            clicked => {
-                                root.apply-color-grade(
-                                    LibraryFocus.selected-id,
-                                    root.color-grade-intensity,
-                                    root.color-grade-images,
-                                    root.color-grade-videos,
-                                    root.color-grade-scope == 1
-                                );
-                            }
-                        }
-                        Text {
-                            text: "Replaces existing cinematic LUTs and preset-controlled color values; other effects are preserved.";
-                            color: Theme.fg-muted;
-                            font-size: Theme.fs-xs;
-                            wrap: word-wrap;
-                        }
-                    }
-                    if LibraryFocus.page != 15 || LibraryFocus.selected-id == "": Text {
-                        text: "Select a preset to configure and apply it.";
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
                     }
                 }
 
@@ -3777,3 +3719,4 @@ export component MediaPane inherits Rectangle {
         }
     }
 }
+

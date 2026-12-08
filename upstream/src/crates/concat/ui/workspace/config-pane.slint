@@ -646,6 +646,7 @@ export component ConfigPane inherits Rectangle {
                         : LibraryFocus.page == 9 ? "Particle Effects"
                         : LibraryFocus.page == 10 ? "Transform"
                         : LibraryFocus.page == 11 ? "Mirror / Flip"
+                        : LibraryFocus.page == 15 ? "Color Grading"
                         : LibraryFocus.page == 12 ? "Canvas" : LibraryFocus.page == 14 ? (OverlayControls.smart-template-mode ? "Typography" : "Overlays") : "Transform";
                     color: Theme.fg;
                     font-size: Theme.fs-sm;
@@ -731,6 +732,40 @@ export component ConfigPane inherits Rectangle {
                     }
                     if LibraryFocus.page == 2 && LibraryFocus.selected-id != "__none_effect__" && GpuCompatibility.enabled: MediaTargetControls { }
                     if LibraryFocus.page == 2 && LibraryFocus.selected-id != "__none_effect__": EffectSettings { }
+                    if LibraryFocus.page == 15: VerticalLayout {
+                        spacing: 8px;
+                        if LibraryFocus.selected-id != "" && LibraryFocus.selected-id != "__none_color_grade__": VerticalLayout {
+                            spacing: 8px;
+                            Param {
+                                label: "Intensity";
+                                value <=> Editor.color-grade-intensity;
+                                minimum: 0; maximum: 100; step: 1; default-value: 75;
+                                fmt: ParamFormat.percent;
+                                rail: true;
+                            }
+                            Text { text: "Apply to"; color: Theme.fg-muted; font-size: Theme.fs-sm; }
+                            SegmentedControl {
+                                options: ["Whole timeline", "Selected clips"];
+                                current: Editor.color-grade-scope;
+                                changed(index) => { Editor.color-grade-scope = index; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 14px;
+                            Check { checked: Editor.color-grade-images; toggled(on) => { Editor.color-grade-images = on; } }
+                            Text { text: "Images"; color: Theme.fg-muted; vertical-alignment: center; }
+                            Check { checked: Editor.color-grade-videos; toggled(on) => { Editor.color-grade-videos = on; } }
+                            Text { text: "Video Clips"; color: Theme.fg-muted; vertical-alignment: center; }
+                        }
+                        if LibraryFocus.selected-id == "__none_color_grade__": Text {
+                            text: "Remove cinematic LUTs and preset-controlled color values from eligible image/video clips. Locked or hidden tracks and keyframed color values are protected.";
+                            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+                        }
+                        if LibraryFocus.selected-id == "": Text {
+                            text: "Select a preset to configure and apply it, or choose None to clear color grading.";
+                            color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap;
+                        }
+                    }
                     if LibraryFocus.page == 9: ParticleEffectsPanel { }
                     if LibraryFocus.page == 14 && !OverlayControls.smart-template-mode: OverlayInspector { }
                     if LibraryFocus.page == 14 && OverlayControls.smart-template-mode: TypographyInspector { }
@@ -1031,6 +1066,33 @@ export component ConfigPane inherits Rectangle {
                     label: "Clear LUT"; primary: true;
                     enabled: Editor.lut-images || Editor.lut-videos;
                     clicked => { Editor.library-apply-cinematic-lut("", 3, Editor.lut-intensity, Editor.lut-images, Editor.lut-videos, Editor.lut-scope == 1); }
+                }
+            }
+            if LibraryFocus.page == 15 && LibraryFocus.selected-id != "": VerticalLayout {
+                padding: 8px; spacing: 6px; vertical-stretch: 0;
+                Rectangle { height: 1px; background: Theme.line; }
+                if LibraryFocus.selected-id != "__none_color_grade__": Button {
+                    label: "Apply Preset";
+                    primary: true;
+                    enabled: GpuCompatibility.enabled && (Editor.color-grade-images || Editor.color-grade-videos);
+                    clicked => {
+                        Editor.library-apply-color-grade(LibraryFocus.selected-id, Editor.color-grade-intensity,
+                            Editor.color-grade-images, Editor.color-grade-videos, Editor.color-grade-scope == 1);
+                    }
+                }
+                if LibraryFocus.selected-id != "__none_color_grade__": Text {
+                    text: "Replaces existing cinematic LUTs and preset-controlled color values; other effects are preserved.";
+                    color: Theme.fg-muted; font-size: Theme.fs-xs; wrap: word-wrap;
+                }
+                if LibraryFocus.selected-id == "__none_color_grade__": Button {
+                    label: "Clear Selected Color Grading";
+                    enabled: Editor.color-grade-images || Editor.color-grade-videos;
+                    clicked => { Editor.library-clear-color-grade(Editor.color-grade-images, Editor.color-grade-videos, true); }
+                }
+                if LibraryFocus.selected-id == "__none_color_grade__": Button {
+                    label: "Clear All Color Grading";
+                    enabled: Editor.color-grade-images || Editor.color-grade-videos;
+                    clicked => { Editor.library-clear-color-grade(Editor.color-grade-images, Editor.color-grade-videos, false); }
                 }
             }
             if LibraryFocus.page == 9: ParticleApplyBar { }
@@ -1514,3 +1576,4 @@ export component ConfigPane inherits Rectangle {
         }
     }
 }
+
