@@ -1,4 +1,4 @@
-# Contributing to Concat desktop and GPU worker
+# Contributing to Scene Builder desktop and GPU worker
 
 Start with [README.md](README.md) and the [repository guide](docs/REPOSITORY_GUIDE.md). Describe the user problem and acceptance criteria before changing behavior. Follow the permanent single-development-branch policy below.
 
