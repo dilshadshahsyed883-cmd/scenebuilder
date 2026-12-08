@@ -16,7 +16,7 @@ Blank visibility defaults to public; blank timezone defaults to Asia/Karachi.
 Blank upload start uses normal queue eligibility. A date/time schedules the
 start of uploading, not YouTube publication. Schedules must be in the future.
 
-- Selecting a Concat Media video and pressing Sync Sheet fills its manual form
+- Selecting a Scene Builder Media video and pressing Sync Sheet fills its manual form
   fields and creates one editable preview row.
 - Leaving the dropdown blank and pressing Sync Sheet previews all available,
   owner-verified, completed, unreserved media, including rows with match errors.
