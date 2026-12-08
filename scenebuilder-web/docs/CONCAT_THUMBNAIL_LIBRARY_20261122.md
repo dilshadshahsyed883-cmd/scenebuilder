@@ -16,7 +16,7 @@
 - Pillow validates/decode-checks JPG/PNG bytes, matching extensions, maximum 50 MB per file and maximum 40 megapixels. Malformed/truncated files, symlink storage/leaves, arbitrary paths, changed size/checksum and insufficient disk reserve are rejected. Pillow is an explicit runtime dependency in pyproject.toml.
 - Additive `concat_thumbnails` stores owner/name/identity/checksum metadata; `concat_thumbnail_uses` binds exact versions to projects and retains application receipts. Library selection is copied into isolated private uploader staging. The queue INSERT and reference binding share one SQLite transaction; concurrent deletion/replacement cannot bind a stale identity. No hardlinks or mutable shared upload inputs are used. The references deliberately survive original deletion to preserve history.
 - Individual/bulk manual delete requires confirmation in the UI and is checked again server-side against queue references. Queued, active, paused and retryable failed uses remain protected. Separate requests are serialized by SQLite write transactions. Independently verified/applied jobs no longer need the original and cannot deadlock each other during cleanup.
-- Library items are separate from Google Drive and Concat rendering storage. No Drive object, GPU code, OAuth inventory or channel sheet is changed. Library APIs neither import channels nor start uploads.
+- Library items are separate from Google Drive and Scene Builder rendering storage. No Drive object, GPU code, OAuth inventory or channel sheet is changed. Library APIs neither import channels nor start uploads.
 
 ## Verified cleanup and failure recovery
 
@@ -29,7 +29,7 @@
 
 ## Verification and release
 
-Local maintained suites pass: 162 top-level Python tests (including the 20-case library/metadata runner: 12 new library/worker cases and eight inherited metadata regressions), existing 20-case media and eight-case metadata runners; 12 Concat route tests; eight gateway tests. Existing metadata, media-picker, channel-picker, thumbnail-limit and Salad UI Node suites pass, as do Python compile, new JavaScript syntax and diff checks.
+Local maintained suites pass: 162 top-level Python tests (including the 20-case library/metadata runner: 12 new library/worker cases and eight inherited metadata regressions), existing 20-case media and eight-case metadata runners; 12 Scene Builder route tests; eight gateway tests. Existing metadata, media-picker, channel-picker, thumbnail-limit and Salad UI Node suites pass, as do Python compile, new JavaScript syntax and diff checks.
 
 New tests cover real images, damaged/oversize/mismatched formats, owner/CSRF isolation, authenticated previews, symlinks, duplicate/replace behavior, shared busy references, partial bulk delete, concurrent same-name adds, stale admission rollback, schema restart, same-event-loop responsiveness during a deliberately stalled video handoff, JSON queue admission/duplicate rejection, verified cleanup, failed thumbnail-only recovery, cleanup retry without reupload, and eventual shared-source cleanup.
 
