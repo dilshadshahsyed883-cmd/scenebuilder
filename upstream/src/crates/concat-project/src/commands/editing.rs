@@ -1253,8 +1253,10 @@ pub(super) fn apply(
             )
             .map_err(|e| refused(&e))?
             {
-                artifact.regroup(min, max).map_err(|e| refused(&e))?;
-                commands = artifact.commands().map_err(|e| refused(&e))?;
+                if artifact.cues.iter().all(|cue|!cue.words.is_empty()) {
+                    artifact.regroup(min, max).map_err(|e| refused(&e))?;
+                    commands = artifact.commands().map_err(|e| refused(&e))?;
+                }
             }
             // Import exact speech timing, then restore the user's saved look
             // rather than replacing nine gallery styles with a legacy default.
@@ -2915,3 +2917,4 @@ mod caption_preset_settings_tests {
         assert!(!project.extra.contains_key("captionPreset"));
     }
 }
+

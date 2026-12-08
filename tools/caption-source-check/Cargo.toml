@@ -1,0 +1,11 @@
+[package]
+name = "scenebuilder-caption-source-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+concat-project = { path = "../../upstream/src/crates/concat-project" }
+serde_json = "1"
+sha2 = "0.10"
+ureq = "2"

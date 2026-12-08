@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Groq cloud narration transcription; no desktop ASR model is loaded.
-use crate::{JobStage,groq_timing::{append_words,make_transcript,valid_transcript}};
+use crate::{JobStage,groq_timing::{provider_chunk,valid_caption_transcript}};
 use concat_media::{AudioDecoder,AudioOptions,SampleFormat};
 use serde_json::{Value,json};
 use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
@@ -30,14 +30,7 @@ pub fn normalization_preview(result:Result<Value,String>)->Value {
     }
 }
 
-/// Wrap already validated cues for the existing native editable caption engine.
-pub fn local_caption_artifact(transcript:&Value,source:&str,start:u64,preset:Option<&str>)->Result<Value,String>{
-    if transcript["timing"]=="segment-timestamps" {
-        return Err("Word-level captions require actual word timestamps; this narration supports analysis only".into());
-    }
-    Ok(json!({"version":1,"sourceClipId":source,"timelineStartMs":start,
-        "preset":preset.unwrap_or("cuda-caption.karaoke-highlight"),"cues":transcript["cues"]}))
-}
+pub use crate::groq_timing::local_caption_artifact;
 
 #[cfg(test)]
 mod import_tests {
@@ -144,7 +137,7 @@ fn wav(samples:&[f32])->Result<Vec<u8>,String>{
 fn upload(audio:&[u8],language:Option<&str>,key:&str)->Result<Value,String>{
     let boundary=format!("concat-groq-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
     let mut body=Vec::with_capacity(audio.len()+1024);
-    for (name,value) in [("model",MODEL),("response_format","verbose_json"),("timestamp_granularities[]","word")]{
+    for (name,value) in [("model",MODEL),("response_format","verbose_json"),("timestamp_granularities[]","word"),("timestamp_granularities[]","segment")]{
         write!(&mut body,"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").map_err(|_|"Could not create Groq request")?;
     }
     if let Some(language)=language{
@@ -164,7 +157,7 @@ fn read_cache(path:&Path,identity:&Value,limit:u64)->Option<Value>{
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len()>MAX_RESPONSE{return None;}
     let value:Value=serde_json::from_reader(fs::File::open(path).ok()?).ok()?;
     let fields=identity.as_object()?;
-    if fields.iter().all(|(k,v)|value.get(k)==Some(v)) && valid_transcript(&value["transcript"],limit) {Some(value["transcript"].clone())}else{None}
+    if fields.iter().all(|(k,v)|value.get(k)==Some(v)) && valid_caption_transcript(&value["transcript"],limit) {Some(value["transcript"].clone())}else{None}
 }
 fn write_cache(path:&Path,identity:Value,transcript:&Value)->Result<(),String>{
     let mut value=identity;
@@ -183,6 +176,23 @@ fn write_cache(path:&Path,identity:Value,transcript:&Value)->Result<(),String>{
     result
 }
 
+/// A source-specific cache survives processing the other clips in a project.
+/// Identity validation includes content SHA, trim, speed, stream and language.
+/// Hashing only determines the filename; it never substitutes for that check.
+fn source_cache_path(project:&Path,source:&str)->PathBuf{
+    use std::hash::{Hash,Hasher};
+    let mut hash=std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hash);
+    project.join(format!("groq-transcript-{:016x}.json",hash.finish()))
+}
+
+fn retain_failed_response(cache:&Path,response:&Value,offset:f64,window:f64,error:&str){
+    // Atomic local evidence: no request headers, credentials or audio bytes.
+    let diagnostic=json!({"version":1,"offsetSeconds":offset,"windowSeconds":window,
+        "error":error,"kind":"failed-provider-response"});
+    let _=write_cache(&cache.with_extension("response.json"),diagnostic,response);
+}
+
 pub fn transcribe(request:&Request,cancel:&AtomicBool,mut progress:impl FnMut(JobStage))->Result<Value,String>{
     let window=request.duration*request.speed;
     if !request.source_start.is_finite()||request.source_start<0.0||!request.duration.is_finite()||request.duration<=0.0||request.duration>14400.0
@@ -195,11 +205,15 @@ pub fn transcribe(request:&Request,cancel:&AtomicBool,mut progress:impl FnMut(Jo
     cancelled(cancel)?;
     let sha=concat_host::models::sha256(Path::new(&request.path))?;
     let identity=json!({"version":1,"model":MODEL,"sourceClipId":request.source_id,"sha256":sha,"sourceStart":request.source_start,"duration":request.duration,"speed":request.speed,"audioStream":request.audio_stream,"language":request.language});
-    let cache=request.project_dir.join(CACHE_FILE);
-    if let Some(transcript)=read_cache(&cache,&identity,limit){cancelled(cancel)?;return Ok(transcript);}
+    let cache=source_cache_path(&request.project_dir,&request.source_id);
+    if let Some(transcript)=read_cache(&cache,&identity,limit)
+        .or_else(||read_cache(&request.project_dir.join(CACHE_FILE),&identity,limit)){
+        cancelled(cancel)?;return Ok(transcript);
+    }
     let key=key()?;
     let mut offset=0.0;
-    let mut words=Vec::new();
+    let mut cues=Vec::new();
+    let mut fallback=false;
     while offset<window{
         cancelled(cancel)?;
         let length=(window-offset).min(CHUNK_SECONDS);
@@ -215,14 +229,29 @@ pub fn transcribe(request:&Request,cancel:&AtomicBool,mut progress:impl FnMut(Jo
         cancelled(cancel)?;
         let response=upload(&audio,request.language.as_deref(),&key)?;
         cancelled(cancel)?;
-        append_words(&response["words"],offset,length,request.speed,limit,&mut words)?;
+        let chunk=match provider_chunk(&response,offset,length,request.speed,limit){
+            Ok(chunk)=>chunk,
+            Err(error)=>{retain_failed_response(&cache,&response,offset,length,&error);return Err(error);}
+        };
+        if chunk["timing"]=="segment-timestamps" {
+            fallback=true;
+            retain_failed_response(&cache,&response,offset,length,
+                chunk["fallbackReason"].as_str().unwrap_or("Provider word timing unavailable"));
+        }
+        cues.extend(chunk["cues"].as_array().ok_or("Missing normalized Groq cues")?.iter().cloned());
         offset+=length;
     }
-    let transcript=make_transcript(&words)?;
-    if !valid_transcript(&transcript,limit){return Err("Groq transcript failed timing validation".into());}
+    // A mixed result uses plain phrases consistently; preserve exact provider
+    // phrase intervals instead of inventing words for the fallback chunk.
+    if fallback {for cue in &mut cues {cue["words"]=json!([]);}}
+    let transcript=json!({"version":1,"timing":if fallback{"segment-timestamps"}else{"provided-word-timestamps"},"cues":cues});
+    if !valid_caption_transcript(&transcript,limit){return Err("Groq transcript failed timing validation".into());}
     cancelled(cancel)?;
     if concat_host::models::sha256(Path::new(&request.path))?!=sha{return Err("Narration changed during transcription".into());}
-    write_cache(&cache,identity,&transcript)?;
+    write_cache(&cache,identity.clone(),&transcript)?;
+    // The ZIP client reads the current-source cache. Keep that integration while
+    // retaining every other source in its own identity-checked cache.
+    write_cache(&request.project_dir.join(CACHE_FILE),identity,&transcript)?;
     Ok(transcript)
 }
 
@@ -265,5 +294,37 @@ mod credential{
             value
         };
         result
+    }
+}
+
+
+#[cfg(test)]
+mod cache_regressions {
+    use super::*;
+    #[test]
+    fn independent_clip_caches_survive_other_clips_and_reject_stale_identity(){
+        let dir=std::env::temp_dir().join(format!("scene-caption-cache-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let audio=dir.join("voice.wav");fs::write(&audio,b"cache fixture only").unwrap();
+        let request=Request{path:audio.to_string_lossy().into_owned(),project_dir:dir.clone(),source_id:"clip/one".into(),source_start:1.0,duration:1.0,speed:2.0,audio_stream:None,language:None};
+        let sha=concat_host::models::sha256(&audio).unwrap();
+        let identity=json!({"version":1,"model":MODEL,"sourceClipId":request.source_id,"sha256":sha,"sourceStart":1.0,"duration":1.0,"speed":2.0,"audioStream":null,"language":null});
+        let transcript=import_transcript(&json!({"segments":[{"start":0.1,"end":0.8,"text":"saved phrase"}]}),1000).unwrap();
+        let first=source_cache_path(&dir,&request.source_id);
+        let second=source_cache_path(&dir,"clip/two");
+        assert_ne!(first,second);assert_eq!(first.parent(),Some(dir.as_path()));
+        write_cache(&first,identity.clone(),&transcript).unwrap();
+        write_cache(&second,json!({"sourceClipId":"clip/two"}),&transcript).unwrap();
+        assert!(read_cache(&first,&identity,1000).is_some());
+        let mut changed=identity.clone();changed["speed"]=json!(1.0);
+        assert!(read_cache(&first,&changed,1000).is_none());
+        let mut stages=0;
+        let reused=transcribe(&request,&AtomicBool::new(false),|_|stages+=1).unwrap();
+        assert_eq!(reused,transcript);assert_eq!(stages,1); // no decode/upload/key lookup
+        retain_failed_response(&first,&json!({"words":[{"start":1.0,"end":1.0}]}),0.0,1.0,"word 0");
+        let evidence:Value=serde_json::from_slice(&fs::read(first.with_extension("response.json")).unwrap()).unwrap();
+        assert_eq!(evidence["error"],"word 0");assert_eq!(evidence["transcript"]["words"][0]["start"],1.0);
+        assert_eq!(read_cache(&first,&identity,1000).unwrap(),transcript);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

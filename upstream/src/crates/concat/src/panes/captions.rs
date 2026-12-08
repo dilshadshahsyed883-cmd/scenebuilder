@@ -109,6 +109,10 @@ struct Subject {
     karaoke: bool,
 }
 
+#[path="caption_batch.rs"]
+mod caption_batch;
+use caption_batch::GroqBatch;
+
 /// Seconds whisper takes over one thirty-second window, per megabyte of
 /// model, before a run on the model has been timed: about a second for
 /// base and ten for medium on eight cores of a recent CPU.
@@ -162,6 +166,7 @@ pub struct CaptionsPane {
     pub running: bool,
     pub groq_running: bool,
     groq_state: GroqState,
+    groq_batch: Option<GroqBatch>,
     /// How far the running transcription looks.
     pub pace: Pace,
     /// Why the last run failed, when it did.
@@ -179,59 +184,34 @@ impl CaptionsPane {
         match msg {
             CaptionsMsg::GroqGenerate(explicit) => {
                 if self.groq_running {
+                    if let Some(batch)=self.groq_batch.as_mut(){batch.pending.clear();}
                     self.cancel_groq(&studio.host.transcriber);
                     studio.notify("Cancelling Groq transcription…", false);
-                } else if let Err(error)=self.start_groq(studio,explicit,true) {
-                    studio.notify(&error,true);
+                } else {
+                    let sources:Vec<_>=if let Some(source)=explicit {vec![source]}else{
+                        studio.timeline().clips.iter().filter(|clip|
+                            studio.selection.contains(&clip.id) && !clip.extra.contains_key("canvasOwner") && studio.clip_has_sound(clip)
+                        ).map(|clip|clip.id.clone()).collect()
+                    };
+                    if sources.len()>1 {
+                        let project=studio.session.as_ref().map(|session|session.path().to_owned()).unwrap_or_default();
+                        self.groq_batch=Some(GroqBatch::select(self.groq_batch.take(),project,sources));
+                        self.advance_groq_batch(studio);
+                    }else{
+                        self.groq_batch=None;
+                        if let Err(error)=self.start_groq(studio,sources.into_iter().next(),true){studio.notify(&error,true);}
+                    }
                 }
             }
             CaptionsMsg::GroqFinished { request, result } => {
-                self.groq_running = false;
-                if self.groq_state.cancel_requested {
-                    self.groq_state.error=Some("Groq transcription cancelled".into());
-                    self.groq_state.transcript=None;
-                    return;
-                }
-                match result {
-                    Ok(transcript) => {
-                        if !self.groq_source_matches(studio,&request) {
-                            let error="Narration changed; generate captions again".to_owned();
-                            self.groq_state.error=Some(error.clone());
-                            studio.notify(&error,true);return;
-                        }
-                        self.groq_state.transcript=Some(transcript.clone());
-                        if !self.groq_state.apply_captions {
-                            studio.notify("Narration transcript ready",false);
-                            return;
-                        }
-                        let Some(clip)=studio.clip(&request.source_id) else {return;};
-                        if studio.compound_view_bounds().is_some() || concat_project::drag_edit::visible_compound_group(clip).is_some() {
-                            studio.notify("Transcript cached; expand the compound and return to the main timeline before creating captions.",true);return;
-                        }
-                        let start=(clip.start*1000.0).round() as u64;
-                        let preset=studio.project().extra.get("captionPreset")
-                            .and_then(|p|p.get("presetId")).and_then(|p|p.as_str())
-                            .unwrap_or("cuda-caption.classic-subtitle");
-                        let artifact=serde_json::json!({"version":1,"sourceClipId":request.source_id,
-                            "timelineStartMs":start,"preset":preset,"cues":transcript["cues"]});
-                        // Import removes a consumed GPU task. Preserve an explicitly
-                        // configured task so the ZIP packer can inject the new cache.
-                        let mut commands=vec![Command::ImportGpuCaptions{artifact}];
-                        if let Some(mut pending)=studio.project().extra.get("gpuCaptionRequest").cloned() {
-                            if pending["sourceClipId"].as_str()==Some(request.source_id.as_str()) {
-                                if let Some(fields)=pending.as_object_mut(){fields.remove("transcript");}
-                            }
-                            commands.push(Command::SetGpuCaptionRequest{request:Some(pending)});
-                        }
-                        match studio.apply_result(Command::Batch{commands}) {
-                            Ok(_)=>studio.notify("Groq captions generated and cached",false),
-                            Err(error)=>{self.groq_state.error=Some(error.clone());studio.notify(&error,true);}
-                        }
+                let source=request.source_id.clone();
+                self.finish_groq(studio,request,result);
+                if self.groq_batch.as_ref().is_some_and(|batch|batch.current.as_deref()==Some(source.as_str())) {
+                    let error=self.groq_state.error.clone();
+                    if let Some(batch)=self.groq_batch.as_mut(){
+                        batch.finish(source,error.map_or(Ok(()),Err));
                     }
-                    Err(error) => {
-                        self.groq_state.error=Some(error.clone());
-                        studio.notify(&error,!error.contains("cancelled"));
-                    }
+                    if !self.groq_state.cancel_requested {self.advance_groq_batch(studio);}
                 }
             }
             // A run in progress is shown as it is, however the panel is
@@ -439,9 +419,8 @@ impl CaptionsPane {
                     studio.notify("Project changed; import cancelled",true);return;
                 }
                 match self.narration_import_path(studio,&source,&path) {
-                    Ok(result) if result["wordTimingAvailable"]==false=>studio.notify("Segment narration imported for timeline analysis (no karaoke word timestamps)",false),
                     Ok(_)=>match self.apply_imported_captions(studio,&source,None) {
-                        Ok(_)=>studio.notify("Local JSON imported — editable karaoke captions created",false),
+                        Ok(_)=>studio.notify("Local JSON imported — editable captions created",false),
                         Err(error)=>studio.notify(&error,true),
                     },
                     Err(error)=>studio.notify(&error,true),
@@ -635,6 +614,7 @@ impl CaptionsPane {
             size: 1,
             timings: std::mem::take(&mut self.timings),
             groq_state: std::mem::take(&mut self.groq_state),
+            groq_batch: self.groq_batch.take(),
             ..CaptionsPane::default()
         };
     }
@@ -689,6 +669,7 @@ impl CaptionsPane {
     /// The sheet's clip through the transcriber on a worker, reporting into
     /// the sheet as it goes.
     pub(crate) fn cancel_groq(&mut self, transcriber:&concat_speech::Transcriber) {
+        if let Some(batch)=self.groq_batch.as_mut(){batch.pending.clear();}
         if self.groq_running {
             self.groq_state.cancel_requested=true;
             transcriber.cancel();
@@ -699,6 +680,7 @@ impl CaptionsPane {
         self.cancel_groq(transcriber);
         self.groq_running=false;
         self.groq_state=GroqState::default();
+        self.groq_batch=None;
     }
 
     fn groq_source_matches(&self,studio:&Studio,request:&concat_speech::groq::Request)->bool {
@@ -723,6 +705,9 @@ impl CaptionsPane {
             "durationSeconds":request.map(|r|r.duration),"transcriptReady":ready,
             "wordTimingAvailable":ready&&self.groq_state.transcript.as_ref().is_some_and(|t|t["timing"]!="segment-timestamps"),
             "error":self.groq_state.error.as_deref(),
+            "batch":self.groq_batch.as_ref().map(|batch|serde_json::json!({
+                "requested":batch.sources.len(),"completed":batch.completed.len(),"failed":batch.failed.len(),
+                "pending":batch.pending.len(),"failedClips":batch.failed,"retryFailedAvailable":!batch.failed.is_empty()})),
             "applyCaptions":self.groq_state.apply_captions,
             "model":if self.groq_state.imported {"imported-json"}else{concat_speech::groq::MODEL}})
     }
@@ -913,10 +898,84 @@ impl CaptionsPane {
         if !self.groq_source_matches(studio,request){return Err("Narration changed after import".into());}
         let transcript=self.groq_state.transcript.as_ref().ok_or("Narration transcript is not ready")?;
         let start=(studio.clip(source).ok_or("Narration clip missing")?.start*1000.0).round() as u64;
+        let preset=preset.or_else(||studio.project().extra.get("captionPreset")
+            .and_then(|p|p.get("presetId")).and_then(|p|p.as_str()));
         let artifact=concat_speech::groq::local_caption_artifact(transcript,source,start,preset)?;
         studio.apply_result(Command::ImportGpuCaptions{artifact})?;
         self.groq_state.apply_captions=true;
         Ok(serde_json::json!({"captionsApplied":true,"apiCalled":false,"sourceClipId":source}))
+    }
+
+    fn finish_groq(&mut self,studio:&mut Studio,request:concat_speech::groq::Request,
+        result:Result<serde_json::Value,String>){
+        self.groq_running = false;
+        if self.groq_state.cancel_requested {
+            self.groq_state.error=Some("Groq transcription cancelled".into());
+            self.groq_state.transcript=None;
+            return;
+        }
+        match result {
+            Ok(transcript) => {
+                if !self.groq_source_matches(studio,&request) {
+                    let error="Narration changed; generate captions again".to_owned();
+                    self.groq_state.error=Some(error.clone());
+                    studio.notify(&error,true);return;
+                }
+                self.groq_state.transcript=Some(transcript.clone());
+                if !self.groq_state.apply_captions {
+                    studio.notify("Narration transcript ready",false);
+                    return;
+                }
+                let Some(clip)=studio.clip(&request.source_id) else {return;};
+                if studio.compound_view_bounds().is_some() || concat_project::drag_edit::visible_compound_group(clip).is_some() {
+                    let error="Transcript cached; expand the compound and return to the main timeline before creating captions.".to_owned();
+                    self.groq_state.error=Some(error.clone());studio.notify(&error,true);return;
+                }
+                let start=(clip.start*1000.0).round() as u64;
+                let preset=studio.project().extra.get("captionPreset")
+                    .and_then(|p|p.get("presetId")).and_then(|p|p.as_str())
+                    .unwrap_or("cuda-caption.classic-subtitle");
+                let artifact=match concat_speech::groq::local_caption_artifact(&transcript,&request.source_id,start,Some(preset)) {
+                    Ok(artifact)=>artifact,
+                    Err(error)=>{self.groq_state.error=Some(error.clone());studio.notify(&error,true);return;}
+                };
+                // Import removes a consumed GPU task. Preserve an explicitly
+                // configured task so the ZIP packer can inject the new cache.
+                let mut commands=vec![Command::ImportGpuCaptions{artifact}];
+                if let Some(mut pending)=studio.project().extra.get("gpuCaptionRequest").cloned() {
+                    if pending["sourceClipId"].as_str()==Some(request.source_id.as_str()) {
+                        if let Some(fields)=pending.as_object_mut(){fields.remove("transcript");}
+                    }
+                    commands.push(Command::SetGpuCaptionRequest{request:Some(pending)});
+                }
+                match studio.apply_result(Command::Batch{commands}) {
+                    Ok(_)=>studio.notify("Groq captions generated and cached",false),
+                    Err(error)=>{self.groq_state.error=Some(error.clone());studio.notify(&error,true);}
+                }
+            }
+            Err(error) => {
+                self.groq_state.error=Some(error.clone());
+                studio.notify(&error,!error.contains("cancelled"));
+            }
+        }
+    }
+
+    fn advance_groq_batch(&mut self,studio:&mut Studio){
+        loop {
+            let Some(batch)=self.groq_batch.as_mut() else {return;};
+            if !studio.session.as_ref().is_some_and(|session|session.path()==batch.project){
+                batch.pending.clear();studio.notify("Caption batch stopped because the project changed",true);return;
+            }
+            let Some(source)=batch.next() else {
+                studio.notify(&format!("Captions: {} completed, {} failed. Repeat Generate on the same selection to retry failed clips only.",batch.completed.len(),batch.failed.len()),!batch.failed.is_empty());
+                return;
+            };
+            match self.start_groq(studio,Some(source.clone()),true){
+                Ok(()) if self.groq_running=>return,
+                Ok(())=>{if let Some(batch)=self.groq_batch.as_mut(){batch.finish(source,Ok(()));}},
+                Err(error)=>{if let Some(batch)=self.groq_batch.as_mut(){batch.finish(source,Err(error));}},
+            }
+        }
     }
 
     pub(crate) fn start_groq(&mut self, studio: &mut Studio, explicit: Option<String>, apply_captions:bool) -> Result<(),String> {
@@ -1558,3 +1617,4 @@ mod tests {
         assert_eq!(script_captions("你好。再见！").len(), 2);
     }
 }
+

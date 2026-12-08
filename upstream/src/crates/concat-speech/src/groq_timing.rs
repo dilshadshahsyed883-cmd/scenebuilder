@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 /// Parse and validate the entire narration without an API call or cache write.
-/// Segment-only narration remains analysis-only; never synthesize word timing.
+/// Segment-only narration supports phrase captions; never synthesize word timing.
 /// The chosen narration clip's playback duration is the authoritative bound.
 pub fn import_transcript(value:&Value,limit:u64)->Result<Value,String>{
     if limit==0 {return Err("Invalid narration duration".into());}
@@ -217,7 +217,7 @@ mod clip_import_tests {
 }
 
 /// Timed phrases from a shared narration sidecar; never invent word timing.
-/// A phrase-only transcript is analysis-only, not a trusted Groq/GPU cache.
+/// Phrase-only timing supports regular subtitles without karaoke alignment.
 fn import_segments(value:&Value,duration:u64)->Result<Value,String>{
     let rows=value.get("segments").and_then(Value::as_array)
         .or_else(||value.get("cues").and_then(Value::as_array))
@@ -242,7 +242,7 @@ fn import_segments(value:&Value,duration:u64)->Result<Value,String>{
         let text=row.get("text").or_else(||row.get("caption")).or_else(||row.get("content"))
             .and_then(Value::as_str).filter(|s|!s.trim().is_empty()&&s.len()<=8192).ok_or("Invalid segment text")?;
         if start<prev||end<=start||end>duration{return Err("Invalid, unordered or out-of-range segments".into());}
-        prev=start;
+        prev=end;
         cues.push(json!({"startMs":start,"endMs":end,"text":text,"words":[]}));
     }
     Ok(json!({"version":1,"timing":"segment-timestamps","cues":cues}))
@@ -257,26 +257,69 @@ pub fn append_words(
         || !speed.is_finite() || speed <= 0.0 || words.len() > 100_000 {
         return Err("Invalid Groq word timing context".into());
     }
-    for word in words {
+    let mut staged = output.clone();
+    for (index,word) in words.iter().enumerate() {
         let text = word["word"].as_str().ok_or("Groq word text missing")?.trim();
         let start = word["start"].as_f64().ok_or("Groq word start missing")?;
         let end = word["end"].as_f64().ok_or("Groq word end missing")?;
         if text.is_empty() || text.len() > 1024 || !start.is_finite() || !end.is_finite()
-            || start < 0.0 || end <= start || end > window + 0.05 {
-            return Err("Invalid Groq word timestamp".into());
+            || start < -0.05 || end < start || end > window + 0.05 {
+            return Err(format!("Invalid Groq word timestamp at index {index}: start={start:.6}s end={end:.6}s window={window:.6}s (maximum boundary repair 0.050s)"));
         }
         let chunk_end = (((offset + window) / speed * 1000.0).round() as u64).min(limit);
-        if start >= window {
-            return Err("Invalid Groq word timestamp".into());
+        if start > window + 0.05 || end < 0.0 {
+            return Err(format!("Invalid Groq word timestamp at index {index}: start={start:.6}s end={end:.6}s window={window:.6}s"));
         }
-        let (first,last) = rounded_interval(
+        let start=start.max(0.0).min(window);
+        let end=end.min(window);
+        let (mut first,mut last) = rounded_interval(
             (offset + start) / speed * 1000.0,
             (offset + end.min(window)) / speed * 1000.0, chunk_end);
-        append_normalized(output,text,first,last,chunk_end,250)
-            .map_err(|_|"Groq returned excessively overlapping or unrepresentable word timing")?;
-        if output.len() > 100_000 { return Err("Too many Groq words".into()); }
+        // Provider zero-length words retain order using at most one local ms.
+        // A word at the audio endpoint can borrow the final millisecond.
+        if first==last && first==chunk_end && chunk_end>0 {first-=1;last=chunk_end;}
+        append_normalized(&mut staged,text,first,last,chunk_end,250)
+            .map_err(|_|format!("Groq word {index} requires excessive overlap repair: start={start:.6}s end={end:.6}s window={window:.6}s"))?;
+        if staged.len() > 100_000 { return Err("Too many Groq words".into()); }
     }
+    *output=staged;
     Ok(())
+}
+
+/// Normalize one decoded provider chunk. Fall back only to validated phrase
+/// intervals supplied by the provider; never infer per-word timing from text.
+pub fn provider_chunk(response:&Value,offset:f64,window:f64,speed:f64,limit:u64)->Result<Value,String>{
+    let mut words=Vec::new();
+    let word_error=match append_words(&response["words"],offset,window,speed,limit,&mut words)
+        .and_then(|()|make_transcript(&words)) {
+        Ok(transcript) if valid_transcript(&transcript,limit)=>return Ok(transcript),
+        Ok(_)=>"Groq words failed final timing validation".to_owned(),
+        Err(error)=>error,
+    };
+    // Context must be checked even if no words were returned.
+    if !offset.is_finite() || offset<0.0 || !window.is_finite() || window<=0.0
+        || !speed.is_finite() || speed<=0.0 || limit==0 {
+        return Err("Invalid Groq phrase timing context".into());
+    }
+    let mut transcript=import_segments(response,(window*1000.0).round() as u64)
+        .map_err(|error|format!("{word_error}; phrase fallback unavailable: {error}"))?;
+    let mut previous=0;
+    for cue in transcript["cues"].as_array_mut().ok_or("Missing provider phrases")? {
+        let a=((offset*1000.0+cue["startMs"].as_u64().ok_or("Missing phrase start")? as f64)/speed).round() as u64;
+        let b=((offset*1000.0+cue["endMs"].as_u64().ok_or("Missing phrase end")? as f64)/speed).round() as u64;
+        let b=b.min(limit);
+        if a<previous || b<=a || a>=limit {return Err(format!("{word_error}; invalid projected phrase interval"));}
+        cue["startMs"]=json!(a);cue["endMs"]=json!(b);previous=b;
+    }
+    transcript["fallbackReason"]=json!(word_error);
+    Ok(transcript)
+}
+
+/// Phrase and word transcripts share the same bounded cache and placement clock.
+pub fn valid_caption_transcript(value:&Value,limit:u64)->bool{
+    if value["timing"]=="segment-timestamps" {
+        value["version"]==1 && import_segments(value,limit).is_ok()
+    }else{valid_transcript(value,limit)}
 }
 
 // Keep the public transcript in playback milliseconds. Positive sub-ms
@@ -368,17 +411,17 @@ fn cue(words: &[Value]) -> Value {
 pub fn valid_transcript(value: &Value, limit: u64) -> bool {
     let Some(cues) = value["cues"].as_array() else { return false; };
     if value["version"].as_u64()!=Some(1) || cues.is_empty() || cues.len()>1_000_000 { return false; }
-    let mut previous_start=0;
+    let mut previous_end=0;
     for cue in cues {
         let (Some(start),Some(end),Some(text),Some(words))=(cue["startMs"].as_u64(),cue["endMs"].as_u64(),cue["text"].as_str(),cue["words"].as_array()) else {return false;};
-        if start<previous_start || end<=start || end>limit || text.trim().is_empty() || text.len()>8192 || words.is_empty() || words.len()>10_000 {return false;}
+        if start<previous_end || end<=start || end>limit || text.trim().is_empty() || text.len()>8192 || words.is_empty() || words.len()>10_000 {return false;}
         let mut word_end=start;
         for word in words {
             let (Some(a),Some(b),Some(t))=(word["startMs"].as_u64(),word["endMs"].as_u64(),word["text"].as_str()) else {return false;};
             if a<word_end || b<=a || b>end || t.trim().is_empty() || t.len()>1024 {return false;}
             word_end=b;
         }
-        previous_start=start;
+        previous_end=end;
     }
     true
 }
@@ -561,7 +604,7 @@ mod tests {
     #[test]
     fn invalid_or_missing_word_timing_is_never_invented() {
         assert!(append_words(&json!(null),0.0,2.0,1.0,2000,&mut vec![]).is_err());
-        assert!(append_words(&json!([{"word":"x","start":1.0,"end":1.0}]),0.0,2.0,1.0,2000,&mut vec![]).is_err());
+        assert!(append_words(&json!([{"word":"x","start":1.0,"end":1.0}]),0.0,2.0,1.0,2000,&mut vec![]).is_ok());
         assert!(!valid_transcript(&json!({"version":1,"cues":[{"startMs":0,"endMs":500,"text":"x","words":[]}]}),2000));
     }
     #[test]
@@ -614,3 +657,65 @@ mod tests {
          assert!(import_transcript(&invalid,901_000).is_err());
      }
  }
+
+
+/// Build native editable captions without requiring fabricated word alignment.
+pub fn local_caption_artifact(transcript:&Value,source:&str,start:u64,preset:Option<&str>)->Result<Value,String>{
+    let phrases=transcript["timing"]=="segment-timestamps";
+    let cues=transcript["cues"].as_array().ok_or("Missing caption cues")?;
+    let limit=cues.iter().filter_map(|c|c["endMs"].as_u64()).max().ok_or("Missing caption duration")?;
+    if !valid_caption_transcript(transcript,limit){return Err("Invalid caption transcript timing".into());}
+    let preset=preset.unwrap_or("cuda-caption.karaoke-highlight");
+    // Word-only looks cannot run on phrase timings. Preserve other native looks.
+    let preset=if phrases && matches!(preset,"purple-word"|"cuda-caption.karaoke-highlight"|"cuda-caption.preset-1-purple-word"){
+        "cuda-caption.classic-subtitle"
+    }else{preset};
+    Ok(json!({"version":1,"sourceClipId":source,"timelineStartMs":start,
+        "preset":preset,"phraseTiming":phrases,"cues":cues}))
+}
+
+#[cfg(test)]
+mod provider_regressions {
+    use super::*;
+    #[test]
+    fn cloud_zero_words_and_tiny_boundary_errors_are_bounded_and_atomic(){
+        let raw=json!([
+            {"word":"opening","start":-0.01,"end":0.20},
+            {"word":"point","start":0.20,"end":0.20},
+            {"word":"end","start":0.95,"end":1.02},
+            {"word":"stop","start":1.0,"end":1.0}
+        ]);
+        let mut words=vec![];
+        append_words(&raw,0.0,1.0,1.0,1000,&mut words).unwrap();
+        assert_eq!(words.len(),4);
+        assert!(valid_transcript(&make_transcript(&words).unwrap(),1000));
+        assert_eq!(words[0]["startMs"],0);
+        assert_eq!(words[3]["endMs"],1000);
+        let before=words.clone();
+        let error=append_words(&json!([{"word":"bad","start":0.8,"end":1.06}]),0.0,1.0,1.0,1000,&mut words).unwrap_err();
+        assert!(error.contains("index 0"));assert!(error.contains("window=1.000000"));
+        assert_eq!(words,before);
+    }
+    #[test]
+    fn phrase_fallback_uses_only_provider_times_and_preserves_playback_clock(){
+        let response=json!({"words":[{"word":"bad","start":0.0,"end":20.0}],
+            "segments":[{"start":0.2,"end":0.8,"text":"Real phrase"}]});
+        let t=provider_chunk(&response,2.0,1.0,2.0,2000).unwrap();
+        assert_eq!(t["timing"],"segment-timestamps");
+        assert_eq!(t["cues"][0]["startMs"],1100);
+        assert_eq!(t["cues"][0]["endMs"],1400);
+        assert_eq!(t["cues"][0]["words"],json!([]));
+        let a=local_caption_artifact(&t,"source",3000,None).unwrap();
+        assert_eq!(a["preset"],"cuda-caption.classic-subtitle");
+        assert_eq!(a["timelineStartMs"],3000);
+        assert!(provider_chunk(&json!({"text":"no timings"}),0.0,1.0,1.0,1000).is_err());
+        assert!(provider_chunk(&json!({"segments":[{"start":0.0,"end":0.7,"text":"a"},{"start":0.6,"end":0.9,"text":"b"}]}),0.0,1.0,1.0,1000).is_err());
+    }
+    #[test]
+    fn exact_word_timing_keeps_karaoke_and_corrupted_timing_stays_rejected(){
+        let t=provider_chunk(&json!({"words":[{"word":"actual","start":0.1,"end":0.5}]}),0.0,1.0,1.0,1000).unwrap();
+        assert_eq!(local_caption_artifact(&t,"v1",0,None).unwrap()["preset"],"cuda-caption.karaoke-highlight");
+        assert!(provider_chunk(&json!({"words":[{"word":"bad","start":1.0,"end":0.5}]}),0.0,1.0,1.0,1000).is_err());
+        assert!(provider_chunk(&json!({"words":[{"word":"bad","start":"NaN","end":0.5}]}),0.0,1.0,1.0,1000).is_err());
+    }
+}
