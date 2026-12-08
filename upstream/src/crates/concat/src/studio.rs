@@ -5181,11 +5181,71 @@ impl Studio {
         }
         assigned.into_iter().collect()
     }
+    // Applying and linking may target many independent titles. Saving a new
+    // preset intentionally keeps its separate single-composition selection rule.
+    fn typography_target_groups(&self,scope:i32)->Vec<String>{
+        let clips=self.timeline().clips.iter().filter(|c|scope==2||self.selection.contains(&c.id));
+        clips.filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned)
+            .or_else(||Self::typography_title(c).then(||c.id.clone())))
+            .collect::<std::collections::BTreeSet<_>>().into_iter()
+            .filter(|id|self.typography_members(id).iter().any(|c|Self::typography_title(c))).collect()
+    }
+
+    // One resolver is used both for the displayed counts and the transaction.
+    // The counts describe title/composition targets, not the number of layers.
+    fn typography_matching_targets(&self,recipe:&serde_json::Value,scope:i32,motion_mode:i32)->Result<(Vec<String>,usize,usize),String>{
+        if self.session.is_none()||self.compound_edit_scope.is_some(){return Ok((Vec::new(),0,0));}
+        let layers=recipe["layers"].as_array().ok_or("Saved template has no layers")?;
+        let master=recipe["templateLinkId"].as_str();
+        let slots=concat_api::native_production::template_layer_slots(recipe,layers.len()).map_err(|e|e.message)?;
+        let mut matches=Vec::new();let mut protected=0;let mut incompatible=0;
+        for group in self.typography_target_groups(scope){
+            let members=self.typography_members(&group);
+            if members.iter().any(|c|self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)
+                ||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")
+                ||motion_mode!=0&&matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape)&&(!c.keys.is_empty()||c.extra.keys().any(|key|{
+                    let key=key.to_ascii_lowercase();key.contains("keyframe")||key.contains("motion")||key.contains("animation")
+                }))){protected+=1;continue;}
+            if members.iter().any(|c|!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))
+                ||Self::typography_layer_slots(&members,layers,master,&slots).is_none(){incompatible+=1;continue;}
+            matches.push(group);
+        }
+        Ok((matches,protected,incompatible))
+    }
+
+    // Keep Apply and linked synchronization on the same field definitions.
+    fn typography_style_patch(layer:&serde_json::Value,current:&serde_json::Value,mode:i32)->serde_json::Map<String,serde_json::Value>{
+        let mut patch=serde_json::Map::new();
+        if mode!=1{
+            for key in ["color","strokeColor","background"]{if let Some(value)=layer.get(key){patch.insert(key.into(),value.clone());}}
+        }
+        if mode!=0{
+            for key in ["fontFamily","fontSize","fontWeight","italic"]{if let Some(value)=layer.get(key){patch.insert(key.into(),value.clone());}}
+        }
+        if mode==2{
+            for key in ["align","strokeWidth","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop"]{
+                if let Some(value)=layer.get(key){patch.insert(key.into(),value.clone());}
+                else if matches!(key,"decoration"|"backdrop"){patch.insert(key.into(),serde_json::Value::Null);}
+            }
+            if let Some(value)=layer.get("textOpacity"){patch.insert("opacity".into(),value.clone());}
+        }else if mode==0{
+            // Color-only application keeps each title's underline/backdrop
+            // geometry; it never inserts or removes either effect.
+            for key in ["decoration","backdrop"]{
+                if let (Some(color),Some(mut accent))=(layer.get(key).and_then(|v|v.get("color")),current.get(key).and_then(|v|v.as_object()).cloned()){
+                    accent.insert("color".into(),color.clone());patch.insert(key.into(),serde_json::Value::Object(accent));
+                }
+            }
+        }
+        patch.retain(|key,value|current[key.as_str()]!=*value);
+        patch
+    }
+
     // Reuse the native compound parameter transaction; never copy text or media
     // into an existing scene.
-    pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32,motion_mode:i32){
+    pub(crate) fn apply_typography_palette(&mut self,id:&str,scope:i32,style_mode:i32,motion_mode:i32,linked:bool){
         self.flush_commit();
-        let plan=(||->Result<Vec<serde_json::Value>,String>{
+        let plan=(||->Result<(Vec<serde_json::Value>,usize,usize,usize,usize),String>{
             if self.session.is_none()||self.compound_edit_scope.is_some()||!matches!(scope,1|2)||!matches!(style_mode,0|1|2)||!matches!(motion_mode,0|1|2){return Err("Choose a typography scope and style on the main timeline".into());}
             let name=id.strip_prefix("custom:").ok_or("Choose a saved typography template")?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
@@ -5194,41 +5254,19 @@ impl Studio {
             let master=recipe["templateLinkId"].as_str();
             let stable_slots=concat_api::native_production::template_layer_slots(recipe,layers.len()).map_err(|e|e.message)?;
             if !layers.iter().any(|v|v["kind"]=="text"){return Err("Template has no typography layer".into());}
-            let groups=if scope==1{vec![self.typography_save_target().ok_or("Select editable typography")?.0]}else{
-                self.timeline().clips.iter().filter_map(|c|concat_project::drag_edit::group_of(c).map(str::to_owned).or_else(||Self::typography_title(c).then(||c.id.clone()))).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
-            };
-            let mut ops=Vec::new();
+            if linked&&master.is_none(){return Err("Saved preset has no link identity".into());}
+            let (groups,protected,incompatible)=self.typography_matching_targets(recipe,scope,motion_mode)?;
+            let mut ops=Vec::new();let mut updated=0;let mut unchanged=0;
             for group in groups{
+                let before=ops.len();
                 let members=self.typography_members(&group);
-                if members.len()!=layers.len()||members.iter().any(|c|(!Self::typography_title(c)&&c.extra.get("concatOverlayMember").and_then(serde_json::Value::as_bool)!=Some(true))||c.extra.contains_key("canvasOwner")||c.extra.contains_key("gpuCaptionSource")||c.extra.contains_key("captionWords")||self.locked(&c.track_id)||!self.timeline().track(&c.track_id).is_some_and(|t|t.visible)){continue;}
-                let Some(slots)=Self::typography_layer_slots(&members,layers,master,&stable_slots)else{
-                    if scope==1{return Err("Selected composition has incompatible or ambiguous layer roles".into());}
-                    continue;
-                };
+                let slots=Self::typography_layer_slots(&members,layers,master,&stable_slots).ok_or("Template layout changed")?;
                 let mut params=Vec::new();
                 for (c,slot) in members.iter().zip(&slots){
                     let layer=&layers[*slot];
                     if c.kind==model::ClipKind::Text{
-                        let mut patch=serde_json::Map::new();
-                        if style_mode!=1{
-                            for key in ["color","strokeColor","background"]{
-                                if let Some(value)=layer.get(key){patch.insert(key.to_owned(),value.clone());}
-                            }
-                        }
-                        if style_mode!=0{
-                            for key in ["fontFamily","fontSize","fontWeight","italic"]{
-                                if let Some(value)=layer.get(key){patch.insert(key.to_owned(),value.clone());}
-                            }
-                        }
-                        if style_mode==2{
-                            for key in ["align","strokeWidth","shadow","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop"]{
-                                if let Some(value)=layer.get(key){patch.insert(key.to_owned(),value.clone());}
-                                else if matches!(key,"decoration"|"backdrop"){patch.insert(key.to_owned(),serde_json::Value::Null);}
-                            }
-                            if let Some(value)=layer.get("textOpacity"){patch.insert("opacity".into(),value.clone());}
-                        }
                         let current=serde_json::to_value(c.text.as_ref().ok_or("Missing title style")?).map_err(|e|e.to_string())?;
-                        patch.retain(|key,value|current[key.as_str()]!=*value);
+                        let patch=Self::typography_style_patch(layer,&current,style_mode);
                         if !patch.is_empty(){
                             params.push(serde_json::json!({"clipId":c.id,"field":"textStyle","value":serde_json::Value::Object(patch).to_string()}));
                         }
@@ -5259,12 +5297,30 @@ impl Studio {
                     }
                 }
                 if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
+                if linked{
+                    let params=members.iter().zip(&slots).filter(|(c,_)|matches!(c.kind,model::ClipKind::Text|model::ClipKind::Shape))
+                        .filter_map(|(c,slot)|{
+                            let stable_slot=stable_slots[*slot];
+                            if c.extra.get("concatTypographyLink").is_some_and(|v|v["id"].as_str()==master&&v["slot"].as_u64()==Some(stable_slot as u64)){return None;}
+                            Some(serde_json::json!({"clipId":c.id,"field":"typographyLink","value":serde_json::json!({"id":master,"slot":stable_slot}).to_string()}))
+                        }).collect::<Vec<_>>();
+                    // Separate scoped operations, same atomic undo transaction.
+                    // Link after styling so its baseline reflects the result.
+                    if !params.is_empty(){ops.push(serde_json::json!({"action":"overlay_group","groupId":group,"mode":"parameters","parameters":params}));}
+                }
+                if ops.len()>before{updated+=1;}else{unchanged+=1;}
             }
-            Ok(ops)
+            Ok((ops,updated,unchanged,protected,incompatible))
         })();
         match plan{
-            Ok(ops) if ops.is_empty()=>self.notify("No changes needed or no editable matching layout",false),
-            Ok(ops)=>{if let Err(e)=self.live_production(serde_json::json!({"action":"batch_edit","operations":ops,"requireAll":true})){self.notify(&e.message,true);}},
+            Ok((ops,updated,unchanged,protected,incompatible))=>{
+                if !ops.is_empty(){
+                    if let Err(e)=self.live_production(serde_json::json!({"action":"batch_edit","operations":ops,"requireAll":true})){
+                        self.notify(&e.message,true);return;
+                    }
+                }
+                self.notify(&format!("Typography: updated {updated} · unchanged {unchanged} · protected {protected} · incompatible {incompatible}"),false);
+            },
             Err(e)=>self.notify(&e,true),
         }
     }
@@ -5285,7 +5341,7 @@ impl Studio {
             let stable_slots=if let Some(recipe)=recipe{concat_api::native_production::template_layer_slots(recipe,layers.ok_or("Master layers missing")?.len()).map_err(|e|e.message)?}else{Vec::new()};
             let groups=if mode==1{
                 self.timeline().clips.iter().filter(|c|c.extra.get("concatTypographyLink").and_then(|v|v["id"].as_str())==master).map(|c|concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str()).to_owned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
-            }else{vec![self.typography_save_target().ok_or("Select editable typography")?.0]};
+            }else{self.typography_target_groups(1)};
             let mut ops=Vec::new();
             for group in groups{
                 let members=self.typography_members(&group);
@@ -5322,11 +5378,10 @@ impl Studio {
                         _=>{
                             if link.is_none_or(|v|v["id"].as_str()!=master||v["slot"].as_u64()!=Some(stable_slot as u64)){return Err("Linked layer identity changed; relink the composition".into());}
                             let layer=&layers.expect("master layers")[index];
-                            let mut style=serde_json::Map::new();
-                            let keys:&[&str]=if c.kind==model::ClipKind::Text{&["fontFamily","fontSize","fontWeight","italic","color","align","strokeWidth","strokeColor","shadow","background","backgroundFit","backgroundRadius","backgroundPaddingX","backgroundPaddingY","lineHeight","tracking","wordSpacing","maxLines","maxWidth","maxHeight","decoration","backdrop"]}else{&["fill","stroke"]};
-                            for key in keys{if let Some(v)=layer.get(*key){style.insert((*key).into(),v.clone());}else if matches!(*key,"decoration"|"backdrop"){style.insert((*key).into(),serde_json::Value::Null);}}
-                            if let Some(v)=layer.get("textOpacity"){style.insert("opacity".into(),v.clone());}
                             let current=if c.kind==model::ClipKind::Text{serde_json::to_value(c.text.as_ref().ok_or("Missing title style")?).map_err(|e|e.to_string())?}else{let shape=c.shape.as_ref().ok_or("Missing shape style")?;serde_json::json!({"fill":shape.fill,"stroke":shape.stroke})};
+                            let mut style=if c.kind==model::ClipKind::Text{Self::typography_style_patch(layer,&current,2)}else{
+                                ["fill","stroke"].into_iter().filter_map(|key|layer.get(key).map(|value|(key.to_owned(),value.clone()))).collect()
+                            };
                             let old=&link.expect("checked link")["baseline"];
                             style.retain(|key,value|current[key.as_str()]==old[key.as_str()]&&current[key.as_str()]!=*value);
                             if style.is_empty(){continue;}
@@ -11793,6 +11848,27 @@ impl Studio {
         let selected_group=self.selected_overlay_group().filter(|group|!overlays.get_smart_template_mode()||self.timeline().clips.iter().any(|clip|
             clip.kind==model::ClipKind::Text&&concat_project::drag_edit::group_of(clip)==Some(group.as_str())));
         overlays.set_typography_target(self.typography_save_target().map(|(id,_)|id).unwrap_or_default().into());
+        let recipe=overlays.get_selected_custom();
+        let recipe=self.prefs.overlay_presets.get(recipe.as_str());
+        let counts=|scope|recipe.and_then(|recipe|self.typography_matching_targets(recipe,scope,overlays.get_typography_motion_mode()).ok())
+            .map(|(targets,protected,incompatible)|(targets.len() as i32,(protected+incompatible) as i32)).unwrap_or_default();
+        let (selected,selected_skipped)=counts(1);let (all,all_skipped)=counts(2);
+        overlays.set_typography_selected_count(selected);
+        overlays.set_typography_compatible_count(all);
+        overlays.set_typography_selected_skipped(selected_skipped);
+        overlays.set_typography_all_skipped(all_skipped);
+        let master=recipe.and_then(|r|r["templateLinkId"].as_str());
+        let mut linked=std::collections::BTreeSet::new();let mut selected_linked=std::collections::BTreeSet::new();
+        let selected_groups=self.typography_target_groups(1).into_iter().collect::<std::collections::BTreeSet<_>>();
+        for c in &self.timeline().clips{
+            if let Some(link)=c.extra.get("concatTypographyLink"){
+                let group=concat_project::drag_edit::group_of(c).unwrap_or(c.id.as_str()).to_owned();
+                if master.is_some()&&link["id"].as_str()==master{linked.insert(group.clone());}
+                if selected_groups.contains(&group){selected_linked.insert(group);}
+            }
+        }
+        overlays.set_typography_linked_count(linked.len() as i32);
+        overlays.set_typography_selected_linked_count(selected_linked.len() as i32);
         overlays.set_group_id(selected_group.unwrap_or_default().into());
         overlays.set_can_save_typography(self.typography_save_target().is_some());
         overlays.set_authored_text(!self.selection.is_empty()&&self.selection.iter().all(|id|self.clip(id).is_some_and(Self::typography_title)));
@@ -15612,6 +15688,32 @@ mod tests {
     };
 
     #[test]
+    fn typography_colors_preserve_wording_and_accent_geometry() {
+        let current=serde_json::json!({"content":"KEEP THESE WORDS","fontSize":0.05,"color":"#FFFFFF",
+            "decoration":{"kind":2,"width":0.42,"height":0.007,"color":"#FF0000"},"backdrop":null});
+        let preset=serde_json::json!({"content":"PRESET WORDS","fontSize":0.09,"color":"#FFFF00",
+            "decoration":{"kind":1,"width":0.8,"height":0.03,"color":"#00FF00"},
+            "backdrop":{"kind":1,"color":"#000000"}});
+        let patch=Studio::typography_style_patch(&preset,&current,0);
+        assert!(!patch.contains_key("content"));assert!(!patch.contains_key("fontSize"));
+        assert!(!patch.contains_key("backdrop"));
+        assert_eq!(patch["decoration"]["width"],0.42);
+        assert_eq!(patch["decoration"]["kind"],2);
+        assert_eq!(patch["decoration"]["color"],"#00FF00");
+    }
+
+    #[test]
+    fn typography_full_style_clears_absent_accents_without_copying_content() {
+        let current=serde_json::json!({"content":"ORIGINAL","decoration":{"kind":2},"backdrop":{"kind":1}});
+        let preset=serde_json::json!({"content":"REPLACEMENT","fontFamily":"Inter","fontWeight":700});
+        let patch=Studio::typography_style_patch(&preset,&current,2);
+        assert!(!patch.contains_key("content"));
+        assert!(patch["decoration"].is_null());assert!(patch["backdrop"].is_null());
+        let font=Studio::typography_style_patch(&preset,&current,1);
+        assert!(!font.contains_key("decoration"));assert!(!font.contains_key("backdrop"));
+    }
+
+    #[test]
     fn particle_browser_shows_only_relevant_controls() {
         let common = ["density", "size", "speed", "opacity", "scope", "blend_mode"];
         let cases: [(&str, &[&str]); 12] = [
@@ -16164,5 +16266,3 @@ mod tests {
         }
     }
 }
-
-

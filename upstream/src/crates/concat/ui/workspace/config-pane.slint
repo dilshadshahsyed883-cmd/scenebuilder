@@ -13,7 +13,7 @@ import { LibraryFocus } from "library-focus.slint";
 import { CanvasPresets, CanvasPresetPanel, CanvasPresetApplyBar, CanvasPresetClearBar } from "canvas-presets.slint";
 import { MediaLayoutPanel, MediaLayoutApplyBar, MediaTargetControls } from "media-layout.slint";
 import { ParticleBulk, ParticleEffectsPanel, ParticleApplyBar, EffectSettings, EffectDefaultBar } from "particle-effects.slint";
-import { OverlayInspector, OverlayControls, SmartTemplateInstanceInspector, TypographyInspector, TypographyApplyBar, SaveTypographyPanel } from "overlay-controls.slint";
+import { OverlayInspector, OverlayControls, SmartTemplateInstanceInspector, TypographyInspector, TypographyApplyBar } from "overlay-controls.slint";
 import { CaptionPresetPreview, CaptionPresetPreviewPanel, CaptionPresetApplyBar } from "caption-preset-preview.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
 import { EffectData } from "../demo/effects-panel.slint";
@@ -1470,7 +1470,6 @@ export component ConfigPane inherits Rectangle {
                     set-default => { root.text-style-default(); }
                 }
 
-                if OverlayControls.can-save-typography && (root.showing == "Text" || root.showing == "Basic"): SaveTypographyPanel { }
 
                 if root.showing == "Text" && !GpuCompatibility.enabled: MaskPanel {
                     selected: root.selected;
@@ -1576,4 +1575,3 @@ export component ConfigPane inherits Rectangle {
         }
     }
 }
-

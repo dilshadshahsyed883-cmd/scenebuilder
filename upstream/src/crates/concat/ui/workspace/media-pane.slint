@@ -23,7 +23,7 @@ import { CaptionPresetPreview, CaptionPresetPreviewPanel } from "caption-preset-
 import { CanvasPresetLibrary } from "canvas-presets.slint";
 import { MediaLayoutPanel } from "media-layout.slint";
 import { ParticleBulk } from "particle-effects.slint";
-import { OverlayControls } from "overlay-controls.slint";
+import { OverlayControls, TypographyPresetManagement } from "overlay-controls.slint";
 
 export { SourcePreview }
 
@@ -2963,7 +2963,7 @@ export component MediaPane inherits Rectangle {
             pages := PaneScroll {
                 x: root.sidebar + 1px;
                 width: Math.max(0px, parent.width - root.sidebar - 1px);
-                height: parent.height;
+                height: root.typography-shelf ? Math.max(0px, parent.height - Math.min(parent.height, 4 * Theme.h + 48px)) : parent.height;
 
                 if root.tab == 0 && !root.media-audio-view: HorizontalLayout {
                     padding: 8px;
@@ -3728,8 +3728,14 @@ export component MediaPane inherits Rectangle {
                 }
 
             }
+            // Fixed library footer: the card list scrolls above this area.
+            if root.typography-shelf: PaneScroll {
+                x: root.sidebar + 1px;
+                y: parent.height - self.height;
+                width: Math.max(0px, parent.width - root.sidebar - 1px);
+                height: Math.min(parent.height, 4 * Theme.h + 48px);
+                TypographyPresetManagement { }
+            }
         }
     }
 }
-
-

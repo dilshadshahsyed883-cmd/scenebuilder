@@ -917,6 +917,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 if let Some(name)=id.as_str().strip_prefix("custom:"){
                     let controls=app.global::<OverlayControls>();
                     controls.set_selected_custom(name.into());
+                    if controls.get_smart_template_mode(){ controls.set_custom_name(name.into()); }
                     if controls.get_smart_template_mode(){
                         let mut draft=None;
                         Shell::with(|shell,_|{
@@ -930,6 +931,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                             controls.set_typography_duration(duration);
                             controls.set_template_revision(revision.into());
                             controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
+                            Shell::with(|shell,app| { shell.studio.borrow().publish(app,&shell.models); });
                         }else{
                             controls.set_selected_custom("".into());
                             controls.set_template_fields(ModelRc::new(VecModel::from(Vec::<CatalogueEntryData>::new())));
@@ -980,8 +982,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
             shell.studio.borrow().publish(&app,&shell.models);
         });
     });
-    app.global::<OverlayControls>().on_apply_typography_style(on_window!(|state,id:SharedString,scope:i32,style_mode:i32,motion_mode:i32|{
-        state.apply_typography_palette(id.as_str(),scope,style_mode,motion_mode);
+    app.global::<OverlayControls>().on_apply_typography_style(on_window!(|state,id:SharedString,scope:i32,style_mode:i32,motion_mode:i32,linked:bool|{
+        state.apply_typography_palette(id.as_str(),scope,style_mode,motion_mode,linked);
     }));
     app.global::<OverlayControls>().on_typography_link_action(on_window!(|state,id:SharedString,mode:i32|{
         state.typography_link_action(id.as_str(),mode);
@@ -1013,6 +1015,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                 }else if matches!(mode.as_str(),"save"|"update"|"rename"){
                     if let Some(name)=updated.strip_prefix("custom:"){
                         controls.set_selected_custom(name.into());
+                        if controls.get_smart_template_mode(){ controls.set_custom_name(name.into()); }
                         controls.set_preset(updated.as_str().into());
                         controls.set_preset_label(name.into());
                         if controls.get_smart_template_mode(){
@@ -4424,5 +4427,3 @@ fn c_builder_package_intro_scan(studio:&mut Studio){
 pub(crate) fn c_builder_selected_music_source(state:&c_builder::State)->serde_json::Value{
     state.project_package.as_ref().filter(|p|p.root.is_some()).map(|p|p.music_source()).unwrap_or_else(c_builder_music_source)
 }
-
-
