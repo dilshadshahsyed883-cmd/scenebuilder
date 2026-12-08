@@ -724,11 +724,23 @@ impl Studio {
             let source=spec["sourceClipId"].as_str().filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Specify sourceClipId"))?;
             return self.captions.narration_export(self,source).map(Reply::Document).map_err(ApiError::failed);
         }
+        if action=="narration_sections" {
+            if fields.keys().any(|key|!matches!(key.as_str(),"action"|"mode"|"confirmUpload"|"expectedRevision")){return Err(invalid("Unknown section-caption field"));}
+            if spec["confirmUpload"]!=true{return Err(refused("Approve Groq upload when matching section transcripts are unavailable"));}
+            if let Some(expected)=spec.get("expectedRevision"){
+                let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
+                if expected.as_str()!=Some(concat_mcp::production::revision(&before).as_str()){return Err(refused("Project revision changed; inspect again"));}
+            }
+            let retry=match spec["mode"].as_str().unwrap_or("generate"){"generate"=>false,"retry_failed"=>true,_=>return Err(invalid("Invalid section-caption mode"))};
+            let mut pane=std::mem::take(&mut self.captions);
+            let result=pane.start_section_captions(self,retry);self.captions=pane;
+            result.map_err(ApiError::failed)?;return Ok(Reply::Document(self.captions.narration_status(self)));
+        }
         if matches!(action,"narration_transcribe"|"narration_cancel") {
             let allowed:&[&str]=if action=="narration_transcribe" {&["action","sourceClipId","confirmUpload","applyCaptions","expectedRevision"]} else {&["action"]};
             if fields.keys().any(|k|!allowed.contains(&k.as_str())){return Err(invalid("Unknown narration operation field"));}
             if action=="narration_cancel" {
-                if !self.captions.groq_running {return Err(refused("No active Groq narration job"));}
+                if !self.captions.caption_batch_busy() {return Err(refused("No active Groq narration job"));}
                 self.captions.cancel_groq(&self.host.transcriber);
                 return Ok(Reply::Document(self.captions.narration_status(self)));
             }
@@ -1079,3 +1091,4 @@ impl concat_api::native_production::NativeEditor for Studio {
     fn selection(&self)->&[String]{&self.selection}
     fn apply_result(&mut self,command:Command)->Result<concat_host::session::EditorView,String>{Studio::apply_result(self,command)}
 }
+

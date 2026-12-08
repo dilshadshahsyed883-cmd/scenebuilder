@@ -15,7 +15,7 @@ pub fn revision(project: &Value) -> String {
     format!("{:016x}", hash.finish())
 }
 fn zip_action(name:&str)->bool{matches!(name,"gpu_zip_prepare"|"gpu_zip_status"|"gpu_zip_cancel")}
-fn narration_action(name:&str)->bool {matches!(name,"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import"|"narration_normalization_preview")}
+fn narration_action(name:&str)->bool {matches!(name,"narration_sections"|"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import"|"narration_normalization_preview")}
 fn read_only(name:&str)->bool{matches!(name,"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"narration_normalization_preview"|"gpu_zip_status")}
 #[path="narration_page.rs"]
 mod narration_page;
@@ -281,6 +281,12 @@ pub fn schema(name:&str)->Value{
         if matches!(name,"narration_transcribe"|"narration_read"|"narration_export"|"narration_import"|"narration_normalization_preview") {
             props["sourceClipId"]=json!({"type":"string","minLength":1,"maxLength":128});
             required.push("sourceClipId");
+        }
+        if name=="narration_sections" {
+            props["mode"]=json!({"enum":["generate","retry_failed"],"description":"Default generate: caption all identified narration sections; retry_failed reuses persistent failed-source results."});
+            props["confirmUpload"]=json!({"type":"boolean","enum":[true],"description":"Approve Groq uploads only for narration sections without matching local transcripts or caches."});
+            props["expectedRevision"]=json!({"type":"string"});
+            required.push("confirmUpload");
         }
         if name=="narration_transcribe" {
             props["confirmUpload"]=json!({"type":"boolean","enum":[true],"description":"Authorize sending narration audio to Groq if an exact cache is unavailable."});
@@ -1489,4 +1495,5 @@ mod tests{
         assert_eq!(result["missingTrackReferenceCount"],1);
     }
 }
+
 

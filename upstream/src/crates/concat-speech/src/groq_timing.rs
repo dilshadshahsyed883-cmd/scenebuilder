@@ -178,6 +178,7 @@ fn project_full_transcript(full:Value,original_duration:f64,source_start:f64,
         }
     };
     if let Some(report)=full.get("normalization"){mapped["normalization"]=report.clone();}
+    mapped["timeBase"]=json!("source-clip-playback-ms");mapped["durationMs"]=json!(limit);
     Ok(mapped)
 }
 
@@ -717,5 +718,19 @@ mod provider_regressions {
         assert_eq!(local_caption_artifact(&t,"v1",0,None).unwrap()["preset"],"cuda-caption.karaoke-highlight");
         assert!(provider_chunk(&json!({"words":[{"word":"bad","start":1.0,"end":0.5}]}),0.0,1.0,1.0,1000).is_err());
         assert!(provider_chunk(&json!({"words":[{"word":"bad","start":"NaN","end":0.5}]}),0.0,1.0,1.0,1000).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod section_clock_regressions {
+    use super::*;
+    #[test]
+    fn projected_section_sidecar_is_not_trimmed_or_speed_scaled_twice(){
+        let raw=json!({"segments":[{"start":2.0,"end":4.0,"text":"Inside section"}]});
+        let projected=import_transcript_window(&raw,10.0,2.0,2.0,2.0).unwrap();
+        assert_eq!(projected["timeBase"],"source-clip-playback-ms");assert_eq!(projected["durationMs"],2000);
+        let imported=import_transcript_for_clip(&projected,Some(10.0),2.0,2.0,2.0).unwrap();
+        assert_eq!(imported["cues"][0]["startMs"],0);assert_eq!(imported["cues"][0]["endMs"],1000);
     }
 }

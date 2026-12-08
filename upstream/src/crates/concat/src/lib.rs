@@ -2965,6 +2965,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     editor.on_caption_action(on_window!(|state, action: SharedString| {
         let msg = match action.as_str() {
+            "retry-sections" => CaptionsMsg::GroqSections { retry_failed:true },
             "gpu" => CaptionsMsg::Open,
             "import-gpu" => CaptionsMsg::ImportGpuJson,
             "import-narration" => CaptionsMsg::ImportNarrationJson,
@@ -4423,4 +4424,5 @@ fn c_builder_package_intro_scan(studio:&mut Studio){
 pub(crate) fn c_builder_selected_music_source(state:&c_builder::State)->serde_json::Value{
     state.project_package.as_ref().filter(|p|p.root.is_some()).map(|p|p.music_source()).unwrap_or_else(c_builder_music_source)
 }
+
 

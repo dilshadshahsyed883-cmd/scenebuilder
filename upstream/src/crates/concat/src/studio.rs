@@ -10699,6 +10699,7 @@ impl Studio {
                 self.caption_preview.clear();
                 self.clip_cancelled();
                 self.cb_home=false;
+                self.captions.restore_section_captions(std::path::Path::new(session.path()),session.project());
                 self.session = Some(session);
                 self.bulk_effects.clear();
                 self.bulk_transitions.clear();
@@ -14061,7 +14062,9 @@ impl Studio {
         app.set_voiceover(self.voiceover.data(self));
         editor.set_recording(self.voiceover.recording());
         editor.set_captions_open(self.captions.open);
-        editor.set_groq_running(self.captions.groq_running);
+        editor.set_groq_running(self.captions.caption_batch_busy());
+        editor.set_caption_batch_progress(self.captions.section_progress().into());
+        editor.set_caption_retry_available(self.captions.section_retry_available());
         editor.set_speech_open(self.speech.open);
         editor.set_voiceover_open(self.voiceover.is_open());
 
@@ -16161,4 +16164,5 @@ mod tests {
         }
     }
 }
+
 

@@ -538,6 +538,8 @@ export global Editor {
     callback captions();
     callback caption-action(action: string);
     in-out property <bool> groq-running;
+    in-out property <string> caption-batch-progress;
+    in-out property <bool> caption-retry-available;
     callback speak();
     /// The tray's record button: opens the voiceover panel, closes it, or
     /// stops the take it is running.
@@ -661,4 +663,5 @@ export global Editor {
     in-out property <string> keys-pan;
     in-out property <string> keys-preview-axis;
 }
+
 

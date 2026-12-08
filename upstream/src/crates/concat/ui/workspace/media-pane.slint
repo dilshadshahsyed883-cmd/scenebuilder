@@ -2127,6 +2127,8 @@ export component MediaPane inherits Rectangle {
     callback generate-captions();
     callback caption-action(action: string);
     in property <bool> groq-running;
+    in property <string> caption-batch-progress;
+    in property <bool> caption-retry-available;
     property <string> active-caption-preset: "cuda-caption.classic-subtitle";
     changed text-category => {
         CaptionPresetPreview.scope(root.tab == 1 && root.text-category == 1 && GpuCompatibility.enabled);
@@ -3256,6 +3258,16 @@ export component MediaPane inherits Rectangle {
                         label: "Cancel Groq Transcription";
                         clicked => { root.generate-captions(); }
                     }
+                    if root.caption-batch-progress != "": Text {
+                        text: root.caption-batch-progress;
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+                    if root.caption-retry-available && !root.groq-running: Button {
+                        label: "Retry Failed Sections";
+                        clicked => { root.caption-action("retry-sections"); }
+                    }
                 }
 
                 if root.tab == 1 && root.text-category == 0: HorizontalLayout {
@@ -3719,4 +3731,5 @@ export component MediaPane inherits Rectangle {
         }
     }
 }
+
 

@@ -46,6 +46,8 @@ pub const CHARS_PER_SECOND: f32 = 14.0;
 #[derive(Clone, Debug)]
 pub enum CaptionsMsg {
     GroqGenerate(Option<String>),
+    GroqSections { retry_failed: bool },
+    GroqAdvance(String),
     ImportNarrationJson,
     ImportNarrationJsonFrom { path: PathBuf, project: String, source: String },
     ExportNarrationJson,
@@ -110,7 +112,7 @@ struct Subject {
 }
 
 #[path="caption_batch.rs"]
-mod caption_batch;
+pub(crate) mod caption_batch;
 use caption_batch::GroqBatch;
 
 /// Seconds whisper takes over one thirty-second window, per megabyte of
@@ -182,9 +184,21 @@ impl CaptionsPane {
     /// this runs the studio's copy of the pane is a blank it must not read.
     pub fn update(&mut self, msg: CaptionsMsg, studio: &mut Studio) {
         match msg {
+            CaptionsMsg::GroqAdvance(token) => {
+                if !self.groq_running && self.groq_batch.as_ref().is_some_and(|b|b.run_token==token && (!b.pending.is_empty()||b.current.is_none())){
+                    self.advance_groq_batch(studio);
+                }
+            }
+            CaptionsMsg::GroqSections { retry_failed } => {
+                if let Err(error)=self.start_section_captions(studio,retry_failed){studio.notify(&error,true);}
+            }
             CaptionsMsg::GroqGenerate(explicit) => {
-                if self.groq_running {
-                    if let Some(batch)=self.groq_batch.as_mut(){batch.pending.clear();}
+                if explicit.is_none() && !self.caption_batch_busy() && !caption_batch::narration_sources(studio.project()).is_empty(){
+                    if let Err(error)=self.start_section_captions(studio,false){studio.notify(&error,true);}
+                    return;
+                }
+                if self.caption_batch_busy() {
+                    if let Some(batch)=self.groq_batch.as_mut(){batch.cancel();}
                     self.cancel_groq(&studio.host.transcriber);
                     studio.notify("Cancelling Groq transcription…", false);
                 } else {
@@ -211,7 +225,7 @@ impl CaptionsPane {
                     if let Some(batch)=self.groq_batch.as_mut(){
                         batch.finish(source,error.map_or(Ok(()),Err));
                     }
-                    if !self.groq_state.cancel_requested {self.advance_groq_batch(studio);}
+                    if self.save_groq_batch(studio) && !self.groq_state.cancel_requested {self.advance_groq_batch(studio);}
                 }
             }
             // A run in progress is shown as it is, however the panel is
@@ -669,11 +683,12 @@ impl CaptionsPane {
     /// The sheet's clip through the transcriber on a worker, reporting into
     /// the sheet as it goes.
     pub(crate) fn cancel_groq(&mut self, transcriber:&concat_speech::Transcriber) {
-        if let Some(batch)=self.groq_batch.as_mut(){batch.pending.clear();}
+        if let Some(batch)=self.groq_batch.as_mut(){batch.cancel();}
         if self.groq_running {
             self.groq_state.cancel_requested=true;
             transcriber.cancel();
         }
+        if let Some(batch)=self.groq_batch.as_ref(){if let Err(error)=batch.save(){self.groq_state.error=Some(error);}}
     }
 
     pub(crate) fn reset_groq(&mut self, transcriber:&concat_speech::Transcriber) {
@@ -697,17 +712,15 @@ impl CaptionsPane {
         let request=self.groq_state.request.as_ref();
         let valid=request.is_some_and(|r|self.groq_source_matches(studio,r));
         let ready=valid && self.groq_state.transcript.is_some() && !self.groq_running;
-        let state=if self.groq_running {
+        let state=if self.caption_batch_busy() {
             if self.groq_state.cancel_requested{"cancelling"}else{"running"}
-        } else if ready {"ready"} else if request.is_some()&&!valid {"stale"}
-        else if self.groq_state.error.is_some() {"failed"}else{"idle"};
+        } else if self.groq_state.error.is_some() || self.groq_batch.as_ref().is_some_and(|b|!b.failed.is_empty()) {"failed"} else if request.is_some()&&!valid {"stale"}
+        else if ready {"ready"}else{"idle"};
         serde_json::json!({"state":state,"sourceClipId":request.map(|r|r.source_id.as_str()),
             "durationSeconds":request.map(|r|r.duration),"transcriptReady":ready,
             "wordTimingAvailable":ready&&self.groq_state.transcript.as_ref().is_some_and(|t|t["timing"]!="segment-timestamps"),
             "error":self.groq_state.error.as_deref(),
-            "batch":self.groq_batch.as_ref().map(|batch|serde_json::json!({
-                "requested":batch.sources.len(),"completed":batch.completed.len(),"failed":batch.failed.len(),
-                "pending":batch.pending.len(),"failedClips":batch.failed,"retryFailedAvailable":!batch.failed.is_empty()})),
+            "batch":self.groq_batch.as_ref().map(GroqBatch::status),
             "applyCaptions":self.groq_state.apply_captions,
             "model":if self.groq_state.imported {"imported-json"}else{concat_speech::groq::MODEL}})
     }
@@ -847,6 +860,13 @@ impl CaptionsPane {
         if bytes.len() as u64>MAX{return Err("Caption JSON exceeds 32 MiB".into());}
         let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|format!("Invalid caption JSON: {e}"))?;
         let media=studio.project().media_by_id(&clip.media_id).ok_or("Narration media missing")?;
+        if value.get("builderAudioStamp").is_some(){
+            let dir=PathBuf::from(studio.session.as_ref().ok_or("No project is open")?.path());
+            let metadata=std::fs::metadata(source_path(&dir,&media.path)).map_err(|e|e.to_string())?;
+            caption_batch::validate_builder_binding(&value,source,metadata.len(),
+                metadata.modified().ok().and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_nanos()),
+                clip.source_start,clip.duration,clip.speed)?;
+        }
         concat_speech::groq::import_transcript_for_clip(&value,media.duration,
             clip.source_start,clip.duration,clip.speed)
     }
@@ -960,26 +980,54 @@ impl CaptionsPane {
         }
     }
 
+    pub(crate) fn restore_section_captions(&mut self,dir:&Path,project:&concat_project::Project){
+        match GroqBatch::load(dir,project){Ok(batch)=>self.groq_batch=batch,Err(error)=>self.groq_state.error=Some(error)}
+    }
+    pub(crate) fn caption_batch_busy(&self)->bool{self.groq_running||self.groq_batch.as_ref().is_some_and(|b|b.current.is_some()||!b.pending.is_empty())}
+    pub(crate) fn section_progress(&self)->String{self.groq_batch.as_ref().map(GroqBatch::progress).unwrap_or_default()}
+    pub(crate) fn section_retry_available(&self)->bool{self.groq_batch.as_ref().is_some_and(|b|!b.failed.is_empty())}
+    pub(crate) fn start_section_captions(&mut self,studio:&mut Studio,retry:bool)->Result<(),String>{
+        if self.caption_batch_busy() || self.running || studio.host.transcriber.is_busy(){return Err("Finish or cancel the active transcription first".into());}
+        let dir=PathBuf::from(studio.session.as_ref().ok_or("Open a project first")?.path());
+        self.groq_batch=Some(GroqBatch::plan(&dir,studio.project(),retry)?);
+        self.advance_groq_batch(studio);Ok(())
+    }
+    fn save_groq_batch(&mut self,studio:&mut Studio)->bool{
+        if let Some(batch)=self.groq_batch.as_ref(){if let Err(error)=batch.save(){
+            self.groq_state.error=Some(error.clone());
+            if let Some(batch)=self.groq_batch.as_mut(){batch.cancel();if let Some(id)=batch.current.take(){batch.failed.insert(id,error.clone());}}
+            studio.notify(&format!("Cannot save caption progress: {error}"),true);return false;
+        }}true
+    }
+
     fn advance_groq_batch(&mut self,studio:&mut Studio){
         loop {
             let Some(batch)=self.groq_batch.as_mut() else {return;};
-            if !studio.session.as_ref().is_some_and(|session|session.path()==batch.project){
-                batch.pending.clear();studio.notify("Caption batch stopped because the project changed",true);return;
+            if !studio.session.as_ref().is_some_and(|session|batch.project_matches(Path::new(session.path()))) ||
+                (!batch.timeline.is_empty() && batch.timeline!=studio.project().active().id){
+                batch.cancel();studio.notify("Caption batch stopped because the project changed",true);return;
             }
             let Some(source)=batch.next() else {
-                studio.notify(&format!("Captions: {} completed, {} failed. Repeat Generate on the same selection to retry failed clips only.",batch.completed.len(),batch.failed.len()),!batch.failed.is_empty());
+                let retry=if batch.sections {" Use Retry Failed Sections to retry unsuccessful sections."}else{" Repeat Generate on the same selection to retry failed clips only."};
+                studio.notify(&format!("Captions: {} completed, {} failed.{}",batch.completed.len(),batch.failed.len(),if batch.failed.is_empty(){""}else{retry}),!batch.failed.is_empty());
                 return;
             };
+            if !self.save_groq_batch(studio){return;}
             match self.start_groq(studio,Some(source.clone()),true){
                 Ok(()) if self.groq_running=>return,
                 Ok(())=>{if let Some(batch)=self.groq_batch.as_mut(){batch.finish(source,Ok(()));}},
                 Err(error)=>{if let Some(batch)=self.groq_batch.as_mut(){batch.finish(source,Err(error));}},
             }
+            if !self.save_groq_batch(studio){return;}
+            let token=self.groq_batch.as_ref().map(|b|b.run_token.clone()).unwrap_or_default();
+            on_ui_in_project(crate::host::project_epoch(),move |studio,_,_|studio.handle(Msg::Captions(CaptionsMsg::GroqAdvance(token))));
+            return;
         }
     }
 
     pub(crate) fn start_groq(&mut self, studio: &mut Studio, explicit: Option<String>, apply_captions:bool) -> Result<(),String> {
-        if self.groq_running || self.running || studio.host.transcriber.is_busy() {
+        if self.groq_running || self.running || studio.host.transcriber.is_busy() ||
+            self.groq_batch.as_ref().is_some_and(|batch|(!batch.pending.is_empty()||batch.current.is_some())&&explicit.as_deref()!=batch.current.as_deref()) {
             return Err("Another transcription is running".into());
         }
         let session=studio.session.as_ref().ok_or("Open a project first")?;
@@ -1617,4 +1665,5 @@ mod tests {
         assert_eq!(script_captions("你好。再见！").len(), 2);
     }
 }
+
 

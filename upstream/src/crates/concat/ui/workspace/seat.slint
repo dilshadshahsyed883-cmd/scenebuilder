@@ -173,6 +173,8 @@ export component Seat inherits Rectangle {
             apply-caption-preset(preset, all) => { Editor.library-apply-caption-preset(preset, all); }
             generate-captions => { Editor.captions(); }
             groq-running: Editor.groq-running;
+            caption-batch-progress: Editor.caption-batch-progress;
+            caption-retry-available: Editor.caption-retry-available;
             caption-action(action) => { Editor.caption-action(action); }
             add-shape(shape, label) => { Editor.library-add-shape(shape, label); }
             apply-effect(id) => { Editor.library-apply-effect(id); }
@@ -538,4 +540,5 @@ export component Seat inherits Rectangle {
         }
     }
 }
+
 

@@ -86,6 +86,7 @@ pub fn apply_narration_sources(project: &mut Project, sources: &[NarrationSource
             part.id=format!("{}s{}",voice.id,index+1);
             part.media_id=ids[index].clone();part.source_start=local as f64/1e6;
             part.start=voice.start+offset as f64/1e6;part.duration=length as f64/1e6;
+            part.extra.insert("captionRole".into(),serde_json::json!("narration"));
             part.name=sources[index].path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             timeline.clips.push(Arc::new(part));
         }
@@ -1692,12 +1693,14 @@ pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,durati
             let mut voice=Clip::blank(format!("c{clip_number}"),"T3",ClipKind::Audio,
                 audio_path.file_name().unwrap_or_default().to_string_lossy(),
                 intro_duration+part.timeline_start_us as f64/1e6,part.duration_us as f64/1e6);
+            voice.extra.insert("captionRole".into(),serde_json::json!("narration"));
             voice.media_id=audio_id.clone();voice.source_start=part.source_start_us as f64/1e6;
             timeline.clips.push(Arc::new(voice));clip_number+=1;
         }
     }else{
         let mut voice=Clip::blank(format!("c{clip_number}"),"T3",ClipKind::Audio,
             audio_path.file_name().unwrap_or_default().to_string_lossy(),intro_duration,duration);
+        voice.extra.insert("captionRole".into(),serde_json::json!("narration"));
         voice.media_id=audio_id;timeline.clips.push(Arc::new(voice));
     }
     Ok(project)
@@ -3155,3 +3158,4 @@ mod audio_json_selection_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+

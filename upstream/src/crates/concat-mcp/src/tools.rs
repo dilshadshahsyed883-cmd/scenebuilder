@@ -355,7 +355,8 @@ pub fn catalogue() -> Vec<Tool> {
         Tool { name: "gpu_zip_prepare", title: "Prepare offline GPU ZIP", description: "Windows desktop headless only. Save current revision and prepare a local GPU-ready ZIP named after the project folder beside that folder. Never upload, start GPU or overwrite. Requires confirm:true and expectedRevision. Poll gpu_zip_status.", read_only: false, destructive: false, idempotent: false, action: Action::Production("gpu_zip_prepare") },
         Tool { name: "gpu_zip_status", title: "Offline ZIP status", description: "Read progress, completion, verified ZIP path, bytes or error for the requested project in the current headless session.", read_only: true, destructive: false, idempotent: true, action: Action::Production("gpu_zip_status") },
         Tool { name: "gpu_zip_cancel", title: "Cancel offline ZIP", description: "Request cooperative cancellation of the active local ZIP job. Partial files are cleaned by the packer. No remote job is affected.", read_only: false, destructive: false, idempotent: false, action: Action::Production("gpu_zip_cancel") },
-        Tool { name: "narration_transcribe", title: "Prepare narration transcript", description: "Live or desktop headless. Reuse matching local JSON first, otherwise start Groq for the exact sourceClipId with confirmUpload:true. applyCaptions:true creates native captions from local JSON in both modes; cloud-generated captions are live-only. Poll narration_status for cloud jobs.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_transcribe") },
+        Tool { name: "narration_sections", title: "Caption all narration sections", description: "Live or desktop headless. Automatically caption identified narration sections, excluding music, intro and supporting media. Reuse exact local transcripts and caches; confirmUpload:true approves missing-source Groq uploads. mode generate or retry_failed uses durable per-source progress. Poll narration_status; narration_cancel stops the queue.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_sections") },
+        Tool { name: "narration_transcribe", title: "Prepare narration transcript", description: "Live or desktop headless. Reuse matching local JSON first, otherwise start Groq for the exact sourceClipId with confirmUpload:true. applyCaptions:true creates native captions from exact local JSON or cloud results in both modes. Poll narration_status for cloud jobs.", read_only: false, destructive: false, idempotent: false, action: Action::Production("narration_transcribe") },
         Tool { name: "narration_status", title: "Narration status", description: "Live or desktop headless. Check the current narration job state, exact source clip, error, and transcript availability. Does not contact Groq.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_status") },
         Tool { name: "narration_read", title: "Read timed narration", description: "Live or desktop headless. Read a bounded page of validated timestamped phrases for the current sourceClipId. Optional includeWords:true returns word timing. No audio, credentials or API call; use narration_status first.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_read") },
         Tool { name: "narration_normalization_preview", title: "Preview narration normalization", description: "Live or desktop headless. Read and normalize the selected narration JSON in memory against its exact sourceClipId duration; report corrections and readiness without importing, modifying source, creating captions or contacting Groq.", read_only: true, destructive: false, idempotent: true, action: Action::Production("narration_normalization_preview") },
@@ -1399,6 +1400,7 @@ mod tests {
             ("project_close", json!({ "path": "/tmp/Cut", "save": true })),
             ("timeline_read", json!({ "path": "/tmp/Cut" })),
             ("preset_catalogue", json!({"path":"/tmp/Cut","family":"animation","limit":10})),
+            ("narration_sections", json!({"path":"/tmp/Cut","confirmUpload":true,"mode":"generate"})),
             ("narration_transcribe", json!({"path":"/tmp/Cut","sourceClipId":"voice","confirmUpload":true})),
             ("narration_status", json!({"path":"/tmp/Cut"})),
             ("narration_read", json!({"path":"/tmp/Cut","sourceClipId":"voice","limit":10})),
@@ -1777,4 +1779,5 @@ mod tests {
         );
     }
 }
+
 
