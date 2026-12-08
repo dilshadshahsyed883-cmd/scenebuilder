@@ -96,6 +96,7 @@ export global Editor {
     in-out property <bool> cb-planning-saved:false;
     in-out property <bool> cb-music-saved:false;
     in-out property <string> cb-narration;
+    in-out property <string> cb-project-folder;
     in-out property <float> cb-duration;
     in-out property <string> cb-status;
     in-out property <string> cb-generation-stage;
@@ -178,6 +179,7 @@ export global Editor {
     callback cb-import-folder();
     callback cb-refresh-folder();
     callback cb-choose-project-folder();
+    callback cb-refresh-project-folder();
     callback cb-choose-narration();
     callback cb-choose-narration-json();
     callback cb-generate-project(name: string, images: string, videos: string, coverage: int, profile: string);

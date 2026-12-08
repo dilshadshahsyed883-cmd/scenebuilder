@@ -174,6 +174,8 @@ export component CBuilderPane inherits VerticalLayout {
     callback import-folder();
     callback refresh-folder();
     callback choose-project-folder();
+    callback refresh-project-folder();
+    in property <bool> can-refresh-project;
     callback choose-narration();
     callback choose-narration-json();
     callback generate-project(name: string, image-weights: string, video-weights: string, coverage: int, profile: string);
@@ -299,6 +301,7 @@ export component CBuilderPane inherits VerticalLayout {
                                 vertical-alignment: center;
                             }
                             Button { label: "Media Selection"; enabled: !root.busy; clicked => { root.page = 2; } }
+                            Button { label: "Refresh"; enabled: root.can-refresh-project; clicked => { root.refresh-project-folder(); } }
                             Rectangle { horizontal-stretch: 1; }
                         }
                     }

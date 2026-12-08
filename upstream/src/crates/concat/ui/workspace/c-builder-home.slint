@@ -184,6 +184,8 @@ export component CBuilderHome inherits Rectangle {
                 plan-profile(json,images,videos,action)=>{Editor.cb-plan-profile(json,images,videos,action);}
                 import-folder=>{Editor.cb-import-folder();} refresh-folder=>{Editor.cb-refresh-folder();}
                 choose-project-folder=>{Editor.cb-choose-project-folder();}
+                can-refresh-project: Editor.cb-project-folder != "" && !Editor.cb-busy && !root.used-pending;
+                refresh-project-folder=>{Editor.cb-refresh-project-folder();}
                 choose-narration=>{Editor.cb-choose-narration();}
                 choose-narration-json=>{Editor.cb-choose-narration-json();}
                 generate-project(name,images,videos,coverage,profile)=>{Editor.cb-generate-project(name,images,videos,coverage,profile);}

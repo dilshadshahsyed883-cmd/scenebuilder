@@ -11457,6 +11457,7 @@ impl Studio {
         editor.set_cb_media_folder(self.c_builder.folder.clone().into());
         editor.set_cb_intro_count(self.c_builder.intro_assets.len().min(i32::MAX as usize) as i32);
         editor.set_cb_narration(self.c_builder.narration.clone().into());
+        editor.set_cb_project_folder(self.c_builder.project_folder.clone().into());
         editor.set_cb_duration(self.c_builder.duration.unwrap_or_default() as f32);
         editor.set_cb_status(self.c_builder.status.clone().into());
         editor.set_cb_generation_stage(self.c_builder.generation_stage.clone().into());

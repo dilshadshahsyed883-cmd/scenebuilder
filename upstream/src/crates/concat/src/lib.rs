@@ -1291,6 +1291,17 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         host::after_dialog(||rfd::FileDialog::new().set_title("C Builder - Select Project Folder").pick_folder(),
             |studio,_,_,folder|c_builder_load_input(studio,folder,true));
     });
+    editor.on_cb_refresh_project_folder(on_window!(|studio| {
+        if studio.c_builder.scanning||studio.c_builder.intro_scanning||studio.cb_pending_used.is_some(){return;}
+        let root=std::path::PathBuf::from(&studio.c_builder.project_folder);
+        if root.as_os_str().is_empty(){return;}
+        // Retain an explicitly chosen main JSON, but discover a replacement if it was removed.
+        let manifest=studio.c_builder.project_package.as_ref()
+            .filter(|package|package.root.as_deref()==Some(root.as_path()))
+            .and_then(|package|package.manifest.as_ref()).filter(|path|path.is_file()).cloned();
+        let folder=manifest.is_none();
+        c_builder_load_input_with_mode(&mut studio,manifest.unwrap_or(root),folder,true);
+    }));
     editor.on_cb_choose_narration(|| {
         #[cfg(windows)]
         let narration_dir=dirs::desktop_dir().map(|p|p.join("Scene builder").join("Narration"));
@@ -1308,6 +1319,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                         .or_else(||dirs::desktop_dir().map(|p|p.join("Scene builder").join("intro").to_string_lossy().into_owned())).unwrap_or_default();
                 }
                 studio.c_builder.input_error.clear();
+                studio.c_builder.project_folder.clear();
                 studio.c_builder.prepare_audio_json_selection(&path);
                 let selected_path=path.to_string_lossy().into_owned();
                 if !studio.c_builder.narration.eq_ignore_ascii_case(&selected_path) {
@@ -4301,7 +4313,11 @@ fn c_builder_intro_scan(studio:&mut Studio,root:std::path::PathBuf){
 
 /// Resolve a folder, full project JSON, or transcript JSON on a worker.
 fn c_builder_load_input(studio:&mut Studio,path:std::path::PathBuf,folder:bool){
-    if studio.c_builder.scanning||studio.cb_pending_used.is_some(){return;}
+    c_builder_load_input_with_mode(studio,path,folder,false);
+}
+fn c_builder_load_input_with_mode(studio:&mut Studio,path:std::path::PathBuf,folder:bool,refresh:bool){
+    if studio.c_builder.scanning||studio.c_builder.intro_scanning||studio.cb_pending_used.is_some(){return;}
+    if folder{studio.c_builder.project_folder=path.to_string_lossy().into_owned();}
     let assets=studio.c_builder.assets.clone();
     let selected_audio=(!studio.c_builder.narration.is_empty() && !studio.c_builder.project_package.as_ref().is_some_and(|p|p.root.is_some()))
         .then(||std::path::PathBuf::from(&studio.c_builder.narration));
@@ -4323,7 +4339,7 @@ fn c_builder_load_input(studio:&mut Studio,path:std::path::PathBuf,folder:bool){
         // Ambiguous optional music must fail discovery instead of silently choosing a file.
         if let Some(error)=package.music_source().get("error").and_then(serde_json::Value::as_str){return Err(error.to_owned());}
         Ok::<_,String>((package,alignment,intro))
-    },|studio,_,_,result|{
+    },move|studio,_,_,result|{
         studio.c_builder.scanning=false;
         match result{
             Ok((package,alignment,intro))=>{
@@ -4339,15 +4355,18 @@ fn c_builder_load_input(studio:&mut Studio,path:std::path::PathBuf,folder:bool){
                     .map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
                 studio.c_builder.duration=Some(package.duration());
                 studio.c_builder.narration_analysis=package.analysis.clone();
-                if changed_audio||package.root.is_some(){
+                if !refresh&&(changed_audio||package.root.is_some()){
                     studio.c_builder.manual_image_overrides.clear();studio.c_builder.manual_video_overrides.clear();studio.c_builder.manual_videos_enabled=None;
                 }
                 studio.c_builder.auto_selection_applied=false;
-                if package.root.is_some(){studio.c_builder.edit_project_name(&package.name);studio.schedule_c_builder_name_save();}
-                else if changed_audio{studio.c_builder.choose_narration_name(&package.sections[0].source.path);studio.schedule_c_builder_name_save();}
-                if let Some(profile)=package.planning.as_ref(){studio.c_builder.profile_json=profile.clone();}
+                if !refresh{
+                    if package.root.is_some(){studio.c_builder.edit_project_name(&package.name);studio.schedule_c_builder_name_save();}
+                    else if changed_audio{studio.c_builder.choose_narration_name(&package.sections[0].source.path);studio.schedule_c_builder_name_save();}
+                    if let Some(profile)=package.planning.as_ref(){studio.c_builder.profile_json=profile.clone();}
+                }
+                studio.c_builder.project_folder=package.root.as_ref().map(|root|root.to_string_lossy().into_owned()).unwrap_or_default();
                 if let Some(root)=package.root.as_ref(){
-                    if let Some(parent)=root.parent(){studio.cb_output_folder=parent.join("Zip and Project Folder").to_string_lossy().into_owned();}
+                    if !refresh{if let Some(parent)=root.parent(){studio.cb_output_folder=parent.join("Zip and Project Folder").to_string_lossy().into_owned();}}
                     studio.c_builder.intro_folder=package.folder("intro").ok().flatten().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
                     studio.c_builder.intro_assets.clear();
                     // A package's intro is assembled once by ProjectIntro, not the separate video-only intro planner.
@@ -4370,7 +4389,7 @@ fn c_builder_load_input(studio:&mut Studio,path:std::path::PathBuf,folder:bool){
                 }
                 let shared=studio.c_builder.project_package.as_ref().and_then(|p|p.root.as_ref()).and_then(|p|p.parent())
                     .and_then(|parent|c_builder::direct_child_dir_case_insensitive(parent,"clips").ok().flatten());
-                if let Some(shared)=shared.filter(|path|studio.c_builder.assets.is_empty()||std::path::Path::new(&studio.c_builder.folder)!=path.as_path()){
+                if let Some(shared)=shared.filter(|path|refresh||studio.c_builder.assets.is_empty()||std::path::Path::new(&studio.c_builder.folder)!=path.as_path()){
                     c_builder_scan(studio,shared);
                 }
             },

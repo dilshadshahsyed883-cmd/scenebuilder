@@ -227,7 +227,8 @@ impl ProjectPackage {
                 if !ids.insert(id.clone()){return Err(format!("Duplicate section ID: {id}"));}
                 let audio=reference(&narration,str_field(row,"audio")?)?;
                 if !used_audio.insert(audio.clone()){return Err("Section audio is referenced more than once".into());}
-                let transcript=row.get("transcript").map(|_|reference(&narration,str_field(row,"transcript")?)).transpose()?;
+                let transcript=if row.get("transcript").is_some(){Some(reference(&narration,str_field(row,"transcript")?)?)}
+                    else{matching_named_transcript(&audio,&narration_files)?};
                 let script_text=row.get("text").map(|_|str_field(row,"text")).transpose()?;
                 package.add_section(id,audio,transcript,script_text)?;
             }
@@ -297,8 +298,11 @@ impl ProjectPackage {
         for path in paths{self.remember(&path,false)?;}Ok(())
     }
 }
+fn matching_named_transcript(audio:&Path,files:&[PathBuf])->Result<Option<PathBuf>,String>{
+    unique(files.iter().filter(|p|extension(p)=="json"&&p.file_stem().is_some_and(|s|s.to_string_lossy().eq_ignore_ascii_case(&audio.file_stem().unwrap_or_default().to_string_lossy()))).cloned().collect(),"matching transcripts")
+}
 fn matching_transcript(audio:&Path,files:&[PathBuf])->Result<Option<PathBuf>,String>{
-    let exact=unique(files.iter().filter(|p|extension(p)=="json"&&p.file_stem().is_some_and(|s|s.to_string_lossy().eq_ignore_ascii_case(&audio.file_stem().unwrap_or_default().to_string_lossy()))).cloned().collect(),"matching transcripts")?;
+    let exact=matching_named_transcript(audio,files)?;
     if exact.is_some(){return Ok(exact);}
     unique(files.iter().filter(|p|extension(p)=="json").cloned().collect(),"transcripts without an audio filename match")
 }
@@ -425,5 +429,24 @@ mod script_section_tests {
     fn missing_script_text_leaves_manual_selection_available_without_fake_transcript(){
         assert!(script_section_analysis("N1",None,1_000_000).unwrap().is_none());
         assert!(script_section_analysis("N1",Some("   "),1_000_000).is_err());
+    }
+}
+
+#[cfg(test)]
+mod refreshed_transcript_tests {
+    use super::*;
+    #[test]
+    fn refreshing_inventory_discovers_new_section_transcripts_without_using_the_tts_manifest(){
+        let audio=PathBuf::from("Narration/section_001.mp3");
+        let mut files=vec![PathBuf::from("Narration/narration_sections.json")];
+        assert!(matching_named_transcript(&audio,&files).unwrap().is_none());
+        files.push("Narration/SECTION_001.JSON".into());
+        assert_eq!(matching_named_transcript(&audio,&files).unwrap(),Some("Narration/SECTION_001.JSON".into()));
+        files.pop();assert!(matching_named_transcript(&audio,&files).unwrap().is_none());
+    }
+    #[test]
+    fn ambiguous_case_variants_are_reported_instead_of_picking_an_arbitrary_transcript(){
+        let audio=PathBuf::from("section_001.mp3");
+        assert!(matching_named_transcript(&audio,&["section_001.json".into(),"SECTION_001.JSON".into()]).is_err());
     }
 }

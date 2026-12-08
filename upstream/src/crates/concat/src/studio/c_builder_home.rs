@@ -170,6 +170,7 @@ impl Studio {
             "assets": &state.assets, "introAssets": &state.intro_assets,
             "narration": &state.narration, "narrationJson": &state.narration_json, "duration": state.duration,
             "projectRoot":state.project_package.as_ref().and_then(|p|p.root.as_ref()),
+            "selectedProjectFolder":&state.project_folder,
             "sectionSources":state.project_package.as_ref().map(|p|p.sections.iter().map(|s|serde_json::json!({"id":s.id,"audio":s.source.path,"transcript":s.transcript,"offsetUs":s.source.offset_us,"durationUs":s.source.duration_us})).collect::<Vec<_>>()),
             "inputError":state.input_error,
             "profile": &state.profile_json, "projectName": state.effective_name(),
@@ -192,7 +193,7 @@ impl Studio {
         });
         Ok(Reply::Document(serde_json::json!({
             "builderRevision": concat_mcp::production::revision(&fingerprint),
-            "projectRoot":fingerprint["projectRoot"],"sections":fingerprint["sectionSources"],"inputError":state.input_error,
+            "projectRoot":fingerprint["projectRoot"],"selectedProjectFolder":state.project_folder,"sections":fingerprint["sectionSources"],"inputError":state.input_error,
             "busy": state.scanning || state.intro_scanning,
             "generationActive": self.cb_generation_cancel.is_some(),
             "generationStage": &state.generation_stage,

@@ -2623,6 +2623,8 @@ pub struct State {
     /// Optional reusable transcript JSON selected independently of the audio file.
     pub narration_json: String,
     pub project_package: Option<crate::c_builder_package::ProjectPackage>,
+    /// Last chosen project root, retained even if validation fails so Refresh can retry.
+    pub project_folder: String,
     pub input_error: String,
     pub duration: Option<f64>,
     pub status: String,

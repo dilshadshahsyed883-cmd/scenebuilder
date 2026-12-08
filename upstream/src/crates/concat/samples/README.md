@@ -149,3 +149,25 @@ unreadable JSON is not treated as missing, and an explicitly selected missing JS
 still reports an error. Unused supporting media is not scanned when no placement
 instructions exist; merely having a supporting-clips folder cannot make an
 otherwise valid audio-only preview or native generation fail.
+
+## Refresh the selected project folder
+
+Use Refresh beside Media Selection to reload the current project without reopening
+a folder picker. It rereads the root instructions, narration files and durations,
+transcripts, supporting media and placements, intro, and music. The sibling shared
+clips catalogue is refreshed with its existing metadata cache. The work stays on
+background workers and generation is disabled until validation finishes.
+
+Refresh preserves the current project name, output directory, planning controls,
+intro/music settings and manual keyword overrides. It clears stale previews and
+recomputes automatic matching using the new inputs. An explicitly selected main
+JSON is retained if it still exists; if removed, the root is searched again. A
+failed folder load retains the selected root so Refresh can retry after files are
+corrected. The button is disabled until a project folder is selected and while a
+scan/generation or blocked used-media transaction is active.
+
+For section entries without an explicit transcript filename, loading/refreshing
+now discovers an exact same-stem JSON beside the section audio. For example,
+Narration/section_001.json becomes available when refreshing section_001.mp3.
+Unrelated files such as narration_sections.json are not substituted as a section
+transcript. An explicitly declared transcript reference continues to take priority.
