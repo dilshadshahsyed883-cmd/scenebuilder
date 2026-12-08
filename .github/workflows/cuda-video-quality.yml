@@ -37,7 +37,7 @@ jobs:
           python-version: '3.11'
       - name: Compile changed Python modules
         run: python -m compileall -q cloud_render/scenebuilder/hybrid cloud_render/scenebuilder/tests/test_codec.py cloud_render/scenebuilder/tests/test_cuda_scaling.py
-      - name: Test NVENC configuration and CUDA scaling geometry
-        run: python -m unittest cloud_render.scenebuilder.tests.test_codec.CodecValidationTests cloud_render.scenebuilder.tests.test_cuda_scaling.ScalingGeometryTests -v
+      - name: Test NVENC configuration, CUDA scaling geometry and frame-cache regression
+        run: python -m unittest cloud_render.scenebuilder.tests.test_codec.CodecValidationTests cloud_render.scenebuilder.tests.test_cuda_scaling.ScalingGeometryTests cloud_render.scenebuilder.tests.test_cuda_scaling.RenderScalingWiringTests cloud_render.scenebuilder.tests.test_cuda_performance -v
       - name: Run hardware tests when a CUDA device is available
         run: python -m unittest cloud_render.scenebuilder.tests.test_codec.CodecCudaTests cloud_render.scenebuilder.tests.test_cuda_scaling.CudaScalingTests -v

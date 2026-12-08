@@ -1,6 +1,8 @@
 import unittest
+from unittest.mock import patch
 
 from cloud_render.scenebuilder.hybrid.scaling import fit_geometry
+from cloud_render.scenebuilder.hybrid import render
 
 
 class ScalingGeometryTests(unittest.TestCase):
@@ -25,6 +27,14 @@ class ScalingGeometryTests(unittest.TestCase):
                            (True, 1080, 1920, 1080)):
             with self.subTest(dimensions=dimensions), self.assertRaises(ValueError):
                 fit_geometry(*dimensions)
+
+
+class RenderScalingWiringTests(unittest.TestCase):
+    def test_renderer_routes_every_non_native_size_through_cuda_fit_helper(self):
+        marker = object()
+        with patch("cloud_render.scenebuilder.hybrid.render.fit_rgba_to_canvas", return_value=marker) as fit:
+            self.assertIs(render.fitted(marker), marker)
+        fit.assert_called_once_with(marker, render.WIDTH, render.HEIGHT)
 
 
 class CudaScalingTests(unittest.TestCase):
