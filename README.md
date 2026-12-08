@@ -6,7 +6,7 @@ The legacy desktop GPU Config and GPU Render Queue are retired; the native edito
 
 Windows File menu offers **Prepare ZIP Only (Offline)...** (`Ctrl+Q`), with the save dialog defaulting to `Desktop/Scene builder/Projects`. This saves the current project using the same atomic save path, then asks for a local `.zip` destination and displays creation progress and the final file location. No Salad credentials, connection, queue submission, VPS access, or Drive access is needed. Existing destination files and original media are never overwritten or removed. The prepared ZIP can be uploaded manually elsewhere for later GPU rendering.
 
-The upstream editor retains its AGPL-3.0-or-later licence and third-party notices.
+Original independent code is covered by the [Scene Builder permission-only terms](SCENE_BUILDER_LICENSE.md). The upstream editor and covered modifications retain their AGPL-3.0-or-later licence and third-party notices.
 
 ## Source and release map
 
