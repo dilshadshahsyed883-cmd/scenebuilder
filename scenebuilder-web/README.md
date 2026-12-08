@@ -1,20 +1,20 @@
 # SceneBuilder Web
 
 Independent FastAPI application deployed separately on VPS_1. Its existing
-Concat Studio, GPU render receiver, verified MP4 library, Concat Uploader,
-Google Drive integrations, and dashboard live in `scenebuilder-web/` of the private Concat monorepo. The
+Scene Builder Studio, GPU render receiver, verified MP4 library, Scene Builder Uploader,
+Google Drive integrations, and dashboard live in `scenebuilder-web/` of the private Scene Builder monorepo. The
 existing VPS_1 Scene website remains unchanged.
 
 **Authentication decision (2026-11-19): standalone single administrator.**
 Scene SSO is no longer a dependency. No Scene account DB, Scene session,
-SSO issuer or VPS1 PR #774 is needed for Concat Web. Every request uses a
+SSO issuer or VPS1 PR #774 is needed for Scene Builder Web. Every request uses a
 revocable server-side local session; owner-scoped media and queue isolation
 remain mandatory even for the administrator.
 
 ## Product
 
-Top-level navigation: Dashboard, Concat Studio, Admin.
-Concat Studio contains Production, Media, GPU Config, and Concat Uploader
+Top-level navigation: Dashboard, Scene Builder Studio, Admin.
+Scene Builder Studio contains Production, Media, GPU Config, and Scene Builder Uploader
 (Sheets Sync, Channels, Upload Engine and Queue).
 
 The dashboard reads real owner-scoped job and uploader stores, not mock stats.
@@ -25,7 +25,7 @@ global or ownerless data is quarantined; no admin override or silent migration.
 
 **Login link:** [https://concat.scenebuilder.online/auth/login](https://concat.scenebuilder.online/auth/login)
 
-Use the standalone Concat administrator username and password configured on the VPS.
+Use the standalone Scene Builder administrator username and password configured on the VPS.
 Successful login opens [Dashboard](https://concat.scenebuilder.online/dashboard).
 An already signed-in browser also redirects from the login link to Dashboard;
 use a private/incognito window to see the login form without changing that session.
@@ -69,7 +69,7 @@ claiming full external-service readiness.
 
 ## Canonical source of truth (2026-11-22)
 
-**`main` is the sole source of truth for Concat Web.** On 2026-11-22, the complete
+**`main` is the sole source of truth for Scene Builder Web.** On 2026-11-22, the complete
 `integration/personal-release-20261119` history and implementation were
 merged into `main`, preserving the earlier main-only GPU Config cleanup and
 the current Salad idle auto-shutdown feature.
@@ -84,7 +84,7 @@ the current Salad idle auto-shutdown feature.
   `main`; a change to either requires fresh successful Web essential/security CI.
   Never deploy a feature-branch SHA, legacy integration SHA, or floating label.
 - **GitHub Actions is verification only**: no GitHub SSH/Tailscale deployment,
-  service restarts, Nginx cutover or secret provisioning. All Concat Web VPS
+  service restarts, Nginx cutover or secret provisioning. All Scene Builder Web VPS
   staging remains a separate, authorized, manual terminal operation.
 - The existing `deploy/manual-integration-release.sh` filename is retained
   for backwards compatibility, but its **branch verification and clone now
@@ -103,7 +103,7 @@ See [Salad idle auto-shutdown](deploy/SALAD_IDLE_AUTOSTOP.md) for the opt-in
 ## Main-only guarded VPS staging
 
 After both Web GitHub checks pass on a reviewed `main` commit, use its exact
-40-hex SHA (even if unrelated GPU/EXE commits have advanced `main`) in the VPS terminal. This stages only Concat Web's isolated loopback
+40-hex SHA (even if unrelated GPU/EXE commits have advanced `main`) in the VPS terminal. This stages only Scene Builder Web's isolated loopback
 service with a private database/config backup and rollback-aware smoke tests.
 It does **not** modify the public Nginx site, other VPS services or Salad
 GPU image; public HTTPS cutover requires separate checks and authorization.
@@ -125,22 +125,22 @@ credential bootstrap runs only in the VPS terminal.
 
 ## Historical Nginx audit (2026-11-19; reverify before staging)
 
-The 2026-11-19 audit observed a root-owned Concat placeholder
+The 2026-11-19 audit observed a root-owned Scene Builder placeholder
 `/etc/nginx/sites-available/concat-web.conf`, linked from
 `sites-enabled`. Its HTTPS `/healthz` returns a static HTTP 200 and is
-**not** proof that Concat is running. The exact file fingerprint is documented
+**not** proof that Scene Builder is running. The exact file fingerprint is documented
 in `docs/NGINX_ROUTING_AUDIT_20261119.md`.
 
 After an exact-SHA main release is staged and its independent loopback
 health/login/401 gates pass, use only `deploy/nginx-adopt-existing.py`
 with `audit`, then manually `activate <same-SHA>`. The utility backs up
-the existing Concat site and surgically substitutes only the HTTPS
+the existing Scene Builder site and surgically substitutes only the HTTPS
 `location /` with `deploy/nginx-proxy-location.conf`, preserving port-80
 redirects, ACME, certificate config and other sites. It tests Nginx and
-reverts the single Concat file on failed post-cutover checks. It has an explicit
+reverts the single Scene Builder file on failed post-cutover checks. It has an explicit
 `rollback <same-SHA>` operation.
 
 **Do not use** `deploy/nginx-cutover.sh activate` on this VPS: that tool is
-for a new, absent Concat virtual host and intentionally refuses the existing
+for a new, absent Scene Builder virtual host and intentionally refuses the existing
 site. The integration staging archive includes `deploy/` so the existing-site
 adoption utility is present under `/srv/concat-web/current/deploy/`.
