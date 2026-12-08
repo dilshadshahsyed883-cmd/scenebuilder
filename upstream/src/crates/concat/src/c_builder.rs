@@ -1359,10 +1359,11 @@ pub fn add_background_music(
         return Err("Shared background music changed after discovery".into());
     }
     let actual = source.canonicalize().map_err(|e| e.to_string())?;
-    if actual != source || source.file_name().map_or(true,|name| !name.to_string_lossy().eq_ignore_ascii_case("music.mp3"))
-        || source.parent().map_or(true,|folder| !folder.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("music")))
-        || source.parent().and_then(Path::parent).map_or(true,|parent| !parent.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Scene builder"))) {
-        return Err("Background music must remain at Scene builder/music/music.mp3".into());
+    // Shared music and project-package music are both valid sources. The
+    // caller performs source-specific discovery; generation only requires
+    // the exact, non-symlink regular file discovered earlier.
+    if actual != source {
+        return Err("Background music source is no longer at its validated path".into());
     }
     if !audio.duration.is_finite() || audio.duration <= 0.0 {
         return Err("Shared background music has no valid duration".into());
@@ -1424,8 +1425,10 @@ pub fn add_background_music(
         if next <= offset { return Err("Background music repeat cannot advance timeline".into()); }
         let lo = offset / narration_timeline_duration;
         let hi = next / narration_timeline_duration;
+        let music_name = source.file_name().map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty()).unwrap_or_else(|| "Background music".into());
         let mut clip = Clip::blank(format!("c{clip_number}"), BACKGROUND_MUSIC_TRACK_ID,
-            ClipKind::Audio, "music.mp3", intro_duration + offset, duration);
+            ClipKind::Audio, &music_name, intro_duration + offset, duration);
         clip.media_id = media_id.clone();
         clip.volume = settings.normal_volume;
         let mut local = vec![(0.0, gain_at(lo))];
@@ -1973,8 +1976,27 @@ mod tests {
         let path=folder.join("music.mp3");fs::write(&path,b"fixture").unwrap();
         let audio=fixture_audio(&path,20.0);
         let disabled=BackgroundMusicSettings{enabled:false,..BackgroundMusicSettings::default()};
+        fs::remove_file(&path).unwrap();
         assert!(!add_background_music(&mut project,Some(&audio),3.0,10.0,None,disabled).unwrap());
         assert!(project.active().clips.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn project_folder_music_is_accepted_and_keeps_its_original_filename() {
+        let root=std::env::temp_dir().join(format!("c-builder-project-music-{}",random_seed()));
+        let folder=root.join("Cyn").join("Music");
+        fs::create_dir_all(&folder).unwrap();
+        let path=folder.join("ambient.wav");
+        fs::write(&path,b"fixture").unwrap();
+        let audio=fixture_audio(&path,20.0);
+        let mut project=Project::new();
+        assert!(add_background_music(&mut project,Some(&audio),2.0,10.0,None,
+            BackgroundMusicSettings::default()).unwrap());
+        let clip=project.active().clips.iter().find(|clip|clip.track_id==BACKGROUND_MUSIC_TRACK_ID).unwrap();
+        assert_eq!(clip.name,"ambient.wav");
+        assert_eq!(clip.start,2.0);
+        assert_eq!(clip.duration,10.0);
+        assert_eq!(project.extra["cBuilderBackgroundMusic"]["mediaPath"],audio.path);
         fs::remove_dir_all(&root).unwrap();
     }
     #[test]

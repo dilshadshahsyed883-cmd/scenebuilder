@@ -52,6 +52,13 @@ fn unique(mut choices:Vec<PathBuf>,description:&str)->Result<Option<PathBuf>,Str
     if choices.len()>1 {return Err(format!("Multiple {description} found; specify the intended file in the project JSON"));}
     Ok(choices.pop())
 }
+/// Optional music-source errors matter only when the user has enabled music.
+/// A missing source is valid; an ambiguous or invalid source is not.
+pub fn validate_music_source_if_enabled(enabled:bool,source:&Value)->Result<(),String>{
+    if !enabled{return Ok(());}
+    if let Some(error)=source.get("error").and_then(Value::as_str){return Err(error.to_owned());}
+    Ok(())
+}
 fn reference(folder:&Path,name:&str)->Result<PathBuf,String>{
     // References use forward slashes relative to the relevant package subfolder.
     if name.is_empty()||name.contains(['\\',':'])||!Path::new(name).components().all(|c|matches!(c,Component::Normal(_))) {
@@ -320,6 +327,30 @@ mod tests {
     fn scratch()->PathBuf{
         let root=std::env::temp_dir().join(format!("cb-package-{}-{}",std::process::id(),cb::random_seed()));
         fs::create_dir(&root).unwrap();root
+    }
+    #[test]
+    fn optional_music_source_is_non_blocking_when_disabled_and_explicit_when_ambiguous(){
+        let error=json!({"available":false,"error":"Multiple background music files found; specify the intended file in the project JSON"});
+        assert!(validate_music_source_if_enabled(false,&error).is_ok());
+        assert_eq!(validate_music_source_if_enabled(true,&error).unwrap_err(),
+            "Multiple background music files found; specify the intended file in the project JSON");
+        assert!(validate_music_source_if_enabled(true,&json!({"available":false})).is_ok());
+    }
+    #[test]
+    fn project_music_inventory_is_optional_and_rejects_multiple_audio_files(){
+        let root=scratch().canonicalize().unwrap();
+        let mut package=ProjectPackage::empty(Some(root.clone()),"story".into());
+        assert_eq!(package.music_source()["available"],false);
+        let folder=root.join("Music");fs::create_dir(&folder).unwrap();
+        let first=folder.join("ambient.wav");fs::write(&first,b"one").unwrap();
+        assert_eq!(package.music_source()["available"],true);
+        assert_eq!(package.music_source()["path"],first);
+        let second=folder.join("song.mp3");fs::write(&second,b"two").unwrap();
+        let source=package.music_source();
+        assert_eq!(source["available"],false);
+        assert!(source["error"].as_str().unwrap().contains("Multiple background music files"));
+        assert!(package.music().is_err());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn unmatched_multiple_transcripts_require_explicit_pairing(){

@@ -3967,9 +3967,10 @@ pub(crate) fn c_builder_preview_request(studio:&mut Studio,profile_json:&str,ima
             let intro_seconds=project_intro.as_ref().map_or(0.0,c_builder::ProjectIntro::duration);
             let (start,base_end)=c_builder::preview_range_with_project_intro(duration,profile.video_intro_seconds,intro_only,intro_seconds)?;
             let end=if intro_only{base_end}else{base_end+supporting.as_ref().map_or(0.0,|plan|plan.supporting_duration_us() as f64/1e6)};
-            let music=if music_settings.enabled{match package.as_ref().filter(|p|p.root.is_some()){Some(package)=>package.music()?,None=>c_builder_load_shared_music()?}}else{None};
             let current_music=package.as_ref().filter(|p|p.root.is_some()).map(|p|p.music_source()).unwrap_or_else(c_builder_music_source);
+            c_builder_package::validate_music_source_if_enabled(music_settings.enabled,&current_music)?;
             if music_settings.enabled&&current_music!=music_source{return Err("Music changed while preparing preview; preview again".into());}
+            let music=if music_settings.enabled{match package.as_ref().filter(|p|p.root.is_some()){Some(package)=>package.music()?,None=>c_builder_load_shared_music()?}}else{None};
             let mut project=c_builder::build_native_project_with_music(final_shots,std::path::Path::new(&narration),duration,
                 "Preview",Some(&profile),project_intro.as_ref(),supporting.as_ref(),music.as_ref(),music_settings)?;
             if let Some(package)=package.as_ref(){c_builder::apply_narration_sources(&mut project,&package.sources())?;}
@@ -4115,11 +4116,12 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             };
             if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Generation cancelled before saving any project".into());}
             publish_stage("assembly", 1, "Assembling timeline and supporting clips...");
-            let background_music=if music_settings.enabled{match package.as_ref().filter(|p|p.root.is_some()){Some(package)=>package.music()?,None=>c_builder_load_shared_music()?}}else{None};
             let current_music=package.as_ref().filter(|p|p.root.is_some()).map(|p|p.music_source()).unwrap_or_else(c_builder_music_source);
+            c_builder_package::validate_music_source_if_enabled(music_settings.enabled,&current_music)?;
             if music_settings.enabled && current_music!=music_source {
-                return Err("Shared music changed while preparing generation; inspect the builder again".into());
+                return Err("Music changed while preparing generation; inspect the builder again".into());
             }
+            let background_music=if music_settings.enabled{match package.as_ref().filter(|p|p.root.is_some()){Some(package)=>package.music()?,None=>c_builder_load_shared_music()?}}else{None};
             // Resolve the narration's same-stem Supporting clips folder and
             // assemble its placements against the already-planned main visuals.
             let supporting=match package.as_ref().filter(|p|p.root.is_some()){
@@ -4336,8 +4338,9 @@ fn c_builder_load_input_with_mode(studio:&mut Studio,path:std::path::PathBuf,fol
             }else{c_builder_package::ProjectPackage::from_transcript(&path,selected_audio.as_deref())?};
         let alignment=package.analysis.as_ref().filter(|_|!assets.is_empty()).map(|analysis|c_builder_intelligence::match_assets(analysis,&assets));
         let intro=if package.root.is_some(){package.intro(intro_settings)?}else{None};
-        // Ambiguous optional music must fail discovery instead of silently choosing a file.
-        if let Some(error)=package.music_source().get("error").and_then(serde_json::Value::as_str){return Err(error.to_owned());}
+        // Music is optional: project discovery must succeed even when its
+        // Music/ folder is empty or contains multiple candidates. Ambiguity is
+        // reported only if the user enables music for preview/generation.
         Ok::<_,String>((package,alignment,intro))
     },move|studio,_,_,result|{
         studio.c_builder.scanning=false;

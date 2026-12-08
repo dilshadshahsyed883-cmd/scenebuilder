@@ -614,8 +614,9 @@ impl Snapshot {
         let rules_signature=format!("{:x}",Sha256::digest(serde_json::to_vec(&learned).map_err(err)?));
         let intro_settings=c_builder::load_project_intro_settings(&library)?;
         let project_intro=package.intro(intro_settings)?;
+        // Keep inspection independent of optional music. An ambiguous Music/
+        // folder is reported only if music is enabled when generating.
         let music_source=package.music_source();
-        if let Some(error)=music_source.get("error").and_then(Value::as_str){return Err(error.into());}
         let alignment=package.analysis.as_ref().map(|analysis|crate::c_builder_intelligence::match_assets(analysis,&normal.assets));
         let mut state=c_builder::State{assets:normal.assets.clone(),profile_json:package.planning.clone().unwrap_or_default(),
             learned_image_rules:learned.images,learned_video_rules:learned.videos,learned_videos_enabled:learned.videos_enabled,..Default::default()};
@@ -689,8 +690,9 @@ impl Snapshot {
         }
         let music_settings=music_settings.unwrap_or_default().validate()?;
         let current_music=self.package.as_ref().map(|p|p.music_source()).unwrap_or_else(||c_builder::background_music_source(&self.desktop));
-        if current_music!=self.music_source {
-            return Err("Shared music changed; inspect again".into());
+        crate::c_builder_package::validate_music_source_if_enabled(music_settings.enabled,&current_music)?;
+        if music_settings.enabled && current_music!=self.music_source {
+            return Err("Music changed; inspect again".into());
         }
         let (value,hash)=if let Some(package)=self.package.as_ref(){
             package.verify()?;(Value::Null,String::new())
