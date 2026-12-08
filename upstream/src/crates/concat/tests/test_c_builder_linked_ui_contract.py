@@ -20,6 +20,8 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         cls.builder_home = (SRC / "studio/c_builder_home.rs").read_text(encoding="utf-8")
         cls.intelligence = (SRC / "c_builder_intelligence.rs").read_text(encoding="utf-8")
         cls.headless = (SRC / "c_builder_headless.rs").read_text(encoding="utf-8")
+        cls.engine = (SRC / "c_builder.rs").read_text(encoding="utf-8")
+        cls.package = (SRC / "c_builder_package.rs").read_text(encoding="utf-8")
         cls.used = (SRC / "c_builder_used.rs").read_text(encoding="utf-8")
 
     def test_c_builder_remains_home_only_and_keeps_output_actions(self):
@@ -277,7 +279,17 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("self.c_builder.music_settings=previous_music", self.builder_home.replace(" ", ""))
         self.assertIn("c_builder::build_native_project_with_music", self.lib)
         self.assertIn("c_builder::write_native_with_music_and_sidecars", self.headless)
-        self.assertIn("Shared music changed; inspect again", self.headless)
+        self.assertIn("Music changed; inspect again", self.headless)
+
+    def test_optional_music_errors_are_gated_and_project_music_is_supported(self):
+        self.assertIn("validate_music_source_if_enabled(music_settings.enabled,&current_music)?", self.lib)
+        self.assertIn("validate_music_source_if_enabled(music_settings.enabled,&current_music)?", self.headless)
+        self.assertNotIn("Ambiguous optional music must fail discovery", self.lib)
+        self.assertIn("if !settings.enabled { return Ok(false); }", self.engine)
+        self.assertIn("if actual != source", self.engine)
+        self.assertNotIn("Background music must remain at Scene builder/music/music.mp3", self.engine)
+        self.assertIn("fn music_path(&self)", self.package)
+        self.assertIn("Multiple background music files found in project Music/", self.package)
 
     def test_generation_does_not_publish_detailed_plan_preview(self):
         preview_callback = self.lib.split("editor.on_cb_plan_profile(", 1)[1].split("editor.on_cb_preview_toggle(", 1)[0]
