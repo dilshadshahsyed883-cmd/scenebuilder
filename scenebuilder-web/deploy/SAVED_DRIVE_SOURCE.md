@@ -1,6 +1,6 @@
 # Saved Drive source and manual sync
 
-Production's Add Concat Projects section has Save / Edit Drive Link and Sync
+Production's Add Scene Builder Projects section has Save / Edit Drive Link and Sync
 Drive. The popup stores one validated Google Drive folder/ZIP link for the
 verified owner in `config.production_drive_source`. A folder's resource key is
 preserved. Saving does not scan Drive, download files, or start a worker.
