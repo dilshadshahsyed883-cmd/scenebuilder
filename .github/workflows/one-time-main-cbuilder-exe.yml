@@ -11,6 +11,10 @@ on:
       - "upstream/src/crates/concat/ui/workspace/c-builder.slint"
       - "upstream/src/crates/concat/ui/workspace/c-builder-home.slint"
       - "upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py"
+      - "upstream/src/crates/concat/src/c_builder.rs"
+      - "upstream/src/crates/concat/src/c_builder_package.rs"
+      - "upstream/src/crates/concat/src/c_builder_headless.rs"
+      - "upstream/src/crates/concat/src/lib.rs"
       - "upstream/src/crates/concat/ui/inspector/controls.slint"
   workflow_dispatch:
     inputs:
@@ -36,7 +40,7 @@ jobs:
     uses: ./.github/workflows/c-builder-source-check.yml
     with:
       native_only: ${{ github.event_name == 'workflow_dispatch' && inputs.native_test_filter != 'all' }}
-      native_stages: compile,gui
+      native_stages: compile,builder,gui
       full_native_check: true
       targeted_only: false
       ui_test_filter: ${{ github.event_name == 'workflow_dispatch' && inputs.native_test_filter != 'all' && 'skip' || '' }}

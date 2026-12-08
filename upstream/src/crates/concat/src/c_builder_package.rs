@@ -335,10 +335,10 @@ mod tests {
     }
     #[test]
     fn optional_music_source_is_non_blocking_when_disabled_and_explicit_when_ambiguous(){
-        let error=json!({"available":false,"error":"Multiple background music files found; specify the intended file in the project JSON"});
+        let error=json!({"available":false,"error":"Multiple background music files found in project Music/. Keep only one audio file there."});
         assert!(validate_music_source_if_enabled(false,&error).is_ok());
         assert_eq!(validate_music_source_if_enabled(true,&error).unwrap_err(),
-            "Multiple background music files found; specify the intended file in the project JSON");
+            "Multiple background music files found in project Music/. Keep only one audio file there.");
         assert!(validate_music_source_if_enabled(true,&json!({"available":false})).is_ok());
     }
     #[test]
