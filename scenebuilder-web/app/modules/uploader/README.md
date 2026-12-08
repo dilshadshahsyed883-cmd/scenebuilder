@@ -1,7 +1,7 @@
-# Concat Uploader — in-process, owner-scoped reuse
+# Scene Builder Uploader — in-process, owner-scoped reuse
 
 This module shows the real, copied VPS_1 Copyright Uploader (including PR
-#770) in a same-origin frame under the canonical Concat Web sidebar, rather
+#770) in a same-origin frame under the canonical Scene Builder Web sidebar, rather
 than drawing placeholder tabs. Only
 \`/concat-uploader/**\` is exposed. Public entrypoints are Sheets Sync,
 Channels (Channel Manager / Accounts & Tokens), Upload Engine, and Queue.
@@ -14,7 +14,7 @@ Concat-granted Principal *before* any uploader import or request. The adapter
 then invokes the copied FastAPI app **in process**, forwarding the original
 request body and cookie while replacing authentication headers with the
 verified identity. Legacy administrative, Auto V6, setup, global Web OAuth and global settings
-routes are not exposed, even for Concat Web administrators.
+routes are not exposed, even for Scene Builder Web administrators.
 
 The following deployment settings must be supplied by the integrator and
 cannot be committed as credentials:
@@ -43,4 +43,4 @@ initialization. ASGI shutdown stops the worker. Queues start paused and require
 manual Start Queue, even after a restart; YouTube uploads preserve resumability,
 verified cleanup, owner+channel duplicate detection and per-channel OAuth.
 
-**Integrated media contract:** The new Concat Web database is isolated by a verified owner SHA-256 directory, so the original files schema has no owner_username. The handoff validates the exact owner directory and checks the MP4 SHA before private staging. Legacy single-DB sources are always quarantined and cannot be used as a fallback, even if they contain owner_username. Upstream Scene SSO issue #772 and real OAuth/Salad/YouTube acceptance remain release blockers.
+**Integrated media contract:** The new Scene Builder Web database is isolated by a verified owner SHA-256 directory, so the original files schema has no owner_username. The handoff validates the exact owner directory and checks the MP4 SHA before private staging. Legacy single-DB sources are always quarantined and cannot be used as a fallback, even if they contain owner_username. Upstream Scene SSO issue #772 and real OAuth/Salad/YouTube acceptance remain release blockers.
