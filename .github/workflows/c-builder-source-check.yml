@@ -263,6 +263,12 @@ jobs:
                   "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat-project --lib --locked -j 2 dedicated_intro_pool_isolated_from_body_even_with_same_keyword',
               },
               {
+                  "stage": "builder", "filter": "builder-music",
+                  "name": "C Builder optional music source and timeline tests",
+                  "working_directory": "upstream/src",
+                  "command": 'python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test -p concat --lib --locked -j 2 music',
+              },
+              {
                   "stage": "builder", "filter": "builder-core",
                   "name": "C Builder core tests",
                   "working_directory": "upstream/src",

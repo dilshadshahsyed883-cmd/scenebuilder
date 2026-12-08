@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/one-time-main-cbuilder-exe.yml"
+      - ".github/workflows/c-builder-source-check.yml"
       - "upstream/src/crates/concat/ui/workspace/c-builder.slint"
       - "upstream/src/crates/concat/ui/workspace/c-builder-home.slint"
       - "upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py"
