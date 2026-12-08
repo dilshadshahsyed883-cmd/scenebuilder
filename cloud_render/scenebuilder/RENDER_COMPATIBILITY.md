@@ -1,11 +1,11 @@
-# Concat EXE ↔ Salad GPU render compatibility contract
+# Scene Builder EXE ↔ Salad GPU render compatibility contract
 
 **Owner:** `dilshadshahsyed883-cmd/scenebuilder` (desktop packaging and Salad worker).
 **VPS_1 role:** authenticated, bounded ZIP relay and persistent queue only; no video-feature gatekeeping.
 
 ## Explicit versioned handshake
 
-The Windows Concat GPU client authenticates to the worker and checks
+The Windows Scene Builder GPU client authenticates to the worker and checks
 `GET /api/capabilities` for supported worker API/bundle/render modes, plus:
 
 ```json
@@ -13,7 +13,7 @@ The Windows Concat GPU client authenticates to the worker and checks
 ```
 
 `Prepare ZIP Only` / `Send to GPU` write the same render contract into
-`bundle.json`. The Concat worker validates any declared render contract
+`bundle.json`. The Scene Builder worker validates any declared render contract
 during package restore and rejects unknown or mismatched identifiers/versions.
 The offline Python packer writes the same value.
 The ID is case-sensitive and the version is an integer; null, boolean, string
@@ -44,7 +44,7 @@ VPS_1 must retain:
 - resumable chunks with SHA-256 and idempotent worker job identity;
 - queue persistence/offline retry and verified MP4 download/Drive delivery.
 
-VPS_1 does **not** call Concat `POST /api/validate` before uploading, does
+VPS_1 does **not** call Scene Builder `POST /api/validate` before uploading, does
 not decide whether PNG/JPEG, transitions, effects or captions are renderable,
 and does not invent renderer feature flags. The worker owns final validation
 and communicates its real failed/rendered status.
