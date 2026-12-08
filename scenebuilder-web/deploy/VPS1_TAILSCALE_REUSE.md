@@ -4,7 +4,7 @@
 
 ---
 
-# Concat Web — reuse VPS_1 Tailscale/SSH deployment (2026-11-18)
+# Scene Builder Web — reuse VPS_1 Tailscale/SSH deployment (2026-11-18)
 
 ## Architecture
 
@@ -13,7 +13,7 @@
 `vps1deploy` SSH key and **pinned** Tailscale host key → a **new separate
 root-owned** `/usr/local/sbin/concat-web-deploy` helper → private
 `concat-web.service` on `127.0.0.1:18873` → Concat-only health/401 checks
-and rollback. No Concat deploy uses the VPS_1 production deploy helper, changes
+and rollback. No Scene Builder deploy uses the VPS_1 production deploy helper, changes
 Nginx, or restarts Scene, Drive Bridge, Salad, or OAuth.
 
 This deliberately reuses the **transport/identity**, NOT existing VPS_1
@@ -56,7 +56,7 @@ inspecting the existing VPS host; use the reviewed source from
 `scenebuilder-web/main`, never arbitrary branch code.
 
 - Confirm `127.0.0.1:18873` is unused and that current Nginx/Scene services
-  are healthy; snapshot the existing Concat placeholder config.
+  are healthy; snapshot the existing Scene Builder placeholder config.
 - Set up dedicated `concatweb` system user and state:
   `/var/lib/concat-web` (0700, owned by concatweb),
   `/var/lib/concat-web/uploader` (0700, owned by concatweb),
@@ -64,7 +64,7 @@ inspecting the existing VPS host; use the reviewed source from
   `/etc/concat-web` (0700, root-owned).
 - Install `deploy/concat-web.service` as
   `/etc/systemd/system/concat-web.service`. Keep it stopped before first
-  release; run `systemctl daemon-reload`. Only the Concat unit is managed.
+  release; run `systemctl daemon-reload`. Only the Scene Builder unit is managed.
 - Install the *reviewed* `deploy/guarded-release.sh` as root-owned
   `/usr/local/sbin/concat-web-deploy` (0750). It **must not** be a symlink.
   The release runner calls only this installed executable. No
@@ -83,12 +83,12 @@ inspecting the existing VPS host; use the reviewed source from
 - Live Scene issuer from VPS1 PR #773 **must actually be deployed**, with
   `concat_sso_sessions` initialized. Grant `concatweb` the minimum
   read-only access to the **live** Scene SQLite `users` and
-  `concat_sso_sessions` tables and any necessary WAL visibility. Concat
+  `concat_sso_sessions` tables and any necessary WAL visibility. Scene Builder
   must never get Scene DB write access, and Scene must retain ownership of
   its database. Review directory traversal and ACLs individually.
 - Install Python 3.12, `python3-venv`, Python pip, OpenSSH client/server,
   `flock`, `nginx`, `curl`. Verify host-installed Nginx config with
-  `nginx -t` but **do not** activate Concat proxy yet.
+  `nginx -t` but **do not** activate Scene Builder proxy yet.
 
 Example one-time setup (after checking no existing conflicting paths/users):
 
@@ -107,7 +107,7 @@ setup; do not copy template secrets literally.
 
 ## Execution and acceptance
 
-- **Preflight:** GitHub Actions → Concat Web guarded Tailscale release →
+- **Preflight:** GitHub Actions → Scene Builder Web guarded Tailscale release →
   Run workflow on `main`, action `preflight`, enter exact `main` SHA.
   This runs all tests, joins the tailnet, verifies pinned SSH key and
   root-owned host helper, checks the live SSO schema as `concatweb`, and
@@ -116,7 +116,7 @@ setup; do not copy template secrets literally.
   and controlled operator review. Dispatch `deploy` with exact SHA. The
   helper verifies SHA-256 of the uploaded archive, extracts only safe
   files, installs an isolated Python environment and atomically selects the
-  release. On failure it restores the previous Concat symlink/unit.
+  release. On failure it restores the previous Scene Builder symlink/unit.
   `/var/lib/concat-web` persists; VPS1/Scene services and Nginx never change.
 - **Auto deploy:** only when both variables are true, authorized
   `main` pushes perform **the same CI + host checks before** Concat-only
@@ -124,7 +124,7 @@ setup; do not copy template secrets literally.
   Note this auto deploy is **not** automatic public cutover.
 - **Public cutover remains separate:** after two-user/admin HTTPS SSO,
   CSRF, role/grant revocation, ownerless quarantine, and controlled
-  Salad → verified MP4 → Concat Uploader acceptance, manually review a
+  Salad → verified MP4 → Scene Builder Uploader acceptance, manually review a
   *Concat-only* Nginx/TLS change, including ticket/state query-log
   redaction, back up its config, run `nginx -t`, and preserve
   `app.scenebuilder.online` unmodified.
