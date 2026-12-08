@@ -1,4 +1,4 @@
-# Concat metadata sheet — basic explicit title/description sync
+# Scene Builder metadata sheet — basic explicit title/description sync
 
 ## Approved workflow
 
@@ -9,7 +9,7 @@
    | --- | --- | --- |
    | u1 | Example title | Example description |
 
-3. On Upload Engine, choose a completed available video from **Concat Media**. Selection only fills the video URL; it does not fetch or overwrite metadata.
+3. On Upload Engine, choose a completed available video from **Scene Builder Media**. Selection only fills the video URL; it does not fetch or overwrite metadata.
 4. Press **Sync Sheet** beside Video Metadata. The server resolves the selected owner's real media name and reads the configured sheet using the existing first-tab CSV reader. `u1` matches `u1.mp4`, ignoring case and surrounding whitespace. There is no fuzzy, prefix or row-order matching.
 5. Exactly one matching row fills **only Title and Description**. Explicit sync replaces those two fields, which remain manually editable. It preserves other upload fields and does not add a queue item or start an upload. New metadata applies only to the form being edited, never an existing queued upload.
 
