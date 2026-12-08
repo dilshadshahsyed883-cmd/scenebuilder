@@ -1,9 +1,9 @@
-# The Concat sound library
+# The Scene Builder sound library
 
-The Library's **Audio** page has a **Concat** shelf of built-in sounds and
+The Library's **Audio** page has a **Scene Builder** shelf of built-in sounds and
 music (#60). Nothing ships inside the app: the shelf reads a manifest from
 the [`concatapp/assets`](https://github.com/concatapp/assets) repository the
-first time someone asks for it (a "Load Concat sounds" button, never at
+first time someone asks for it (a "Load Scene Builder sounds" button, never at
 startup), and each sound is downloaded the first time it is played or used,
 then checked against its SHA-256 and kept in the app's cache.
 
