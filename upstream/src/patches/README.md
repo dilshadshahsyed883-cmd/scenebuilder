@@ -57,7 +57,7 @@ slower everywhere else (#388). One change, marked `Concat:` in `build.rs`:
   x86_64 Windows and Linux bundles. Unset, the build is the published one.
 
 And the copy is smaller than the published crate: ggml's GPU backends that
-no build of Concat compiles (CANN, CUDA, Hexagon, HIP, MUSA, OpenCL, RPC,
+no build of Scene Builder compiles (CANN, CUDA, Hexagon, HIP, MUSA, OpenCL, RPC,
 SYCL, Vulkan, WebGPU, zDNN, ZenDNN) are left out of
 `whisper.cpp/ggml/src`, so the crate's `cuda`, `hipblas`, `vulkan` and
 `intel-sycl` features no longer build. CMake only enters a backend's folder
