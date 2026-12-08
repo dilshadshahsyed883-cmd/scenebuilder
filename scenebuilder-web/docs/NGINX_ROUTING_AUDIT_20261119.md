@@ -1,4 +1,4 @@
-# Concat Web Nginx HTTPS routing — 2026-11-19
+# Scene Builder Web Nginx HTTPS routing — 2026-11-19
 
 **Status:** GitHub source prepared for review; **VPS routing NOT activated**.
 **Source branch:** `integration/personal-release-20261119` (NOT `main`).
@@ -31,7 +31,7 @@ The cutover script only creates:
 
 It tests `nginx -t` before and after; only **reloads Nginx**, never restarts
 VPS1/Scene/Concat services. If activation fails it removes the newly created
-Concat site, validates config and reloads again. An explicit rollback removes
+Scene Builder site, validates config and reloads again. An explicit rollback removes
 only the checksum-verified Concat-managed site, never other virtual hosts.
 If existing paths, route or drift conflict, it fails without overwriting them.
 
@@ -41,10 +41,10 @@ If existing paths, route or drift conflict, it fails without overwriting them.
 
 1. `concat.scenebuilder.online` public DNS A/AAAA/Cloudflare origin relationship
 2. Existing Nginx includes `/etc/nginx/sites-enabled/*` and has no conflicting
-   Concat server-name block (not to be overwritten)
+   Scene Builder server-name block (not to be overwritten)
 3. Trusted certificate/fullchain and matching private key available on VPS
    **for this exact hostname**; cert issuance is outside this script
-4. Concat service is deployed from an **exact, CI-verified integration SHA**
+4. Scene Builder service is deployed from an **exact, CI-verified integration SHA**
    at `/srv/concat-web/releases/<SHA>`, bound only to `127.0.0.1:18873`;
    `/healthz` works and `/dashboard` denies anonymous access
 5. Current `app.scenebuilder.online` is healthy and remains unchanged after cutover
@@ -93,7 +93,7 @@ credentials, TLS private-key contents, full Nginx configs, or OAuth tokens.
 It does not install packages, request a certificate, modify routes or reload
 services. Paste its sanitized output into the same PR audit trail.
 
-## Manual activation only AFTER a successful guarded Concat loopback stage
+## Manual activation only AFTER a successful guarded Scene Builder loopback stage
 
 With an exact successful, reviewed integration SHA (`SHA`) and known
 certificate/key paths verified on VPS, run the **pinned release's own script**:
@@ -147,20 +147,20 @@ CHANGES=NONE
 **Verified facts and limits:**
 - `nginx -t` passed.
 - An active `nginx -T` server_name line contains `concat.scenebuilder.online`. It does **not** establish which config file, proxy target, or HTTP/HTTPS blocks are configured.
-- DNS lookup resolved the Concat hostname to IPv4 `137.74.162.143`. This is resolver evidence, **not** proof that external HTTPS reaches the correct service.
-- A Concat Let's Encrypt `fullchain.pem` pathname was found. This does **not** prove matching key, valid dates, hostname, trusted chain, or live TLS termination.
-- Loopback `http://127.0.0.1:18873/healthz` returned curl HTTP `000` (no HTTP response; service unavailability vs connection details not yet proven). Do not claim Concat is deployed or healthy.
+- DNS lookup resolved the Scene Builder hostname to IPv4 `137.74.162.143`. This is resolver evidence, **not** proof that external HTTPS reaches the correct service.
+- A Scene Builder Let's Encrypt `fullchain.pem` pathname was found. This does **not** prove matching key, valid dates, hostname, trusted chain, or live TLS termination.
+- Loopback `http://127.0.0.1:18873/healthz` returned curl HTTP `000` (no HTTP response; service unavailability vs connection details not yet proven). Do not claim Scene Builder is deployed or healthy.
 - Existing `https://app.scenebuilder.online/` returned HTTP `303`: a redirect, not an outage indicator. No changes were made.
 
 ### Release gate: public Nginx activation BLOCKED
 
-The newly prepared `deploy/nginx-cutover.sh activate` intentionally requires the Concat virtual host to be *absent*. Because a Concat server_name **already exists**, it will intentionally **fail closed** with the existing-route conflict gate. **Do not invoke activate, overwrite the existing route, add a duplicate `server_name`, remove or rename an unverified Nginx file, request a replacement certificate, or reload Nginx** on the strength of the current audit.
+The newly prepared `deploy/nginx-cutover.sh activate` intentionally requires the Scene Builder virtual host to be *absent*. Because a Scene Builder server_name **already exists**, it will intentionally **fail closed** with the existing-route conflict gate. **Do not invoke activate, overwrite the existing route, add a duplicate `server_name`, remove or rename an unverified Nginx file, request a replacement certificate, or reload Nginx** on the strength of the current audit.
 
-**Next safe action:** Read-only inspection of the currently loaded Concat-related server block's file path, `listen`, `server_name`, `proxy_pass`, certificate path (not key contents), and any duplicate/other host ownership. Also inspect `systemctl show concat-web.service` load and active state, active Concat release symlink, local `ss -ltn` for port 18873, and actual cert validity/hostname. Never print private env, TLS private-key contents, passwords, authorization headers, OAuth tokens or entire `nginx -T` output.
+**Next safe action:** Read-only inspection of the currently loaded Concat-related server block's file path, `listen`, `server_name`, `proxy_pass`, certificate path (not key contents), and any duplicate/other host ownership. Also inspect `systemctl show concat-web.service` load and active state, active Scene Builder release symlink, local `ss -ltn` for port 18873, and actual cert validity/hostname. Never print private env, TLS private-key contents, passwords, authorization headers, OAuth tokens or entire `nginx -T` output.
 
-After the evidence identifies who owns the existing Concat route, create a **separate guarded adoption path** for an existing Concat-only configuration if appropriate, preserving a byte-for-byte backup, syntax validation and reliable rollback. Do not treat the existing vhost as owned by the newly introduced script without that verification. Deploy the exact CI-passing integration SHA to loopback and verify health + anonymous denial **before** public cutover.
+After the evidence identifies who owns the existing Scene Builder route, create a **separate guarded adoption path** for an existing Concat-only configuration if appropriate, preserving a byte-for-byte backup, syntax validation and reliable rollback. Do not treat the existing vhost as owned by the newly introduced script without that verification. Deploy the exact CI-passing integration SHA to loopback and verify health + anonymous denial **before** public cutover.
 
-**Current status:** Nginx syntax passed and route/DNS/cert *paths* discovered; Concat application and public routing readiness still unverified. No VPS changes by this audit.
+**Current status:** Nginx syntax passed and route/DNS/cert *paths* discovered; Scene Builder application and public routing readiness still unverified. No VPS changes by this audit.
 
 
 ## Live Nginx block, service and certificate audit — 2026-11-19 (operator supplied)
@@ -191,13 +191,13 @@ CERT_VALID_NEXT_7_DAYS=YES
 CHANGES=NONE
 ```
 
-**Interpretation:** This VPS already has Concat-specific HTTP and HTTPS server blocks in `/etc/nginx/sites-enabled/concat-web.conf`, and a currently valid, hostname-matching Concat certificate (as checked by OpenSSL). The systemd unit is installed for `concatweb` but **inactive**; there is **no selected Concat release and no listener on 18873**. This explains the earlier loopback HTTP `000`. The existing Concat block audit did **not display any `proxy_pass`**, so whether the active HTTPS route forwards to 18873 remains **unverified**. Source-file includes, return/error directives, or a placeholder route could account for this.
+**Interpretation:** This VPS already has Concat-specific HTTP and HTTPS server blocks in `/etc/nginx/sites-enabled/concat-web.conf`, and a currently valid, hostname-matching Scene Builder certificate (as checked by OpenSSL). The systemd unit is installed for `concatweb` but **inactive**; there is **no selected Scene Builder release and no listener on 18873**. This explains the earlier loopback HTTP `000`. The existing Scene Builder block audit did **not display any `proxy_pass`**, so whether the active HTTPS route forwards to 18873 remains **unverified**. Source-file includes, return/error directives, or a placeholder route could account for this.
 
-**Updated release decision:** Prefer **reusing the existing Nginx Concat vhost** rather than creating a duplicate. The new-site-only `deploy/nginx-cutover.sh activate` must **NOT** be run because it deliberately rejects existing Concat configurations. Before any Nginx edit, inspect the exact owned site file's symlink destination, mode, directives, included snippets, and existing vhost's handling of `/healthz` (redacting credentials and key contents). Then decide whether the route is already suitable or whether to implement a *separate, guarded, byte-for-byte backed-up, Concat-only adoption/patch/rollback* path. Never overwrite unknown nginx content.
+**Updated release decision:** Prefer **reusing the existing Nginx Scene Builder vhost** rather than creating a duplicate. The new-site-only `deploy/nginx-cutover.sh activate` must **NOT** be run because it deliberately rejects existing Scene Builder configurations. Before any Nginx edit, inspect the exact owned site file's symlink destination, mode, directives, included snippets, and existing vhost's handling of `/healthz` (redacting credentials and key contents). Then decide whether the route is already suitable or whether to implement a *separate, guarded, byte-for-byte backed-up, Concat-only adoption/patch/rollback* path. Never overwrite unknown nginx content.
 
-**Immediate dependency:** Stage the exact newly CI-verified integration SHA (which may change as audit docs are committed) with the existing Concat-only manual terminal helper, then confirm loopback `/healthz` and anonymous `/dashboard=401` before public route activation. Merely having a TLS vhost and certificate is not proof of a working Concat Web deployment.
+**Immediate dependency:** Stage the exact newly CI-verified integration SHA (which may change as audit docs are committed) with the existing Concat-only manual terminal helper, then confirm loopback `/healthz` and anonymous `/dashboard=401` before public route activation. Merely having a TLS vhost and certificate is not proof of a working Scene Builder Web deployment.
 
-No VPS changes were made by this read-only audit. Existing VPS1 website, Scene, Drive Bridge, Salad and other services remain outside Concat deployment scope.
+No VPS changes were made by this read-only audit. Existing VPS1 website, Scene, Drive Bridge, Salad and other services remain outside Scene Builder deployment scope.
 
 
 ## Additional live existing-route audit — 2026-11-19 (operator supplied)
@@ -218,18 +218,18 @@ CONCAT_HTTPS_HTTP=200
 CHANGES=NONE
 ```
 
-**Interpretation:** The enabled Concat route resolves to the root-owned, mode-0644 file `/etc/nginx/sites-available/concat-web.conf`. A line-oriented inspection of that exact file found two location blocks, a `301` return and **zero literal `proxy_pass` and `include` directives**. An HTTPS request using `--resolve concat.scenebuilder.online:443:127.0.0.1` to `/healthz` returned HTTP `200` even though the preceding live audit showed Concat service inactive, release unselected, and no listener on `18873`.
+**Interpretation:** The enabled Scene Builder route resolves to the root-owned, mode-0644 file `/etc/nginx/sites-available/concat-web.conf`. A line-oriented inspection of that exact file found two location blocks, a `301` return and **zero literal `proxy_pass` and `include` directives**. An HTTPS request using `--resolve concat.scenebuilder.online:443:127.0.0.1` to `/healthz` returned HTTP `200` even though the preceding live audit showed Scene Builder service inactive, release unselected, and no listener on `18873`.
 
-Consequently, this `200` **cannot be accepted as Concat application's `/healthz` proof**. The actual body, response provenance and other possible response directives (e.g. `return`, `root`, `try_files`, `alias`, `fastcgi_pass`) were not examined. Do not infer a live application from status alone. Do not alter the existing vhost until its behavior and file checksum are established.
+Consequently, this `200` **cannot be accepted as Scene Builder application's `/healthz` proof**. The actual body, response provenance and other possible response directives (e.g. `return`, `root`, `try_files`, `alias`, `fastcgi_pass`) were not examined. Do not infer a live application from status alone. Do not alter the existing vhost until its behavior and file checksum are established.
 
-**Nginx reuse strategy:** The source template's new-site-only `activate` operation is inapplicable to this existing site and must not be run. First stage the exact CI-passing integration SHA privately and verify its own loopback health and anonymous-denial. Separately audit the existing Concat vhost's safe routing directives and checksum, then implement guarded *existing-site adoption* only if needed: exact-site backup, hash-checked ownership, no symlinks outside known Concat site path, `nginx -t` and reload, HTTPS body/401 verification, Scene site's unchanged response, and restore-on-failure. The authorization to replace the existing vhost must be explicit, not assumed from an HTTP `200`.
+**Nginx reuse strategy:** The source template's new-site-only `activate` operation is inapplicable to this existing site and must not be run. First stage the exact CI-passing integration SHA privately and verify its own loopback health and anonymous-denial. Separately audit the existing Scene Builder vhost's safe routing directives and checksum, then implement guarded *existing-site adoption* only if needed: exact-site backup, hash-checked ownership, no symlinks outside known Scene Builder site path, `nginx -t` and reload, HTTPS body/401 verification, Scene site's unchanged response, and restore-on-failure. The authorization to replace the existing vhost must be explicit, not assumed from an HTTP `200`.
 
-No VPS changes were performed by this read-only command. No public Nginx reload, cutover, or Concat deployment has occurred as a result of this audit.
+No VPS changes were performed by this read-only command. No public Nginx reload, cutover, or Scene Builder deployment has occurred as a result of this audit.
 
 
 ## Confirmed placeholder static-site identity — 2026-11-19
 
-Operator ran a read-only audit of the existing enabled Concat Nginx site file
+Operator ran a read-only audit of the existing enabled Scene Builder Nginx site file
 `/etc/nginx/sites-available/concat-web.conf`:
 
 ```text
@@ -245,7 +245,7 @@ CONCAT_APP_HEALTH_BODY= NO
 CHANGES=NONE
 ```
 
-**Confirmed:** Existing Concat Nginx route is a static/placeholder response, **not the running application**; `/healthz` returned 200 but its JSON did not contain `{"service":"concat-web"}`. This is consistent with two `root`, two `try_files`, zero `proxy_pass` and zero `include` directives in the inspected Concat-only site. Actual Nginx syntax/contents were not displayed; do not assert more detail.
+**Confirmed:** Existing Scene Builder Nginx route is a static/placeholder response, **not the running application**; `/healthz` returned 200 but its JSON did not contain `{"service":"concat-web"}`. This is consistent with two `root`, two `try_files`, zero `proxy_pass` and zero `include` directives in the inspected Concat-only site. Actual Nginx syntax/contents were not displayed; do not assert more detail.
 
 **Adoption safety anchor:** Existing Concat-only file's exact SHA-256 is
 `d0371b9ec8296a2e57dafafc2b7dda8268d70d23c0b657f5f46ea35e2c1819e5`.
@@ -256,12 +256,12 @@ drift, duplicated server_name/other host conflicts, or a missing backup, and
 roll back on `nginx -t`, reload, HTTPS response identity, anonymous denial or
 existing Scene site status failures.
 
-**No VPS config changes occurred.** No Concat service is running yet (as of
+**No VPS config changes occurred.** No Scene Builder service is running yet (as of
 the preceding live service audit), and no live external Salad/Drive/YouTube
 workflow has been proven.
 
 
-## Implemented guarded adoption of existing Concat static placeholder — 2026-11-19
+## Implemented guarded adoption of existing Scene Builder static placeholder — 2026-11-19
 
 The exact static-site fingerprint above enabled a safer approach than full
 replacement: `deploy/nginx-adopt-existing.py` now surgically changes **only**
@@ -285,7 +285,7 @@ or whose ownership, enabled symlink, server names or location layout deviate.
 4. Explicitly execute the integration release's code via the local VPS terminal,
    never from GitHub Actions.
 
-**Manual read-only verification after Concat loopback stage:**
+**Manual read-only verification after Scene Builder loopback stage:**
 
 ```bash
 sudo python3 /srv/concat-web/current/deploy/nginx-adopt-existing.py audit
@@ -314,10 +314,10 @@ sudo python3 /srv/concat-web/current/deploy/nginx-adopt-existing.py rollback "$S
 ```
 
 Rollback refuses out-of-band changes to the modified file and restores only
-the backed-up Concat site; a pre-existing Nginx site is never deleted.
+the backed-up Scene Builder site; a pre-existing Nginx site is never deleted.
 
 **Note:** The separate `deploy/nginx-cutover.sh activate` is for a *new*,
-absent Concat vhost only. Never run it on this VPS because the Concat site
+absent Scene Builder vhost only. Never run it on this VPS because the Scene Builder site
 already exists. `deploy/manual-integration-release.sh` now includes
 `deploy/` in the exact-SHA staged archive so the Nginx tools are actually
 available on-host.
