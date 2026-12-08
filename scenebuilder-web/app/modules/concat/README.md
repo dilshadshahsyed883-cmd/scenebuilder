@@ -1,4 +1,4 @@
-# Concat Studio — independent, owner-scoped Cloud Render
+# Scene Builder Studio — independent, owner-scoped Cloud Render
 
 Copied VPS_1 Cloud Render engine source is in `engine/cloud_render.py` and
 `engine/cloud_render_production.py`, from `reused/scene/part01` at the
@@ -6,12 +6,12 @@ foundation baseline. The original source and reference tests are retained.
 
 ## Runtime
 
-The existing Concat Web `app/main.py` includes this router. The browser uses
+The existing Scene Builder Web `app/main.py` includes this router. The browser uses
 `/concat/production`, `/concat/media` and `/concat/gpu-config`. The original
 `/api/cloud-render/**` endpoints, receiver contract and Copy Video Link route
 are preserved. GET aliases are also available under `/api/v1/concat/**`.
 
-`current_principal` must be supplied by Concat Web's **verified standalone
+`current_principal` must be supplied by Scene Builder Web's **verified standalone
 local-admin session**, not Scene SSO. No identity headers or query/body owner
 values are trusted. UI mutations require a strict same-site CSRF cookie and
 matching custom header. The worker callback instead validates the owner's
