@@ -6,7 +6,7 @@ YouTube increased the Data API `thumbnails.set` maximum from 2 MB to 50 MB
 on September 14, 2026 (official API reference:
 https://developers.google.com/youtube/data/reference/rest/v3/thumbnails/set ).
 
-Concat Web already admitted thumbnails up to 50 MB using
+Scene Builder Web already admitted thumbnails up to 50 MB using
 `desktop_core.modules.thumbnail_limits.MAX_THUMBNAIL_BYTES`.
 However the pinned `google-api-python-client==2.137.0` uses a bundled YouTube
 discovery document when `build("youtube", "v3", cache_discovery=False)`
@@ -23,7 +23,7 @@ the YouTube service, before the dynamic `thumbnails()` resource is generated.
 It leaves the normal offline/static discovery, OAuth, proxy settings and all
 other YouTube method descriptors untouched. Fail closed if the discovery
 structure changes unexpectedly. This covers both the normal upload pipeline
-and the Concat thumbnail-library cleanup/recovery path using this service.
+and the Scene Builder thumbnail-library cleanup/recovery path using this service.
 
 Regression tests recreate the old 2 MB client-side rejection, verify that a
 request for a thumbnail just above 2 MB and at 50 MB can be constructed,
