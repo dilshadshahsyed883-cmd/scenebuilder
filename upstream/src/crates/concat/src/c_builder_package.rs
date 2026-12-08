@@ -153,15 +153,20 @@ impl ProjectPackage {
     pub fn folder(&self,name:&str)->Result<Option<PathBuf>,String>{
         self.root.as_ref().map(|root|cb::direct_child_dir_case_insensitive(root,name)).transpose().map(Option::flatten)
     }
+    fn music_path(&self)->Result<Option<PathBuf>,String>{
+        let Some(folder)=self.folder("Music")? else{return Ok(None);};
+        let choices=files(&folder)?.into_iter().filter(|path|is_audio(path)).collect::<Vec<_>>();
+        if choices.len()>1 {
+            return Err("Multiple background music files found in project Music/. Keep only one audio file there.".into());
+        }
+        Ok(choices.into_iter().next())
+    }
     pub fn music(&self)->Result<Option<cb::IntroAudio>,String>{
-        let Some(folder)=self.folder("Music")? else {return Ok(None);};
-        let path=unique(files(&folder)?.into_iter().filter(|p|is_audio(p)).collect(),"background music files")?;
-        path.map(|path|cb::probe_intro_audio(&path)).transpose()
+        self.music_path()?.map(|path|cb::probe_intro_audio(&path)).transpose()
     }
     pub fn music_source(&self)->Value{
         let inspect=||->Result<Value,String>{
-            let Some(folder)=self.folder("Music")? else{return Ok(json!({"available":false}));};
-            let Some(path)=unique(files(&folder)?.into_iter().filter(|p|is_audio(p)).collect(),"background music files")? else{return Ok(json!({"available":false}));};
+            let Some(path)=self.music_path()? else{return Ok(json!({"available":false}));};
             let (size,modified)=stamp(&path)?;Ok(json!({"available":true,"path":path,"size":size,"modifiedNs":modified}))
         };
         inspect().unwrap_or_else(|error|json!({"available":false,"error":error}))
@@ -344,11 +349,11 @@ mod tests {
         let folder=root.join("Music");fs::create_dir(&folder).unwrap();
         let first=folder.join("ambient.wav");fs::write(&first,b"one").unwrap();
         assert_eq!(package.music_source()["available"],true);
-        assert_eq!(package.music_source()["path"],first);
+        assert_eq!(package.music_source()["path"].as_str(),Some(first.to_str().unwrap()));
         let second=folder.join("song.mp3");fs::write(&second,b"two").unwrap();
         let source=package.music_source();
         assert_eq!(source["available"],false);
-        assert!(source["error"].as_str().unwrap().contains("Multiple background music files"));
+        assert_eq!(source["error"].as_str(),Some("Multiple background music files found in project Music/. Keep only one audio file there."));
         assert!(package.music().is_err());
         fs::remove_dir_all(root).unwrap();
     }
