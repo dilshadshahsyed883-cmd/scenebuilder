@@ -1,4 +1,4 @@
-# Physics Motion — Concat Desktop / Salad GPU
+# Physics Motion — Scene Builder Desktop / Salad GPU
 
 ## Engineering scope
 
