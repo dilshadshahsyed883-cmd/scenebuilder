@@ -12,6 +12,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
     def setUpClass(cls):
         cls.home = (UI / "workspace/c-builder-home.slint").read_text(encoding="utf-8")
         cls.pane = (UI / "workspace/c-builder.slint").read_text(encoding="utf-8")
+        cls.primitives = (UI / "primitives/modal.slint").read_text(encoding="utf-8")
         cls.selection = (UI / "workspace/c-builder-selection.slint").read_text(encoding="utf-8")
         cls.editor = (UI / "editor.slint").read_text(encoding="utf-8")
         cls.studio = (SRC / "studio.rs").read_text(encoding="utf-8")
@@ -294,6 +295,18 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertIn("finish_all_libraries", generate)
         self.assertIn("pending.supporting.as_ref()", generate)
         self.assertIn("studio.builder_archive_finished(pending,finish)", generate)
+
+    def test_generate_timeline_uses_inline_busy_feedback_not_progress_panel(self):
+        self.assertNotIn('if root.generating || root.generation-stage != "": Rectangle', self.home)
+        self.assertIn("generation-stage:root.generation-stage;", self.home)
+        self.assertIn('in property <string> generation-stage;', self.pane)
+        self.assertIn('label: root.generating ? "Generating timeline..." : "Generate Native Concat Timeline"', self.pane)
+        self.assertIn("busy: root.generating;", self.pane)
+        self.assertIn("Timeline generated successfully. Preview first, then open in Editor.", self.pane)
+        self.assertIn("in property <bool> busy;", self.primitives)
+        self.assertIn('text: root.spinner-frame == 0 ? "◴"', self.primitives)
+        self.assertIn("running: root.busy;", self.primitives)
+        self.assertIn("enabled: root.enabled && !root.busy;", self.primitives)
 
     def test_legacy_and_generation_paths_use_canonical_shares(self):
         self.assertIn("if let Some(selection)=profile.media_selection.as_mut(){selection.normalize();}", self.lib)

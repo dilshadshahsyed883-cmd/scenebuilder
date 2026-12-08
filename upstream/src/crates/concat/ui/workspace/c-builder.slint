@@ -85,6 +85,7 @@ export component CBuilderPane inherits VerticalLayout {
     in property <int> scan-total;
     in property <bool> busy;
     in property <bool> generating;
+    in property <string> generation-stage;
     in property <string> profile;
     in property <bool> planning-saved:false;
     in property <bool> music-saved:false;
@@ -620,8 +621,9 @@ export component CBuilderPane inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 8px;
                     Button {
-                        label: "Generate Native Concat Timeline";
+                        label: root.generating ? "Generating timeline..." : "Generate Native Concat Timeline";
                         primary: true;
+                        busy: root.generating;
                         width: 300px;
                         enabled: root.can-generate && root.readiness-ready && !root.busy
                             && (root.image-count + root.video-count) > 0 && root.narration != "";
@@ -632,7 +634,22 @@ export component CBuilderPane inherits VerticalLayout {
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                Text { text: root.status; color: Theme.fg-muted; font-size: Theme.fs-sm; wrap: word-wrap; }
+                if root.generating: Text {
+                    text: root.status;
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                } else if root.generation-stage == "completed": Text {
+                    text: "Timeline generated successfully. Preview first, then open in Editor.";
+                    color: Theme.green;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                } else if root.status != "": Text {
+                    text: root.status;
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                }
             }
         }
     }

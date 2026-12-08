@@ -256,6 +256,8 @@ export component Button inherits Rectangle {
     /// bare until hovered, for a secondary action beside a real one
     in property <bool> ghost;
     in property <bool> enabled: true;
+    /// Show a compact animated activity mark while this action is running.
+    in property <bool> busy;
     /// fill the width it is given, for a footer's single action
     in property <bool> block;
     /// 34px instead of 28px, for the action a sheet is built around
@@ -267,8 +269,9 @@ export component Button inherits Rectangle {
 
     callback clicked();
 
-    property <length> gap: (root.glyph == Glyph.none || root.square) ? 0px : 6px;
-    property <length> mark: root.glyph == Glyph.none ? 0px : 14px;
+    property <length> gap: ((root.glyph == Glyph.none && !root.busy) || root.square) ? 0px : 6px;
+    property <length> mark: (root.glyph == Glyph.none && !root.busy) ? 0px : 14px;
+    property <int> spinner-frame;
     property <bool> lit: touch.has-hover && root.enabled;
     /// the red the danger tone hovers into — a dark wash, not a fill
     property <color> danger-wash: Theme.danger-wash;
@@ -285,7 +288,7 @@ export component Button inherits Rectangle {
         : text.preferred-width + root.mark + root.gap + (root.large ? 32px : 24px);
     max-width: root.square ? (root.large ? 34px : 28px) : 100000px;
     border-radius: Theme.r;
-    opacity: root.enabled ? 1.0 : 0.45;
+    opacity: root.enabled || root.busy ? 1.0 : 0.45;
     border-width: root.ghost ? 0px : 1px;
     border-color: root.primary ? (root.lit ? Theme.accent-hover : Theme.accent)
         : (root.danger && root.lit) ? root.danger-edge
@@ -307,7 +310,17 @@ export component Button inherits Rectangle {
         alignment: center;
         spacing: root.gap;
 
-        if root.glyph != Glyph.none: VerticalLayout {
+        if root.busy: VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.spinner-frame == 0 ? "◴" : root.spinner-frame == 1 ? "◷" :
+                    root.spinner-frame == 2 ? "◶" : "◵";
+                color: root.ink;
+                font-size: 15px;
+                vertical-alignment: center;
+            }
+        }
+        if root.glyph != Glyph.none && !root.busy: VerticalLayout {
             alignment: center;
             Icon {
                 glyph: root.glyph;
@@ -325,8 +338,16 @@ export component Button inherits Rectangle {
         }
     }
 
+    Timer {
+        interval: 90ms;
+        running: root.busy;
+        triggered => {
+            root.spinner-frame = root.spinner-frame == 3 ? 0 : root.spinner-frame + 1;
+        }
+    }
+
     touch := TouchArea {
-        enabled: root.enabled;
+        enabled: root.enabled && !root.busy;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
