@@ -8,14 +8,14 @@ from .contract import cuda, rgba
 
 # Catmull-Rom bicubic reconstruction. All sampling and writes stay on the
 # active CUDA device; clamping prevents ringing from producing invalid RGBA.
-_BICUBIC_SOURCE = r\"\"\"
+_BICUBIC_SOURCE = r"""
 __device__ __forceinline__ float cubic_weight(float x) {
     x = fabsf(x);
     if (x <= 1.0f) return 1.5f*x*x*x - 2.5f*x*x + 1.0f;
     if (x < 2.0f) return -0.5f*x*x*x + 2.5f*x*x - 4.0f*x + 2.0f;
     return 0.0f;
 }
-extern \"C\" __global__ void resize_bicubic_rgba(
+extern "C" __global__ void resize_bicubic_rgba(
     const float* src, float* dst, const int src_width, const int src_height,
     const int dst_width, const int dst_height) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -49,7 +49,7 @@ extern \"C\" __global__ void resize_bicubic_rgba(
     dst[output + 2] = fminf(1.0f, fmaxf(0.0f, value[2]));
     dst[output + 3] = fminf(1.0f, fmaxf(0.0f, value[3]));
 }
-\"\"\"
+"""
 
 
 def fit_geometry(source_width: int, source_height: int,
