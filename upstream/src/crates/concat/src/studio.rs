@@ -2434,7 +2434,7 @@ impl Studio {
         let mut start = crate::panes::start::StartPane::default();
         if let Some(location) = prefs.project_location() {
             #[cfg(windows)]
-            let legacy_default=dirs::desktop_dir().is_some_and(|desktop| projects::same_path(location,&desktop.join("Concat").to_string_lossy()));
+            let legacy_default=dirs::desktop_dir().is_some_and(|desktop| projects::same_path(location,&desktop.join("Concat").to_string_lossy()) || projects::same_path(location,&desktop.join("Scene builder").join("Projects").to_string_lossy()));
             #[cfg(not(windows))]
             let legacy_default=false;
             if !legacy_default { start.location = location.to_owned(); }
@@ -2461,10 +2461,13 @@ impl Studio {
         #[cfg(not(windows))]
         let shared_workspace:Option<std::path::PathBuf>=None;
         let cb_output_folder=if let Some(root)=&shared_workspace {root.join("Zip and Project Folder").to_string_lossy().into_owned()}else if start.location.trim().is_empty() {host.dirs.data.join("C Builder Projects").to_string_lossy().into_owned()}else{start.location.clone()};
-        let recents = projects::recents_in_folders(&host.dirs.config, &[
+        let mut recent_roots = vec![
             crate::panes::start::default_location().into(),
             start.location.clone().into(), cb_output_folder.clone().into(),
-        ]);
+        ];
+        #[cfg(windows)]
+        if let Some(root) = &shared_workspace { recent_roots.push(root.join("Projects")); }
+        let recents = projects::recents_in_folders(&host.dirs.config, &recent_roots);
         let transition_draft_duration = prefs.transition_default_duration
             .filter(|value| value.is_finite() && (0.1..=5.0).contains(value))
             .unwrap_or(0.9);

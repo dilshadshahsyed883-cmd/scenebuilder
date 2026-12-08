@@ -4,7 +4,7 @@ The native Windows editor is based on upstream commit [79116bd](https://github.c
 
 The legacy desktop GPU Config and GPU Render Queue are retired; the native editor does not initialize the cloud queue or submit GPU jobs directly. Use the web queue for GPU rendering. The editor and GPU worker still share bundle version 1. GPU execution requires a CUDA-capable runner with NVDEC and NVENC.
 
-Windows File menu offers **Prepare ZIP Only (Offline)...** (`Ctrl+Q`), with the save dialog defaulting to `Desktop/Scene builder/Projects`. This saves the current project using the same atomic save path, then asks for a local `.zip` destination and displays creation progress and the final file location. No Salad credentials, connection, queue submission, VPS access, or Drive access is needed. Existing destination files and original media are never overwritten or removed. The prepared ZIP can be uploaded manually elsewhere for later GPU rendering.
+Windows File menu offers **Prepare ZIP Only (Offline)...** (`Ctrl+Q`), with the save dialog defaulting to `Desktop/Scene builder/Zip and Project Folder`. This saves the current project using the same atomic save path, then asks for a local `.zip` destination and displays creation progress and the final file location. No Salad credentials, connection, queue submission, VPS access, or Drive access is needed. Existing destination files and original media are never overwritten or removed. The prepared ZIP can be uploaded manually elsewhere for later GPU rendering.
 
 Original independent code is covered by the [Scene Builder permission-only terms](SCENE_BUILDER_LICENSE.md). The upstream editor and covered modifications retain their AGPL-3.0-or-later licence and third-party notices.
 

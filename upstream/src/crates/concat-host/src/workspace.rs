@@ -297,10 +297,11 @@ pub fn trash(root:&Path,src:&str)->Result<PathBuf,String>{
 pub fn snapshot_finalized(project:&Path,encoded:&[u8])->Result<(),String>{
     let root=match workspace_root(){Ok(p)=>p,Err(_)=>return Ok(())};
     let project=normalize(project)?;
-    let projects=root.path.join("Projects");
-    if project.parent()!=Some(projects.as_path()){return Ok(());}
+    let projects=root.path.join("Zip and Project Folder");
+    let legacy_projects=root.path.join("Projects");
+    let Some(project_parent)=project.parent().filter(|p| *p==projects.as_path() || *p==legacy_projects.as_path()) else {return Ok(());};
     let p=pin(&project)?;
-    if p.path.parent()!=Some(projects.as_path())||!p.metadata.is_dir(){return Err(refused("Unsafe project folder"));}
+    if p.path.parent()!=Some(project_parent)||!p.metadata.is_dir(){return Err(refused("Unsafe project folder"));}
     let name=p.path.file_name().and_then(|n|n.to_str()).ok_or("Invalid project name")?;
     let data=mkdir(&root.path,"scenebuilder/Data")?;
     let dest=normalize(&data.join(format!("{name}.json")))?;
