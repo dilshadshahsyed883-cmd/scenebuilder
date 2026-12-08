@@ -423,12 +423,13 @@ fn color_grade_spec(
 
 #[cfg(test)]
 mod color_grade_preset_tests {
-    use super::{color_grade_spec, COLOR_GRADE_CATALOGUE};
+    use super::{color_grade_spec, COLOR_GRADE_ADJUSTMENT_KEYS, COLOR_GRADE_CATALOGUE};
 
     #[test]
     fn curated_presets_reference_supported_luts_and_bounded_adjustments() {
-        for &(id, _, _, _) in COLOR_GRADE_CATALOGUE {
+        for &(id, _, _, art_id) in COLOR_GRADE_CATALOGUE {
             let (_, lut, intensity, settings) = color_grade_spec(id).expect("catalogue preset exists");
+            assert_eq!(art_id, lut, "{id}: preview LUT and applied LUT must match");
             assert!(concat_effects::cinematic_luts::contains(lut));
             assert!((0.0..=100.0).contains(&intensity));
             assert!(!settings.is_empty());
