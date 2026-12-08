@@ -1,4 +1,4 @@
-# Concat consolidated parallel implementation — 2026-11-08
+# Scene Builder consolidated parallel implementation — 2026-11-08
 
 ## Immutable starting point
 - Repository: `dilshadshahsyed883-cmd/scenebuilder`
