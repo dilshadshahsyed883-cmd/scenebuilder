@@ -19,7 +19,7 @@ CONCAT_SCENE_SSO_SECRET=<separate-32+-byte-secret-shared-with-Scene-issuer>
 CONCAT_BOOTSTRAP_ADMINS=<explicit-canonical-existing-Scene-admin-username>
 ```
 
-Provision the Scene Builder SQLite directory separately with restrictive permissions. Grant the Scene Builder service read-only access to the Scene database (including SQLite journal/WAL access); never write or migrate Scene's database from Concat. `CONCAT_BOOTSTRAP_ADMINS` grants initial access only when the Scene account is verified active and currently admin; an explicit denied grant supersedes bootstrap. Do not commit environment values, SQLite, tokens, or passwords. **Never reuse `SESSION_SECRET` or `WEB_ACCESS_KEY` as the SSO key.**
+Provision the Scene Builder SQLite directory separately with restrictive permissions. Grant the Scene Builder service read-only access to the Scene database (including SQLite journal/WAL access); never write or migrate Scene's database from Scene Builder. `CONCAT_BOOTSTRAP_ADMINS` grants initial access only when the Scene account is verified active and currently admin; an explicit denied grant supersedes bootstrap. Do not commit environment values, SQLite, tokens, or passwords. **Never reuse `SESSION_SECRET` or `WEB_ACCESS_KEY` as the SSO key.**
 
 ## Browser flow
 
@@ -33,7 +33,7 @@ Upstream Scene must add **readable** `concat_sso_sessions(sid_hash TEXT PRIMARY 
 
 ## Admin / owner rules
 
-- `/admin` and `/api/v1/admin/**`: active verified Scene admin with explicit Scene Builder grant; Scene roles cannot be edited from Concat.
+- `/admin` and `/api/v1/admin/**`: active verified Scene admin with explicit Scene Builder grant; Scene roles cannot be edited from Scene Builder.
 - Admin can list Scene account status, grant/revoke **Concat-only** access and revoke Scene Builder sessions. Config only exposes maintenance mode and bounded session lifetime. Password hash, OAuth tokens, service secrets, GPU keys, video filesystem paths and private credentials are never returned.
 - Agent 2/3/4 must use `current_principal` and `require_owned_resource(principal, row, app)` for each individual job/media/channel/credential/queue/Sheet/thumbnail action. `app` must be literal `concat` or `concat-uploader` (or `dashboard` for dashboard-only persisted rows); record `owner_username` must be immutable, canonical and non-null. Always enforce `WHERE id=? AND owner_username=? AND app=?` atomically in the actual persistence layer, including mutations, callbacks, links, history and queue claims. The Python helper is defense in depth, **not a substitute for scoped SQL and worker authorization**.
 - Admin is NEVER exempt from owner checks. Ownerless, `__default__`, legacy, foreign and malformed records are invisible (404), not automatically attributed. Copied Cloud Render's original admin/global tables remain unsafe until Agent 2 migrates or quarantines them and negative integration tests pass.
