@@ -1,4 +1,4 @@
-# Concat Web SaladCloud idle auto-stop (canonical main)
+# Scene Builder Web SaladCloud idle auto-stop (canonical main)
 
 The previous opt-in **Salad Auto Shutdown** API fields remain compatible.
 GPU Config now presents [Salad Worker Automation](SALAD_AUTO_WORKER.md):
@@ -25,7 +25,7 @@ group over the fixed `https://api.salad.com/api/public` endpoint.
 The stop response `202` is an **accepted request**, not proof the group has
 already stopped; check the Salad portal for final status.
 
-This assumes **dedicated Concat worker ownership**. Do not enable it when
+This assumes **dedicated Scene Builder worker ownership**. Do not enable it when
 other services or people submit jobs directly to the same worker: the existing
 worker protocol reports active renders but does not enumerate all queued
 out-of-band jobs. For automatic startup plus fixed 60-second shutdown, use the opt-in
