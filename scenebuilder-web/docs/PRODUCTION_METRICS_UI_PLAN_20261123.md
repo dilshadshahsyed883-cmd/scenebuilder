@@ -1,4 +1,4 @@
-# Concat performance report
+# Scene Builder performance report
 
 The final authorized scope is report-only, implemented entirely in `concat-web`.
 GPU Config contains a time-range selector and Download Report (.txt). The
