@@ -1668,11 +1668,17 @@ pub fn build_native_project_with_supporting(shots:&[Shot],narration:&Path,durati
             }
             let mut offset=0.0;
             while offset<intro_duration {
-                let clip_duration=audio.duration.min(intro_duration-offset);
+                let remaining=intro_duration-offset;
+                // Avoid a floating-point-sized extra repeat at the intro edge.
+                let final_segment=remaining<=audio.duration+1e-9;
+                let clip_duration=if final_segment{remaining}else{audio.duration};
                 if clip_duration<=0.0{return Err("Intro music repeat cannot advance timeline".into());}
                 let mut music=Clip::blank(format!("c{clip_number}"),"T4",ClipKind::Audio,"intro music.mp3",offset,clip_duration);
+                // Fade only the last repeat; earlier loop boundaries stay at full gain.
+                if final_segment{music.fade_out=clip_duration.min(2.0);}
                 music.media_id=id.clone();timeline.clips.push(Arc::new(music));
-                clip_number+=1;offset+=clip_duration;
+                clip_number+=1;
+                offset=if final_segment{intro_duration}else{offset+clip_duration};
             }
         }
     }
@@ -2113,6 +2119,37 @@ mod tests {
         assert_eq!((clips[4].track_id.as_str(),clips[4].start,clips[4].duration),("T3",15.0,10.0));
         assert_eq!(main_narration_clip_id(shots.len(),Some(&intro)),"c5");
         assert!(project.media.iter().any(|item|item.path==narration.canonicalize().unwrap().to_string_lossy().as_ref()));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn intro_music_fades_only_its_final_segment_and_handles_short_decimal_repeats() {
+        let root=std::env::temp_dir().join(format!("c-builder-intro-fade-{}",random_seed()));
+        fs::create_dir_all(&root).unwrap();
+        let video=root.join("intro.mp4");let music=root.join("intro music.mp3");
+        let body=root.join("body.jpg");let narration=root.join("main narration.mp3");
+        for path in [&video,&music,&body,&narration]{fs::write(path,b"fixture").unwrap();}
+        for (intro_duration,music_duration,expected_count) in [(20.0,102.857,1),(20.0,6.0,4),(0.75,30.0,1),(0.3,0.1,3)] {
+            let intro=ProjectIntro {
+                folder:root.canonicalize().unwrap().to_string_lossy().into_owned(),
+                clips:vec![ProjectIntroClip{asset:fixture_asset(&video,"video",Some(intro_duration),true),
+                    source_start:0.0,duration:intro_duration,speed:1.0}],
+                duration:intro_duration,automatic_duration:intro_duration,narration:None,
+                music:Some(fixture_audio(&music,music_duration)),
+            };
+            let shots=vec![Shot{asset:fixture_asset(&body,"image",None,false),start_us:0,duration_us:10_000_000,trim_us:0}];
+            let project=build_native_project_with_intro(&shots,&narration,10.0,"AXD",None,Some(&intro)).unwrap();
+            let music:Vec<_>=project.active().clips.iter().filter(|clip|clip.track_id=="T4").collect();
+            assert_eq!(music.len(),expected_count);
+            for clip in &music[..music.len()-1]{assert_eq!(clip.fade_out,0.0);}
+            let last=music.last().unwrap();
+            assert!((last.start+last.duration-intro_duration).abs()<1e-8);
+            assert_eq!(last.fade_out,last.duration.min(2.0));
+            assert!(last.fade_out>0.0);
+            if intro_duration==20.0 {
+                assert!((last.start+last.duration-last.fade_out-18.0).abs()<1e-8);
+            }
+            assert!(project.active().clips.iter().filter(|clip|clip.track_id=="T3").all(|clip|clip.start>=intro_duration));
+        }
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
