@@ -3699,7 +3699,8 @@ export component MediaPane inherits Rectangle {
                             font-size: Theme.fs-xs;
                             wrap: word-wrap;
                         }
-                    } else: Text {
+                    }
+                    if LibraryFocus.page != 15 || LibraryFocus.selected-id == "": Text {
                         text: "Select a preset to configure and apply it.";
                         color: Theme.fg-muted;
                         font-size: Theme.fs-sm;
