@@ -1,0 +1,43 @@
+name: CUDA video quality checks
+
+on:
+  push:
+    branches: [feature/video-enhancement]
+    paths:
+      - 'cloud_render/scenebuilder/hybrid/codec.py'
+      - 'cloud_render/scenebuilder/hybrid/render.py'
+      - 'cloud_render/scenebuilder/hybrid/scaling.py'
+      - 'cloud_render/scenebuilder/tests/test_codec.py'
+      - 'cloud_render/scenebuilder/tests/test_cuda_scaling.py'
+      - '.github/workflows/cuda-video-quality.yml'
+  pull_request:
+    branches: [feature/video-enhancement]
+    paths:
+      - 'cloud_render/scenebuilder/hybrid/codec.py'
+      - 'cloud_render/scenebuilder/hybrid/render.py'
+      - 'cloud_render/scenebuilder/hybrid/scaling.py'
+      - 'cloud_render/scenebuilder/tests/test_codec.py'
+      - 'cloud_render/scenebuilder/tests/test_cuda_scaling.py'
+      - '.github/workflows/cuda-video-quality.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-contract-and-optional-gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile changed Python modules
+        run: python -m compileall -q cloud_render/scenebuilder/hybrid cloud_render/scenebuilder/tests/test_codec.py cloud_render/scenebuilder/tests/test_cuda_scaling.py
+      - name: Test NVENC configuration and CUDA scaling geometry
+        run: python -m unittest cloud_render.scenebuilder.tests.test_codec.CodecValidationTests cloud_render.scenebuilder.tests.test_cuda_scaling.ScalingGeometryTests -v
+      - name: Run hardware tests when a CUDA device is available
+        run: python -m unittest cloud_render.scenebuilder.tests.test_codec.CodecCudaTests cloud_render.scenebuilder.tests.test_cuda_scaling.CudaScalingTests -v
