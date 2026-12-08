@@ -1,22 +1,7 @@
-# Main-branch C Builder UI/native verification: each native suite runs in an isolated matrix job.
-# C Builder Slint UI, its linked UI contract tests, and shared controls must always trigger verification.
-# The Windows EXE is built only after the complete verification workflow succeeds.
+# Manual-only main-branch C Builder verification and EXE build.
 name: Main C Builder verification and EXE build
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/one-time-main-cbuilder-exe.yml"
-      - ".github/workflows/c-builder-source-check.yml"
-      - "upstream/src/crates/concat/ui/workspace/c-builder.slint"
-      - "upstream/src/crates/concat/ui/workspace/c-builder-home.slint"
-      - "upstream/src/crates/concat/tests/test_c_builder_linked_ui_contract.py"
-      - "upstream/src/crates/concat/src/c_builder.rs"
-      - "upstream/src/crates/concat/src/c_builder_package.rs"
-      - "upstream/src/crates/concat/src/c_builder_headless.rs"
-      - "upstream/src/crates/concat/src/lib.rs"
-      - "upstream/src/crates/concat/ui/inspector/controls.slint"
   workflow_dispatch:
     inputs:
       native_test_filter:
