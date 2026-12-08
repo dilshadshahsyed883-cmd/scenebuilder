@@ -1,6 +1,6 @@
 # Issue 16 — canonical read-only Drive intake
 
-Concat runs as `concatweb` and cannot read Scene's private worker HOME.
+Scene Builder runs as `concatweb` and cannot read Scene's private worker HOME.
 `ProductionQueue` now uses a Unix-socket client instead of running rclone for
 Drive scans/downloads. No credentials are copied, no permissions on Scene HOME
 are changed, and there is no direct-rclone or anonymous fallback for intake.
@@ -19,7 +19,7 @@ by the host environment. An absent/unhealthy bridge stops intake safely;
 GPU config checks the canonical remote through the bridge rather than merely
 checking whether a local rclone executable exists.
 
-Owner identity remains derived from authenticated Concat principals. Socket
+Owner identity remains derived from authenticated Scene Builder principals. Socket
 requests carry the existing tenant SHA256; owner queues and staging remain
 separate, with no admin cross-owner bypass. ZIP streams are written exclusively
 to new private local files, checked for exact byte count and SHA256, then checked
@@ -37,7 +37,7 @@ Do not merge the release PR to main or deploy automatically. The companion
 bridge must be installed from its immutable reviewed VPS1 feature-branch SHA
 using its documented dedicated service setup; existing VPS1 services stay live.
 No Scene or OAuth change is required. Rollback stops only the new bridge and
-restores the previous Concat release, preserving databases and credentials.
+restores the previous Scene Builder release, preserving databases and credentials.
 
 Offline tests cover the protocol, peer UID rejection, sanitized denial, resource
 keys, private spool cleanup, no caller paths, socket outage, integrity failures,
