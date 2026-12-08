@@ -126,7 +126,7 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
             self.assertIn(cell, timeline)
         self.assertNotIn('TuneField { max-width: 215px;', timeline)
         self.assertIn('width: 300px;', timeline)
-        self.assertIn('label: "Generate Native Concat Timeline"', timeline)
+        self.assertIn('label: root.generating ? "Generating timeline..." : "Generate Native Concat Timeline"', timeline)
         self.assertIn("root.music-settings-changed(root.tune-music-enabled", timeline)
         self.assertIn("root.intro-settings-changed(root.tune-intro-enabled", timeline)
 
