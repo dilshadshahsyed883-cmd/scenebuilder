@@ -15,6 +15,18 @@ use super::{
 };
 
 use concat_api::native_production::{MotionKind,animation_from_index,animation_allowed,motion_id};
+
+pub(super) const COLOR_GRADE_CATALOGUE: &[(&str, &str, &str, &str)] = &[
+    ("cinematic", "Cinematic", "Rich contrast, controlled highlights, deep blacks and cinematic tones.", "concat.lut-teal-orange"),
+    ("sports-vibrant", "Sports Vibrant", "Stronger colors, clearer details and energetic sports visuals.", "concat.lut-arctic-blue"),
+    ("dark-documentary", "Dark Documentary", "Moody atmosphere, deep shadows and dramatic contrast.", "concat.lut-dark-cinema"),
+    ("natural-hd", "Natural HD", "Realistic colors, balanced exposure and subtle enhancement.", "concat.lut-soft-cinema"),
+];
+
+const COLOR_GRADE_ADJUSTMENT_KEYS: &[&str] = &[
+    "exposure", "contrast", "saturation", "highlights", "shadows", "sharpen", "vignette",
+];
+
 pub(super) use concat_api::native_production::{animation_favourite_id,canvas_preset_index};
 pub(super) fn canvas_controls(settings: &crate::ui::CanvasMotionData)->CanvasMotionControls {
     use concat_project::animation_settings::ui_endpoint;
@@ -373,6 +385,67 @@ fn effect_choices(
     (!choices.is_empty()).then_some((choices, old, managed_index))
 }
 
+
+fn color_grade_spec(
+    id: &str,
+) -> Option<(&'static str, &'static str, f64, &'static [(&'static str, f64)])> {
+    Some(match id {
+        "cinematic" => (
+            "Cinematic",
+            "concat.lut-teal-orange",
+            55.0,
+            &[("contrast", 18.0), ("saturation", 8.0), ("highlights", -12.0),
+              ("shadows", 8.0), ("sharpen", 8.0), ("vignette", 6.0)],
+        ),
+        "sports-vibrant" => (
+            "Sports Vibrant",
+            "concat.lut-arctic-blue",
+            20.0,
+            &[("contrast", 12.0), ("saturation", 18.0), ("highlights", -8.0),
+              ("sharpen", 14.0)],
+        ),
+        "dark-documentary" => (
+            "Dark Documentary",
+            "concat.lut-dark-cinema",
+            60.0,
+            &[("exposure", -0.2), ("contrast", 22.0), ("highlights", -12.0),
+              ("shadows", -10.0), ("vignette", 12.0)],
+        ),
+        "natural-hd" => (
+            "Natural HD",
+            "concat.lut-soft-cinema",
+            15.0,
+            &[("contrast", 5.0), ("saturation", 4.0), ("sharpen", 8.0)],
+        ),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod color_grade_preset_tests {
+    use super::{color_grade_spec, COLOR_GRADE_CATALOGUE};
+
+    #[test]
+    fn curated_presets_reference_supported_luts_and_bounded_adjustments() {
+        for &(id, _, _, _) in COLOR_GRADE_CATALOGUE {
+            let (_, lut, intensity, settings) = color_grade_spec(id).expect("catalogue preset exists");
+            assert!(concat_effects::cinematic_luts::contains(lut));
+            assert!((0.0..=100.0).contains(&intensity));
+            assert!(!settings.is_empty());
+            for &(key, value) in settings {
+                let (minimum, maximum) = match key {
+                    "exposure" => (-3.0, 3.0),
+                    "sharpen" | "vignette" | "fade" => (0.0, 100.0),
+                    _ => (-100.0, 100.0),
+                };
+                assert!((minimum..=maximum).contains(&value), "{id}: {key}={value}");
+                assert!(COLOR_GRADE_ADJUSTMENT_KEYS.contains(&key), "{id}: untracked key {key}");
+            }
+        }
+        assert!(color_grade_spec("unknown").is_none());
+    }
+}
+
 impl Studio {
     /// All LUT application modes share one atomic native project edit.
     pub fn apply_cinematic_lut(&mut self, id: &str, mode: i32, intensity: f64, images: bool, videos: bool, selected_only: bool) {
@@ -409,6 +482,122 @@ impl Studio {
         }).collect();
         if commands.is_empty() { self.notify("No eligible LUT changes.", false); return; }
         self.apply(Command::Batch { commands });
+    }
+
+    /// Apply one curated grade to eligible picture clips in a single undoable
+    /// project edit. Existing non-LUT effects stay in their original chains.
+    pub fn apply_color_grading_preset(
+        &mut self,
+        preset_id: &str,
+        intensity: f64,
+        images: bool,
+        videos: bool,
+        selected_only: bool,
+    ) {
+        let Some((name, lut_id, lut_strength, settings)) = color_grade_spec(preset_id) else {
+            self.notify("Choose a color grading preset first.", true);
+            return;
+        };
+        if !images && !videos {
+            self.notify("Choose Images or Video Clips first.", true);
+            return;
+        }
+        if !intensity.is_finite() || !(0.0..=100.0).contains(&intensity) {
+            self.notify("Color grading intensity must be between 0 and 100.", true);
+            return;
+        }
+        if !concat_effects::cinematic_luts::contains(lut_id) {
+            self.notify("The selected color grading LUT is unavailable.", true);
+            return;
+        }
+
+        self.flush_commit();
+        let selected: HashSet<_> = self.selection.iter().cloned().collect();
+        if selected_only && selected.is_empty() {
+            self.notify("Select timeline media first.", true);
+            return;
+        }
+        let factor = intensity / 100.0;
+        let (commands, problem) = {
+            let timeline = self.timeline();
+            let tracks: HashSet<_> = timeline.tracks.iter()
+                .filter(|track| track.visible && !self.locked(&track.id))
+                .map(|track| track.id.as_str())
+                .collect();
+            let eligible: Vec<_> = timeline.clips.iter().filter(|clip|
+                self.bulk_visible_child(clip)
+                    && chosen_media_type(clip, images, videos)
+                    && tracks.contains(clip.track_id.as_str())
+                    && (!selected_only || selected.contains(&clip.id))
+            ).collect();
+
+            if eligible.is_empty() {
+                (Vec::new(), Some("No eligible image/video clips in this scope."))
+            } else if eligible.iter().any(|clip| {
+                let adjustments: Vec<_> = clip.video_effects.iter()
+                    .filter(|entry| entry.id == "concat.adjust")
+                    .collect();
+                if adjustments.len() > 1 {
+                    return true;
+                }
+                let adjustment_keyframed = adjustments.first().is_some_and(|entry| {
+                    COLOR_GRADE_ADJUSTMENT_KEYS.iter().any(|key| {
+                        let prefix = format!("{key}.");
+                        entry.keys.iter().any(|(held, keys)|
+                            !keys.is_empty() && (held.as_str() == *key || held.starts_with(&prefix))
+                        )
+                    })
+                });
+                let lut_keyframed = clip.video_effects.iter()
+                    .filter(|entry| concat_effects::cinematic_luts::contains(&entry.id))
+                    .any(|entry| entry.keys.iter().any(|(held, keys)|
+                        !keys.is_empty() && (held.as_str() == "intensity" || held.starts_with("intensity."))
+                    ));
+                adjustment_keyframed || lut_keyframed
+            }) {
+                (Vec::new(), Some("A target clip has keyframed color adjustments or LUT intensity. The preset was not applied to avoid overwriting those keyframes."))
+            } else {
+                let commands = eligible.into_iter().filter_map(|clip| {
+                    let mut chain = clip.video_effects.clone();
+                    // A new preset replaces earlier cinematic LUTs, but keeps
+                    // unrelated visual effects and the other adjustment knobs.
+                    chain.retain(|entry| !concat_effects::cinematic_luts::contains(&entry.id));
+                    let mut adjustment = chain.iter()
+                        .find(|entry| entry.id == "concat.adjust")
+                        .cloned()
+                        .unwrap_or_else(|| AppliedFilter::new("concat.adjust"));
+                    for key in COLOR_GRADE_ADJUSTMENT_KEYS {
+                        adjustment.params.insert((*key).to_owned(), 0.0);
+                    }
+                    for &(key, value) in settings {
+                        adjustment.params.insert(key.to_owned(), value * factor);
+                    }
+                    adjustment.enabled = true;
+                    concat_project::model::upsert_effect(&mut chain, adjustment);
+
+                    let mut lut = AppliedFilter::new(lut_id);
+                    lut.params.insert("intensity".into(), lut_strength * factor);
+                    concat_project::model::upsert_effect(&mut chain, lut);
+
+                    (chain != clip.video_effects).then(|| Command::UpdateClip {
+                        clip_id: clip.id.clone(),
+                        patch: ClipPatch { video_effects: Some(chain), ..ClipPatch::default() },
+                    })
+                }).collect::<Vec<_>>();
+                (commands, None)
+            }
+        };
+        if let Some(message) = problem {
+            self.notify(message, true);
+            return;
+        }
+        if commands.is_empty() {
+            self.notify("This color grading preset is already applied in the selected scope.", false);
+            return;
+        }
+        let changed = commands.len();
+        self.apply(Command::Batch { commands });
+        self.notify(&format!("Applied {name} color grading to {changed} clips."), false);
     }
 
     fn gpu_picture_media(&self) -> HashSet<&str> {

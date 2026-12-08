@@ -55,7 +55,7 @@ mod live_production;
 mod live_home;
 mod particle_bulk;
 mod transition_duration;
-use bulk_presets::{BulkEffects, BulkTransitions};
+use bulk_presets::{BulkEffects, BulkTransitions, COLOR_GRADE_CATALOGUE};
 mod consolidate;
 use consolidate::MergeJob;
 mod masking;
@@ -713,9 +713,10 @@ pub struct Models {
     /// The catalogue's shelves, one list per kind, and the shelf labels.
     pub catalogue_effects: Rc<VecModel<CatalogueEntryData>>,
     pub catalogue_filters: Rc<VecModel<CatalogueEntryData>>,
-    /// The looks made from tables, for the Adjustments page's LUTs shelf.
+    /// The looks made from tables, for the Effects page's LUTs shelf.
     pub catalogue_luts: Rc<VecModel<CatalogueEntryData>>,
     pub catalogue_lut_favorites: Rc<VecModel<CatalogueEntryData>>,
+    pub catalogue_color_grading: Rc<VecModel<CatalogueEntryData>>,
     pub catalogue_audio: Rc<VecModel<CatalogueEntryData>>,
     pub catalogue_transitions: Rc<VecModel<CatalogueEntryData>>,
     pub effect_groups: Rc<VecModel<SharedString>>,
@@ -812,6 +813,7 @@ impl Models {
             catalogue_filters: Rc::new(VecModel::default()),
             catalogue_luts: Rc::new(VecModel::default()),
             catalogue_lut_favorites: Rc::new(VecModel::default()),
+            catalogue_color_grading: Rc::new(VecModel::default()),
             catalogue_audio: Rc::new(VecModel::default()),
             catalogue_transitions: Rc::new(VecModel::default()),
             effect_groups: Rc::new(VecModel::default()),
@@ -13748,6 +13750,21 @@ impl Studio {
             let favorites = entries.iter().filter(|entry| entry.favourite).cloned().collect::<Vec<_>>();
             sync(&models.catalogue_lut_favorites, favorites);
             sync(&models.catalogue_luts, entries);
+            // Curated color-grading presets reuse the built-in LUT artwork;
+            // the preset itself combines this LUT with native Adjust values.
+            let grade_entries = COLOR_GRADE_CATALOGUE.iter().filter_map(|(id, name, description, art_id)| {
+                let package = Catalogue::builtin().get(*art_id)?;
+                Some(CatalogueEntryData {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    category: "Color Grading".into(),
+                    group: 0,
+                    description: (*description).into(),
+                    favourite: starred.iter().any(|held| held.as_str() == *id),
+                    art: package_art(package, &self.look_art, &self.card_paths),
+                })
+            }).collect::<Vec<_>>();
+            sync(&models.catalogue_color_grading, grade_entries);
             app.global::<Editor>().set_adjustment_art(
                 Catalogue::builtin()
                     .get(ADJUST_ID)
