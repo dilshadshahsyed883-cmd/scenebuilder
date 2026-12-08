@@ -1,6 +1,6 @@
-# Contributing to Concat
+# Contributing to Scene Builder
 
-Thanks for being here. Concat is a video editor that runs entirely on the
+Thanks for being here. Scene Builder is a video editor that runs entirely on the
 user's machine, and it gets better mostly through people using it hard and
 reporting what broke.
 
@@ -75,7 +75,7 @@ around you; the engine avoids cleverness on purpose.
 
 ## Licensing your contribution
 
-Concat is **AGPL-3.0-or-later** ([`LICENSE`](LICENSE)).
+Scene Builder is **AGPL-3.0-or-later** ([`LICENSE`](LICENSE)).
 
 Contributions are accepted under the CLA in [`CLA.md`](CLA.md). **You keep the
 copyright in your work**: the CLA is a licence, not an assignment. It exists so
@@ -111,7 +111,7 @@ catch before a merge than after a release.
 
 ## Trademarks
 
-The code is free to fork. The Concat name and logo are not covered by the AGPL
+The code is free to fork. The Scene Builder name and logo are not covered by the AGPL
 grant; see [`TRADEMARK.md`](TRADEMARK.md). Forks are welcome; please ship them
 under your own name.
 
