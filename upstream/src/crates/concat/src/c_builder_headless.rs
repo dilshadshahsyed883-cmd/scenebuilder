@@ -743,13 +743,10 @@ impl Snapshot {
             })?;
         let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|p.starts_with(&self.media)).collect::<BTreeSet<_>>().into_iter().collect();
         let intro:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.intro.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
-        let support:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.supporting.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
-        let expected=normal.len()+intro.len()+support.len();
+        let expected=normal.len()+intro.len();
         let archive_cache=Scratch::create()?;
         let intro_job=self.intro.as_ref().filter(|_|!intro.is_empty())
             .map(|root|(root.clone(),intro.clone(),archive_cache.0.join("intro-cache.json")));
-        let supporting_job=self.supporting.as_ref().filter(|_|!support.is_empty())
-            .map(|root|(root.clone(),support.clone(),archive_cache.0.join("supporting-cache.json")));
         // Explicit MCP profile submissions are user corrections. Learn them
         // only after the native project has been written successfully.
         let learning_rules_error=if explicit_profile && explicit_selection {
@@ -769,7 +766,7 @@ impl Snapshot {
         } else {None};
         let finish=crate::c_builder_used::finish_all_libraries(
             &self.media,&project,&normal,&archive_cache.0.join("normal-cache.json"),
-            intro_job.as_ref(),supporting_job.as_ref(),&std::sync::atomic::AtomicBool::new(false));
+            intro_job.as_ref(),&std::sync::atomic::AtomicBool::new(false));
         let archive_error=finish.result.as_ref().err().cloned();
         let moved=finish.result.as_ref().map_or(0,|report|report.entries.len()+report.already_archived);
         let archived=archive_error.is_none()&&moved==expected;

@@ -4053,7 +4053,6 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
         return false;
     }
     let cache_path = studio.host.dirs.data.join("c-builder-media-cache.json");
-    let supporting_cache_path=studio.host.dirs.data.join("c-builder-supporting-cache.json");
     let library=std::path::PathBuf::from(studio.c_builder.folder.clone());
     let intro_library=std::path::PathBuf::from(&studio.c_builder.intro_folder);
     let intro_assets=(!studio.c_builder.intro_assets.is_empty()).then(||studio.c_builder.intro_assets.clone());
@@ -4166,18 +4165,12 @@ pub(crate) fn c_builder_generate(studio: &mut Studio, name: &str, images: &str, 
             let normal_used=normal_used.into_iter().filter(|p|std::path::Path::new(p).starts_with(&library)).collect::<Vec<_>>();
             let sources=normal_used.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
             let intro=(!intro_used.is_empty()).then(||(intro_library,intro_used.into_iter().map(std::path::PathBuf::from).collect(),intro_cache));
-            let supporting_sources=supporting.as_ref().map(|plan|plan.placements.iter().map(|placement|std::path::PathBuf::from(&placement.asset.path))
-                .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()).unwrap_or_default();
-            let supporting=if supporting_sources.is_empty(){None}else{
-                let root=match package.as_ref().filter(|p|p.root.is_some()){
-                    Some(package)=>package.supporting_folder.clone(),None=>c_builder_headless::supporting_library_for_audio(&library,&audio)?,
-                }.ok_or("Supporting clips folder disappeared before used-media archival")?;
-                Some((root,supporting_sources,supporting_cache_path))
-            };
-            let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro,supporting};
-            publish_stage("archival", 2, "Archiving used media and refreshing inventory...");
+            // Supporting clips are already scoped to this project. Keep their
+            // source files and project references exactly where they are.
+            let pending=crate::studio::c_builder_home::PendingUsed{library,project:folder,sources,cache:cache_path,intro};
+            publish_stage("archival", 2, "Finalizing normal and intro media; supporting clips stay in place...");
             let finish=c_builder_used::finish_all_libraries(&pending.library,&pending.project,&pending.sources,&pending.cache,
-                pending.intro.as_ref(),pending.supporting.as_ref(),&cancel);
+                pending.intro.as_ref(),&cancel);
             Ok::<_, String>((pending,finish))
         },
         |studio, _, _, result| {

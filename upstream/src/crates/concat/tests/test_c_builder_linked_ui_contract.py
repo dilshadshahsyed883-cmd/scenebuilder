@@ -309,8 +309,12 @@ class CBuilderLinkedUiContracts(unittest.TestCase):
         self.assertLess(generate.index("studio.c_builder.preview_shots.clear()"), generate.index("host::spawn("))
         self.assertNotIn("studio.c_builder.preview=", generate)
         self.assertIn("finish_all_libraries", generate)
-        self.assertIn("pending.supporting.as_ref()", generate)
+        self.assertNotIn("pending.supporting.as_ref()", generate)
+        self.assertNotIn("supporting_sources", generate)
+        self.assertIn("pending.intro.as_ref(),&cancel", generate.replace(" ", ""))
         self.assertIn("studio.builder_archive_finished(pending,finish)", generate)
+        self.assertNotIn("supporting_job", self.headless)
+        self.assertIn("let expected=normal.len()+intro.len();", self.headless)
 
     def test_generate_timeline_uses_inline_busy_feedback_not_progress_panel(self):
         self.assertNotIn('if root.generating || root.generation-stage != "": Rectangle', self.home)

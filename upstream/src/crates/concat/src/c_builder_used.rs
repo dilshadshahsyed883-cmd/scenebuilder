@@ -303,7 +303,7 @@ mod tests {
         assert!(f.audio.exists());
     }
     #[test]
-    fn three_library_archive_retries_supporting_lock_without_reconsuming_other_libraries(){
+    fn supporting_project_library_is_never_archived_while_normal_and_intro_are() {
         let f=fixture(3);
         let normal=f.root.join("normal");let intro=f.root.join("intro");let supporting=f.root.join("supporting");
         fs::create_dir(&normal).unwrap();fs::create_dir(&intro).unwrap();fs::create_dir(&supporting).unwrap();
@@ -319,18 +319,17 @@ mod tests {
         rewrite(&mut doc,&map);fs::write(&manifest,serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
         let normal_cache=f.root.join("normal-cache.json");
         let intro_job=(intro.clone(),vec![ip.clone()],f.root.join("intro-cache.json"));
-        let supporting_job=(supporting.clone(),vec![sp.clone()],f.root.join("support-cache.json"));
-        let lease=lock(&supporting).unwrap();let cancel=AtomicBool::new(false);
-        let first=finish_all_libraries(&normal,&f.project,&[np.clone()],&normal_cache,Some(&intro_job),Some(&supporting_job),&cancel);
-        assert!(first.result.is_err());assert!(!np.exists());assert!(!ip.exists());assert!(sp.exists());
-        assert!(verify_document(&fs::read(&manifest).unwrap()).is_ok());
-        drop(lease);
-        let result=finish_all_libraries(&normal,&f.project,&[np.clone()],&normal_cache,Some(&intro_job),Some(&supporting_job),&cancel).result.unwrap();
-        assert_eq!(result.already_archived,2);assert_eq!(result.entries.len(),1);assert!(!sp.exists());
+        // Holding the supporting-library lock proves generation no longer opens
+        // or archives this project-specific folder.
+        let _supporting_lease=lock(&supporting).unwrap();
+        let result=finish_all_libraries(&normal,&f.project,&[np.clone()],&normal_cache,Some(&intro_job),&AtomicBool::new(false)).result.unwrap();
+        assert_eq!(result.entries.len(),2);
+        assert!(!np.exists());assert!(!ip.exists());assert!(sp.is_file());
+        assert!(!supporting.join("used").exists());
         let reopened=verify_document(&fs::read(&manifest).unwrap()).unwrap();
         assert!(reopened.media.iter().any(|m|Path::new(&m.path).starts_with(normal.join("used"))));
         assert!(reopened.media.iter().any(|m|Path::new(&m.path).starts_with(intro.join("used"))));
-        assert!(reopened.media.iter().any(|m|Path::new(&m.path).starts_with(supporting.join("used"))));
+        assert_eq!(reopened.media.iter().find(|m|m.id=="m2").unwrap().path,sp.to_string_lossy());
         assert!(f.audio.exists());
     }
     #[test]
@@ -403,7 +402,6 @@ pub struct Finish {
     pub refresh:Option<crate::c_builder::ScanReport>,
     pub cache_warning:Option<String>,
     pub intro_refresh:Option<crate::c_builder::ScanReport>,
-    pub supporting_refresh:Option<crate::c_builder::ScanReport>,
 }
 /// Complete relocation, cache updates and visible inventory before the UI reports completion.
 pub fn finish(library:&Path,project:&Path,consumed:&[PathBuf],cache:&Path,cancel:&AtomicBool)->Finish {
@@ -431,40 +429,33 @@ fn finish_kind(library:&Path,project:&Path,consumed:&[PathBuf],cache:&Path,cance
             Err(e)=>warnings.push(e),
         }
     }
-    Finish {result,refresh,cache_warning:(!warnings.is_empty()).then(||warnings.join("; ")),intro_refresh:None,supporting_refresh:None}
+    Finish {result,refresh,cache_warning:(!warnings.is_empty()).then(||warnings.join("; ")),intro_refresh:None}
 }
 
 pub fn finish_libraries(library:&Path,project:&Path,consumed:&[PathBuf],cache:&Path,
     intro:Option<&(PathBuf,Vec<PathBuf>,PathBuf)>,cancel:&AtomicBool)->Finish {
-    finish_all_libraries(library,project,consumed,cache,intro,None,cancel)
+    finish_all_libraries(library,project,consumed,cache,intro,cancel)
 }
 
-/// Complete one project-wide archival workflow across the normal, intro and
-/// supporting libraries. Each library keeps its own journal and cache, while
-/// retries safely recognize libraries already committed for this project.
+/// Complete archival and inventory refresh for normal and intro libraries.
+/// Supporting clips are already project-specific, so they are never moved,
+/// marked used, or rewritten by this workflow.
 pub fn finish_all_libraries(library:&Path,project:&Path,consumed:&[PathBuf],cache:&Path,
-    intro:Option<&(PathBuf,Vec<PathBuf>,PathBuf)>,
-    supporting:Option<&(PathBuf,Vec<PathBuf>,PathBuf)>,cancel:&AtomicBool)->Finish {
+    intro:Option<&(PathBuf,Vec<PathBuf>,PathBuf)>,cancel:&AtomicBool)->Finish {
     let mut normal=if consumed.is_empty(){
-        Finish{result:Ok(RelocationReport::default()),refresh:None,cache_warning:None,intro_refresh:None,supporting_refresh:None}
+        Finish{result:Ok(RelocationReport::default()),refresh:None,cache_warning:None,intro_refresh:None}
     }else{finish(library,project,consumed,cache,cancel)};
     if normal.result.is_err(){return normal;}
     if let Some((root,sources,cache))=intro.filter(|(_,s,_)|!s.is_empty()){
         let other=finish_kind(root,project,sources,cache,cancel,true);
-        let failed=other.result.is_err();
-        merge_library_finish(&mut normal,other,"Intro",true);
-        if failed{return normal;}
-    }
-    if let Some((root,sources,cache))=supporting.filter(|(_,s,_)|!s.is_empty()){
-        let other=finish_kind(root,project,sources,cache,cancel,false);
-        merge_library_finish(&mut normal,other,"Supporting",false);
+        merge_library_finish(&mut normal,other,"Intro");
     }
     normal
 }
 
-fn merge_library_finish(normal:&mut Finish,other:Finish,label:&str,intro:bool){
+fn merge_library_finish(normal:&mut Finish,other:Finish,label:&str){
     let Finish{result,refresh,cache_warning,..}=other;
-    if intro{normal.intro_refresh=refresh;}else{normal.supporting_refresh=refresh;}
+    normal.intro_refresh=refresh;
     if let Some(w)=cache_warning{
         normal.cache_warning=Some(normal.cache_warning.take().map_or(w.clone(),|old|format!("{old}; {w}")));
     }
