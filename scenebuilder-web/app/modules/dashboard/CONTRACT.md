@@ -1,6 +1,6 @@
 # Dashboard live data contract — Agents 2, 3 and 5
 
-The Dashboard is a read-only consumer of existing VPS_1 Cloud Render / Production / Media and Concat Uploader stores. Do not introduce a dashboard database or global counters. The reused scene and uploader code remains the canonical queue implementation; Dashboard does not duplicate queue transitions.
+The Dashboard is a read-only consumer of existing VPS_1 Cloud Render / Production / Media and Scene Builder Uploader stores. Do not introduce a dashboard database or global counters. The reused scene and uploader code remains the canonical queue implementation; Dashboard does not duplicate queue transitions.
 
 ## Registration
 
