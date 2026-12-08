@@ -22,13 +22,17 @@ figure has been measured**. Do not infer throughput from a passed CPU-only test.
 | Compositing | CUDA kernel builds a float32 RGBA canvas per frame. | Existing alpha behavior retained; no compositor edits to avoid conflict with the Canvas agent. |
 | Captions | Pillow creates cached glyph masks; CuPy uploads/overlays them on GPU. | CPU **text rasterization**, not CPU video rendering; keep word timing and cue placement intact. |
 | RGB→NV12 | Device-side CuPy operations create limited-range BT.709 NV12 for NVENC. | Potential memory bandwidth cost; preserve rounding/chroma and device residency. |
-| NVENC | GPU encoder uses a dedicated CUDA stream and waits for input surface lifetime. | No change to stream synchronization, P4 preset, CFR frame ordering or raw H.264 output. |
+| NVENC | GPU encoder uses a dedicated CUDA stream and waits for input surface lifetime. | P6 high-quality VBR, full-resolution multipass, 12 Mbps target / 18 Mbps peak at 1080p30; B-frames remain disabled to preserve raw Annex-B packet order. |
 | Audio | FFmpeg decodes/retimes; CuPy mixes PCM; FFmpeg limits and encodes AAC. | CPU audio codec use is intentional; no CPU **video** fallback; no change to synchronization. |
 | Mux/verification | Stream-copy H.264 to MP4 and verify frame count, geometry, FPS, audio timeline. | Retained unchanged; stage duration is now optionally logged. |
 
 ## Implemented optimization
 
 - A 2-entry LRU of **fitted** 1080p CUDA RGBA frames, keyed by `(path, source_frame)`.
+- Aspect-preserving CUDA Catmull–Rom bicubic resize replaces bilinear interpolation for all non-native source dimensions.
+- Downscaling applies a CUDA Gaussian low-pass before bicubic sampling to reduce aliasing and moiré; native 1920×1080 sources bypass resampling.
+- NVENC defaults to P6 / high-quality VBR / full-resolution multipass. Target bitrate scales with output pixel rate (12 Mbps for 1080p30; 18 Mbps peak), while explicit bitrate overrides remain supported.
+- Raw H.264 frame order is preserved: B-frames remain disabled and the existing encoder-stream synchronization is unchanged.
 - At 1920 × 1080 × 4 channels × float32, the two cached surfaces are approximately
   63.3 MiB combined; evict the oldest key when a third is needed.
 - Pure identity reuse: downstream effects operate on their own outputs; cache hits return
@@ -80,7 +84,6 @@ benchmark and visual/audio fidelity checks pass.
 
 ## Verification
 
-GitHub Linux CI for PR #31: 143 unittest cases, 18 skipped (including
-CUDA-hardware-dependent tests), overall PASS. Unit tests prove opt-in diagnostics
-and bounded repeat-frame behavior. The live mixed-media GPU export/visual benchmark
-remains outstanding; CI tests alone cannot prove faster NVIDIA rendering.
+GitHub Actions run [47984437677](https://github.com/dilshadshahsyed883-cmd/scenebuilder/actions/runs/47984437677): Python compilation and 19 CPU-side contract, geometry, NVENC configuration, renderer-wiring and frame-cache tests PASS. The two CUDA/NVENC runtime test classes were skipped because the hosted runner has no working CuPy CUDA runtime.
+
+The live NVIDIA check is still outstanding: compile the bicubic RawKernel on the target GPU, render the same mixed-media project with baseline and new settings, and compare output detail, bitrate, frame/audio timing and median wall time. Do not claim a measured visual or throughput improvement until that paired GPU test passes.

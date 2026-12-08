@@ -1,13 +1,16 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from cloud_render.scenebuilder.hybrid.codec import EncodedPacket, Nvdec, Nvenc, nv12_from_rgba
+from cloud_render.scenebuilder.hybrid.codec import (EncodedPacket, Nvdec, Nvenc,
+                                                     _nvenc_quality_options, nv12_from_rgba)
 from cloud_render.scenebuilder.hybrid.contract import FrameRate, cuda
 
 
@@ -25,6 +28,46 @@ class CodecValidationTests(unittest.TestCase):
             with self.subTest(args=args, kwargs=kwargs):
                 with self.assertRaises(ValueError):
                     Nvenc(*args, **kwargs)
+
+    def test_high_quality_nvenc_profile_scales_bitrate_with_output_pixel_rate(self):
+        options = _nvenc_quality_options(1920, 1080, 30)
+        self.assertEqual(options["preset"], "P6")
+        self.assertEqual(options["tuning_info"], "high_quality")
+        self.assertEqual(options["rc"], "vbr")
+        self.assertEqual(options["bitrate"], 12_000_000)
+        self.assertEqual(options["maxbitrate"], 18_000_000)
+        self.assertEqual(options["multipass"], "fullres")
+        self.assertEqual(options["bf"], 0)
+        self.assertEqual(_nvenc_quality_options(1920, 1080, 60)["bitrate"], 24_000_000)
+
+    def test_nvenc_profile_accepts_explicit_bitrate_and_rejects_invalid_peak(self):
+        options = _nvenc_quality_options(1920, 1080, 30, bitrate=8_000_000, max_bitrate=10_000_000)
+        self.assertEqual((options["bitrate"], options["maxbitrate"]), (8_000_000, 10_000_000))
+        for value in (True, 0, -1, 2**32):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                _nvenc_quality_options(1920, 1080, 30, bitrate=value)
+        with self.assertRaisesRegex(ValueError, "maximum bitrate"):
+            _nvenc_quality_options(1920, 1080, 30, bitrate=8_000_000, max_bitrate=7_000_000)
+
+    def test_nvenc_passes_high_quality_vbr_options_to_pynvvideocodec(self):
+        fake_stream = SimpleNamespace(ptr=123)
+        fake_cp = SimpleNamespace(cuda=SimpleNamespace(
+            Device=lambda: SimpleNamespace(id=0), Stream=lambda **kwargs: fake_stream))
+        fake_encoder = object()
+        fake_nvc = SimpleNamespace(CreateEncoder=Mock(return_value=fake_encoder))
+        with (patch("cloud_render.scenebuilder.hybrid.codec.cuda", return_value=fake_cp),
+              patch("cloud_render.scenebuilder.hybrid.codec._context", return_value=456),
+              patch("cloud_render.scenebuilder.hybrid.codec._sdk", return_value=fake_nvc)):
+            encoder = Nvenc(1920, 1080, FrameRate(30))
+        kwargs = fake_nvc.CreateEncoder.call_args.kwargs
+        self.assertEqual(kwargs["preset"], "P6")
+        self.assertEqual(kwargs["tuning_info"], "high_quality")
+        self.assertEqual(kwargs["rc"], "vbr")
+        self.assertEqual(kwargs["bitrate"], 12_000_000)
+        self.assertEqual(kwargs["maxbitrate"], 18_000_000)
+        self.assertEqual(kwargs["multipass"], "fullres")
+        self.assertEqual(kwargs["bf"], 0)
+        self.assertEqual(encoder.settings["target_bitrate"], 12_000_000)
 
     def test_missing_file_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:

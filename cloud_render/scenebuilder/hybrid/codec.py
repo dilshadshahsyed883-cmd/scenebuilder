@@ -223,12 +223,37 @@ def _packets(result):
                                packet["picture_type"]) for packet in result)
 
 
+
+def _nvenc_quality_options(width: int, height: int, fps: int, *,
+                           bitrate: int | None = None,
+                           max_bitrate: int | None = None) -> dict:
+    """High-detail VOD settings; bitrate scales with output pixel rate."""
+    if type(fps) is not int or fps < 1:
+        raise ValueError("NVENC frame rate must be a positive integer")
+    if bitrate is None:
+        pixel_rate = width * height * fps
+        bitrate = max(1_000_000, round(12_000_000 * pixel_rate / (1920 * 1080 * 30)))
+    if type(bitrate) is not int or not 0 < bitrate <= 2**32 - 1:
+        raise ValueError("NVENC bitrate must be a positive 32-bit integer")
+    if max_bitrate is None:
+        max_bitrate = min(2**32 - 1, round(bitrate * 1.5))
+    if type(max_bitrate) is not int or not bitrate <= max_bitrate <= 2**32 - 1:
+        raise ValueError("NVENC maximum bitrate must be at least the target and fit in 32 bits")
+    return {
+        "preset": "P6", "tuning_info": "high_quality", "rc": "vbr",
+        "bitrate": bitrate, "maxbitrate": max_bitrate, "multipass": "fullres",
+        # The raw Annex-B mux path writes packets in frame order and has no
+        # packet PTS/DTS table. Keep B-frame reordering disabled.
+        "bf": 0, "repeatspspps": 1,
+    }
+
+
 class Nvenc:
     """CFR GPU encoder for packed NV12 or P010 video surfaces."""
 
     def __init__(self, width: int, height: int, rate: FrameRate, *,
                  codec: str = "h264", pixel_format: str = "NV12",
-                 bitrate: int = 6_000_000):
+                 bitrate: int | None = None, max_bitrate: int | None = None):
         _check_resolution(width, height)
         if codec not in ("h264", "hevc") or pixel_format not in ("NV12", "P010"):
             raise ValueError("Supported NVENC outputs are H.264/NV12, HEVC/NV12 and HEVC/P010")
@@ -237,11 +262,17 @@ class Nvenc:
         fps = rate.seconds(1)
         if fps.numerator != 1:
             raise ValueError("NVENC currently requires a whole-number frame rate")
-        if type(bitrate) is not int or not 0 < bitrate <= 2**32 - 1:
-            raise ValueError("NVENC bitrate must be a positive 32-bit integer")
+        options = _nvenc_quality_options(
+            width, height, fps.denominator, bitrate=bitrate, max_bitrate=max_bitrate)
 
         self.width, self.height, self.rate = width, height, rate
         self.codec, self.pixel_format = codec, pixel_format
+        self.settings = {
+            "codec": codec, "preset": options["preset"],
+            "tuning_info": options["tuning_info"], "rate_control": options["rc"],
+            "target_bitrate": options["bitrate"], "max_bitrate": options["maxbitrate"],
+            "multipass": options["multipass"], "b_frames": options["bf"],
+        }
         cp = cuda()
         self._nvc = _sdk()
         self._gpu = cp.cuda.Device().id
@@ -249,10 +280,7 @@ class Nvenc:
         self._encoder = self._nvc.CreateEncoder(
             width, height, pixel_format, False, gpu_id=self._gpu,
             cudacontext=_context(cp), cudastream=self._stream.ptr,
-            codec=codec, fps=fps.denominator, bitrate=bitrate,
-            # Raw Annex B muxers assign CFR timestamps in packet order.
-            # Avoid reordering frames that have no container timestamps yet.
-            preset="P4", bf=0, repeatspspps=1,
+            codec=codec, fps=fps.denominator, **options,
         )
         self._next_index = 0
         self._finished = False

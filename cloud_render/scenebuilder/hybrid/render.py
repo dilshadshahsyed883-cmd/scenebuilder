@@ -23,6 +23,7 @@ from .particles import ParticleEffect, apply as apply_particles
 from .cuda_audio import mux_cuda_audio
 from .captions import CaptionRenderer
 from .codec import Nvdec, Nvenc, nv12_from_rgba
+from .scaling import fit_rgba_to_canvas
 from .compositor import Layer, composite
 from .contract import FrameRate, cuda
 from .filters import (FilterSettings, apply as filter_picture, apply_contrast,
@@ -255,19 +256,8 @@ def crop_source(pixels, crop):
 
 
 def fitted(pixels):
-    cp = cuda()
-    h, w = pixels.shape[:2]
-    if (w, h) == (WIDTH, HEIGHT):
-        return pixels
-    from cupyx.scipy.ndimage import zoom
-
-    scale = min(WIDTH / w, HEIGHT / h)
-    width, height = max(1, round(w * scale)), max(1, round(h * scale))
-    resized = zoom(pixels, (height / h, width / w, 1), order=1, prefilter=False)
-    canvas = cp.zeros((HEIGHT, WIDTH, 4), dtype=cp.float32)
-    x, y = (WIDTH-width)//2, (HEIGHT-height)//2
-    canvas[y:y+height, x:x+width] = resized
-    return canvas
+    """Fit an RGBA source to the 1080p canvas using CUDA high-quality scaling."""
+    return fit_rgba_to_canvas(pixels, WIDTH, HEIGHT)
 
 
 NATIVE_COLOR_PASSES = {EXPOSURE: apply_exposure, CONTRAST: apply_contrast,
@@ -921,6 +911,14 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
         temporary = Path(temporary)
         raw, result = temporary/"video.h264", temporary/"video.mp4"
         encoder = Nvenc(WIDTH, HEIGHT, RATE)
+        settings = encoder.settings
+        log(
+            "NVENC H.264 quality: "
+            f"{settings['preset']} {settings['tuning_info']} VBR, "
+            f"{settings['target_bitrate'] / 1_000_000:.1f} Mbps target / "
+            f"{settings['max_bitrate'] / 1_000_000:.1f} Mbps peak, "
+            f"{settings['multipass']} multipass; B-frames disabled for ordered CFR output."
+        )
         written = 0
         with raw.open("wb") as handle:
             for index, frame in enumerate(timeline_frames(plan, temporary, log, profiler)):
@@ -947,7 +945,8 @@ def render_project(project, output, log=lambda message: print(message, file=sys.
         os.link(result, output)
     if profiler.enabled:
         log("CUDA stage diagnostics: " + json.dumps(profiler.summary(), sort_keys=True))
-    return {"frames": plan.frames, "seconds": plan.frames/FPS, "encoder": "nvenc-h264"}
+    return {"frames": plan.frames, "seconds": plan.frames/FPS,
+            "encoder": "nvenc-h264", "encoder_settings": settings}
 
 
 if __name__ == "__main__":
