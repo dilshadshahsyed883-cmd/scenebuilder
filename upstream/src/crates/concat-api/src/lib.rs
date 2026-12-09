@@ -658,7 +658,7 @@ impl Api {
         let revision = self.session_mut(path)?.save_with(name, |folder, document| {
             let encoded=serde_json::to_vec(document).map_err(|e|ApiError::failed(e.to_string()))?;
             // Record the bytes actually published instead of rereading after rename.
-            if !matches!(projects::save_finalized_ordered(folder,document,projects::ticket()).map_err(ApiError::failed)?,projects::Saved::Written){
+            if !matches!(projects::save_ordered(folder,document,projects::ticket()).map_err(ApiError::failed)?,projects::Saved::Written){
                 return Err(ApiError::new(ErrorCode::Refused,"Save superseded; reopen project before retrying"));
             }
             Ok(bytes_revision(&encoded))
