@@ -931,7 +931,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
                             controls.set_typography_duration(duration);
                             controls.set_template_revision(revision.into());
                             controls.set_template_fields(ModelRc::new(VecModel::from(rows)));
-                            Shell::with(|shell,app| { shell.studio.borrow().publish(app,&shell.models); });
+                            Shell::with(|shell,app| { shell.studio.borrow().publish(&app,&shell.models); });
                         }else{
                             controls.set_selected_custom("".into());
                             controls.set_template_fields(ModelRc::new(VecModel::from(Vec::<CatalogueEntryData>::new())));
