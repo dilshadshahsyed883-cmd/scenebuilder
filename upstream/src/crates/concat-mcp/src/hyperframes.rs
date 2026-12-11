@@ -28,6 +28,8 @@ const DEFAULT_CATALOG_LIMIT: usize = 50;
 
 #[path = "hyperframes_scene_plan.rs"]
 mod scene_plan;
+#[path = "hyperframes_captions.rs"]
+mod captions;
 
 pub fn is_action(name: &str) -> bool {
     matches!(
@@ -41,6 +43,7 @@ pub fn is_action(name: &str) -> bool {
             | "hyperframes_compose"
             | "hyperframes_check"
             | "hyperframes_media"
+            | "hyperframes_captions"
             | "hyperframes_render"
             | "hyperframes_scene_plan"
     )
@@ -150,6 +153,7 @@ pub fn schema(name: &str) -> Value {
             ],
             "additionalProperties":false
         }),
+        "hyperframes_captions" => captions::schema(),
         "hyperframes_render" => json!({
             "type":"object",
             "properties":{
@@ -182,6 +186,7 @@ pub fn run(
         "hyperframes_compose" => compose(args, backend),
         "hyperframes_check" => check(args, backend),
         "hyperframes_media" => media(args, backend),
+        "hyperframes_captions" => captions::run(args, backend),
         "hyperframes_render" => render_import(args, backend),
         "hyperframes_scene_plan" => scene_plan::analyze(&args),
         _ => Err(ApiError::invalid(format!("unknown HyperFrames action {name:?}"))),
@@ -1188,6 +1193,17 @@ fn check(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
 fn media(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let path = string_arg(&args, "path")?;
     let operation = string_arg(&args, "operation")?;
+    let requested_format = match args.get("format") {
+        Some(Value::String(format)) => Some(format.as_str()),
+        Some(_) => return Err(invalid("format must be srt or vtt")),
+        None => None,
+    };
+    if args.get("format").is_some() && operation != "transcribe" {
+        return Err(invalid("format is supported only for the transcribe operation"));
+    }
+    if let Some(format) = requested_format {
+        if !["srt", "vtt"].contains(&format) { return Err(invalid("format must be srt or vtt")); }
+    }
     let view = project_view(backend, path)?;
     let root = canonical_project(path)?;
     let workspace = ensure_workspace(&root, &view)?;
@@ -1211,6 +1227,9 @@ fn media(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
             }
             if let Some(language) = args.get("language").and_then(Value::as_str) {
                 command.extend(["--language".to_owned(),language.to_owned()]);
+            }
+            if let Some(format) = requested_format {
+                command.extend(["--to".to_owned(),format.to_owned()]);
             }
         }
         "grade" => {
