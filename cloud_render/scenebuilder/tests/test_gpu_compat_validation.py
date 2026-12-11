@@ -706,7 +706,7 @@ class GpuManifestValidationTests(unittest.TestCase):
             "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur",
             *PARTICLE_IDS,
         })
-        for effect_id in ("concat.sharpen", "concat.unsupported-test-effect"):
+        for effect_id in ("concat.fake-sharpen", "concat.unsupported-test-effect"):
             with self.subTest(effect=effect_id):
                 document = minimal_project()
                 document["timelines"][0]["clips"][0]["videoEffects"] = [{"id": effect_id}]
