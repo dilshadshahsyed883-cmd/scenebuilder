@@ -143,7 +143,9 @@ fn text_operation_schema()->Value {
     let style=json!({"type":"object","minProperties":1,"properties":{
         "decoration":accent,"backdrop":accent,"backgroundFit":{"type":"boolean"},
         "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
-        "fontSize":{"type":"number","minimum":0.01,"maximum":1},"fontWeight":{"type":"number","minimum":100,"maximum":900},
+        "fontSize":{"type":"number","minimum":0.01,"maximum":1,"description":"Normalized cap height as a fraction of timeline height."},
+        "fontSizePx":{"type":"number","minimum":6,"maximum":16384,"description":"Absolute pixel cap height; mutually exclusive with fontSize and resolved against active timeline height."},
+        "fontWeight":{"type":"number","minimum":100,"maximum":900},
         "italic":{"type":"boolean"},"color":{"type":"string"},"align":{"enum":["left","center","right"]},
         "opacity":{"type":"number","minimum":0,"maximum":1},"strokeWidth":{"type":"number","minimum":0,"maximum":1},
         "strokeColor":{"type":"string"},"shadow":{"type":"boolean"},"background":{"type":"string"},
@@ -468,6 +470,8 @@ pub fn schema(name:&str)->Value{
             }
             props["batchId"]=json!({"type":"string","minLength":1,"maxLength":128,
                 "description":"Stable caller-supplied batch identifier for correlating dry-run, commit and recovery reports."});
+            props["minimumFontSizePx"]=json!({"type":"number","minimum":6,"maximum":16384,
+                "description":"Optional batch-wide guard for authored Text clips, resolved using active timeline height; baked footage text is excluded."});
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
             props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
