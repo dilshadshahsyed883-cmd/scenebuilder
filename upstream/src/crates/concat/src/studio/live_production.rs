@@ -426,7 +426,7 @@ impl Studio {
     /// save, preview, or history step is published.
     fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "batchId" | "expectedRevision" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision" | "requireGpuPreflight")) {
+        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "batchId" | "expectedRevision" | "minimumFontSizePx" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision" | "requireGpuPreflight")) {
             return Err(invalid("Unknown batch field"));
         }
         let raw_operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
@@ -544,7 +544,7 @@ impl Studio {
         self.production_transaction = true;
         // Restore both the session checkpoint and transient GUI state even
         // if a staged native operation unwinds unexpectedly.
-        let staged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(Vec<Value>, String, Option<Value>, Option<Value>), ApiError> {
+        let staged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(Vec<Value>, String, Option<Value>, Option<Value>, Option<Value>), ApiError> {
             let mut reports = Vec::with_capacity(operations.len());
             for (index, operation) in operations.iter().enumerate() {
                 let reply = if operation["action"]=="native_commands" {
@@ -603,6 +603,15 @@ impl Studio {
                     "skipped":changed==0
                 }));
             }
+            let minimum_font_size_audit = if let Some(value)=spec.get("minimumFontSizePx") {
+                let minimum=value.as_f64().filter(|n|n.is_finite())
+                    .ok_or_else(||invalid("minimumFontSizePx must be a finite pixel value"))?;
+                let report=concat_api::native_production::NativeEditor::minimum_font_size_report(self,minimum)?;
+                if report["violationCount"].as_u64().unwrap_or(0)>0 {
+                    return Err(refused(&format!("Minimum text size guard rejected the batch: {}",report["violations"])));
+                }
+                Some(report)
+            } else {None};
             let candidate = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
             if candidate == before { return Err(refused("Batch made no net change")); }
             let candidate_revision = concat_mcp::production::revision(&candidate);
@@ -617,7 +626,7 @@ impl Studio {
             let gpu_receipt=if require_gpu && !dry_run {
                 Some(gpu_preflight::validate(&candidate).map_err(|error|refused(&error))?)
             }else{None};
-            Ok((reports,candidate_revision,include_candidate.then_some(candidate),gpu_receipt))
+            Ok((reports,candidate_revision,include_candidate.then_some(candidate),gpu_receipt,minimum_font_size_audit))
         })).unwrap_or_else(|_| Err(refused("Native production staging panicked")));
         self.production_transaction = false;
         // No asynchronous callbacks run between staging and this point.
@@ -636,11 +645,11 @@ impl Studio {
             self.bulk_transitions = transitions;
             if dry_run {
                 return match staged {
-                    Ok((reports,candidate_revision,candidate,_)) => {
+                    Ok((reports,candidate_revision,candidate,_,minimum_font_size_audit)) => {
                         let view = self.session.as_ref().expect("live bulk retains the session").view();
                         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
                         result["batchReport"] = serde_json::json!({"batchId":batch_id,"status":"validated",
-                            "operationCount":reports.len(),"operations":reports,
+                            "operationCount":reports.len(),"operations":reports,"minimumFontSizeAudit":minimum_font_size_audit,
                             "dryRun":true,"committed":false,"singleUndo":false,"autosaveScheduled":false,
                             "gpuVerified":false,"gpuPreflightRequired":require_gpu,"candidateRevision":candidate_revision,"note":"Native staged changes rolled back. GPU gate runs on commit; no rendering was performed."});
                         if let Some(candidate) = candidate { result["batchReport"]["candidateManifest"] = candidate; }
@@ -656,11 +665,12 @@ impl Studio {
         }
         self.after_change();
         self.notify("Production batch committed as one undo step.", false);
-        let (reports,candidate_revision,_,gpu_receipt) = staged.expect("committed only on success");
+        let (reports,candidate_revision,_,gpu_receipt,minimum_font_size_audit) = staged.expect("committed only on success");
         let view = self.session.as_ref().expect("live bulk retains the session").view();
         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
         result["batchReport"] = serde_json::json!({"batchId":batch_id,"status":"committed",
-            "operationCount":reports.len(),"operations":reports,"dryRun":false,"committed":true,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision,"gpuVerified":false,"gpuPreflightRequired":require_gpu});
+            "operationCount":reports.len(),"operations":reports,"minimumFontSizeAudit":minimum_font_size_audit,
+            "dryRun":false,"committed":true,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision,"gpuVerified":false,"gpuPreflightRequired":require_gpu});
         if let Some(receipt)=gpu_receipt {result["batchReport"]["gpuPreflight"]=receipt;}
         compact_reply(&result)
     }
