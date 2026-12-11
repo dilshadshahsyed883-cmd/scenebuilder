@@ -245,11 +245,30 @@ impl State{
         let gpu=args["requireGpuPreflight"]==true;
         let editable:HashSet<String>=view["editableTrackIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         let raw_ops=args["operations"].as_array().ok_or_else(||invalid("Missing operations"))?;
-        if production::overlay_library::needs_resolution(raw_ops){
+        let batch_id = args.get("batchId").map(|value| {
+            value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .map(str::to_owned).ok_or_else(||invalid("batchId must be a nonempty string of at most 128 bytes"))
+        }).transpose()?;
+        let mut operation_ids = Vec::with_capacity(raw_ops.len());
+        let mut clean_ops = Vec::with_capacity(raw_ops.len());
+        for (index, raw) in raw_ops.iter().enumerate() {
+            let id = match raw.get("operationId") {
+                Some(value) => value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                    .map(str::to_owned).ok_or_else(||invalid("operationId must be a nonempty string of at most 128 bytes"))?,
+                None => format!("operation-{}",index+1),
+            };
+            if operation_ids.contains(&id) {return Err(invalid("operationId values must be unique within a batch"));}
+            operation_ids.push(id);
+            let mut operation=raw.clone();
+            operation.as_object_mut().ok_or_else(||invalid("Every batch operation must be an object"))?
+                .remove("operationId");
+            clean_ops.push(operation);
+        }
+        if production::overlay_library::needs_resolution(&clean_ops){
             let config=api.dirs().config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
             if !api.roots().iter().any(|root|config.starts_with(root)){return Err(refused("Overlay library outside authorized roots"));}
         }
-        let resolved_ops=production::overlay_library::resolve_operations(&api.dirs().config,raw_ops)?;
+        let resolved_ops=production::overlay_library::resolve_operations(&api.dirs().config,&clean_ops)?;
         let ops=&resolved_ops;
         let mut work=0usize;
         for op in ops{
@@ -280,8 +299,8 @@ impl State{
         let out=api.production_transaction(path,dry,|session|{
             let mut editor=SavedEditor{session,editable};
             let mut reports=Vec::new();
-            for op in ops{
-                let reply=match op["action"].as_str(){
+            for (index,op) in ops.iter().enumerate(){
+                let result=match op["action"].as_str(){
                     Some("native_commands")=>editor.live_native_commands(op),
                     Some("visual_pacing")=>editor.live_visual_pacing(op),
                     Some("overlay_add")=>editor.native_typography_overlay_add(op,&config,&project_dir,Some(&roots)),
@@ -292,7 +311,11 @@ impl State{
                     Some("text_add"|"text_edit"|"text_remove"|"text_group")=>editor.live_text_operation(op),
                     Some("bulk_color")=>editor.live_color_operation(op),
                     _=>editor.saved_preset_operation(op,&prefs,&project_dir,&roots),
-                }?;
+                };
+                let reply=result.map_err(|error|refused(&format!(
+                    "Batch {} operation {} ({}) failed: {}; the atomic transaction was rolled back.",
+                    batch_id.as_deref().unwrap_or("unspecified"),index+1,operation_ids[index],error.message
+                )))?;
                 let Reply::Document(value)=reply else{return Err(invalid("Missing production report"));};
                 let report=&value["productionReport"];
                 let changed=report["changed"].as_u64().unwrap_or(0);
@@ -302,9 +325,18 @@ impl State{
                 let optional_preset=args["requireAll"]==false && matches!(op["action"].as_str(),
                     Some("bulk_canvas"|"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_adjustment"));
                 if (changed==0&&!optional_preset)||(args["requireAll"]==true&&report["requested"].as_u64()!=Some(changed)){
-                    return Err(refused("Batch did not change all required targets"));
+                    return Err(refused(&format!(
+                        "Batch {} operation {} ({}) did not change all required targets; the atomic transaction was rolled back.",
+                        batch_id.as_deref().unwrap_or("unspecified"),index+1,operation_ids[index]
+                    )));
                 }
-                reports.push(json!({"action":op["action"],"report":report,"skipped":changed==0}));
+                reports.push(json!({
+                    "operationId":operation_ids[index],
+                    "action":op["action"],
+                    "status":if changed==0 {"skipped"} else if dry {"validated"} else {"applied"},
+                    "report":report,
+                    "skipped":changed==0
+                }));
             }
             let project=serde_json::to_value(editor.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if project==view["project"]{return Err(refused("Batch made no net change"));}
@@ -312,6 +344,7 @@ impl State{
             if candidate.is_some_and(|v|v!=actual){return Err(refused("Candidate revision differs; rerun dry run"));}
             let receipt=if gpu&&!dry{Some(concat_api::gpu_preflight::validate(&project).map_err(ApiError::failed)?)}else{None};
             let mut result=json!({"revision":if dry{revision.clone()}else{actual.clone()},"batchReport":{
+                "batchId":batch_id,"status":if dry {"validated"} else {"committed"},
                 "operationCount":reports.len(),"operations":reports,"dryRun":dry,"committed":!dry,"singleUndo":!dry,
                 "saved":!dry,"candidateRevision":actual,"gpuPreflightRequired":gpu,"gpuVerified":false
             }});
