@@ -14,6 +14,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -82,16 +83,17 @@ pub fn schema(name: &str) -> Value {
                 "limit":{"type":"integer","minimum":1,"maximum":100}
             },
             "required":["path"],
-            "anyOf":[{"required":["query"]},{"required":["tag"]}],
             "additionalProperties":false
         }),
         "hyperframes_add" => json!({
             "type":"object",
             "properties":{
                 "path":path,
-                "item":{"type":"string","minLength":1,"maxLength":128},
+                "item":{"type":"string","minLength":1,"maxLength":64},
+                "variables":{"type":"object","maxProperties":64},
                 "start":{"type":"number","minimum":0,"maximum":86400},
-                "duration":{"type":"number","exclusiveMinimum":0,"maximum":86400}
+                "duration":{"type":"number","exclusiveMinimum":0,"maximum":86400},
+                "trackIndex":{"type":"integer","minimum":0,"maximum":1024}
             },
             "required":["path","item"],
             "additionalProperties":false
@@ -104,6 +106,7 @@ pub fn schema(name: &str) -> Value {
                 "html":{"type":"string","minLength":1,"maxLength":MAX_HTML_BYTES},
                 "start":{"type":"number","minimum":0,"maximum":86400},
                 "duration":{"type":"number","exclusiveMinimum":0,"maximum":86400},
+                "trackIndex":{"type":"integer","minimum":0,"maximum":1024},
                 "replaceExisting":{"type":"boolean"}
             },
             "required":["path","compositionId","html","start","duration"],
@@ -123,6 +126,11 @@ pub fn schema(name: &str) -> Value {
                 "apply":{"type":"boolean"}
             },
             "required":["path","operation"],
+            "oneOf":[
+                {"properties":{"operation":{"const":"audio"}},"required":["operation","input"]},
+                {"properties":{"operation":{"const":"transcribe"}},"required":["operation","input"]},
+                {"properties":{"operation":{"const":"grade"}},"required":["operation","selector","grading"]}
+            ],
             "additionalProperties":false
         }),
         "hyperframes_render" => json!({
@@ -132,6 +140,7 @@ pub fn schema(name: &str) -> Value {
                 "expectedRevision":{"type":"string","minLength":1,"maxLength":128},
                 "start":{"type":"number","minimum":0,"maximum":86400},
                 "trackId":{"type":"string","minLength":1,"maxLength":128},
+                "allowOverlap":{"type":"boolean"},
                 "quality":{"type":"string","enum":["draft","looks","delivery","standard","high"]}
             },
             "required":["path","expectedRevision"],
@@ -165,6 +174,8 @@ pub fn run(
 struct CliOutput {
     stdout: String,
     stderr: String,
+    success: bool,
+    exit_code: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -190,6 +201,17 @@ fn now_millis() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+
+static UNIQUE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_token() -> String {
+    format!(
+        "{}-{}-{}",
+        now_millis(),
+        std::process::id(),
+        UNIQUE_COUNTER.fetch_add(1,Ordering::Relaxed)
+    )
 }
 
 fn find_in_path(names: &[&str]) -> Option<PathBuf> {
@@ -219,6 +241,34 @@ fn node_executable() -> Option<PathBuf> {
     }
 }
 
+fn parse_node_version(value: &str) -> Option<(u32,u32,u32)> {
+    let version = value.trim().trim_start_matches('v');
+    let core = version.split(|character|character == '-' || character == '+').next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major,minor,patch))
+}
+
+fn require_supported_node(node: &Path) -> Result<(), ApiError> {
+    let output = Command::new(node).arg("--version").output()
+        .map_err(|error|refused(format!("Could not check Node.js at {}: {error}",node.display())))?;
+    if !output.status.success() {
+        return Err(refused(format!("Node.js version check failed for {}",node.display())));
+    }
+    let version_text = String::from_utf8_lossy(&output.stdout);
+    let version = parse_node_version(&version_text)
+        .ok_or_else(||refused(format!("Could not parse Node.js version reported by {}: {}",node.display(),tail(&version_text,120))))?;
+    if version < (22,19,0) {
+        return Err(refused(format!(
+            "HyperFrames requires Node.js 22.19.0 or newer; {} reports {}. Update Node.js and restart Scene Builder.",
+            node.display(),version_text.trim()
+        )));
+    }
+    Ok(())
+}
+
 fn cli_from_mjs(script: PathBuf) -> Result<CliCommand, ApiError> {
     if !script.is_file() {
         return Err(refused(format!(
@@ -229,19 +279,22 @@ fn cli_from_mjs(script: PathBuf) -> Result<CliCommand, ApiError> {
     let node = node_executable().ok_or_else(|| {
         refused("Node.js 22.19 or newer is required. Install Node.js, then install HyperFrames with npm install -g hyperframes.")
     })?;
+    require_supported_node(&node)?;
     Ok(CliCommand {
         program: node,
         prefix: vec![script.to_string_lossy().into_owned()],
     })
 }
 
-fn cli_from_windows_shim(shim: &Path) -> Option<CliCommand> {
-    let text = fs::read_to_string(shim).ok()?;
+fn cli_from_windows_shim(shim: &Path) -> Result<CliCommand, ApiError> {
+    let text = fs::read_to_string(shim)
+        .map_err(|error|refused(format!("Could not read HyperFrames Windows shim {}: {error}",shim.display())))?;
     let normalized = text.replace('/', "\\");
     if !normalized.to_ascii_lowercase().contains("node_modules\\hyperframes\\bin\\hyperframes.mjs") {
-        return None;
+        return Err(refused("The HyperFrames Windows shim does not point to the expected node_modules/hyperframes/bin/hyperframes.mjs entrypoint"));
     }
-    let parent = shim.parent()?;
+    let parent = shim.parent()
+        .ok_or_else(||refused("The HyperFrames Windows shim has no parent folder"))?;
     let relative = PathBuf::from("node_modules")
         .join("hyperframes")
         .join("bin")
@@ -251,9 +304,12 @@ fn cli_from_windows_shim(shim: &Path) -> Option<CliCommand> {
         parent.join("..").join(&relative),
         parent.join("..").join("hyperframes").join("bin").join("hyperframes.mjs"),
     ];
-    let script = candidates.into_iter().find(|candidate| candidate.is_file())?;
-    let node = node_executable()?;
-    Some(CliCommand {
+    let script = candidates.into_iter().find(|candidate|candidate.is_file())
+        .ok_or_else(||refused("Could not locate HyperFrames' node_modules/hyperframes/bin/hyperframes.mjs entrypoint next to the Windows shim"))?;
+    let node = node_executable()
+        .ok_or_else(||refused("Node.js 22.19 or newer is required. Install Node.js, then install HyperFrames with npm install -g hyperframes."))?;
+    require_supported_node(&node)?;
+    Ok(CliCommand {
         program: node,
         prefix: vec![script.to_string_lossy().into_owned()],
     })
@@ -268,9 +324,7 @@ fn resolve_cli() -> Result<CliCommand, ApiError> {
         if cfg!(windows)
             && path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
         {
-            return cli_from_windows_shim(&path).ok_or_else(|| {
-                refused("Could not resolve the HyperFrames Node entrypoint from SCENEBUILDER_HYPERFRAMES. Point it at the installed hyperframes.mjs file instead.")
-            });
+            return cli_from_windows_shim(&path);
         }
         if path.is_file() {
             return Ok(CliCommand {
@@ -286,9 +340,7 @@ fn resolve_cli() -> Result<CliCommand, ApiError> {
 
     if cfg!(windows) {
         if let Some(path) = find_in_path(&["hyperframes.cmd", "hyperframes.bat"]) {
-            return cli_from_windows_shim(&path).ok_or_else(|| {
-                refused("Found the HyperFrames Windows shim but could not locate node_modules/hyperframes/bin/hyperframes.mjs. Reinstall HyperFrames with npm install -g hyperframes or set SCENEBUILDER_HYPERFRAMES to the .mjs entrypoint.")
-            });
+            return cli_from_windows_shim(&path);
         }
         if let Some(path) = find_in_path(&["hyperframes.exe"]) {
             return Ok(CliCommand { program: path, prefix: Vec::new() });
@@ -302,15 +354,24 @@ fn resolve_cli() -> Result<CliCommand, ApiError> {
     ))
 }
 
-fn run_cli(
+fn run_cli(arguments: &[String], cwd: &Path, timeout_seconds: u64) -> Result<CliOutput, ApiError> {
+    run_cli_internal(arguments,cwd,timeout_seconds,true)
+}
+
+fn run_cli_report(arguments: &[String], cwd: &Path, timeout_seconds: u64) -> Result<CliOutput, ApiError> {
+    run_cli_internal(arguments,cwd,timeout_seconds,false)
+}
+
+fn run_cli_internal(
     arguments: &[String],
     cwd: &Path,
     timeout_seconds: u64,
+    fail_on_nonzero: bool,
 ) -> Result<CliOutput, ApiError> {
     let cli = resolve_cli()?;
     let log_dir = env::temp_dir().join("scene-builder-hyperframes-mcp");
     fs::create_dir_all(&log_dir).map_err(|error| failed(format!("Could not create HyperFrames log directory: {error}")))?;
-    let stem = format!("hf-{}-{}", std::process::id(), now_millis());
+    let stem = format!("hf-{}",unique_token());
     let stdout_path = log_dir.join(format!("{stem}.out"));
     let stderr_path = log_dir.join(format!("{stem}.err"));
     let stdout_file = File::create(&stdout_path).map_err(|error| failed(format!("Could not create HyperFrames stdout log: {error}")))?;
@@ -358,13 +419,18 @@ fn run_cli(
     let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
     let _ = fs::remove_file(&stdout_path);
     let _ = fs::remove_file(&stderr_path);
-    if !status.success() {
+    if !status.success() && fail_on_nonzero {
         return Err(failed(format!(
             "HyperFrames exited with {status}. {}",
             tail(if stderr.trim().is_empty() { &stdout } else { &stderr }, 4000)
         )));
     }
-    Ok(CliOutput { stdout, stderr })
+    Ok(CliOutput {
+        stdout,
+        stderr,
+        success:status.success(),
+        exit_code:status.code()
+    })
 }
 
 fn tail(value: &str, maximum: usize) -> String {
@@ -475,7 +541,7 @@ fn require_sdr(view: &Value) -> Result<(), ApiError> {
 }
 
 fn sync_root_settings(workspace: &Path, view: &Value) -> Result<(), ApiError> {
-    let index = workspace.join("index.html");
+    let index = checked_workspace_file("index.html",workspace)?;
     let source = fs::read_to_string(&index)
         .map_err(|error|failed(format!("Could not read HyperFrames index.html: {error}")))?;
     let (root_start,root_end,_) = find_root(&source)
@@ -724,8 +790,7 @@ fn prepare_sources(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiE
     let media = project.get("media").and_then(Value::as_array).cloned().unwrap_or_default();
     let root = canonical_project(path)?;
     let workspace = ensure_workspace(&root, &view)?;
-    let assets = workspace.join("assets");
-    fs::create_dir_all(&assets).map_err(|error| failed(format!("Could not create HyperFrames assets folder: {error}")))?;
+    let assets = checked_workspace_dir("assets",&workspace)?;
 
     let mut copied: Vec<Value> = Vec::new();
     for clip_value in clip_ids {
@@ -753,19 +818,40 @@ fn prepare_sources(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiE
         let name = item.get("name").and_then(Value::as_str).unwrap_or("media");
         let filename = format!("{}-{}", safe_filename(media_id), safe_filename(name));
         let mut target = assets.join(&filename);
-        if target.exists() {
-            let source_size = fs::metadata(&source).map(|meta| meta.len()).unwrap_or(0);
-            let target_size = fs::metadata(&target).map(|meta| meta.len()).unwrap_or(u64::MAX);
-            if source_size != target_size {
+        let mut reuse_existing = false;
+        if fs::symlink_metadata(&target).is_ok() {
+            reject_symlink_file(&target)?;
+            reuse_existing = files_equal(&source,&target)?;
+            if !reuse_existing {
                 let stem = Path::new(&filename).file_stem().and_then(|v|v.to_str()).unwrap_or("media");
                 let extension = Path::new(&filename).extension().and_then(|v|v.to_str()).unwrap_or("");
                 let suffix = if extension.is_empty() { String::new() } else { format!(".{extension}") };
-                target = assets.join(format!("{stem}-{}{}", now_millis(), suffix));
+                let fingerprint = file_fingerprint(&source)?;
+                let mut collision = 0u32;
+                loop {
+                    let suffix_id = if collision == 0 {
+                        format!("{fingerprint:016x}")
+                    } else {
+                        format!("{fingerprint:016x}-{collision}")
+                    };
+                    let candidate = assets.join(format!("{stem}-{suffix_id}{suffix}"));
+                    if fs::symlink_metadata(&candidate).is_ok() {
+                        reject_symlink_file(&candidate)?;
+                        if files_equal(&source,&candidate)? {
+                            target = candidate;
+                            reuse_existing = true;
+                            break;
+                        }
+                        collision = collision.saturating_add(1);
+                    } else {
+                        target = candidate;
+                        break;
+                    }
+                }
             }
         }
-        if !target.exists() {
-            fs::copy(&source, &target)
-                .map_err(|error| failed(format!("Could not copy {} into the HyperFrames workspace: {error}", source.display())))?;
+        if !reuse_existing {
+            copy_new_file(&source,&target)?;
         }
         let size = fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
         copied.push(json!({
@@ -843,20 +929,14 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     }
     let start = number_arg(&args, "start").unwrap_or(0.0);
     let requested_duration = number_arg(&args, "duration");
+    let track_index = args.get("trackIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
     validate_span(start, requested_duration.unwrap_or(1.0))?;
     let view = project_view(backend, path)?;
     let project = project_object(&view)?;
     let root = canonical_project(path)?;
     let workspace = ensure_workspace(&root, &view)?;
 
-    let catalog_output = run_cli(&cli_args(&["catalog","--json"]), &workspace, 300)?;
-    let catalog_payload = parse_json_output(&catalog_output.stdout, "catalog")?;
-    let metadata = array_in_payload(&catalog_payload)
-        .and_then(|items| items.iter().find(|item| item.get("name").and_then(Value::as_str) == Some(item_name)))
-        .cloned()
-        .ok_or_else(||invalid(format!("Registry item {item_name:?} was not found. Search with hyperframes_catalog and use the exact returned name.")))?;
-
-    let add_args = vec![
+    let mut add_args = vec![
         "add".to_owned(),
         item_name.to_owned(),
         "--dir".to_owned(),
@@ -864,65 +944,67 @@ fn add_item(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         "--no-clipboard".to_owned(),
         "--json".to_owned(),
     ];
+    if let Some(variables) = args.get("variables").filter(|value|value.is_object()) {
+        add_args.extend(["--vars".to_owned(),variables.to_string()]);
+    }
     let add_output = run_cli(&add_args, &workspace, 900)?;
     let payload = parse_json_output(&add_output.stdout, "add")?;
     if payload.get("ok").and_then(Value::as_bool) == Some(false) {
         return Err(failed(format!("HyperFrames could not install {item_name}: {}", tail(&payload.to_string(), 3000))));
     }
-    let item_type = metadata.get("type").and_then(Value::as_str)
-        .or_else(|| payload.get("type").and_then(Value::as_str))
+    let item_type = payload.get("type").and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_owned();
-    let is_block = item_type.contains("block");
-    let mut mounted = false;
-    let mut composition_path = None;
-    if is_block {
-        let default_path = workspace.join("compositions").join(format!("{item_name}.html"));
-        let written_path = payload.get("written")
-            .and_then(Value::as_array)
-            .and_then(|written| written.iter().find_map(|entry| {
-                let path = entry.as_str()
-                    .or_else(|| entry.get("path").and_then(Value::as_str))
-                    .or_else(|| entry.get("target").and_then(Value::as_str))?;
-                if path.ends_with(".html") && path.replace('\\',"/").contains("compositions/") {
-                    Some(workspace.join(path))
-                } else { None }
-            }));
-        let snippet_path = payload.get("snippet")
-            .and_then(Value::as_str)
-            .and_then(|snippet| attribute(snippet,"src"))
-            .map(|src|workspace.join(src));
-        let installed_path = written_path
-            .or(snippet_path)
-            .filter(|candidate|candidate.is_file())
-            .unwrap_or(default_path);
-        if !installed_path.is_file() {
-            return Err(failed(format!(
-                "HyperFrames installed {item_name}, but its composition HTML was not found. Inspect the add result: {}",
-                tail(&payload.to_string(), 2500)
-            )));
-        }
-        let duration = requested_duration
-            .or_else(|| metadata.get("duration").and_then(Value::as_f64))
-            .unwrap_or(5.0);
-        validate_span(start, duration)?;
-        let relative = installed_path.strip_prefix(&workspace)
-            .map_err(|_| refused("Registry composition escaped the HyperFrames workspace"))?
-            .to_string_lossy().replace('\\',"/");
-        let (width,height) = project_dimensions(&view);
-        mounted = mount_iframe(&workspace, item_name, &relative, start, duration, width, height)?;
-        composition_path = Some(relative);
+    if !matches!(item_type.as_str(),"hyperframes:block"|"hyperframes:component") {
+        return Err(failed(format!("HyperFrames add returned unsupported registry item type {item_type:?}")));
     }
+    let is_block = item_type == "hyperframes:block";
+    let mut mounted = false;
+    let mut composition_path: Option<String> = None;
+    let note;
+    if is_block {
+        let snippet = payload.get("snippet").and_then(Value::as_str);
+        let relative_source = snippet.and_then(|value|attribute(value,"data-composition-src"));
+        let composition_id = snippet.and_then(|value|attribute(value,"data-composition-id"));
+        let variable_values = snippet.and_then(|value|attribute(value,"data-variable-values"))
+            .map(|value|decode_attribute_entities(&value));
+        if let (Some(relative_source),Some(composition_id)) = (relative_source,composition_id) {
+            if !safe_slug(&composition_id) || composition_id == "root" {
+                return Err(invalid(format!(
+                    "Registry block {item_name:?} declares an unsupported composition ID {composition_id:?}; its files were installed but not mounted."
+                )));
+            }
+            let installed_path = checked_workspace_file(&relative_source,&workspace)?;
+            let relative = installed_path.strip_prefix(&workspace)
+                .map_err(|_|refused("Registry composition escaped the HyperFrames workspace"))?
+                .to_string_lossy().replace('\\',"/");
+            let duration = requested_duration
+                .or_else(||snippet.and_then(|value|attribute(value,"data-duration")).and_then(|value|value.parse::<f64>().ok()))
+                .unwrap_or(5.0);
+            validate_span(start,duration)?;
+            let (width,height) = project_dimensions(&view);
+            mount_composition(&workspace,&composition_id,&relative,start,duration,track_index,width,height,variable_values.as_deref())?;
+            mounted = true;
+            composition_path = Some(relative);
+            note = "Registry block installed and mounted as a native HyperFrames nested composition.";
+        } else {
+            note = "Registry block installed, but its official paste snippet did not include both data-composition-id and data-composition-src. It was left installed and was not mounted.";
+        }
+    } else {
+        note = "Registry component installed. It is a reusable source snippet; include its installed file in a composition with hyperframes_compose.";
+    }
+    let installed_files = relative_installed_files(&payload,&workspace);
     Ok(json!({
         "ok":true,
         "item":item_name,
         "type":item_type,
         "mounted":mounted,
         "compositionPath":composition_path,
+        "installedFiles":installed_files,
         "install":payload,
         "stderr":tail(&add_output.stderr,1200),
         "projectRevision":production::revision(project),
-        "note":if is_block {"Registry block installed and mounted in the HyperFrames project."} else {"Registry component installed. It is a reusable source snippet; include its installed file in a composition with hyperframes_compose."}
+        "note":note
     }))
 }
 
@@ -932,10 +1014,11 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let html = string_arg(&args, "html")?;
     let start = number_arg(&args, "start").unwrap_or(0.0);
     let duration = number_arg(&args, "duration").ok_or_else(|| invalid("duration is required"))?;
+    let track_index = args.get("trackIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
     let replace_existing = args.get("replaceExisting").and_then(Value::as_bool).unwrap_or(false);
     validate_span(start, duration)?;
-    if !safe_slug(composition_id) {
-        return Err(invalid("compositionId must be a lowercase kebab-case ID"));
+    if !safe_slug(composition_id) || composition_id == "root" {
+        return Err(invalid("compositionId must be a lowercase kebab-case ID other than the reserved root ID"));
     }
     if html.len() > MAX_HTML_BYTES {
         return Err(invalid(format!("HTML exceeds the {MAX_HTML_BYTES}-byte limit")));
@@ -945,9 +1028,8 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let root = canonical_project(path)?;
     let workspace = ensure_workspace(&root, &view)?;
     let (width,height) = project_dimensions(&view);
-    let file = workspace.join("compositions").join(format!("{composition_id}.html"));
-    fs::create_dir_all(file.parent().expect("composition file has a parent"))
-        .map_err(|error| failed(format!("Could not create composition folder: {error}")))?;
+    let compositions = checked_workspace_dir("compositions",&workspace)?;
+    let file = compositions.join(format!("{composition_id}.html"));
 
     let prepared = prepare_composition_html(html, composition_id, duration, width, height, &project_fps(&view))?;
     if file.exists() && !replace_existing {
@@ -962,14 +1044,15 @@ fn compose(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
         write_exclusive(&file, &prepared)?;
     }
     let relative = format!("compositions/{composition_id}.html");
-    let mounted = mount_iframe(&workspace, composition_id, &relative, start, duration, width, height)?;
+    mount_composition(&workspace,composition_id,&relative,start,duration,track_index,width,height,None)?;
     Ok(json!({
         "ok":true,
         "compositionId":composition_id,
         "compositionPath":relative,
-        "mounted":mounted,
+        "mounted":true,
         "start":start,
         "duration":duration,
+        "trackIndex":track_index,
         "resolution":{"width":width,"height":height},
         "workspace":workspace.to_string_lossy()
     }))
@@ -983,8 +1066,13 @@ fn prepare_composition_html(
     height: u32,
     fps: &str,
 ) -> Result<String, ApiError> {
-    let (open_start, open_end, _) = find_root(html)
+    let (open_start, open_end, root_close) = find_root(html)
         .ok_or_else(|| invalid("Composition HTML must contain a complete <div id=\"root\"> element"))?;
+    let (template_open,template_close) = find_template_bounds(html)
+        .ok_or_else(||invalid("Nested composition HTML must wrap its #root element in a <template>...</template> element"))?;
+    if template_open >= open_start || template_close <= root_close {
+        return Err(invalid("The complete #root element must be inside the composition's <template> element"));
+    }
     let root_tag = &html[open_start..open_end];
     let actual_id = attribute(root_tag, "data-composition-id")
         .ok_or_else(|| invalid("Composition root is missing data-composition-id"))?;
@@ -1009,10 +1097,15 @@ fn check(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     if !workspace.join("index.html").is_file() {
         return Err(refused("No HyperFrames workspace exists yet. Run hyperframes_project first."));
     }
-    let output = run_cli(&cli_args(&["check","--json"]), &workspace, 1800)?;
-    let report = parse_json_output(&output.stdout, "check")?;
+    let _index = checked_workspace_file("index.html",&workspace)?;
+    let output = run_cli_report(&cli_args(&["check","--json"]), &workspace, 1800)?;
+    let report = parse_json_output(&output.stdout, "check")
+        .map_err(|error|failed(format!("HyperFrames check did not produce a JSON report. {} {}",error,tail(&output.stderr,1800))))?;
+    let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(output.success);
     Ok(json!({
-        "ok":report.get("ok").and_then(Value::as_bool).unwrap_or(false),
+        "ok":ok,
+        "completed":output.success,
+        "exitCode":output.exit_code,
         "report":report,
         "stderr":tail(&output.stderr,1800),
         "workspace":workspace.to_string_lossy()
@@ -1028,7 +1121,7 @@ fn media(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let mut command: Vec<String> = Vec::new();
     match operation {
         "audio" => {
-            let input = checked_input_file(string_arg(&args,"input")?, &root)?;
+            let input = checked_input_file(string_arg(&args,"input")?, &root, &workspace)?;
             command.extend(["audio".to_owned(),input.to_string_lossy().into_owned(),"--json".to_owned()]);
         }
         "transcribe" => {
@@ -1086,37 +1179,110 @@ fn media(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     }))
 }
 
+fn parse_frame_rate(value: &str) -> Option<f64> {
+    if let Some((numerator,denominator)) = value.split_once('/') {
+        let numerator = numerator.parse::<f64>().ok()?;
+        let denominator = denominator.parse::<f64>().ok()?;
+        if denominator <= 0.0 { return None; }
+        Some(numerator/denominator)
+    } else {
+        value.parse::<f64>().ok()
+    }
+}
+
+fn validate_render_media(media: &Value, view: &Value) -> Result<f64, ApiError> {
+    let (expected_width,expected_height) = project_dimensions(view);
+    let width = media.get("width").and_then(Value::as_u64)
+        .ok_or_else(||failed("Imported HyperFrames MP4 has no readable video width"))? as u32;
+    let height = media.get("height").and_then(Value::as_u64)
+        .ok_or_else(||failed("Imported HyperFrames MP4 has no readable video height"))? as u32;
+    if width != expected_width || height != expected_height {
+        return Err(refused(format!(
+            "HyperFrames rendered {width}x{height}, but the active Scene Builder timeline is {expected_width}x{expected_height}. The MP4 was imported into the bin but was not placed on the timeline."
+        )));
+    }
+    let expected_fps = parse_frame_rate(&project_fps(view))
+        .ok_or_else(||failed("The active Scene Builder timeline has an invalid frame rate"))?;
+    let actual_fps = media.get("frameRateFraction").and_then(Value::as_str)
+        .and_then(parse_frame_rate)
+        .or_else(||media.get("frameRate").and_then(Value::as_f64))
+        .ok_or_else(||failed("Imported HyperFrames MP4 has no readable frame rate"))?;
+    if (actual_fps-expected_fps).abs() > 0.02 {
+        return Err(refused(format!(
+            "HyperFrames rendered at {actual_fps:.5} fps, but the active Scene Builder timeline is {:.5} fps. The MP4 was imported into the bin but was not placed on the timeline.",
+            expected_fps
+        )));
+    }
+    let duration = media.get("duration").and_then(Value::as_f64)
+        .filter(|value|value.is_finite() && *value > 0.0)
+        .ok_or_else(||failed("Imported HyperFrames MP4 has no valid positive duration"))?;
+    Ok(duration)
+}
+
+fn track_has_overlap(clips: &[Value], track_id: &str, start: f64, duration: f64) -> bool {
+    let end = start+duration;
+    clips.iter().any(|clip| {
+        if clip.get("trackId").and_then(Value::as_str) != Some(track_id) {
+            return false;
+        }
+        let clip_start = clip.get("start").and_then(Value::as_f64).unwrap_or(0.0);
+        let clip_duration = clip.get("duration").and_then(Value::as_f64).unwrap_or(f64::INFINITY);
+        clip_start < end && clip_start+clip_duration > start
+    })
+}
+
+fn track_is_editable(track_id: &str, editable_ids: Option<&Vec<String>>) -> bool {
+    editable_ids.map(|ids|ids.iter().any(|candidate|candidate==track_id)).unwrap_or(true)
+}
+
+fn cleanup_imported_media(path: &str, media_id: &str, backend: &mut dyn Backend) {
+    if let Ok(command) = serde_json::from_value::<concat_project::Command>(json!({
+        "op":"removeMedia",
+        "mediaId":media_id
+    })) {
+        let _ = backend.call(Request::EditApply {
+            path:path.to_owned(),
+            command:Box::new(command)
+        });
+    }
+}
+
 fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let path = string_arg(&args,"path")?;
     let expected_revision = string_arg(&args,"expectedRevision")?;
     let start = number_arg(&args,"start").unwrap_or(0.0);
-    if !start.is_finite() || start < 0.0 {
-        return Err(invalid("start must be a finite non-negative timeline time"));
+    if !start.is_finite() || start < 0.0 || start > 86400.0 {
+        return Err(invalid("start must be finite and between 0 and 86400 seconds"));
     }
     let quality = args.get("quality").and_then(Value::as_str).unwrap_or("delivery");
     if !matches!(quality,"draft"|"looks"|"delivery"|"standard"|"high") {
         return Err(invalid("quality must be draft, looks, delivery, standard or high"));
     }
+    let requested_track = args.get("trackId").and_then(Value::as_str);
+    let allow_overlap = args.get("allowOverlap").and_then(Value::as_bool).unwrap_or(false);
 
     let before = project_view(backend,path)?;
     require_revision(&before,&expected_revision)?;
     require_sdr(&before)?;
     let root = canonical_project(path)?;
     let workspace = ensure_workspace(&root,&before)?;
-    let report_output = run_cli(&cli_args(&["check","--json"]),&workspace,1800)?;
-    let report = parse_json_output(&report_output.stdout,"check")?;
-    if report.get("ok").and_then(Value::as_bool) != Some(true)
+    let report_output = run_cli_report(&cli_args(&["check","--json","--browser-gpu"]),&workspace,1800)?;
+    let report = parse_json_output(&report_output.stdout,"check")
+        .map_err(|error|failed(format!("HyperFrames quality check did not produce a JSON report. {} {}",error,tail(&report_output.stderr,1800))))?;
+    if !report_output.success
+        || report.get("ok").and_then(Value::as_bool) != Some(true)
         || report.get("browserSkipped").and_then(Value::as_bool) == Some(true)
     {
         return Err(refused(format!(
-            "HyperFrames quality check did not pass. Fix its findings before rendering: {}",
-            tail(&report.to_string(),4500)
+            "HyperFrames GPU quality check did not pass (exit code {:?}). Fix its findings before rendering: {} {}",
+            report_output.exit_code,
+            tail(&report.to_string(),4500),
+            tail(&report_output.stderr,1200)
         )));
     }
 
-    let renders = workspace.join("renders");
-    fs::create_dir_all(&renders).map_err(|error| failed(format!("Could not create render folder: {error}")))?;
-    let output = renders.join(format!("scene-builder-{}.mp4",now_millis()));
+    let renders = checked_workspace_dir("renders",&workspace)?;
+    let output = renders.join(format!("scene-builder-{}.mp4",unique_token()));
     let render_args = vec![
         "render".to_owned(),
         "--gpu".to_owned(),
@@ -1145,35 +1311,99 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
     let project_after = project_object(&after_import)?;
     let output_canonical = fs::canonicalize(&output).unwrap_or(output.clone());
     let media_items = project_after.get("media").and_then(Value::as_array)
-        .ok_or_else(|| failed("Imported render is missing from the Scene Builder media bin"))?;
+        .ok_or_else(||failed("Imported render is missing from the Scene Builder media bin"))?;
     let media_item = media_items.iter().find(|item| {
         item.get("path").and_then(Value::as_str)
-            .and_then(|media_path|fs::canonicalize(media_path).ok())
+            .and_then(|media_path|{
+                let candidate = PathBuf::from(media_path);
+                let candidate = if candidate.is_absolute() { candidate } else { root.join(candidate) };
+                fs::canonicalize(candidate).ok()
+            })
             .is_some_and(|media_path|media_path==output_canonical)
-    }).ok_or_else(|| failed("Scene Builder did not report the imported HyperFrames MP4 in the media bin"))?;
+    }).cloned().ok_or_else(||failed("Scene Builder did not report the imported HyperFrames MP4 in the media bin"))?;
     let media_id = media_item.get("id").and_then(Value::as_str)
-        .ok_or_else(|| failed("Imported HyperFrames media has no media ID"))?;
-    let timeline = active_timeline(project_after)?;
-    let tracks = timeline.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
-    let editable_ids: Vec<String> = after_import.get("editableTrackIds")
-        .and_then(Value::as_array)
-        .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default();
-    let requested_track = args.get("trackId").and_then(Value::as_str);
-    let track = if let Some(track_id) = requested_track {
-        tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(track_id))
-            .filter(|track|track.get("visible").and_then(Value::as_bool).unwrap_or(true))
-            .ok_or_else(||invalid(format!("trackId {track_id:?} is not a visible track in the active timeline")))?
-    } else {
-        tracks.iter()
-            .filter(|track|track.get("visible").and_then(Value::as_bool).unwrap_or(true))
-            .find(|track|editable_ids.is_empty() || track.get("id").and_then(Value::as_str).is_some_and(|id|editable_ids.iter().any(|candidate|candidate==id)))
-            .ok_or_else(||failed("No visible editable track is available for the HyperFrames render"))?
+        .ok_or_else(||failed("Imported HyperFrames media has no media ID"))?.to_owned();
+    let duration = match validate_render_media(&media_item,&after_import) {
+        Ok(value) => value,
+        Err(error) => {
+            cleanup_imported_media(path,&media_id,backend);
+            return Err(error);
+        }
     };
-    let track_id = track.get("id").and_then(Value::as_str)
-        .ok_or_else(||failed("Target track has no ID"))?.to_owned();
-    if !editable_ids.is_empty() && !editable_ids.iter().any(|id|id==&track_id) {
-        return Err(refused(format!("Track {track_id:?} is not editable in the active project")));
+
+    let project_for_track = project_object(&after_import)?;
+    let timeline = active_timeline(project_for_track)?;
+    let tracks = timeline.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+    let clips = timeline.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
+    let editable_ids: Option<Vec<String>> = after_import.get("editableTrackIds")
+        .and_then(Value::as_array)
+        .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    let is_visible = |track: &Value|track.get("visible").and_then(Value::as_bool).unwrap_or(true);
+    let track_id: String;
+    let mut created_track = false;
+    let mut expected_revision_before_add = production::revision(project_for_track);
+
+    if let Some(requested) = requested_track {
+        let track = tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(requested));
+        let valid = track.is_some_and(|track|is_visible(track) && track_is_editable(requested,editable_ids.as_ref()));
+        if !valid {
+            cleanup_imported_media(path,&media_id,backend);
+            return Err(invalid(format!("trackId {requested:?} is not a visible editable track in the active timeline")));
+        }
+        if !allow_overlap && track_has_overlap(&clips,requested,start,duration) {
+            cleanup_imported_media(path,&media_id,backend);
+            return Err(refused(format!("Track {requested:?} already contains a clip during this render. Choose a free track or set allowOverlap=true to intentionally layer over it.")));
+        }
+        track_id = requested.to_owned();
+    } else {
+        let candidate = tracks.iter().filter(|track|is_visible(track))
+            .filter_map(|track|track.get("id").and_then(Value::as_str))
+            .filter(|id|track_is_editable(id,editable_ids.as_ref()))
+            .find(|id|allow_overlap || !track_has_overlap(&clips,id,start,duration));
+        if let Some(candidate) = candidate {
+            track_id = candidate.to_owned();
+        } else {
+            let revision_before_track = production::revision(project_for_track);
+            let latest = project_view(backend,path)?;
+            if let Err(error) = require_revision(&latest,&revision_before_track) {
+                cleanup_imported_media(path,&media_id,backend);
+                return Err(error);
+            }
+            let add_track: concat_project::Command = serde_json::from_value(json!({"op":"addTrack"}))
+                .map_err(|error|failed(format!("Could not build the new top-track command: {error}")))?;
+            if let Err(error) = backend.call(Request::EditApply {
+                path:path.to_owned(),
+                command:Box::new(add_track)
+            }) {
+                cleanup_imported_media(path,&media_id,backend);
+                return Err(error);
+            }
+            let after_track = project_view(backend,path)?;
+            let project_with_track = project_object(&after_track)?;
+            expected_revision_before_add = production::revision(project_with_track);
+            let timeline_with_track = active_timeline(project_with_track)?;
+            let new_tracks = timeline_with_track.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+            let new_clips = timeline_with_track.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
+            let new_editable: Option<Vec<String>> = after_track.get("editableTrackIds")
+                .and_then(Value::as_array)
+                .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+            let candidate = new_tracks.iter().filter(|track|is_visible(track))
+                .filter_map(|track|track.get("id").and_then(Value::as_str))
+                .filter(|id|track_is_editable(id,new_editable.as_ref()))
+                .find(|id|allow_overlap || !track_has_overlap(&new_clips,id,start,duration));
+            let Some(candidate) = candidate else {
+                cleanup_imported_media(path,&media_id,backend);
+                return Err(failed("A new top track was created, but no visible editable track could accept the HyperFrames render"));
+            };
+            track_id = candidate.to_owned();
+            created_track = true;
+        }
+    }
+
+    let latest_before_add = project_view(backend,path)?;
+    if let Err(error) = require_revision(&latest_before_add,&expected_revision_before_add) {
+        cleanup_imported_media(path,&media_id,backend);
+        return Err(error);
     }
 
     let add_command: concat_project::Command = serde_json::from_value(json!({
@@ -1183,32 +1413,80 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
         "start":start,
         "ripple":false
     })).map_err(|error|failed(format!("Could not build the timeline insert command: {error}")))?;
-    backend.call(Request::EditApply {
+    if let Err(error) = backend.call(Request::EditApply {
         path:path.to_owned(),
         command:Box::new(add_command)
-    })?;
+    }) {
+        cleanup_imported_media(path,&media_id,backend);
+        return Err(error);
+    }
 
-    let after_add = project_view(backend,path)?;
-    let project_added = project_object(&after_add)?;
-    let timeline_added = active_timeline(project_added)?;
+    let after_add = match project_view(backend,path) {
+        Ok(view) => view,
+        Err(error) => {
+            cleanup_imported_media(path,&media_id,backend);
+            return Err(error);
+        }
+    };
+    let project_added = match project_object(&after_add) {
+        Ok(project) => project,
+        Err(error) => {
+            cleanup_imported_media(path,&media_id,backend);
+            return Err(error);
+        }
+    };
+    let timeline_added = match active_timeline(project_added) {
+        Ok(timeline) => timeline,
+        Err(error) => {
+            cleanup_imported_media(path,&media_id,backend);
+            return Err(error);
+        }
+    };
     let added_clip = timeline_added.get("clips").and_then(Value::as_array)
         .and_then(|clips|clips.iter().find(|clip| {
-            clip.get("mediaId").and_then(Value::as_str)==Some(media_id)
+            clip.get("mediaId").and_then(Value::as_str)==Some(media_id.as_str())
                 && clip.get("trackId").and_then(Value::as_str)==Some(track_id.as_str())
                 && (clip.get("start").and_then(Value::as_f64).unwrap_or(-1.0)-start).abs()<0.1
         }))
-        .ok_or_else(||failed("The HyperFrames MP4 was imported but its new timeline clip could not be found"))?;
-    let clip_id = added_clip.get("id").and_then(Value::as_str)
-        .ok_or_else(||failed("The new HyperFrames timeline clip has no ID"))?.to_owned();
-    let mute_command: concat_project::Command = serde_json::from_value(json!({
+        .cloned();
+    let Some(added_clip) = added_clip else {
+        cleanup_imported_media(path,&media_id,backend);
+        return Err(failed("The HyperFrames MP4 was imported but its new timeline clip could not be found"));
+    };
+    let Some(clip_id) = added_clip.get("id").and_then(Value::as_str).map(str::to_owned) else {
+        cleanup_imported_media(path,&media_id,backend);
+        return Err(failed("The new HyperFrames timeline clip has no ID"));
+    };
+    let mute_command: concat_project::Command = match serde_json::from_value(json!({
         "op":"updateClip",
         "clipId":clip_id,
         "patch":{"muted":true}
-    })).map_err(|error|failed(format!("Could not build the audio-safety patch: {error}")))?;
-    backend.call(Request::EditApply {
+    })) {
+        Ok(command) => command,
+        Err(error) => {
+            cleanup_imported_media(path,&media_id,backend);
+            return Err(failed(format!("Could not build the audio-safety patch: {error}")));
+        }
+    };
+    if let Err(error) = backend.call(Request::EditApply {
         path:path.to_owned(),
         command:Box::new(mute_command)
-    })?;
+    }) {
+        cleanup_imported_media(path,&media_id,backend);
+        return Err(error);
+    }
+    let after_mute = project_view(backend,path)?;
+    let muted = project_object(&after_mute)
+        .and_then(active_timeline)
+        .ok()
+        .and_then(|timeline|timeline.get("clips").and_then(Value::as_array))
+        .and_then(|clips|clips.iter().find(|clip|clip.get("id").and_then(Value::as_str)==Some(clip_id.as_str())))
+        .and_then(|clip|clip.get("muted").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if !muted {
+        cleanup_imported_media(path,&media_id,backend);
+        return Err(failed("The HyperFrames clip was inserted, but Scene Builder did not confirm its audio mute state. The imported clip was rolled back."));
+    }
 
     Ok(json!({
         "ok":true,
@@ -1216,9 +1494,10 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
         "mediaId":media_id,
         "clipId":clip_id,
         "trackId":track_id,
+        "createdTrack":created_track,
         "start":start,
+        "duration":duration,
         "frameRate":project_fps(&after_import),
-        "duration":media_item.get("duration"),
         "resolution":{"width":media_item.get("width"),"height":media_item.get("height")},
         "hyperframesGpuBrowser":true,
         "hyperframesHardwareEncoder":true,
@@ -1226,7 +1505,7 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
         "audioMuted":true,
         "imported":imported,
         "hyperframesStderr":tail(&render_output.stderr,1200),
-        "note":"The MP4 is a full-frame opaque scene. Include the base footage in the HyperFrames composition if this clip is placed above existing footage. Original timeline clips were not removed."
+        "note":"The MP4 is a full-frame opaque scene. The render is inserted on a free topmost visible editable track (or a new top track). Original timeline clips remain in place. Include every desired visual element in the HyperFrames composition; the imported clip is muted to preserve existing narration/music."
     }))
 }
 
@@ -1241,9 +1520,75 @@ fn doctor() -> Result<Value, ApiError> {
     }))
 }
 
-fn checked_input_file(input: &str, project_root: &Path) -> Result<PathBuf, ApiError> {
+fn reject_symlink_file(path: &Path) -> Result<(), ApiError> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error|failed(format!("Could not inspect destination {}: {error}",path.display())))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(refused(format!("Refusing to overwrite a non-regular or symbolic-link destination: {}",path.display())));
+    }
+    Ok(())
+}
+
+fn files_equal(left: &Path, right: &Path) -> Result<bool, ApiError> {
+    let mut left_file = File::open(left).map_err(|error|failed(format!("Could not read {}: {error}",left.display())))?;
+    let mut right_file = File::open(right).map_err(|error|failed(format!("Could not read {}: {error}",right.display())))?;
+    let mut left_buffer = [0u8;65536];
+    let mut right_buffer = [0u8;65536];
+    loop {
+        let left_count = left_file.read(&mut left_buffer)
+            .map_err(|error|failed(format!("Could not compare {}: {error}",left.display())))?;
+        let right_count = right_file.read(&mut right_buffer)
+            .map_err(|error|failed(format!("Could not compare {}: {error}",right.display())))?;
+        if left_count != right_count || left_buffer[..left_count] != right_buffer[..right_count] {
+            return Ok(false);
+        }
+        if left_count == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn file_fingerprint(path: &Path) -> Result<u64, ApiError> {
+    let mut file = File::open(path)
+        .map_err(|error|failed(format!("Could not fingerprint {}: {error}",path.display())))?;
+    let mut buffer = [0u8;65536];
+    let mut hash = 0xcbf29ce484222325u64;
+    loop {
+        let count = file.read(&mut buffer)
+            .map_err(|error|failed(format!("Could not fingerprint {}: {error}",path.display())))?;
+        for byte in &buffer[..count] {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        if count == 0 { break; }
+    }
+    Ok(hash)
+}
+
+fn copy_new_file(source: &Path, target: &Path) -> Result<(), ApiError> {
+    let mut input = File::open(source)
+        .map_err(|error|failed(format!("Could not read source {}: {error}",source.display())))?;
+    let mut output = OpenOptions::new().write(true).create_new(true).open(target)
+        .map_err(|error|refused(format!("Could not create a new HyperFrames asset {} without overwriting it: {error}",target.display())))?;
+    if let Err(error) = std::io::copy(&mut input,&mut output) {
+        let _ = fs::remove_file(target);
+        return Err(failed(format!("Could not copy {} into the HyperFrames workspace: {error}",source.display())));
+    }
+    if let Err(error) = output.sync_all() {
+        let _ = fs::remove_file(target);
+        return Err(failed(format!("Could not flush copied asset {}: {error}",target.display())));
+    }
+    Ok(())
+}
+
+fn checked_input_file(input: &str, project_root: &Path, workspace: &Path) -> Result<PathBuf, ApiError> {
     let candidate = PathBuf::from(input);
-    let candidate = if candidate.is_absolute() { candidate } else { project_root.join(candidate) };
+    let candidate = if candidate.is_absolute() {
+        candidate
+    } else {
+        let workspace_relative = workspace.join(&candidate);
+        if workspace_relative.exists() { workspace_relative } else { project_root.join(candidate) }
+    };
     let canonical = fs::canonicalize(&candidate)
         .map_err(|error|failed(format!("Could not resolve input file {}: {error}",candidate.display())))?;
     if !canonical.is_file() {
@@ -1251,6 +1596,18 @@ fn checked_input_file(input: &str, project_root: &Path) -> Result<PathBuf, ApiEr
     }
     if !canonical.starts_with(project_root) {
         return Err(refused("HyperFrames media tools may read only files inside the open Scene Builder project"));
+    }
+    Ok(canonical)
+}
+
+fn checked_workspace_dir(relative: &str, workspace: &Path) -> Result<PathBuf, ApiError> {
+    let candidate = workspace.join(relative);
+    fs::create_dir_all(&candidate)
+        .map_err(|error|failed(format!("Could not create HyperFrames folder {}: {error}",candidate.display())))?;
+    let canonical = fs::canonicalize(&candidate)
+        .map_err(|error|failed(format!("Could not resolve HyperFrames folder {}: {error}",candidate.display())))?;
+    if !canonical.is_dir() || !canonical.starts_with(workspace) {
+        return Err(refused(format!("HyperFrames folder {relative:?} resolves outside the workspace")));
     }
     Ok(canonical)
 }
@@ -1355,6 +1712,39 @@ fn set_attribute(tag: &str, name: &str, value: &str) -> String {
     result
 }
 
+fn decode_attribute_entities(value: &str) -> String {
+    value.replace("&#39;","'")
+        .replace("&quot;","\"")
+        .replace("&lt;","<")
+        .replace("&gt;",">")
+        .replace("&amp;","&")
+}
+
+fn relative_installed_files(payload: &Value, workspace: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    if let Some(written) = payload.get("written").and_then(Value::as_array) {
+        for entry in written {
+            let Some(value) = entry.as_str()
+                .or_else(||entry.get("path").and_then(Value::as_str))
+                .or_else(||entry.get("target").and_then(Value::as_str)) else {
+                    continue;
+                };
+            let candidate = PathBuf::from(value);
+            let candidate = if candidate.is_absolute() { candidate } else { workspace.join(candidate) };
+            let Ok(canonical) = fs::canonicalize(&candidate) else { continue; };
+            if !canonical.is_file() || !canonical.starts_with(workspace) {
+                continue;
+            }
+            let Ok(relative) = canonical.strip_prefix(workspace) else { continue; };
+            let relative = relative.to_string_lossy().replace('\\',"/");
+            if !files.contains(&relative) {
+                files.push(relative);
+            }
+        }
+    }
+    files
+}
+
 fn escape_attribute(value: &str) -> String {
     value.replace('&',"&amp;").replace('"',"&quot;").replace('<',"&lt;").replace('>',"&gt;")
 }
@@ -1411,6 +1801,29 @@ fn skip_raw_text(source: &str, after_open: usize, name: &str) -> usize {
     }
 }
 
+fn find_template_bounds(source: &str) -> Option<(usize,usize)> {
+    let mut cursor = 0usize;
+    let mut open = None;
+    while let Some((start,end,name,closing,self_closing,_raw)) = next_tag(source,cursor) {
+        cursor = end;
+        if !closing && !self_closing && (name=="script" || name=="style") {
+            cursor = skip_raw_text(source,cursor,&name);
+            continue;
+        }
+        if name != "template" {
+            continue;
+        }
+        if closing {
+            if let Some(open_start) = open.take() {
+                return Some((open_start,start));
+            }
+        } else if !self_closing && open.is_none() {
+            open = Some(start);
+        }
+    }
+    None
+}
+
 fn find_root(source: &str) -> Option<(usize,usize,usize)> {
     let mut cursor = 0usize;
     let mut root_open = None;
@@ -1450,14 +1863,14 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), ApiError> {
     let temporary = path.with_file_name(format!(
         ".{}.{}.tmp",
         path.file_name().and_then(|name|name.to_str()).unwrap_or("hyperframes"),
-        now_millis()
+        unique_token()
     ));
     fs::write(&temporary,content).map_err(|error|failed(format!("Could not write {}: {error}",temporary.display())))?;
     if path.exists() {
         let backup = path.with_file_name(format!(
             ".{}.{}.bak",
             path.file_name().and_then(|name|name.to_str()).unwrap_or("hyperframes"),
-            now_millis()
+            unique_token()
         ));
         fs::rename(path,&backup).map_err(|error|failed(format!("Could not preserve existing {} before replacement: {error}",path.display())))?;
         if let Err(error) = fs::rename(&temporary,path) {
@@ -1482,57 +1895,83 @@ fn write_exclusive(path: &Path, content: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn mount_iframe(
+fn mount_composition(
     workspace: &Path,
     composition_id: &str,
     relative_source: &str,
     start: f64,
     duration: f64,
+    track_index: u32,
     width: u32,
     height: u32,
+    variable_values: Option<&str>,
 ) -> Result<bool, ApiError> {
-    let index = workspace.join("index.html");
+    if !safe_slug(composition_id) || composition_id == "root" {
+        return Err(invalid("Nested composition IDs must be lowercase kebab-case and cannot be the reserved root ID"));
+    }
+    validate_span(start,duration)?;
+    let source_file = checked_workspace_file(relative_source,workspace)?;
+    let relative_source = source_file.strip_prefix(workspace)
+        .map_err(|_|refused("Nested composition escaped the HyperFrames workspace"))?
+        .to_string_lossy().replace('\\',"/");
+    let index = checked_workspace_file("index.html",workspace)?;
     let source = fs::read_to_string(&index)
         .map_err(|error|failed(format!("Could not read HyperFrames index.html: {error}")))?;
-    let marker = format!("id=\"hf-{composition_id}\"");
-    let mut updated = source.clone();
-    let mut newly_mounted = true;
 
-    if let Some(marker_at) = source.find(&marker) {
-        let tag_start = source[..marker_at].rfind("<iframe")
-            .ok_or_else(||failed("Found the HyperFrames composition ID but could not locate its iframe"))?;
-        let tag_stop = tag_end(&source,tag_start)
-            .ok_or_else(||failed("Existing HyperFrames iframe tag is incomplete"))?;
-        let old_tag = &source[tag_start..tag_stop];
-        let mut new_tag = old_tag.to_owned();
-        new_tag = set_attribute(&new_tag,"src",relative_source);
-        new_tag = set_attribute(&new_tag,"data-composition-id",composition_id);
-        new_tag = set_attribute(&new_tag,"data-start",&format_seconds(start));
-        new_tag = set_attribute(&new_tag,"data-duration",&format_seconds(duration));
-        new_tag = set_attribute(&new_tag,"data-width",&width.to_string());
-        new_tag = set_attribute(&new_tag,"data-height",&height.to_string());
-        updated.replace_range(tag_start..tag_stop,&new_tag);
-        newly_mounted = false;
-    } else {
-        if source.contains(&format!("data-composition-id=\"{composition_id}\""))
-            || source.contains(&format!("data-composition-id='{composition_id}'"))
-        {
-            return Ok(false);
+    let mut existing_host = None;
+    let mut conflicting_id = false;
+    let mut cursor = 0usize;
+    while let Some((tag_start,tag_stop,name,closing,_self_closing,raw)) = next_tag(&source,cursor) {
+        cursor = tag_stop;
+        if closing || name != "div" {
+            continue;
         }
-        let (root_start,root_end,_) = find_root(&source)
+        if attribute(&raw,"data-composition-id").as_deref() == Some(composition_id) {
+            if attribute(&raw,"data-composition-src").is_some() {
+                existing_host = Some((tag_start,tag_stop,raw));
+                break;
+            }
+            conflicting_id = true;
+        }
+    }
+    if existing_host.is_none() && conflicting_id {
+        return Err(refused(format!(
+            "A different inline element already uses composition ID {composition_id:?}; choose a unique ID."
+        )));
+    }
+
+    let mut updated = source.clone();
+    if let Some((tag_start,tag_stop,mut tag)) = existing_host {
+        tag = set_attribute(&tag,"id",&format!("hf-{composition_id}"));
+        tag = set_attribute(&tag,"data-composition-id",composition_id);
+        tag = set_attribute(&tag,"data-composition-src",&relative_source);
+        tag = set_attribute(&tag,"data-start",&format_seconds(start));
+        tag = set_attribute(&tag,"data-duration",&format_seconds(duration));
+        tag = set_attribute(&tag,"data-track-index",&track_index.to_string());
+        tag = set_attribute(&tag,"data-width",&width.to_string());
+        tag = set_attribute(&tag,"data-height",&height.to_string());
+        if let Some(values) = variable_values {
+            tag = set_attribute(&tag,"data-variable-values",values);
+        }
+        updated.replace_range(tag_start..tag_stop,&tag);
+    } else {
+        let (_,_,root_close) = find_root(&source)
             .ok_or_else(||failed("HyperFrames index.html has no complete #root element"))?;
-        let iframe = format!(
-            "\n    <iframe id=\"hf-{composition_id}\" src=\"{}\" data-composition-id=\"{}\" data-start=\"{}\" data-duration=\"{}\" data-width=\"{}\" data-height=\"{}\" style=\"position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;\"></iframe>\n",
-            escape_attribute(relative_source),
+        let mut host_open = format!(
+            "<div id=\"hf-{composition_id}\" data-composition-id=\"{}\" data-composition-src=\"{}\" data-start=\"{}\" data-duration=\"{}\" data-track-index=\"{}\" data-width=\"{}\" data-height=\"{}\">",
             escape_attribute(composition_id),
+            escape_attribute(&relative_source),
             format_seconds(start),
             format_seconds(duration),
+            track_index,
             width,
             height
         );
-        let (_,_,root_close) = find_root(&source)
-            .ok_or_else(||failed("Could not locate the HyperFrames root closing tag"))?;
-        updated.insert_str(root_close,&iframe);
+        if let Some(values) = variable_values {
+            host_open = set_attribute(&host_open,"data-variable-values",values);
+        }
+        let host = format!("\n    {host_open}</div>\n");
+        updated.insert_str(root_close,&host);
     }
 
     let (root_start,root_end,_) = find_root(&updated)
@@ -1545,5 +1984,141 @@ fn mount_iframe(
     let new_root = set_attribute(root_tag,"data-duration",&format_seconds(new_duration));
     updated.replace_range(root_start..root_end,&new_root);
     write_atomic(&index,&updated)?;
-    Ok(newly_mounted)
+    Ok(true)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn unique_tokens_do_not_collide_in_one_process() {
+        assert_ne!(unique_token(),unique_token());
+    }
+
+    #[test]
+    fn parses_node_engine_versions() {
+        assert_eq!(parse_node_version("v22.19.0\n"),Some((22,19,0)));
+        assert_eq!(parse_node_version("v23.2.1"),Some((23,2,1)));
+        assert_eq!(parse_node_version("not-node"),None);
+    }
+
+    #[test]
+    fn composition_requires_template_wrapper() {
+        let html = r#"<div id="root" data-composition-id="intro"></div>"#;
+        assert!(prepare_composition_html(html,"intro",3.0,1920,1080,"30").is_err());
+    }
+
+    #[test]
+    fn composition_root_must_be_inside_template() {
+        let html = r#"<template><div id="other"></div></template><div id="root" data-composition-id="intro"></div>"#;
+        assert!(prepare_composition_html(html,"intro",3.0,1920,1080,"30").is_err());
+    }
+
+    #[test]
+    fn composition_root_receives_project_settings() {
+        let html = r#"<template><div id="root" data-composition-id="intro"></div></template>"#;
+        let prepared = prepare_composition_html(html,"intro",3.5,1080,1920,"30000/1001").unwrap();
+        assert!(prepared.contains(r#"data-width="1080""#));
+        assert!(prepared.contains(r#"data-height="1920""#));
+        assert!(prepared.contains(r#"data-duration="3.5""#));
+        assert!(prepared.contains(r#"data-fps="30000/1001""#));
+    }
+
+    #[test]
+    fn native_mount_uses_official_nested_composition_contract() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path();
+        fs::create_dir_all(workspace.join("compositions")).unwrap();
+        fs::write(workspace.join("index.html"),r#"<div id="root" data-composition-id="root" data-width="1920" data-height="1080" data-duration="1"></div>"#).unwrap();
+        fs::write(workspace.join("compositions/intro.html"),r#"<template><div id="root" data-composition-id="intro"></div></template>"#).unwrap();
+
+        mount_composition(workspace,"intro","compositions/intro.html",2.0,4.0,7,1920,1080,Some(r#"{"title":"A & B"}"#)).unwrap();
+        let first = fs::read_to_string(workspace.join("index.html")).unwrap();
+        assert!(first.contains(r#"data-composition-src="compositions/intro.html""#));
+        assert!(first.contains(r#"data-start="2""#));
+        assert!(first.contains(r#"data-duration="4""#));
+        assert!(first.contains(r#"data-track-index="7""#));
+        assert!(first.contains(r#"data-variable-values="{&quot;title&quot;:&quot;A &amp; B&quot; }""#) || first.contains(r#"data-variable-values="{&quot;title&quot;:&quot;A &amp; B&quot;}"#));
+        assert!(!first.contains("<iframe"));
+
+        mount_composition(workspace,"intro","compositions/intro.html",5.0,6.0,9,1920,1080,None).unwrap();
+        let second = fs::read_to_string(workspace.join("index.html")).unwrap();
+        assert_eq!(second.matches(r#"data-composition-id="intro""#).count(),1);
+        assert!(second.contains(r#"data-start="5""#));
+        assert!(second.contains(r#"data-duration="6""#));
+        assert!(second.contains(r#"data-track-index="9""#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_file_guard_rejects_symlink_escape() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join("HyperFrames");
+        let outside = temp.path().join("outside.html");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(&outside,"outside").unwrap();
+        std::os::unix::fs::symlink(&outside,workspace.join("escape.html")).unwrap();
+        assert!(checked_workspace_file("escape.html",&workspace).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_directory_guard_rejects_symlink_escape() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join("HyperFrames");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside,workspace.join("assets")).unwrap();
+        assert!(checked_workspace_dir("assets",&workspace).is_err());
+    }
+
+    #[test]
+    fn asset_copy_never_overwrites_an_existing_destination() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source.bin");
+        let target = temp.path().join("target.bin");
+        fs::write(&source,b"new").unwrap();
+        fs::write(&target,b"old").unwrap();
+        assert!(!files_equal(&source,&target).unwrap());
+        assert!(copy_new_file(&source,&target).is_err());
+        assert_eq!(fs::read(&target).unwrap(),b"old");
+    }
+
+    #[test]
+    fn media_inputs_accept_workspace_relative_paths_but_not_project_escapes() {
+        let temp = tempdir().unwrap();
+        let root = temp.path().join("project");
+        let workspace = root.join("HyperFrames");
+        fs::create_dir_all(workspace.join("assets")).unwrap();
+        fs::write(workspace.join("assets/clip.mp4"),b"video").unwrap();
+        fs::write(temp.path().join("outside.mp4"),b"outside").unwrap();
+
+        assert_eq!(
+            checked_input_file("assets/clip.mp4",&root,&workspace).unwrap(),
+            fs::canonicalize(workspace.join("assets/clip.mp4")).unwrap()
+        );
+        assert!(checked_input_file("../../outside.mp4",&root,&workspace).is_err());
+    }
+
+    #[test]
+    fn frame_rate_parser_accepts_integer_and_rational_values() {
+        assert_eq!(parse_frame_rate("30"),Some(30.0));
+        assert!((parse_frame_rate("30000/1001").unwrap()-29.97002997).abs()<0.000001);
+        assert_eq!(parse_frame_rate("30/0"),None);
+    }
+
+    #[test]
+    fn track_overlap_detection_uses_timeline_intervals() {
+        let clips = vec![
+            json!({"trackId":"T1","start":0.0,"duration":5.0}),
+            json!({"trackId":"T2","start":10.0,"duration":3.0})
+        ];
+        assert!(track_has_overlap(&clips,"T1",4.0,2.0));
+        assert!(!track_has_overlap(&clips,"T1",5.0,2.0));
+        assert!(!track_has_overlap(&clips,"T2",0.0,5.0));
+    }
 }

@@ -5,14 +5,13 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 ## Final workflow
 
 1. Read the open Scene Builder timeline with hyperframes_context.
-2. Copy only the selected source footage into HyperFrames/assets with hyperframes_prepare_sources. The originals are never moved or modified.
-3. Search the official HyperFrames registry with hyperframes_catalog.
-4. Install blocks/components with hyperframes_add, or author an editable HTML/CSS/JavaScript composition with hyperframes_compose.
-5. Validate with hyperframes_check. This runs HyperFrames' real browser, layout, motion, contrast and runtime checks.
-6. Render and insert with hyperframes_render. It runs HyperFrames with --browser-gpu --gpu, imports the MP4 through Scene Builder's normal MediaImport API, and places a muted video clip on the active timeline.
-7. Use Scene Builder's existing GPU export to render the complete documentary, including narration and music.
-
-The imported HyperFrames MP4 is a full-frame, opaque scene. It visually covers lower picture layers for its duration. Include every desired shot, title, source card and other visual element in the HyperFrames composition (use the relative paths returned by hyperframes_prepare_sources). Scene Builder's original timeline clips remain in place underneath; they are not deleted or replaced. The imported render is muted, so it does not duplicate audio; the original timeline audio remains unchanged. Timeline resolution and frame rate are matched automatically. The current integrated GPU import path is SDR-only and refuses HLG/PQ timelines rather than silently changing their colour.
+2. Copy only the selected source footage into HyperFrames/assets with hyperframes_prepare_sources. The originals are never moved or modified. The returned relativePath values are relative to the HyperFrames workspace and can be used directly in composition HTML.
+3. Search or list the official HyperFrames registry with hyperframes_catalog.
+4. Install blocks/components with hyperframes_add. Blocks are mounted using HyperFrames' native data-composition-src nested-composition contract; the MCP does not create ordinary iframes. Optional variables are passed to the official CLI and mounted as data-variable-values.
+5. Or author an editable HTML/CSS/JavaScript composition with hyperframes_compose. The supplied HTML must wrap its div#root with data-composition-id inside a template element, as required by HyperFrames for external nested compositions.
+6. Validate with hyperframes_check. This runs HyperFrames' browser, layout, motion, contrast and runtime checks. The CLI may write a check report and browser-compatible proxy media into the workspace; the tool is non-read-only and non-idempotent. Its JSON report is returned even when the CLI exits with a findings status.
+7. Render and insert with hyperframes_render. It runs the quality gate with browser GPU capture enabled, renders an H.264 MP4 with --browser-gpu (Chrome/WebGL GPU capture) and --gpu (GPU video encoding), imports the file through Scene Builder's normal MediaImport API, verifies the imported resolution/frame rate/duration, and places a muted clip on a free topmost visible editable track. If no free track exists, it creates a new top track. A caller may supply trackId; allowOverlap=true is required to intentionally overlap an existing clip.
+8. Use Scene Builder's existing GPU export to render the complete documentary, including narration and music.
 
 ## The eight integrations
 
@@ -29,39 +28,43 @@ The imported HyperFrames MP4 is a full-frame, opaque scene. It visually covers l
 
 ## MCP tools
 
-- hyperframes_doctor: check local prerequisites.
-- hyperframes_project: create/open SceneBuilderProject/HyperFrames.
-- hyperframes_context: inspect active timeline and media.
-- hyperframes_prepare_sources: copy selected media to relative assets/ paths.
-- hyperframes_catalog: search the official registry by query or tag.
-- hyperframes_add: install a registry item; blocks are automatically mounted.
-- hyperframes_compose: write and mount a custom composition.
-- hyperframes_check: run the HyperFrames quality gate.
-- hyperframes_media: run local audio/transcription/grade operations.
-- hyperframes_render: GPU-render, import and insert the result automatically.
+- hyperframes_doctor: check the local HyperFrames CLI, Node.js, FFmpeg and browser prerequisites. Node.js 22.19.0 or newer is enforced before the CLI starts.
+- hyperframes_project: create/open SceneBuilderProject/HyperFrames; synchronize canvas dimensions and exact rational frame rate from the active Scene Builder timeline.
+- hyperframes_context: inspect active timeline, tracks, media and clip timing with a revision token.
+- hyperframes_prepare_sources: copy selected media to workspace-relative assets/ paths. Existing files are compared byte-for-byte before reuse; symlink destinations are refused.
+- hyperframes_catalog: list the official registry or search by query/tag/type.
+- hyperframes_add: install an exact registry item. Accepts optional per-instance variables and trackIndex. Returns installed workspace-relative files and mounts supported blocks natively.
+- hyperframes_compose: write and mount a custom nested composition. Requires a template-wrapped div#root with a matching data-composition-id. trackIndex controls stacking order. Existing files are protected unless replaceExisting=true.
+- hyperframes_check: run the HyperFrames quality gate and return its structured report, including non-zero findings.
+- hyperframes_media: run local audio analysis, speech transcription, or a dry-run/apply colour treatment. Inputs may be absolute project paths or paths relative to the HyperFrames workspace.
+- hyperframes_render: quality-check, GPU-render, import, verify, and insert the final scene. It avoids overlapping existing clips by default and verifies that the inserted clip is muted.
 
 ## Requirements
 
-- Node.js 22.19 or newer.
+- Node.js 22.19.0 or newer.
 - HyperFrames CLI: npm install -g hyperframes.
 - FFmpeg/FFprobe and a working Chrome/HyperFrames browser installation.
-- For the requested GPU path, a supported browser GPU and hardware video encoder. hyperframes_render explicitly requests both --browser-gpu and --gpu; it does not silently fall back to software encoding.
+- A supported browser GPU and hardware video encoder for the forced GPU path. --browser-gpu forces host GPU acceleration for Chrome/WebGL capture; --gpu requests GPU video encoding. The integration does not silently switch to software rendering.
+- If the CLI is installed in a custom location, set SCENEBUILDER_HYPERFRAMES to the HyperFrames .mjs entrypoint and SCENEBUILDER_NODE to the Node executable.
 
-The MCP resolves the installed CLI from PATH. If it is installed in a custom location, set SCENEBUILDER_HYPERFRAMES to the HyperFrames .mjs entrypoint and SCENEBUILDER_NODE to the Node executable.
+## Timeline and render boundary
 
-## GPU boundary
+The HyperFrames render is a full-frame, opaque scene flattened to one H.264 MP4 clip. It visually covers lower picture layers for its duration. Include every desired shot, title, source card, map, chart and other visual element in the HyperFrames composition (use the relative paths returned by hyperframes_prepare_sources). Original Scene Builder timeline clips remain in place underneath; they are not deleted or replaced. The imported render is muted and its mute state is verified, so it does not duplicate narration/music.
 
-HyperFrames uses the local GPU for browser capture and hardware encoding. Scene Builder imports the resulting standard H.264 MP4 at the active timeline's resolution and frame rate, then uses its existing GPU rendering pipeline for the final timeline export. This keeps the final composition in Scene Builder's established GPU renderer and avoids transparent VP9/ProRes alpha-decoding incompatibilities in the current CUDA worker.
+The render is checked against the active Scene Builder timeline's dimensions and frame rate before insertion. If the imported MP4 does not match, it is removed from the media bin and not placed on the timeline. HDR/HLG/PQ timelines are currently refused rather than silently tone-mapped.
 
-The imported HyperFrames result is one rendered video clip, not a collection of independently editable Scene Builder text/shape layers. The editable source remains in the project's HyperFrames folder. Original media and existing timeline clips are preserved.
+HyperFrames uses the local GPU for browser capture and hardware encoding. Scene Builder imports the resulting standard H.264 MP4 and uses its existing GPU rendering pipeline for the final timeline export. The HyperFrames source remains editable in the project's HyperFrames folder; the imported MP4 is not a collection of individually editable Scene Builder text/shape layers.
 
-## Preservation
+## Preservation and safety
 
 - No new MCP server, separate editor, main-branch merge, EXE build, GPU worker rebuild or deployment is performed by the source integration.
 - Registry items are fetched from the official HyperFrames registry by the local CLI.
-- Existing footage is copied, never moved or overwritten.
-- New render names are unique; existing outputs are not overwritten.
-- hyperframes_render checks the project revision before rendering and again before timeline insertion. If the edit changes while rendering, it leaves the rendered file in the workspace but does not insert it into a stale timeline.
+- Existing footage is copied, never moved or overwritten. Existing files are compared byte-for-byte before reuse.
+- Workspace, assets, compositions, render and index paths are canonicalized; symlinks that resolve outside the HyperFrames workspace are refused.
+- New render and temporary filenames are unique; existing outputs are not overwritten.
+- hyperframes_render checks the Scene Builder project revision before rendering, after rendering, and immediately before timeline insertion. If the project changes during rendering, it leaves the rendered file in the workspace but does not insert it into a stale timeline.
+- Failed render insertion attempts remove the newly imported media item where possible.
 - hyperframes_media uses local CLI operations only; it does not invoke hosted/paid media generation or account sign-in.
+- HDR timelines are not tone-mapped or changed; they are refused by the current SDR-only import path.
 
 The earlier bridge.py remains available as an optional developer CLI helper. The production editing path is the integrated hyperframes_* tool family in the existing Scene Builder MCP.
