@@ -760,7 +760,7 @@ fn safe_filename(value: &str) -> String {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("media");
-    basename
+    let safe: String = basename
         .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
@@ -769,7 +769,9 @@ fn safe_filename(value: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .take(96)
+        .collect();
+    if safe.is_empty() { "media".to_owned() } else { safe }
 }
 
 fn prepare_sources(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
@@ -1722,23 +1724,25 @@ fn decode_attribute_entities(value: &str) -> String {
 
 fn relative_installed_files(payload: &Value, workspace: &Path) -> Vec<String> {
     let mut files = Vec::new();
-    if let Some(written) = payload.get("written").and_then(Value::as_array) {
-        for entry in written {
-            let Some(value) = entry.as_str()
-                .or_else(||entry.get("path").and_then(Value::as_str))
-                .or_else(||entry.get("target").and_then(Value::as_str)) else {
+    for field in ["written","preserved"] {
+        if let Some(entries) = payload.get(field).and_then(Value::as_array) {
+            for entry in entries {
+                let Some(value) = entry.as_str()
+                    .or_else(||entry.get("path").and_then(Value::as_str))
+                    .or_else(||entry.get("target").and_then(Value::as_str)) else {
+                        continue;
+                    };
+                let candidate = PathBuf::from(value);
+                let candidate = if candidate.is_absolute() { candidate } else { workspace.join(candidate) };
+                let Ok(canonical) = fs::canonicalize(&candidate) else { continue; };
+                if !canonical.is_file() || !canonical.starts_with(workspace) {
                     continue;
-                };
-            let candidate = PathBuf::from(value);
-            let candidate = if candidate.is_absolute() { candidate } else { workspace.join(candidate) };
-            let Ok(canonical) = fs::canonicalize(&candidate) else { continue; };
-            if !canonical.is_file() || !canonical.starts_with(workspace) {
-                continue;
-            }
-            let Ok(relative) = canonical.strip_prefix(workspace) else { continue; };
-            let relative = relative.to_string_lossy().replace('\\',"/");
-            if !files.contains(&relative) {
-                files.push(relative);
+                }
+                let Ok(relative) = canonical.strip_prefix(workspace) else { continue; };
+                let relative = relative.to_string_lossy().replace('\\',"/");
+                if !files.contains(&relative) {
+                    files.push(relative);
+                }
             }
         }
     }
@@ -2074,6 +2078,49 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside,workspace.join("assets")).unwrap();
         assert!(checked_workspace_dir("assets",&workspace).is_err());
+    }
+
+    #[test]
+    fn file_fingerprint_is_stable_for_unchanged_media() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source.bin");
+        fs::write(&source,b"same bytes").unwrap();
+        assert_eq!(file_fingerprint(&source).unwrap(),file_fingerprint(&source).unwrap());
+    }
+
+    #[test]
+    fn installed_file_list_includes_written_and_preserved_paths() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path();
+        fs::create_dir_all(workspace.join("blocks")).unwrap();
+        fs::create_dir_all(workspace.join("components")).unwrap();
+        fs::write(workspace.join("blocks/card.html"),"block").unwrap();
+        fs::write(workspace.join("components/shared.html"),"component").unwrap();
+        let written = workspace.join("blocks/card.html").to_string_lossy().into_owned();
+        let preserved = workspace.join("components/shared.html").to_string_lossy().into_owned();
+        let payload = json!({"written":[written],"preserved":[preserved]});
+        let files = relative_installed_files(&payload,workspace);
+        assert_eq!(files,vec!["blocks/card.html".to_owned(),"components/shared.html".to_owned()]);
+    }
+
+    #[test]
+    fn imported_render_must_match_project_dimensions_and_frame_rate() {
+        let view = json!({
+            "project":{
+                "activeTimelineId":"t1",
+                "timelines":[{
+                    "id":"t1",
+                    "video":{"width":1920,"height":1080,"rateNum":30000,"rateDen":1001,"colorSpace":"sdr"},
+                    "clips":[]
+                }]
+            }
+        });
+        let media = json!({"width":1920,"height":1080,"frameRateFraction":"30000/1001","duration":12.5});
+        assert_eq!(validate_render_media(&media,&view).unwrap(),12.5);
+        let wrong_size = json!({"width":1280,"height":720,"frameRateFraction":"30000/1001","duration":12.5});
+        assert!(validate_render_media(&wrong_size,&view).is_err());
+        let wrong_rate = json!({"width":1920,"height":1080,"frameRateFraction":"25/1","duration":12.5});
+        assert!(validate_render_media(&wrong_rate,&view).is_err());
     }
 
     #[test]

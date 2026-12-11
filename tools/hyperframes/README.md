@@ -31,9 +31,9 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 - hyperframes_doctor: check the local HyperFrames CLI, Node.js, FFmpeg and browser prerequisites. Node.js 22.19.0 or newer is enforced before the CLI starts.
 - hyperframes_project: create/open SceneBuilderProject/HyperFrames; synchronize canvas dimensions and exact rational frame rate from the active Scene Builder timeline.
 - hyperframes_context: inspect active timeline, tracks, media and clip timing with a revision token.
-- hyperframes_prepare_sources: copy selected media to workspace-relative assets/ paths. Existing files are compared byte-for-byte before reuse; symlink destinations are refused.
+- hyperframes_prepare_sources: copy selected media to workspace-relative assets/ paths. Existing files are compared byte-for-byte before reuse; content-fingerprint suffixes make changed source copies repeatable; symlink destinations are refused.
 - hyperframes_catalog: list the official registry or search by query/tag/type.
-- hyperframes_add: install an exact registry item. Accepts optional per-instance variables and trackIndex. Returns installed workspace-relative files and mounts supported blocks natively.
+- hyperframes_add: install an exact registry item. Accepts optional per-instance variables and trackIndex. Returns written and preserved workspace-relative files and mounts supported blocks natively.
 - hyperframes_compose: write and mount a custom nested composition. Requires a template-wrapped div#root with a matching data-composition-id. trackIndex controls stacking order. Existing files are protected unless replaceExisting=true.
 - hyperframes_check: run the HyperFrames quality gate and return its structured report, including non-zero findings.
 - hyperframes_media: run local audio analysis, speech transcription, or a dry-run/apply colour treatment. Inputs may be absolute project paths or paths relative to the HyperFrames workspace.
@@ -63,7 +63,7 @@ HyperFrames uses the local GPU for browser capture and hardware encoding. Scene 
 - Workspace, assets, compositions, render and index paths are canonicalized; symlinks that resolve outside the HyperFrames workspace are refused.
 - New render and temporary filenames are unique; existing outputs are not overwritten.
 - hyperframes_render checks the Scene Builder project revision before rendering, after rendering, and immediately before timeline insertion. If the project changes during rendering, it leaves the rendered file in the workspace but does not insert it into a stale timeline.
-- Failed render insertion attempts remove the newly imported media item where possible.
+- Imported media is checked for exact frame dimensions and near-exact frame rate before timeline insertion. Failed insertion attempts remove the newly imported media item where possible.
 - hyperframes_media uses local CLI operations only; it does not invoke hosted/paid media generation or account sign-in.
 - HDR timelines are not tone-mapped or changed; they are refused by the current SDR-only import path.
 
