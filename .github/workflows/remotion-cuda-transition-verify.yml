@@ -42,6 +42,12 @@ on:
       - "upstream/src/crates/concat-effects/packages/concat.halftone/**"
       - "upstream/src/crates/concat-effects/packages/concat.glow/**"
       - "upstream/src/crates/concat-effects/packages/concat.sharpen/**"
+      - "upstream/src/crates/concat-effects/packages/concat.particles-film-dirt/**"
+      - "upstream/src/crates/concat-effects/packages/concat.particles-smoke/**"
+      - "upstream/src/crates/concat-effects/packages/concat.particles-lens-flare/**"
+      - "upstream/src/crates/concat-effects/packages/concat.particles-film-scratches/**"
+      - "cloud_render/scenebuilder/tests/test_hybrid_particles.py"
+      - "cloud_render/scenebuilder/hybrid/particles.py"
       - ".github/workflows/remotion-cuda-transition-verify.yml"
   workflow_dispatch:
 
