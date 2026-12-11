@@ -197,6 +197,21 @@ fn title_style(base:&TextStyle,patch:&Value)->Result<TextStyle,ApiError>{
     Ok(style.tidy())
 }
 
+fn title_style_with_px(base:&TextStyle,patch:&Value,frame_height:u32)->Result<TextStyle,ApiError>{
+    let mut resolved=patch.clone();
+    if let Some(px)=resolved.get("fontSizePx") {
+        if resolved.get("fontSize").is_some() {
+            return Err(invalid("Supply either fontSizePx or normalized fontSize, not both"));
+        }
+        let height=f64::from(frame_height).max(6.0);
+        let px=number(px,6.0,height)?;
+        let fields=resolved.as_object_mut().ok_or_else(||invalid("Text style must be an object"))?;
+        fields.remove("fontSizePx");
+        fields.insert("fontSize".to_owned(),json!(px/height));
+    }
+    title_style(base,&resolved)
+}
+
 fn is_title(c:&model::Clip)->bool {
     c.kind==model::ClipKind::Text && !c.extra.contains_key("canvasOwner")
         && !concat_project::caption_preview::caption_hidden(c)
@@ -3296,7 +3311,9 @@ pub trait NativeEditor {
             let duration=number(&op["duration"],0.017,14400.0)?;
             if start+duration>14400.0{return Err(invalid("Text exceeds supported timeline range"));}
             if op["style"]["content"].as_str().is_none_or(|s|s.trim().is_empty()){return Err(invalid("Supply title content"));}
-            let style=title_style(&TextStyle::default(),&op["style"])?;
+            let frame_height=self.project().active().video.height;
+            let style=title_style_with_px(&TextStyle::default(),&op["style"],frame_height)?;
+            let resolved_font_size_px=style.font_size*f64::from(frame_height);
             let view=self.apply_result(Command::AddAuthoredTextClip{track_id:Some(track.to_owned()),above:false,start,
                 style:Some(style),duration:Some(duration),offset_y:None}).map_err(ApiError::failed)?;
             let id=view.created_id.ok_or_else(||refused("Native title creation did not return an ID"))?;
@@ -3306,13 +3323,18 @@ pub trait NativeEditor {
             }
             let commands=title_commands(&id,op)?;
             if !commands.is_empty(){self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;}
-            return Ok(Reply::Document(json!({"productionReport":{"requested":1,"changed":1,"createdClipId":id}})));
+            return Ok(Reply::Document(json!({"productionReport":{
+                "requested":1,"changed":1,"createdClipId":id,
+                "resolvedFontSizePx":resolved_font_size_px,"timelineHeightPx":frame_height
+            }})));
         }
         let raw=op["clipIds"].as_array().ok_or_else(||invalid("Missing title targets"))?;
         let mut seen=std::collections::HashSet::new();
         let mut ids=Vec::new();
         let mut commands=Vec::new();
         let mut expected_timing=None;
+        let mut resolved_font_sizes=Vec::new();
+        let frame_height=self.project().active().video.height;
         let timing=op.get("start").is_some()||op.get("trackId").is_some()||op.get("duration").is_some();
         if timing&&raw.len()!=1{return Err(invalid("Title timing edits require one explicit clip"));}
         for v in raw {
@@ -3344,7 +3366,8 @@ pub trait NativeEditor {
                     expected_timing=Some((id.to_owned(),track.to_owned(),start,duration));
                 }
                 if let Some(style)=op.get("style"){
-                    let text=title_style(c.text.as_ref().expect("title style"),style)?;
+                    let text=title_style_with_px(c.text.as_ref().expect("title style"),style,frame_height)?;
+                    resolved_font_sizes.push(json!({"clipId":id,"fontSizePx":text.font_size*f64::from(frame_height)}));
                     commands.push(Command::UpdateClip{clip_id:id.to_owned(),patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
                 }
                 if op["replaceMotion"]==true {
@@ -3376,7 +3399,14 @@ pub trait NativeEditor {
             }
         }
         let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
-        reported_view(&before,result,&ids,true)
+        let mut reply=reported_view(&before,result,&ids,true)?;
+        if !resolved_font_sizes.is_empty() {
+            if let Reply::Document(value)=&mut reply {
+                value["productionReport"]["resolvedFontSizesPx"]=json!(resolved_font_sizes);
+                value["productionReport"]["timelineHeightPx"]=json!(frame_height);
+            }
+        }
+        Ok(reply)
     }
 
 }
