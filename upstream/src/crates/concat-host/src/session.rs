@@ -13,6 +13,7 @@
 
 use concat_project::model::VideoSettings;
 use concat_project::{Command, DocumentSettings, Editor, Project};
+use std::path::Path;
 use serde::Serialize;
 
 use crate::projects;
@@ -160,6 +161,44 @@ impl Session {
         // A link to a retired effect opens as a link to the one that stands
         // in for it, its knobs carried over (`[[replaces]]`).
         let mut editor = editor;
+        let project_root = Path::new(path).canonicalize()
+            .map_err(|e| format!("could not resolve project folder {path}: {e}"))?;
+        for media in &editor.project().media {
+            let media_path = Path::new(&media.path);
+            if media_path.is_absolute() { continue; }
+            if media_path.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
+                return Err(format!("project-relative media path escapes the project folder: {}", media.path));
+            }
+            let candidate = project_root.join(media_path);
+            for ancestor in candidate.ancestors().take_while(|ancestor| ancestor.starts_with(&project_root)) {
+                match std::fs::symlink_metadata(ancestor) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        let resolved = ancestor.canonicalize().map_err(|e|
+                            format!("unsafe project-relative media symlink {}: {e}", ancestor.display()))?;
+                        if !resolved.starts_with(&project_root) {
+                            return Err(format!("project-relative media path resolves outside the project: {}", media.path));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("could not inspect project media path {}: {error}", ancestor.display())),
+                }
+            }
+            if let Ok(resolved) = candidate.canonicalize() {
+                if !resolved.starts_with(&project_root) {
+                    return Err(format!("project-relative media path resolves outside the project: {}", media.path));
+                }
+            }
+        }
+        editor.map_media_paths(|media_path| {
+            let candidate = Path::new(media_path);
+            if candidate.is_absolute() {
+                return candidate.canonicalize().unwrap_or_else(|_| candidate.to_path_buf())
+                    .to_string_lossy().into_owned();
+            }
+            let joined = project_root.join(candidate);
+            joined.canonicalize().unwrap_or(joined).to_string_lossy().into_owned()
+        });
         let catalogue = concat_effects::Catalogue::builtin();
         let mut upgraded: Vec<(String, String)> = Vec::new();
         editor.upgrade_links(|link| {
@@ -517,6 +556,25 @@ impl Session {
     /// The document as it would be saved.
     pub fn document(&self) -> serde_json::Value {
         let mut document = self.editor.to_document(&self.settings);
+        // Store files inside the project by relative path. The in-memory
+        // editor keeps absolute paths for the decoder and UI; Session::open
+        // resolves these relative references again after a folder is moved.
+        if let Ok(root) = Path::new(&self.path).canonicalize() {
+            if let Some(media) = document.get_mut("media").and_then(serde_json::Value::as_array_mut) {
+                for item in media {
+                    let Some(raw) = item.get("path").and_then(serde_json::Value::as_str) else { continue; };
+                    let source = Path::new(raw);
+                    let candidate = if source.is_absolute() { source.to_path_buf() } else { root.join(source) };
+                    if !candidate.starts_with(&root) { continue; }
+                    let resolved = candidate.canonicalize().unwrap_or(candidate);
+                    if let Ok(relative) = resolved.strip_prefix(&root) {
+                        if !relative.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
+                            item["path"] = serde_json::Value::String(relative.to_string_lossy().replace('\\', "/"));
+                        }
+                    }
+                }
+            }
+        }
         let project = self.editor.project();
         if !project.transition_sfx_enabled() { return document; }
         let path = std::path::Path::new(&self.path);
@@ -643,6 +701,88 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn project_media_paths_round_trip_after_the_project_folder_moves() {
+        let scratch = tempfile::tempdir().expect("temporary root");
+        let info = projects::create(scratch.path().to_str().expect("root path"), "Portable",
+            1920, 1080, 30, 1).expect("creates project");
+        let media_dir = Path::new(&info.path).join("media");
+        std::fs::create_dir_all(&media_dir).expect("creates media folder");
+        let media_path = media_dir.join("capture.png");
+        std::fs::write(&media_path, b"portable screenshot").expect("writes media");
+
+        let mut session = Session::open_info(&info).expect("opens project");
+        session.apply(Command::AddMedia {
+            item: concat_project::commands::NewMedia {
+                path: media_path.to_string_lossy().into_owned(),
+                name: "capture.png".into(),
+                duration: None,
+                kind: concat_project::model::MediaKind::Image,
+                width: Some(1),
+                height: Some(1),
+                frame_rate: None,
+                frame_rate_fraction: None,
+                video_codec: None,
+                audio_codec: None,
+                has_audio: false,
+                audio_tracks: Vec::new(),
+                origin: None,
+                color_space: Default::default(),
+            },
+        }).expect("adds project media");
+        assert_eq!(session.document()["media"][0]["path"], "media/capture.png");
+        session.save(None).expect("saves relative media reference");
+        drop(session);
+
+        let moved = scratch.path().join("Moved");
+        std::fs::rename(&info.path, &moved).expect("moves complete project folder");
+        let moved_text = moved.to_string_lossy().into_owned();
+        let reopened = Session::open(&moved_text, settings()).expect("opens moved project");
+        assert_eq!(
+            reopened.project().media[0].path,
+            moved.join("media/capture.png").to_string_lossy().into_owned()
+        );
+        assert_eq!(reopened.document()["media"][0]["path"], "media/capture.png");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_relative_media_paths_cannot_escape_through_a_symlinked_folder() {
+        let scratch = tempfile::tempdir().expect("temporary root");
+        let info = projects::create(scratch.path().to_str().expect("root path"), "Symlink",
+            1920, 1080, 30, 1).expect("creates project");
+        let media_dir = Path::new(&info.path).join("media");
+        std::fs::create_dir_all(&media_dir).expect("creates media folder");
+
+        let mut session = Session::open_info(&info).expect("opens project");
+        session.apply(Command::AddMedia {
+            item: concat_project::commands::NewMedia {
+                path: media_dir.join("missing.png").to_string_lossy().into_owned(),
+                name: "missing.png".into(),
+                duration: None,
+                kind: concat_project::model::MediaKind::Image,
+                width: Some(1),
+                height: Some(1),
+                frame_rate: None,
+                frame_rate_fraction: None,
+                video_codec: None,
+                audio_codec: None,
+                has_audio: false,
+                audio_tracks: Vec::new(),
+                origin: None,
+                color_space: Default::default(),
+            },
+        }).expect("adds missing media reference");
+        session.save(None).expect("saves relative media reference");
+        drop(session);
+
+        let outside = scratch.path().join("outside");
+        std::fs::create_dir(&outside).expect("creates outside folder");
+        std::fs::remove_dir(&media_dir).expect("removes real media folder");
+        std::os::unix::fs::symlink(&outside, &media_dir).expect("installs outside symlink");
+        assert!(Session::open(&info.path, settings()).is_err());
     }
 
     #[test]

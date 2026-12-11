@@ -3225,7 +3225,8 @@ impl Studio {
             Request::ProjectOpen { path } | Request::ProjectGet { path } | Request::LiveInspect { path, .. } |
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
-            Request::EditUndo { path } | Request::EditRedo { path } | Request::PreviewFrame { path, .. } => path,
+            Request::MediaImport { path, .. } | Request::EditUndo { path } | Request::EditRedo { path } |
+            Request::PreviewFrame { path, .. } => path,
             _ => return Err(ApiError::new(ErrorCode::Refused,
                 "Live mode only edits the open GUI project. Use the GUI for project creation, closing and export.")),
         };
@@ -3278,6 +3279,48 @@ impl Studio {
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
         match request {
             Request::LiveBulk { spec, .. } => self.live_production(spec),
+            Request::MediaImport { file, copy_to_project, .. } => {
+                let project_path = self.session.as_ref()
+                    .ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Project closed"))?
+                    .path().to_owned();
+                let source_path = Path::new(&file).canonicalize()
+                    .map_err(|e| refusal(format!("Could not resolve source image: {e}")))?;
+                let source_text = source_path.to_str()
+                    .ok_or_else(|| ApiError::invalid("Source image path is not valid Unicode"))?;
+                let source_size = std::fs::metadata(&source_path).map_err(|e|
+                    refusal(format!("Could not inspect source image: {e}")))?.len();
+                if source_size > 256 * 1024 * 1024 {
+                    return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
+                }
+                let source = concat_host::media::probe(source_text).map_err(refusal)?;
+                if source.kind != model::MediaKind::Image {
+                    return Err(refusal("Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
+                }
+                let (import_path, created) = if copy_to_project {
+                    concat_host::media::copy_to_project(Path::new(&project_path), source_text).map_err(refusal)?
+                } else {
+                    (Path::new(source_text).to_path_buf(), false)
+                };
+                let import_path_text = match import_path.to_str() {
+                    Some(path) => path,
+                    None => {
+                        if created { let _ = std::fs::remove_file(&import_path); }
+                        return Err(ApiError::invalid("Media path is not valid Unicode"));
+                    }
+                };
+                let summary = if copy_to_project {
+                    match concat_host::media::probe(import_path_text) {
+                        Ok(summary) => summary,
+                        Err(error) => {
+                            if created { let _ = std::fs::remove_file(&import_path); }
+                            return Err(refusal(error));
+                        }
+                    }
+                } else { source };
+                let result = self.apply_result(Command::AddMedia { item: summary.to_new_media() });
+                if result.is_err() && created { let _ = std::fs::remove_file(&import_path); }
+                result.map(|view| Reply::View(Box::new(view))).map_err(refusal)
+            }
             Request::EditApply { command, .. } => {
                 self.apply_result_prepared(*command, prepared).map(|view| Reply::View(Box::new(view))).map_err(refusal)
             }

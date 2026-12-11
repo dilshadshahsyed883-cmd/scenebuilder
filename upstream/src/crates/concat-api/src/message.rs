@@ -187,6 +187,10 @@ pub enum Request {
         path: String,
         /// The file to import.
         file: String,
+        /// Copy into the project's media folder and save a relative path so
+        /// the project remains usable after its folder is moved.
+        #[serde(default)]
+        copy_to_project: bool,
     },
 
     /// Every effect package the build knows, with its parameters, so a

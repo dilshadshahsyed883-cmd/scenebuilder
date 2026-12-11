@@ -266,6 +266,15 @@ impl Editor {
         &self.project
     }
 
+    /// Rewrites media paths immediately after loading a document, before
+    /// the editor is exposed to a user. This is deliberately not an edit:
+    /// resolving project-relative paths must not create an undo step.
+    pub fn map_media_paths(&mut self, mut map: impl FnMut(&str) -> String) {
+        for media in &mut self.project.media {
+            media.path = map(&media.path);
+        }
+    }
+
     /// The project, writable around the undo stack: for tests that need a
     /// state no command makes any more, such as the stacked clips an older
     /// document can hold.

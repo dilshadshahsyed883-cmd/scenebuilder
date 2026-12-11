@@ -1628,9 +1628,11 @@ pub fn overlay_display_name(path:&std::path::Path,id:&str)->String{
         if let Some(asset)=catalog.into_iter().find(|a|a.id==id){return asset.name;}
     }
     if let Some((label,_))=path.file_name().and_then(|s|s.to_str()).and_then(|s|s.rsplit_once("--")){
-        return label.split('-').filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" ");
+        if !label.starts_with("video-")&&!label.starts_with("custom-")&&!label.starts_with("png-"){
+            return label.split('-').filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" ");
+        }
     }
-    format!("Custom overlay {}",id.split('-').nth(1).unwrap_or(id).chars().take(8).collect::<String>())
+    "Custom overlay asset".into()
 }
 fn store_portable_overlay_bytes(config:&std::path::Path,bytes:&[u8],name:&str)->Result<String,ApiError>{
     let id=overlay_hash(bytes);
@@ -1657,25 +1659,51 @@ fn store_portable_overlay_bytes(config:&std::path::Path,bytes:&[u8],name:&str)->
     write_shared_asset(&folder,&filename,name,bytes)?;
     Ok(id)
 }
-/// Prepare in the shared AppData library rather than duplicating into each
-/// project. Keep the project parameter for existing recipe callers.
-pub fn materialize_portable_overlay_asset(config:&std::path::Path,_project:&std::path::Path,id:&str)->Result<(std::path::PathBuf,u32,u32),ApiError>{
+/// Materialize an immutable library asset inside the destination project.
+/// Shared AppData is only the source catalogue; the project owns the copy.
+pub fn materialize_portable_overlay_asset(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<(std::path::PathBuf,u32,u32),ApiError>{
     use concat_project::overlay_assets::{builtin_png,materialize_bytes,valid_asset_id};
     if !valid_asset_id(id){return Err(invalid("Unknown overlay asset ID"));}
-    std::fs::create_dir_all(config).map_err(|e|ApiError::failed(e.to_string()))?;
-    let config=config.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
-    let path=if let Some(bytes)=builtin_png(id){
-        materialize_bytes(&config,id,bytes).map_err(ApiError::failed)?
-    }else{
-        let folder=video_asset_folder(&config,false)?;
-        shared_asset_path(&folder,&format!("{id}.png"))?.ok_or_else(||refused("Shared overlay asset missing"))?
+    let project=project.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    let local_folder=project.join("overlay-assets");
+    let local_path=local_folder.join(format!("{id}.png"));
+    let local=match std::fs::symlink_metadata(&local_folder){
+        Ok(meta) if !meta.is_dir()||meta.file_type().is_symlink()=>return Err(refused("Unsafe project overlay asset directory")),
+        Ok(_)=>match std::fs::symlink_metadata(&local_path){
+            Ok(meta) if !meta.is_file()||meta.file_type().is_symlink()=>return Err(refused("Unsafe project overlay asset file")),
+            Ok(_)=>Some(local_path),
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>None,
+            Err(error)=>return Err(ApiError::failed(error.to_string())),
+        },
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>None,
+        Err(error)=>return Err(ApiError::failed(error.to_string())),
     };
-    if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path{return Err(refused("Unsafe overlay asset path"));}
-    let bytes=overlay_png_bytes(&path)?;
-    if builtin_png(id).map_or_else(||overlay_hash(&bytes)!=id,|expected|expected!=bytes.as_slice()){
-        return Err(refused("Portable PNG content hash mismatch"));
+    let bytes=if let Some(local)=local{
+        let bytes=overlay_png_bytes(&local)?;
+        if builtin_png(id).map_or_else(||overlay_hash(&bytes)!=id,|expected|expected!=bytes.as_slice()){
+            return Err(refused("Project-local overlay PNG content hash mismatch"));
+        }
+        bytes
+    }else if let Some(bytes)=builtin_png(id){
+        bytes.to_vec()
+    }else{
+        let folder=video_asset_folder(config,false)?;
+        let source=shared_asset_path(&folder,&format!("{id}.png"))?
+            .ok_or_else(||refused("Shared overlay asset missing and no project-local copy exists"))?;
+        if source.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=source{
+            return Err(refused("Unsafe shared overlay asset path"));
+        }
+        let bytes=overlay_png_bytes(&source)?;
+        if overlay_hash(&bytes)!=id{return Err(refused("Shared overlay asset content hash mismatch"));}
+        bytes
+    };
+    let path=materialize_bytes(&project,id,&bytes).map_err(ApiError::failed)?;
+    if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path{
+        return Err(refused("Unsafe project overlay asset path"));
     }
-    let (w,h)=overlay_png_dimensions(&bytes)?;
+    let verified=overlay_png_bytes(&path)?;
+    if verified!=bytes{return Err(refused("Project overlay asset content mismatch"));}
+    let (w,h)=overlay_png_dimensions(&verified)?;
     Ok((path,w,h))
 }
 
@@ -1746,21 +1774,64 @@ fn save_portable_overlay_video(config:&std::path::Path,path:&std::path::Path)->R
     write_shared_asset(&folder,&filename,name,&bytes)?;
     Ok(id)
 }
-pub fn materialize_portable_overlay_video(config:&std::path::Path,_project:&std::path::Path,id:&str)->Result<concat_project::commands::NewMedia,ApiError>{
+pub fn materialize_portable_overlay_video(config:&std::path::Path,project:&std::path::Path,id:&str)->Result<concat_project::commands::NewMedia,ApiError>{
     let filename=video_asset_filename(id)?;
-    let folder=video_asset_folder(config,false)?;
-    let source=shared_asset_path(&folder,&filename)?.ok_or_else(||refused("Shared overlay video missing"))?;
-    if source.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=source{return Err(refused("Unsafe portable video path"));}
-    let bytes=video_asset_bytes(&source)?;
-    let ext=source.extension().and_then(|s|s.to_str()).ok_or_else(||invalid("Missing video extension"))?;
-    if video_asset_id(&bytes,ext)!=id{return Err(refused("Portable video content hash mismatch"));}
-    drop(bytes);
-    let mut item=crate::media::probe(source.to_str().ok_or_else(||invalid("Invalid overlay video path"))?)
-        .map_err(ApiError::failed)?.to_new_media();
+    let (hash,ext)=id.strip_prefix("video-").and_then(|s|s.rsplit_once('-'))
+        .ok_or_else(||invalid("Invalid portable video asset ID"))?;
+    let project_root=project.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?;
+    let media_folder=project_root.join("media");
+    let local=match std::fs::symlink_metadata(&media_folder){
+        Ok(meta) if !meta.is_dir()||meta.file_type().is_symlink()=>return Err(refused("Unsafe project media directory")),
+        Ok(_)=>{
+            let suffix=format!("--{hash}.{ext}");
+            let mut found=None;
+            for entry in std::fs::read_dir(&media_folder).map_err(|e|ApiError::failed(e.to_string()))?{
+                let path=entry.map_err(|e|ApiError::failed(e.to_string()))?.path();
+                if !path.file_name().and_then(|s|s.to_str()).is_some_and(|name|name.ends_with(&suffix)){continue;}
+                let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
+                if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe project overlay video file"));}
+                let bytes=video_asset_bytes(&path)?;
+                if video_asset_id(&bytes,ext)!=id{return Err(refused("Project-local overlay video content hash mismatch"));}
+                if found.is_none(){found=Some(path);}
+            }
+            found
+        },
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>None,
+        Err(error)=>return Err(ApiError::failed(error.to_string())),
+    };
+    let (destination,display_source,created,project_local)=if let Some(local)=local{
+        (local.clone(),local,false,true)
+    }else{
+        let folder=video_asset_folder(config,false)?;
+        let source=shared_asset_path(&folder,&filename)?.ok_or_else(||refused("Shared overlay video missing and no project-local copy exists"))?;
+        if source.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=source{return Err(refused("Unsafe portable video path"));}
+        let bytes=video_asset_bytes(&source)?;
+        if video_asset_id(&bytes,ext)!=id{return Err(refused("Portable video content hash mismatch"));}
+        drop(bytes);
+        let source_text=source.to_str().ok_or_else(||invalid("Invalid overlay video path"))?;
+        let (destination,created)=concat_host::media::copy_to_project(&project_root,source_text).map_err(ApiError::failed)?;
+        (destination,source,created,false)
+    };
+    let destination_text=match destination.to_str(){
+        Some(path)=>path,
+        None=>{
+            if created{let _=std::fs::remove_file(&destination);}
+            return Err(invalid("Invalid project overlay video path"));
+        }
+    };
+    let summary=match crate::media::probe(destination_text){
+        Ok(summary)=>summary,
+        Err(error)=>{
+            if created{let _=std::fs::remove_file(&destination);}
+            return Err(ApiError::failed(error));
+        }
+    };
+    let mut item=summary.to_new_media();
     if item.kind!=model::MediaKind::Video||!item.duration.is_some_and(|d|d.is_finite()&&d>0.0){
+        if created{let _=std::fs::remove_file(&destination);}
         return Err(refused("Portable asset must contain valid video"));
     }
-    item.name=overlay_display_name(&source,id);
+    item.name=if project_local{"Overlay video".into()}else{overlay_display_name(&display_source,id)};
     Ok(item)
 }
 
