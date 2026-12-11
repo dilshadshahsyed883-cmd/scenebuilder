@@ -1932,6 +1932,34 @@ pub fn overlay_group_schema()->Value{
 }
 
 pub trait NativeEditor {
+    /// Audit authored native text only. Text burned into image/video media is
+    /// not represented as a Text clip and is intentionally excluded.
+    fn minimum_font_size_report(&self,minimum_px:f64)->Result<Value,ApiError>{
+        let project=self.project();
+        let height=f64::from(project.active().video.height).max(6.0);
+        if !minimum_px.is_finite()||minimum_px<6.0||minimum_px>height{
+            return Err(invalid("minimumFontSizePx must be between 6 px and the active timeline height"));
+        }
+        let mut authored=0usize;
+        let mut violations=Vec::new();
+        for clip in &project.active().clips{
+            if clip.kind!=ClipKind::Text{continue;}
+            let Some(style)=clip.text.as_ref() else{continue;};
+            authored+=1;
+            let resolved=style.font_size*height;
+            if resolved+0.0001<minimum_px{
+                violations.push(json!({
+                    "clipId":clip.id,"trackId":clip.track_id,"start":clip.start,"duration":clip.duration,
+                    "fontSizePx":(resolved*100.0).round()/100.0,"normalizedFontSize":style.font_size
+                }));
+            }
+        }
+        Ok(json!({
+            "minimumFontSizePx":minimum_px,"timelineHeightPx":height,
+            "authoredTextClipCount":authored,"violationCount":violations.len(),
+            "violations":violations,"bakedTextExcluded":true
+        }))
+    }
     /// Apply generated commands through the existing isolated compound editor
     /// when an explicit scope was requested. Never flatten a compound.
     fn apply_bulk_commands(&mut self,op:&Value,commands:Vec<Command>)->Result<EditorView,ApiError>{
