@@ -349,7 +349,9 @@ impl Studio {
             if !args.as_object().is_some_and(|fields| fields.keys().all(|key| key == "path")) {
                 return Err(invalid("Unexpected editor readiness field"));
             }
-            let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
+            if self.session.is_none() {
+                return Err(refused("Project closed"));
+            }
             let mut busy_reasons = Vec::new();
             let active_drag = self.echo.is_some() || self.drag_request.is_some();
             let active_gesture = self.gesture.blocks_live_edit();
