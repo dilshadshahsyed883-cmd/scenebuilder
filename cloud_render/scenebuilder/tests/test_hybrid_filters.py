@@ -1,5 +1,7 @@
+import math
 import os
 from array import array
+import numpy as np
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,6 +15,95 @@ def identity_cube():
     return ["TITLE \"Test # identity\"", "LUT_3D_SIZE 2"] + [
         f"{r} {g} {b}" for b in range(2) for g in range(2) for r in range(2)
     ]
+
+
+def _to_linear(values):
+    values = np.asarray(values, dtype=np.float64)
+    return np.sign(values) * np.abs(values) ** 2.4
+
+
+def _to_display(values):
+    values = np.asarray(values, dtype=np.float64)
+    return np.sign(values) * np.abs(values) ** (1.0 / 2.4)
+
+
+def _sample_linear(frame, px, py):
+    """Bilinear texture sample after decoding each source texel to linear light."""
+    height, width = frame.shape[:2]
+    fx = float(np.clip(px - .5, 0.0, width - 1.0))
+    fy = float(np.clip(py - .5, 0.0, height - 1.0))
+    x0, y0 = int(math.floor(fx)), int(math.floor(fy))
+    x1, y1 = min(width - 1, x0 + 1), min(height - 1, y0 + 1)
+    tx, ty = fx - x0, fy - y0
+
+    def texel(x, y):
+        pixel = frame[y, x]
+        return np.concatenate((_to_linear(pixel[:3]), [pixel[3]]))
+
+    a, b = texel(x0, y0), texel(x1, y0)
+    c, d = texel(x0, y1), texel(x1, y1)
+    top = a + (b - a) * tx
+    bottom = c + (d - c) * tx
+    return top + (bottom - top) * ty
+
+
+def _scene_linear_effect_reference(frame, ident, amount):
+    """Small CPU oracle for the CUDA effects whose native shaders run scene-linear."""
+    height, width = frame.shape[:2]
+    result = np.empty_like(frame, dtype=np.float64)
+    for y in range(height):
+        for x in range(width):
+            u, v = (x + .5) / width, (y + .5) / height
+            current = frame[y, x]
+            if ident == "concat.vignette":
+                strength = amount * .01
+                distance = math.hypot(2 * u - 1, 2 * v - 1)
+                lo, hi = 1.4 - strength * .9, 1.6 - strength * .3
+                t = float(np.clip((distance - lo) / (hi - lo), 0.0, 1.0))
+                fall = t * t * (3 - 2 * t)
+                display_factor = 1 - fall * (.4 + .6 * strength)
+                result[y, x, :3] = current[:3] * display_factor
+                result[y, x, 3] = current[3]
+            elif ident == "concat.chromatic-aberration":
+                scale = amount / (.5 * width)
+                red_u = .5 + (u - .5) / (1 + scale)
+                blue_u = .5 + (u - .5) / max(1 - scale, .01)
+                red = _sample_linear(frame, red_u * width, v * height)
+                blue = _sample_linear(frame, blue_u * width, v * height)
+                result[y, x] = (
+                    _to_display(red[0]), current[1],
+                    _to_display(blue[2]), current[3],
+                )
+            elif ident == "concat.fisheye":
+                strength = amount * .006
+                aspect = width / height
+                px, py = (u - .5) * aspect, v - .5
+                corner = .5 * math.sqrt(aspect * aspect + 1)
+                radius = math.hypot(px, py) / corner
+                pulled = (1 - strength) + strength * radius * radius
+                su, sv = .5 + px * pulled / aspect, .5 + py * pulled
+                sample = _sample_linear(frame, su * width, sv * height)
+                result[y, x, :3] = _to_display(sample[:3])
+                result[y, x, 3] = sample[3]
+            elif ident == "concat.pixelate":
+                block = max(round(amount), 1)
+                corner_x = math.floor((x + .5) / block) * block
+                corner_y = math.floor((y + .5) / block) * block
+                total_rgb, total_alpha = np.zeros(3), 0.0
+                for sy in range(4):
+                    for sx in range(4):
+                        px = corner_x + (sx + .5) * block * .25
+                        py = corner_y + (sy + .5) * block * .25
+                        sample = _sample_linear(frame, px, py)
+                        total_rgb += sample[:3] * sample[3]
+                        total_alpha += sample[3]
+                mean_alpha = total_alpha / 16
+                mean_rgb = (total_rgb / 16) / max(mean_alpha, 1e-6)
+                result[y, x, :3] = _to_display(mean_rgb)
+                result[y, x, 3] = mean_alpha
+            else:
+                raise AssertionError(f"no reference for {ident}")
+    return result
 
 
 class FilterValidationTests(unittest.TestCase):
@@ -187,11 +278,49 @@ class CudaFilterTests(unittest.TestCase):
                 self.assertEqual(result.shape, frame.shape)
                 self.assertTrue(bool(cp.isfinite(result).all()))
                 cp.testing.assert_allclose(result[..., 3], frame[..., 3], atol=1e-6)
+                self.assertGreater(
+                    float(cp.max(cp.abs(result[..., :3] - frame[..., :3]))), 1e-6
+                )
         first = apply_cinematic_effect(frame, "concat.film-grain", 12, 7)
         again = apply_cinematic_effect(frame, "concat.film-grain", 12, 7)
         later = apply_cinematic_effect(frame, "concat.film-grain", 12, 8)
         cp.testing.assert_array_equal(first, again)
         self.assertGreater(float(cp.max(cp.abs(first[..., :3] - later[..., :3]))), 0)
+
+    def test_scene_linear_spatial_effects_match_native_shader_sampling(self):
+        cp = self.cp
+        height = width = 16
+        yy, xx = np.mgrid[0:height, 0:width]
+        linear_rgb = np.stack((
+            .05 + .9 * xx / (width - 1),
+            .08 + .8 * yy / (height - 1),
+            .9 - .7 * xx / (width - 1),
+        ), axis=2)
+        display_rgb = _to_display(linear_rgb)
+        alpha = .2 + .7 * (xx + yy) / (height + width - 2)
+        frame_np = np.concatenate((display_rgb, alpha[..., None]), axis=2).astype(np.float32)
+        frame = cp.asarray(frame_np)
+        for ident, amount in (
+            ("concat.vignette", 50.0),
+            ("concat.chromatic-aberration", 4.0),
+            ("concat.fisheye", 50.0),
+            ("concat.pixelate", 16.0),
+        ):
+            with self.subTest(effect=ident):
+                result = apply_cinematic_effect(frame, ident, amount, 0)
+                expected = _scene_linear_effect_reference(frame_np, ident, amount)
+                cp.testing.assert_allclose(
+                    result, cp.asarray(expected, dtype=cp.float32), rtol=0, atol=3e-5
+                )
+
+    def test_film_grain_matches_native_linear_log_probe(self):
+        cp = self.cp
+        encoded = float(_to_display(.18))
+        frame = cp.full((8, 8, 4), encoded, dtype=cp.float32)
+        frame[..., 3] = 1
+        result = apply_cinematic_effect(frame, "concat.film-grain", 12.0, 0)
+        actual_linear = cp.sign(result[4, 4, 0]) * cp.abs(result[4, 4, 0]) ** 2.4
+        self.assertAlmostEqual(float(actual_linear), .166379, delta=1e-4)
 
     def test_glow_uses_linear_light_premultiplication_and_preserves_alpha(self):
         cp = self.cp

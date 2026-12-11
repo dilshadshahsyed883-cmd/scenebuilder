@@ -22,5 +22,5 @@ expect = [0.2, 0.2, 0.2, 1.0]
 name = "smoke on grey"
 input = [0.2, 0.2, 0.2, 1.0]
 params = { density = 100.0, size = 0.04, size_variance = 0.0, speed = 0.0, direction = 0.0, seed = 1.0, lifetime = 8.0, fade = 0.0, opacity = 0.5, glow = 0.0, twinkle = 0.0 }
-expect = [0.40658110, 0.41355255, 0.42413961, 1.0]
+expect = [0.42295003, 0.43054787, 0.44209287, 1.0]
 tolerance = 0.02

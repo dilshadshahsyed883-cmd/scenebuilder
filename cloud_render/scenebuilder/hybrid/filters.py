@@ -460,7 +460,13 @@ __device__ float ce_smooth(float a,float b,float x) {
     float t=ce_clamp((x-a)/(b-a),0.f,1.f);
     return t*t*(3.f-2.f*t);
 }
-__device__ float4 ce_sample(const float* src,float px,float py,int width,int height) {
+__device__ float ce_to_linear(float value) {
+    return copysignf(powf(fabsf(value),2.4f),value);
+}
+__device__ float ce_to_display(float value) {
+    return copysignf(powf(fabsf(value),1.f/2.4f),value);
+}
+__device__ float4 ce_sample(const float* src,float px,float py,int width,int height,int linear) {
     float fx=ce_clamp(px-.5f,0.f,(float)(width-1));
     float fy=ce_clamp(py-.5f,0.f,(float)(height-1));
     int x0=(int)floorf(fx),y0=(int)floorf(fy);
@@ -474,6 +480,12 @@ __device__ float4 ce_sample(const float* src,float px,float py,int width,int hei
                          src[4*(y1*width+x0)+2],src[4*(y1*width+x0)+3]);
     float4 d=make_float4(src[4*(y1*width+x1)],src[4*(y1*width+x1)+1],
                          src[4*(y1*width+x1)+2],src[4*(y1*width+x1)+3]);
+    if(linear) {
+        a.x=ce_to_linear(a.x);a.y=ce_to_linear(a.y);a.z=ce_to_linear(a.z);
+        b.x=ce_to_linear(b.x);b.y=ce_to_linear(b.y);b.z=ce_to_linear(b.z);
+        c.x=ce_to_linear(c.x);c.y=ce_to_linear(c.y);c.z=ce_to_linear(c.z);
+        d.x=ce_to_linear(d.x);d.y=ce_to_linear(d.y);d.z=ce_to_linear(d.z);
+    }
     float4 top=make_float4(a.x+(b.x-a.x)*tx,a.y+(b.y-a.y)*tx,
                            a.z+(b.z-a.z)*tx,a.w+(b.w-a.w)*tx);
     float4 bottom=make_float4(c.x+(d.x-c.x)*tx,c.y+(d.y-c.y)*tx,
@@ -504,7 +516,7 @@ extern "C" __global__ void cinematic_effect(
         float dx=2.f*u-1.f,dy=2.f*v-1.f;
         float distance=sqrtf(dx*dx+dy*dy),s=amount*.01f;
         float fall=ce_smooth(1.4f-s*.9f,1.6f-s*.3f,distance);
-        float factor=powf(1.f-fall*(.4f+.6f*s),2.4f);
+        float factor=1.f-fall*(.4f+.6f*s);
         out[4*i]=c.x*factor;out[4*i+1]=c.y*factor;
         out[4*i+2]=c.z*factor;out[4*i+3]=c.w;
     } else if(mode==2) {
@@ -526,9 +538,10 @@ extern "C" __global__ void cinematic_effect(
         float scale=amount/(.5f*(float)width);
         float red_u=.5f+(u-.5f)/(1.f+scale);
         float blue_u=.5f+(u-.5f)/fmaxf(1.f-scale,.01f);
-        float4 red=ce_sample(src,red_u*width,v*height,width,height);
-        float4 blue=ce_sample(src,blue_u*width,v*height,width,height);
-        out[4*i]=red.x;out[4*i+1]=c.y;out[4*i+2]=blue.z;out[4*i+3]=c.w;
+        float4 red=ce_sample(src,red_u*width,v*height,width,height,1);
+        float4 blue=ce_sample(src,blue_u*width,v*height,width,height,1);
+        out[4*i]=ce_to_display(red.x);out[4*i+1]=c.y;
+        out[4*i+2]=ce_to_display(blue.z);out[4*i+3]=c.w;
     } else if(mode==4) {
         float strength=amount*.006f,aspect=(float)width/(float)height;
         float px=(u-.5f)*aspect,py=v-.5f;
@@ -536,8 +549,9 @@ extern "C" __global__ void cinematic_effect(
         float radius=sqrtf(px*px+py*py)/corner;
         float pulled=(1.f-strength)+strength*radius*radius;
         float su=.5f+px*pulled/aspect,sv=.5f+py*pulled;
-        float4 sample=ce_sample(src,su*width,sv*height,width,height);
-        out[4*i]=sample.x;out[4*i+1]=sample.y;out[4*i+2]=sample.z;out[4*i+3]=sample.w;
+        float4 sample=ce_sample(src,su*width,sv*height,width,height,1);
+        out[4*i]=ce_to_display(sample.x);out[4*i+1]=ce_to_display(sample.y);
+        out[4*i+2]=ce_to_display(sample.z);out[4*i+3]=sample.w;
     } else if(mode==5) {
         float block=fmaxf(roundf(amount),1.f);
         float corner_x=floorf(((float)x+.5f)/block)*block;
@@ -546,20 +560,21 @@ extern "C" __global__ void cinematic_effect(
         for(int sy=0;sy<4;sy++)for(int sx=0;sx<4;sx++) {
             float px=corner_x+((float)sx+.5f)*block*.25f;
             float py=corner_y+((float)sy+.5f)*block*.25f;
-            float4 sample=ce_sample(src,px,py,width,height);
+            float4 sample=ce_sample(src,px,py,width,height,1);
             sum_r+=sample.x*sample.w;sum_g+=sample.y*sample.w;
             sum_b+=sample.z*sample.w;sum_a+=sample.w;
         }
         float alpha=sum_a/16.f;
-        out[4*i]=sum_a>1e-6f?sum_r/sum_a:0.f;
-        out[4*i+1]=sum_a>1e-6f?sum_g/sum_a:0.f;
-        out[4*i+2]=sum_a>1e-6f?sum_b/sum_a:0.f;
+        float denominator=fmaxf(alpha,1e-6f);
+        out[4*i]=ce_to_display((sum_r/16.f)/denominator);
+        out[4*i+1]=ce_to_display((sum_g/16.f)/denominator);
+        out[4*i+2]=ce_to_display((sum_b/16.f)/denominator);
         out[4*i+3]=alpha;
     } else if(mode==6) {
         float cell=fmaxf(amount,2.f);
         float middle_x=(floorf(((float)x+.5f)/cell)+.5f)*cell;
         float middle_y=(floorf(((float)y+.5f)/cell)+.5f)*cell;
-        float4 sample=ce_sample(src,middle_x,middle_y,width,height);
+        float4 sample=ce_sample(src,middle_x,middle_y,width,height,0);
         float seen=.2126f*sample.x+.7152f*sample.y+.0722f*sample.z;
         float level=ce_clamp(seen,0.f,1.f);
         float radius=sqrtf(1.f-level)*cell*.7071f;
