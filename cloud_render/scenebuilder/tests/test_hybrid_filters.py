@@ -5,8 +5,8 @@ import tempfile
 import unittest
 
 from cloud_render.scenebuilder.hybrid.contract import cuda
-from cloud_render.scenebuilder.hybrid.filters import (CubeLut, FilterSettings, apply,
-                                                      apply_contrast, apply_exposure, apply_vignette)
+from cloud_render.scenebuilder.hybrid.filters import (CubeLut, FilterSettings, apply, apply_contrast,
+    apply_exposure, CINEMATIC_EFFECT_PARAMS, apply_cinematic_effect)
 
 
 def identity_cube():
@@ -25,8 +25,21 @@ class FilterValidationTests(unittest.TestCase):
 
     def test_vignette_strength_validation_is_fail_closed(self):
         for strength in (9, 101, float("nan"), float("inf"), True, "50"):
-            with self.subTest(strength=strength), self.assertRaisesRegex(ValueError, "Vignette strength"):
-                apply_vignette(None, strength)
+            with self.subTest(strength=strength), self.assertRaisesRegex(ValueError, "concat.vignette intensity"):
+                apply_cinematic_effect(None, "concat.vignette", strength)
+
+    def test_cinematic_effect_registry_has_bounded_package_parameters(self):
+        self.assertEqual(set(CINEMATIC_EFFECT_PARAMS), {
+            "concat.vignette", "concat.film-grain", "concat.chromatic-aberration",
+            "concat.fisheye", "concat.pixelate", "concat.halftone",
+            "concat.glow", "concat.sharpen",
+        })
+        for ident, (parameter, low, high, default) in CINEMATIC_EFFECT_PARAMS.items():
+            with self.subTest(effect=ident):
+                self.assertLess(low, high)
+                self.assertGreaterEqual(default, low)
+                self.assertLessEqual(default, high)
+                self.assertTrue(parameter)
 
     def test_cube_retains_red_fastest_axis_order(self):
         lut = CubeLut.parse(identity_cube())
@@ -60,7 +73,7 @@ class FilterValidationTests(unittest.TestCase):
 
 
 class NativeVignetteDispatchTests(unittest.TestCase):
-    def test_leaf_and_full_canvas_layer_dispatch_use_vignette_handler(self):
+    def test_leaf_and_full_canvas_layer_dispatch_use_cinematic_effect_handler(self):
         from types import SimpleNamespace
         from unittest.mock import patch
         from cloud_render.scenebuilder.hybrid.project import NativeColorEffect
@@ -68,12 +81,12 @@ class NativeVignetteDispatchTests(unittest.TestCase):
 
         settings = NativeColorEffect("concat.vignette", 75, (), 0, 1, (10, 100))
         clip = SimpleNamespace(filters=(settings,))
-        with patch.dict(gpu_render.NATIVE_COLOR_PASSES,
-                        {"concat.vignette": lambda pixels, strength: ("leaf", strength)}):
-            self.assertEqual(gpu_render.apply_picture_filters("input", clip, 15), ("leaf", 75))
-        with patch.object(gpu_render, "apply_vignette",
-                          side_effect=lambda pixels, strength: ("layer", strength)):
-            self.assertEqual(gpu_render.apply_layer_filters("input", clip, 15), ("layer", 75))
+        expected = ("native", "concat.vignette", 75, 15)
+        with patch.object(gpu_render, "apply_cinematic_effect",
+                          side_effect=lambda pixels, ident, amount, frame:
+                              ("native", ident, amount, frame)):
+            self.assertEqual(gpu_render.apply_picture_filters("input", clip, 15), expected)
+            self.assertEqual(gpu_render.apply_layer_filters("input", clip, 15), expected)
 
 
 class CudaFilterTests(unittest.TestCase):
@@ -161,6 +174,24 @@ class CudaFilterTests(unittest.TestCase):
                 result = apply_contrast(frame, amount)
                 cp.testing.assert_allclose(result[..., :3], cp.power(expected, 1 / 2.4), atol=1e-6)
                 cp.testing.assert_array_equal(result[..., 3], frame[..., 3])
+
+    def test_cinematic_effects_stay_on_cuda_preserve_alpha_and_are_deterministic(self):
+        cp = self.cp
+        yy, xx = cp.mgrid[0:32, 0:32]
+        rgb = cp.stack((xx / 31, yy / 31, (xx + yy) / 62), axis=2).astype(cp.float32)
+        alpha = cp.full((32, 32, 1), .65, dtype=cp.float32)
+        frame = cp.concatenate((rgb, alpha), axis=2)
+        for ident, (_, _, _, default) in CINEMATIC_EFFECT_PARAMS.items():
+            with self.subTest(effect=ident):
+                result = apply_cinematic_effect(frame, ident, default, 7)
+                self.assertEqual(result.shape, frame.shape)
+                self.assertTrue(bool(cp.isfinite(result).all()))
+                cp.testing.assert_allclose(result[..., 3], frame[..., 3], atol=1e-6)
+        first = apply_cinematic_effect(frame, "concat.film-grain", 12, 7)
+        again = apply_cinematic_effect(frame, "concat.film-grain", 12, 7)
+        later = apply_cinematic_effect(frame, "concat.film-grain", 12, 8)
+        cp.testing.assert_array_equal(first, again)
+        self.assertGreater(float(cp.max(cp.abs(first[..., :3] - later[..., :3]))), 0)
 
     def test_trilinear_identity_with_asymmetric_channels_and_strides(self):
         cp = self.cp

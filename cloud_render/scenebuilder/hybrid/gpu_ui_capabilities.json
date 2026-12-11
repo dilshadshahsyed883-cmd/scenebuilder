@@ -37,7 +37,14 @@
     "concat.lut-vintage-film",
     "concat.lut-soft-cinema",
     "concat.lut-cyberpunk",
-    "concat.vignette"
+    "concat.vignette",
+    "concat.film-grain",
+    "concat.chromatic-aberration",
+    "concat.fisheye",
+    "concat.pixelate",
+    "concat.halftone",
+    "concat.glow",
+    "concat.sharpen"
   ],
   "transitions": [
     "concat.fade-black",

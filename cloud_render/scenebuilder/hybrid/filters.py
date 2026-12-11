@@ -431,6 +431,193 @@ def apply_saturation(pixels, amount: float):
     result[..., 3] = pixels[..., 3]
     return result
 
+
+# Remotion-inspired native effects. These are executed by CUDA kernels; the
+# desktop WGSL packages remain the preview/metadata contract.
+CINEMATIC_EFFECT_PARAMS = {
+    "concat.vignette": ("strength", 10.0, 100.0, 50.0),
+    "concat.film-grain": ("amount", 2.0, 40.0, 12.0),
+    "concat.chromatic-aberration": ("shift", 1.0, 24.0, 4.0),
+    "concat.fisheye": ("strength", 5.0, 100.0, 50.0),
+    "concat.pixelate": ("size", 2.0, 64.0, 16.0),
+    "concat.halftone": ("size", 4.0, 40.0, 6.0),
+    "concat.glow": ("amount", 10.0, 100.0, 45.0),
+    "concat.sharpen": ("amount", 0.2, 3.0, 1.0),
+}
+_CINEMATIC_MODES = {
+    "concat.vignette": 1,
+    "concat.film-grain": 2,
+    "concat.chromatic-aberration": 3,
+    "concat.fisheye": 4,
+    "concat.pixelate": 5,
+    "concat.halftone": 6,
+}
+_CINEMATIC_EFFECT_SOURCE = r"""
+__device__ float ce_clamp(float x,float lo,float hi) {
+    return fminf(hi,fmaxf(lo,x));
+}
+__device__ float ce_smooth(float a,float b,float x) {
+    float t=ce_clamp((x-a)/(b-a),0.f,1.f);
+    return t*t*(3.f-2.f*t);
+}
+__device__ float4 ce_sample(const float* src,float px,float py,int width,int height) {
+    float fx=ce_clamp(px-.5f,0.f,(float)(width-1));
+    float fy=ce_clamp(py-.5f,0.f,(float)(height-1));
+    int x0=(int)floorf(fx),y0=(int)floorf(fy);
+    int x1=min(width-1,x0+1),y1=min(height-1,y0+1);
+    float tx=fx-x0,ty=fy-y0;
+    float4 a=make_float4(src[4*(y0*width+x0)],src[4*(y0*width+x0)+1],
+                         src[4*(y0*width+x0)+2],src[4*(y0*width+x0)+3]);
+    float4 b=make_float4(src[4*(y0*width+x1)],src[4*(y0*width+x1)+1],
+                         src[4*(y0*width+x1)+2],src[4*(y0*width+x1)+3]);
+    float4 c=make_float4(src[4*(y1*width+x0)],src[4*(y1*width+x0)+1],
+                         src[4*(y1*width+x0)+2],src[4*(y1*width+x0)+3]);
+    float4 d=make_float4(src[4*(y1*width+x1)],src[4*(y1*width+x1)+1],
+                         src[4*(y1*width+x1)+2],src[4*(y1*width+x1)+3]);
+    float4 top=make_float4(a.x+(b.x-a.x)*tx,a.y+(b.y-a.y)*tx,
+                           a.z+(b.z-a.z)*tx,a.w+(b.w-a.w)*tx);
+    float4 bottom=make_float4(c.x+(d.x-c.x)*tx,c.y+(d.y-c.y)*tx,
+                              c.z+(d.z-c.z)*tx,c.w+(d.w-c.w)*tx);
+    return make_float4(top.x+(bottom.x-top.x)*ty,top.y+(bottom.y-top.y)*ty,
+                       top.z+(bottom.z-top.z)*ty,top.w+(bottom.w-top.w)*ty);
+}
+__device__ float ce_hash(int x,int y,int frame) {
+    unsigned int h=(unsigned int)x*1664525u+(unsigned int)y*1013904223u+
+                   (unsigned int)frame*374761393u+668265263u;
+    h=(h^(h>>13u))*1274126177u;
+    return (float)(h>>8u)/16777216.f;
+}
+extern "C" __global__ void cinematic_effect(
+    const float* src,float* out,int width,int height,int mode,float amount,int frame
+) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=width*height)return;
+    int x=i%width,y=i/width;
+    float u=((float)x+.5f)/(float)width,v=((float)y+.5f)/(float)height;
+    float4 c=make_float4(src[4*i],src[4*i+1],src[4*i+2],src[4*i+3]);
+    if(mode==1) {
+        float dx=2.f*u-1.f,dy=2.f*v-1.f;
+        float distance=sqrtf(dx*dx+dy*dy),s=amount*.01f;
+        float fall=ce_smooth(1.4f-s*.9f,1.6f-s*.3f,distance);
+        float factor=powf(1.f-fall*(.4f+.6f*s),2.4f);
+        out[4*i]=c.x*factor;out[4*i+1]=c.y*factor;
+        out[4*i+2]=c.z*factor;out[4*i+3]=c.w;
+    } else if(mode==2) {
+        float noise=ce_hash(x,y,frame)-.5f;
+        float gain=exp2f(noise*amount*.008f);
+        float values[3]={c.x,c.y,c.z};
+        for(int k=0;k<3;k++) {
+            float linear=copysignf(powf(fabsf(values[k]),2.4f),values[k])*gain;
+            out[4*i+k]=copysignf(powf(fabsf(linear),1.f/2.4f),linear);
+        }
+        out[4*i+3]=c.w;
+    } else if(mode==3) {
+        float scale=amount/(.5f*(float)width);
+        float red_u=.5f+(u-.5f)/(1.f+scale);
+        float blue_u=.5f+(u-.5f)/fmaxf(1.f-scale,.01f);
+        float4 red=ce_sample(src,red_u*width,v*height,width,height);
+        float4 blue=ce_sample(src,blue_u*width,v*height,width,height);
+        out[4*i]=red.x;out[4*i+1]=c.y;out[4*i+2]=blue.z;out[4*i+3]=c.w;
+    } else if(mode==4) {
+        float strength=amount*.006f,aspect=(float)width/(float)height;
+        float px=(u-.5f)*aspect,py=v-.5f;
+        float corner=.5f*sqrtf(aspect*aspect+1.f);
+        float radius=sqrtf(px*px+py*py)/corner;
+        float pulled=(1.f-strength)+strength*radius*radius;
+        float su=.5f+px*pulled/aspect,sv=.5f+py*pulled;
+        float4 sample=ce_sample(src,su*width,sv*height,width,height);
+        out[4*i]=sample.x;out[4*i+1]=sample.y;out[4*i+2]=sample.z;out[4*i+3]=sample.w;
+    } else if(mode==5) {
+        float block=fmaxf(roundf(amount),1.f);
+        float corner_x=floorf(((float)x+.5f)/block)*block;
+        float corner_y=floorf(((float)y+.5f)/block)*block;
+        float sum_r=0.f,sum_g=0.f,sum_b=0.f,sum_a=0.f;
+        for(int sy=0;sy<4;sy++)for(int sx=0;sx<4;sx++) {
+            float px=corner_x+((float)sx+.5f)*block*.25f;
+            float py=corner_y+((float)sy+.5f)*block*.25f;
+            float4 sample=ce_sample(src,px,py,width,height);
+            sum_r+=sample.x*sample.w;sum_g+=sample.y*sample.w;
+            sum_b+=sample.z*sample.w;sum_a+=sample.w;
+        }
+        float alpha=sum_a/16.f;
+        out[4*i]=sum_a>1e-6f?sum_r/sum_a:0.f;
+        out[4*i+1]=sum_a>1e-6f?sum_g/sum_a:0.f;
+        out[4*i+2]=sum_a>1e-6f?sum_b/sum_a:0.f;
+        out[4*i+3]=alpha;
+    } else if(mode==6) {
+        float cell=fmaxf(amount,2.f);
+        float middle_x=(floorf(((float)x+.5f)/cell)+.5f)*cell;
+        float middle_y=(floorf(((float)y+.5f)/cell)+.5f)*cell;
+        float4 sample=ce_sample(src,middle_x,middle_y,width,height);
+        float seen=.2126f*sample.x+.7152f*sample.y+.0722f*sample.z;
+        float level=ce_clamp(seen,0.f,1.f);
+        float radius=sqrtf(1.f-level)*cell*.7071f;
+        float distance=sqrtf(((float)x+.5f-middle_x)*((float)x+.5f-middle_x)+
+                             ((float)y+.5f-middle_y)*((float)y+.5f-middle_y));
+        float ink=1.f-ce_smooth(radius-.75f,radius+.75f,distance);
+        float value=(1.f-ink)*fmaxf(seen,1.f);
+        out[4*i]=value;out[4*i+1]=value;out[4*i+2]=value;out[4*i+3]=c.w;
+    } else {
+        out[4*i]=c.x;out[4*i+1]=c.y;out[4*i+2]=c.z;out[4*i+3]=c.w;
+    }
+}
+"""
+
+@cache
+def _cinematic_effect_kernel():
+    return cuda().RawKernel(_CINEMATIC_EFFECT_SOURCE, "cinematic_effect")
+
+
+def _apply_glow(pixels, amount):
+    """Quarter-resolution Gaussian bloom and screen blend, entirely on CUDA."""
+    import cupy as cp
+    from cupyx.scipy.ndimage import gaussian_filter, zoom
+
+    source = cp.ascontiguousarray(rgba(pixels))
+    height, width = source.shape[:2]
+    low = source[::4, ::4]
+    alpha = low[..., 3:4]
+    premultiplied = cp.concatenate((low[..., :3] * alpha, alpha), axis=2)
+    blurred = gaussian_filter(premultiplied, sigma=(4.0, 4.0, 0.0),
+                              mode="nearest", truncate=3.0)
+    enlarged = zoom(blurred, (4.0, 4.0, 1.0), order=1,
+                    mode="nearest", prefilter=False)[:height, :width]
+    coverage = cp.clip(enlarged[..., 3:4], 0.0, 1.0)
+    bloom = enlarged[..., :3] / cp.maximum(coverage, 1e-6)
+    base = source[..., :3]
+    bounded = cp.minimum(base, 1.0)
+    screen = 1.0 - (1.0 - bounded) * (1.0 - cp.clip(bloom, 0.0, 1.0)) + (base - bounded)
+    result = cp.empty_like(source)
+    result[..., :3] = base + (screen - base) * (amount / 100.0)
+    result[..., 3] = source[..., 3]
+    return result
+
+
+def apply_cinematic_effect(pixels, ident: str, amount: float, frame: int = 0):
+    """Apply one bounded Remotion-inspired effect using only CUDA operations."""
+    if ident not in CINEMATIC_EFFECT_PARAMS:
+        raise ValueError(f"Unsupported cinematic effect: {ident}")
+    _, minimum, maximum, _ = CINEMATIC_EFFECT_PARAMS[ident]
+    if type(amount) not in (int, float) or not isfinite(amount) or not minimum <= amount <= maximum:
+        raise ValueError(f"{ident} intensity must be within {minimum} to {maximum}")
+    if type(frame) is not int or frame < 0:
+        raise ValueError("Cinematic effect frame must be a non-negative integer")
+    if ident == "concat.sharpen":
+        return apply(pixels, FilterSettings(sharpen=float(amount)))
+    if ident == "concat.glow":
+        return _apply_glow(pixels, float(amount))
+    import cupy as cp
+    source = cp.ascontiguousarray(rgba(pixels))
+    height, width = source.shape[:2]
+    if height * width > 2 ** 29 - 1:
+        raise ValueError("Cinematic effect surface exceeds CUDA kernel indexing limit")
+    out = cp.empty_like(source)
+    mode = _CINEMATIC_MODES[ident]
+    _cinematic_effect_kernel()(((height * width + 255) // 256,), (256,),
+        (source, out, cp.int32(width), cp.int32(height), cp.int32(mode),
+         cp.float32(amount), cp.int32(frame)))
+    return out
+
 # The exact same original tables are embedded by the Rust catalogue and
 # copied into the worker image. A whitelist prevents path-based imports.
 CINEMATIC_LUT_IDS = frozenset((

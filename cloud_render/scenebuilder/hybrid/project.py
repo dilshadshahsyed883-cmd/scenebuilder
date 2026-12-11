@@ -19,7 +19,7 @@ from .particles import PARTICLE_IDS, ParticleEffect, parse_effect
 from .captions import CaptionAccent, CaptionStyle, Cue, WordTiming
 from .fonts import resolve_font, CANONICAL, ALIASES, DEFAULT_FAMILY
 from .contract import FrameSpan
-from .filters import FilterSettings, CINEMATIC_LUT_IDS
+from .filters import FilterSettings, CINEMATIC_LUT_IDS, CINEMATIC_EFFECT_PARAMS
 from .adjust import ADJUST, Adjust, parse_adjust
 from .looks import FILTER_LOOKS
 from .transitions import NATIVE_TRANSITIONS, Transition
@@ -225,7 +225,7 @@ def _validated_timeline(document):
                             or effect_id == ADJUST
                             or (kind != "layer" and effect_id in NATIVE_COLOR_PARAMS)
                             or effect_id in CINEMATIC_LUT_IDS
-                            or effect_id == VIGNETTE
+                            or effect_id in CINEMATIC_EFFECT_PARAMS
                             or (kind == "layer" and effect_id in FILTER_LOOKS)
                             or effect_id in PARTICLE_IDS)):
                 raise ValueError(f"Unsupported GPU effect {effect_id} on clip {ident}")
@@ -645,7 +645,7 @@ def _compound_plan(timeline, track_order, transition_groups=(), *, details=False
               "rotation": (-36000, 36000), "opacity": (0, 1),
               "stretchX": (.1, 10), "stretchY": (.1, 10)}
     allowed = {"concat.box-blur", "concat.gaussian-blur", MOTION_BLUR, ANIMATION_BLUR,
-               ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *CINEMATIC_LUT_IDS, *PARTICLE_IDS}
+               ADJUST, *NATIVE_COLOR_PARAMS, *FILTER_LOOKS, *CINEMATIC_LUT_IDS, *CINEMATIC_EFFECT_PARAMS, *PARTICLE_IDS}
     for ident, style in styles.items():
         if not isinstance(ident, str) or not 1 <= len(ident) <= 128 or not isinstance(style, dict) or set(style) - {*bounds, "keys", "effects", "mask", "motion", "animationClock"}:
             raise ValueError(f"Invalid compound parent style {ident}")
@@ -985,10 +985,10 @@ def filters_for(clip, start, duration):
                     parameter_range=("radius", 1, 50), default=10)
                 settings = (GaussianBlur(radius) if radius.keys else
                             FilterSettings(gaussian_radius=radius.value))
-            elif ident == VIGNETTE:
-                settings = _native_color_effect(
-                    effect, params, start, duration,
-                    parameter_range=("strength", 10, 100), default=50)
+            elif ident in CINEMATIC_EFFECT_PARAMS:
+                parameter, minimum, maximum, default = CINEMATIC_EFFECT_PARAMS[ident]
+                settings = _native_color_effect(effect, params, start, duration,
+                    parameter_range=(parameter, minimum, maximum), default=default)
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in CINEMATIC_LUT_IDS:
