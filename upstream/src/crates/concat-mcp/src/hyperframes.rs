@@ -49,6 +49,17 @@ pub fn is_action(name: &str) -> bool {
 pub fn schema(name: &str) -> Value {
     let path = json!({"type":"string","minLength":1,"maxLength":4096});
     match name {
+        "hyperframes_scene_plan" => json!({
+            "type":"object",
+            "properties":{
+                "script":{"type":"string","minLength":1,"maxLength":100000,
+                    "description":"Complete documentary narration or script. Paragraph breaks are preferred scene boundaries."},
+                "maxScenes":{"type":"integer","minimum":1,"maximum":80},
+                "style":{"type":"string","enum":["balanced","cinematic","minimal"]}
+            },
+            "required":["script"],
+            "additionalProperties":false
+        }),
         "hyperframes_doctor" => json!({
             "type":"object","properties":{},"additionalProperties":false
         }),
