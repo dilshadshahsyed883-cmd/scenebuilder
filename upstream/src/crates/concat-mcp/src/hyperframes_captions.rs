@@ -91,8 +91,7 @@ fn append_words(
     if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start || end > 86400.0 {
         return Err(invalid("Every caption cue must have finite timestamps with 0 <= start < end <= 86400"));
     }
-    let cleaned = strip_markup(text);
-    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    let tokens: Vec<&str> = text.split_whitespace().collect();
     if tokens.is_empty() {
         return Ok(());
     }
@@ -136,7 +135,7 @@ fn append_json_item(
     estimated: &mut bool,
 ) -> Result<(), ApiError> {
     let Some(object) = item.as_object() else { return Ok(()); };
-    if let Some(nested_words) = object.get("words").and_then(Value::as_array) {
+    if let Some(nested_words) = object.get("words").and_then(Value::as_array).filter(|items| !items.is_empty()) {
         for word in nested_words {
             append_json_item(words, word, estimated)?;
         }
@@ -184,6 +183,7 @@ fn load_words(path: &Path) -> Result<(Vec<CaptionWord>, bool), ApiError> {
                 .copied()
                 .collect::<Vec<_>>()
                 .join(" ");
+            let cue_text = strip_markup(&cue_text);
             append_words(&mut words, &cue_text, start, end, &mut estimated)?;
         }
     } else {
@@ -545,6 +545,34 @@ mod tests {
         assert!(!html.contains("<script></script>"));
         assert!(html.contains("rgba(255, 211, 78, .96)"));
         assert!((duration - 0.82).abs() < 0.0001);
+    }
+
+
+    #[test]
+    fn word_json_preserves_literal_angle_brackets_for_safe_html_escaping() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("literal.json");
+        fs::write(&path, r#"{"words":[{"text":"<spoken>","start":0.0,"end":0.4}]}"#).unwrap();
+        let (words, estimated) = load_words(&path).unwrap();
+        assert!(!estimated);
+        assert_eq!(words[0].text, "<spoken>");
+        let groups = vec![words];
+        let (html, _) = build_html("captions-literal", &groups, 50, 80, "clean").unwrap();
+        assert!(html.contains("&lt;spoken&gt;"));
+    }
+
+    #[test]
+    fn minimum_group_size_softens_pause_breaks_without_crossing_sentence_boundaries() {
+        let words = vec![
+            CaptionWord { text:"One".into(), start:0.0, end:0.2 },
+            CaptionWord { text:"two".into(), start:1.0, end:1.2 },
+            CaptionWord { text:"three".into(), start:1.21, end:1.4 },
+            CaptionWord { text:"four".into(), start:1.41, end:1.6 },
+        ];
+        let preferred_minimum = group_words(&words, 3, 6, 0.15).unwrap();
+        let strict_pause = group_words(&words, 1, 6, 0.15).unwrap();
+        assert_eq!(preferred_minimum.len(), 1);
+        assert_eq!(strict_pause.len(), 2);
     }
 
     #[test]
