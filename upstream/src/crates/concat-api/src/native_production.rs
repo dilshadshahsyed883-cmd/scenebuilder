@@ -2072,7 +2072,7 @@ pub trait NativeEditor {
                     if span.end-span.start<3||occupied.iter().any(|(other,s)|*other!=b.id.as_str()&&span.overlaps(*s))||pending.iter().any(|s|span.overlaps(*s)){continue;}
                     pending.push(span);
                     previous=Some(id);
-                    commands.push(Command::UpdateClip{clip_id:b.id.clone(),patch:ClipPatch{transition_in:Some(Some(model::Transition{id:id.into(),duration,intensity,params:params.clone()})),random_transition_signature:Some(None),..Default::default()}});
+                    commands.push(Command::UpdateClip{clip_id:b.id.clone(),patch:ClipPatch{transition_in:Some(Some(model::Transition{id:id.into(),duration,timing:model::TransitionTiming::default(),intensity,params:params.clone()})),random_transition_signature:Some(None),..Default::default()}});
                 }
             }
             ("bulk_effects","apply"|"remove_preset") if op["presetId"].as_str().is_some_and(concat_effects::cinematic_luts::contains) => {

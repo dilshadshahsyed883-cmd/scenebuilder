@@ -2698,6 +2698,9 @@ mod tests {
         fs::write(workspace.join("index.html"),r#"<div id="root" data-composition-id="root" data-width="1920" data-height="1080" data-duration="1"></div>"#).unwrap();
         fs::write(workspace.join("compositions/intro.html"),r#"<template><div id="root" data-composition-id="intro"></div></template>"#).unwrap();
 
+        // Windows canonicalize() returns an extended-length path; production passes this canonical workspace.
+        let workspace = fs::canonicalize(workspace).unwrap();
+
         mount_composition(workspace,"intro","compositions/intro.html",2.0,4.0,7,1920,1080,Some(r#"{"title":"A & B"}"#)).unwrap();
         let first = fs::read_to_string(workspace.join("index.html")).unwrap();
         assert!(first.contains(r#"data-composition-src="compositions/intro.html""#));
@@ -2863,6 +2866,7 @@ mod tests {
         fs::create_dir_all(workspace.join("components")).unwrap();
         fs::write(workspace.join("blocks/card.html"),"block").unwrap();
         fs::write(workspace.join("components/shared.html"),"component").unwrap();
+        let workspace = fs::canonicalize(workspace).unwrap();
         let written = workspace.join("blocks/card.html").to_string_lossy().into_owned();
         let preserved = workspace.join("components/shared.html").to_string_lossy().into_owned();
         let payload = json!({"written":[written],"preserved":[preserved]});
@@ -2914,6 +2918,9 @@ mod tests {
         fs::create_dir_all(workspace.join("assets")).unwrap();
         fs::write(workspace.join("assets/clip.mp4"),b"video").unwrap();
         fs::write(temp.path().join("outside.mp4"),b"outside").unwrap();
+
+        let root = fs::canonicalize(root).unwrap();
+        let workspace = fs::canonicalize(workspace).unwrap();
 
         assert_eq!(
             checked_input_file("assets/clip.mp4",&root,&workspace).unwrap(),
