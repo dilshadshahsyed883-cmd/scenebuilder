@@ -1301,9 +1301,38 @@ fn track_obscured_by_above(
         return true;
     };
     tracks.iter().skip(index+1)
-        .filter(|track|track.get("visible").and_then(Value::as_bool).unwrap_or(true))
+        .filter(|track|track_is_visible(track))
         .filter_map(|track|track.get("id").and_then(Value::as_str))
         .any(|upper_id|track_has_overlap(clips,upper_id,start,duration))
+}
+
+fn track_accepts_render(
+    clips: &[Value],
+    tracks: &[Value],
+    track_id: &str,
+    start: f64,
+    duration: f64,
+    allow_overlap: bool,
+) -> bool {
+    allow_overlap || (
+        !track_has_overlap(clips,track_id,start,duration)
+            && !track_obscured_by_above(clips,tracks,track_id,start,duration)
+    )
+}
+
+fn cleanup_on_error<T>(
+    result: Result<T, ApiError>,
+    path: &str,
+    media_id: &str,
+    backend: &mut dyn Backend,
+) -> Result<T, ApiError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            cleanup_imported_media(path,media_id,backend);
+            Err(error)
+        }
+    }
 }
 
 fn cleanup_imported_media(path: &str, media_id: &str, backend: &mut dyn Backend) {
@@ -1402,8 +1431,8 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
         }
     };
 
-    let project_for_track = project_object(&after_import)?;
-    let timeline = active_timeline(project_for_track)?;
+    let project_for_track = project_after;
+    let timeline = cleanup_on_error(active_timeline(project_for_track),path,&media_id,backend)?;
     let tracks = timeline.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
     let clips = timeline.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
     let editable_ids: Option<Vec<String>> = after_import.get("editableTrackIds")
@@ -1420,28 +1449,28 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
             cleanup_imported_media(path,&media_id,backend);
             return Err(invalid(format!("trackId {requested:?} is not a visible editable track in the active timeline")));
         }
-        if !allow_overlap && (
-            track_has_overlap(&clips,requested,start,duration)
-                || track_obscured_by_above(&clips,&tracks,requested,start,duration)
-        ) {
+        if !track_accepts_render(&clips,&tracks,requested,start,duration,allow_overlap) {
             cleanup_imported_media(path,&media_id,backend);
             return Err(refused(format!("Track {requested:?} is occupied or obscured by a higher visible track during this render. Choose a clear top track or set allowOverlap=true to intentionally layer over it.")));
         }
         track_id = requested.to_owned();
     } else {
         let candidate = topmost_visible_editable_track(&tracks,editable_ids.as_ref())
-            .filter(|id|allow_overlap || !track_has_overlap(&clips,id,start,duration));
+            .filter(|id|track_accepts_render(&clips,&tracks,id,start,duration,allow_overlap));
         if let Some(candidate) = candidate {
             track_id = candidate.to_owned();
         } else {
             let revision_before_track = production::revision(project_for_track);
-            let latest = project_view(backend,path)?;
+            let latest = cleanup_on_error(project_view(backend,path),path,&media_id,backend)?;
             if let Err(error) = require_revision(&latest,&revision_before_track) {
                 cleanup_imported_media(path,&media_id,backend);
                 return Err(error);
             }
-            let add_track: concat_project::Command = serde_json::from_value(json!({"op":"addTrack"}))
-                .map_err(|error|failed(format!("Could not build the new top-track command: {error}")))?;
+            let add_track: concat_project::Command = cleanup_on_error(
+                serde_json::from_value(json!({"op":"addTrack"}))
+                    .map_err(|error|failed(format!("Could not build the new top-track command: {error}"))),
+                path,&media_id,backend
+            )?;
             if let Err(error) = backend.call(Request::EditApply {
                 path:path.to_owned(),
                 command:Box::new(add_track)
@@ -1449,17 +1478,17 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
                 cleanup_imported_media(path,&media_id,backend);
                 return Err(error);
             }
-            let after_track = project_view(backend,path)?;
-            let project_with_track = project_object(&after_track)?;
+            let after_track = cleanup_on_error(project_view(backend,path),path,&media_id,backend)?;
+            let project_with_track = cleanup_on_error(project_object(&after_track),path,&media_id,backend)?;
             expected_revision_before_add = production::revision(project_with_track);
-            let timeline_with_track = active_timeline(project_with_track)?;
+            let timeline_with_track = cleanup_on_error(active_timeline(project_with_track),path,&media_id,backend)?;
             let new_tracks = timeline_with_track.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
             let new_clips = timeline_with_track.get("clips").and_then(Value::as_array).cloned().unwrap_or_default();
             let new_editable: Option<Vec<String>> = after_track.get("editableTrackIds")
                 .and_then(Value::as_array)
                 .map(|ids|ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
             let candidate = topmost_visible_editable_track(&new_tracks,new_editable.as_ref())
-                .filter(|id|allow_overlap || !track_has_overlap(&new_clips,id,start,duration));
+                .filter(|id|track_accepts_render(&new_clips,&new_tracks,id,start,duration,allow_overlap));
             let Some(candidate) = candidate else {
                 cleanup_imported_media(path,&media_id,backend);
                 return Err(failed("A new top track was created, but no visible editable track could accept the HyperFrames render"));
@@ -1469,7 +1498,7 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
         }
     }
 
-    let latest_before_add = project_view(backend,path)?;
+    let latest_before_add = cleanup_on_error(project_view(backend,path),path,&media_id,backend)?;
     if let Err(error) = require_revision(&latest_before_add,&expected_revision_before_add) {
         cleanup_imported_media(path,&media_id,backend);
         return Err(error);
@@ -1481,7 +1510,8 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
         "trackId":track_id,
         "start":start,
         "ripple":false
-    })).map_err(|error|failed(format!("Could not build the timeline insert command: {error}")))?;
+    })).map_err(|error|failed(format!("Could not build the timeline insert command: {error}")));
+    let add_command: concat_project::Command = cleanup_on_error(add_command,path,&media_id,backend)?;
     if let Err(error) = backend.call(Request::EditApply {
         path:path.to_owned(),
         command:Box::new(add_command)
@@ -1516,6 +1546,7 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
             clip.get("mediaId").and_then(Value::as_str)==Some(media_id.as_str())
                 && clip.get("trackId").and_then(Value::as_str)==Some(track_id.as_str())
                 && (clip.get("start").and_then(Value::as_f64).unwrap_or(-1.0)-start).abs()<0.1
+                && (clip.get("duration").and_then(Value::as_f64).unwrap_or(-1.0)-duration).abs()<0.1
         }))
         .cloned();
     let Some(added_clip) = added_clip else {
@@ -2355,5 +2386,21 @@ mod tests {
         assert!(track_obscured_by_above(&clips,&tracks,"T1",2.5,1.0));
         assert!(!track_obscured_by_above(&clips,&tracks,"T1",5.0,1.0));
         assert!(!track_obscured_by_above(&clips,&tracks,"T2",2.5,1.0));
+    }
+
+    #[test]
+    fn noneditable_upper_track_cannot_hide_default_render() {
+        let tracks = vec![
+            json!({"id":"T1","visible":true}),
+            json!({"id":"T2","visible":true})
+        ];
+        let editable = vec!["T1".to_owned()];
+        let clips = vec![
+            json!({"trackId":"T2","start":2.0,"duration":3.0})
+        ];
+        assert_eq!(topmost_visible_editable_track(&tracks,Some(&editable)),Some("T1"));
+        assert!(!track_accepts_render(&clips,&tracks,"T1",2.5,1.0,false));
+        assert!(track_accepts_render(&clips,&tracks,"T1",2.5,1.0,true));
+        assert!(track_accepts_render(&clips,&tracks,"T1",5.0,1.0,false));
     }
 }
