@@ -26,7 +26,7 @@ jobs:
   verify:
     name: Compile and test HyperFrames MCP integration
     runs-on: windows-2022
-    timeout-minutes: 95
+    timeout-minutes: 120
     env:
       ORT_VERSION: "1.28.0"
       CARGO_BUILD_JOBS: "1"
@@ -94,7 +94,7 @@ jobs:
 
       - name: Run HyperFrames Python bridge tests
         working-directory: tools/hyperframes
-        run: python -m unittest -v test_bridge.py
+        run: python "${{ github.workspace }}/tools/run_verified_tests.py" -- python -m unittest -v test_bridge.py
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
@@ -107,6 +107,10 @@ jobs:
       - name: Compile MCP production library
         working-directory: upstream/src
         run: cargo check --locked -p concat-mcp --lib --target x86_64-pc-windows-msvc
+
+      - name: Compile Scene Builder desktop app
+        working-directory: upstream/src
+        run: cargo check --locked -p concat --bin concat --target x86_64-pc-windows-msvc
 
       - name: Verify transition SFX mappings and bundled WAV payloads
         working-directory: upstream/src
