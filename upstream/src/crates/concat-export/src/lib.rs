@@ -3298,7 +3298,7 @@ mod tests {
     }
 
     #[test]
-    fn non_linear_legacy_transitions_use_the_shared_package_clock() {
+    fn non_linear_legacy_transition_uses_the_shared_package_clock() {
         let mut clips = vec![
             clip("video", 0, 0.0, 2.0, 0.0),
             clip("video", 0, 2.0, 2.0, 0.0),

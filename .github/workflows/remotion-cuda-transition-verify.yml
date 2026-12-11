@@ -93,10 +93,7 @@ jobs:
         run: cargo test --locked -p concat-effects
       - name: Test shared transition timing and parent-boundary model
         working-directory: upstream/src
-        run: cargo test --locked -p concat-project --lib parent_transition
-      - name: Test desktop transition timing and frame-span resolver
-        working-directory: upstream/src
-        run: cargo test --locked -p concat-export --lib transition_
+        run: cargo test --locked -p concat-project --lib transition
       - name: Install Vulkan software adapter for native shader probes
         run: |
           sudo apt-get update

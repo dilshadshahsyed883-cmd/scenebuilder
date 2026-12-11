@@ -39,6 +39,10 @@ Timing is stored on the project transition, omitted from serialization when it i
 frame planner applies the same curve for desktop preview and export; the Python CUDA
 worker uses the matching formula for clip and compound transitions. All curves preserve
 the existing frame-span convention and land exactly on both endpoints.
+For legacy transition aliases, the historical linear setting keeps the
+original desktop path. Selecting a non-linear curve routes that cut through its
+equivalent native package, so the desktop frame planner and CUDA worker apply the
+same curve without changing existing linear projects.
 
 Temporal shutter-angle motion blur and cut-relative overlay placement remain separate
 parity gaps; timing curves do not imply those features are implemented.
