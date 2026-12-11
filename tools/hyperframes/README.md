@@ -30,7 +30,7 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 
 ## MCP tools
 
-- hyperframes_scene_plan: read-only deterministic first-pass analysis of a complete documentary script. Returns ordered scene suggestions, primary/secondary visual treatments, confidence, evidence-verification flags and search terms for hyperframes_catalog. It does not modify the timeline, access external sources or install assets; exact timing still comes from the narration transcript.
+- hyperframes_scene_plan: read-only deterministic first-pass analysis of a complete documentary script. Returns full narration text per scene, primary/secondary visual treatments, composition layout, motion and transition guidance, heuristic cue strength, evidence-verification flags and search terms for hyperframes_catalog. It does not modify the timeline, access external sources or install assets; exact timing still comes from the narration transcript.
 
 - hyperframes_doctor: check the local HyperFrames CLI, Node.js, FFmpeg and browser prerequisites. Node.js 22.19.0 or newer is enforced before the CLI starts.
 - hyperframes_project: create/open SceneBuilderProject/HyperFrames; synchronize canvas dimensions and exact rational frame rate from the active Scene Builder timeline.
@@ -46,7 +46,9 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 ## Scene intelligence contract
 
 - Paragraphs are preferred scene boundaries; very long paragraphs are split into readable narration segments.
-- Classification is a deterministic first-pass heuristic, not a fact-checker or substitute for editorial judgment. Review low-confidence scenes before authoring.
+- Classification uses word-boundary phrase matching to avoid substring false positives (for example, "documentary" is not treated as "document", and "separate" is not treated as "rate"). Paragraph breaks are preferred scene boundaries; long narration blocks are split while preserving the full scene text.
+- The planner returns an explicit composition layout, visual layer order, restrained motion guidance and transition search terms, alongside the primary visual recommendation.
+- Confidence is heuristic cue strength only, not factual confidence. Review low-confidence scenes and all evidence flags before authoring.
 - Source cards, quotations, statistics and geographic scenes carry explicit verification flags. The planner never fabricates a source URL, author, quotation, location or data value.
 - Registry suggestions are search terms, not claimed exact component IDs. Resolve them through hyperframes_catalog before installing anything.
 - The planner is read-only: it does not create files, copy media, change the active timeline or render.

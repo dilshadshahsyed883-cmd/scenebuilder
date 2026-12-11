@@ -119,6 +119,16 @@ fn split_long_block(block: &str) -> Vec<String> {
     output
 }
 
+fn is_abbreviation(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    matches!(lower.as_str(),
+        "mr." | "mrs." | "ms." | "dr." | "prof." | "sr." | "jr." | "st." |
+        "vs." | "e." | "i." | "e.g." | "i.e." | "u.s." | "u.k." |
+        "no." | "fig." | "inc." | "ltd." | "etc."
+    ) || (token.len() == 2 && token.ends_with('.')
+        && token.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false))
+}
+
 fn split_sentences(text: &str) -> Vec<String> {
     let mut output = Vec::new();
     let mut current = String::new();
@@ -126,6 +136,16 @@ fn split_sentences(text: &str) -> Vec<String> {
     while let Some(ch) = chars.next() {
         current.push(ch);
         if !matches!(ch, '.' | '!' | '?') { continue; }
+
+        if ch == '.' {
+            let previous = current.chars().rev().nth(1);
+            let next = chars.peek().copied();
+            let is_decimal = previous.map(|c| c.is_ascii_digit()).unwrap_or(false)
+                && next.map(|c| c.is_ascii_digit()).unwrap_or(false);
+            let token = current.split_whitespace().last().unwrap_or("");
+            if is_decimal || is_abbreviation(token) { continue; }
+        }
+
         while matches!(chars.peek(), Some(&'"') | Some(&'”') | Some(&'’') | Some(&')') | Some(&']')) {
             if let Some(ch) = chars.next() { current.push(ch); }
         }
@@ -167,8 +187,27 @@ fn merge_to_limit(segments: Vec<String>, limit: usize) -> Vec<String> {
 
 fn word_count(text: &str) -> usize { text.split_whitespace().count() }
 
+fn normalize_phrase(text: &str) -> String {
+    let mut normalized = String::new();
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            if pending_space && !normalized.is_empty() { normalized.push(' '); }
+            pending_space = false;
+            normalized.extend(ch.to_lowercase());
+        } else {
+            pending_space = true;
+        }
+    }
+    normalized
+}
+
 fn hits<'a>(text: &str, terms: &'a [&'a str]) -> Vec<&'a str> {
-    terms.iter().copied().filter(|term| text.contains(term)).collect()
+    let normalized = format!(" {} ", normalize_phrase(text));
+    terms.iter().copied().filter(|term| {
+        let needle = format!(" {} ", normalize_phrase(term));
+        !needle.trim().is_empty() && normalized.contains(&needle)
+    }).collect()
 }
 
 fn years(text: &str) -> usize {
@@ -308,24 +347,92 @@ fn analyze_segment(text: &str, index: usize, total: usize, style: &str) -> Value
 
     let confidence = if score == 0 { 0.38 } else { (0.52 + score as f64 * 0.07).min(0.93) };
     let confidence_label = if confidence >= 0.78 { "high" } else if confidence >= 0.58 { "medium" } else { "low" };
-    let mut secondary = match style {
-        "minimal" if primary == "broll" => vec!["clean_framing"],
-        "minimal" => vec!["supporting_footage"],
-        "cinematic" => vec!["kinetic_typography","subtle_camera_motion","depth_or_parallax"],
-        _ => vec!["kinetic_typography","supporting_footage"]
+    let secondary: Vec<&'static str> = match (style, primary) {
+        ("minimal", "broll") => vec!["clean_framing"],
+        ("minimal", _) => vec!["supporting_footage"],
+        ("cinematic", "source_card") => vec!["contextual_broll","subtle_paper_depth"],
+        ("cinematic", "timeline") => vec!["archival_footage","restrained_camera_move"],
+        ("cinematic", "statistics") => vec!["contextual_broll","restrained_number_emphasis"],
+        ("cinematic", "map") => vec!["contextual_broll","subtle_map_depth"],
+        ("cinematic", "comparison") => vec!["supporting_footage"],
+        ("cinematic", "quote") => vec!["speaker_portrait_or_contextual_broll"],
+        ("cinematic", "portrait") => vec!["slow_camera_push","nameplate"],
+        ("cinematic", "diagram") => vec!["contextual_broll"],
+        ("cinematic", _) => vec!["subtle_camera_motion","restrained_typography"],
+        (_, "source_card") => vec!["contextual_broll"],
+        (_, "timeline") => vec!["archival_footage"],
+        (_, "statistics") => vec!["supporting_footage"],
+        (_, "map") => vec!["contextual_broll"],
+        (_, "comparison") => vec!["supporting_footage"],
+        (_, "quote") => vec!["speaker_portrait_or_contextual_broll"],
+        (_, "portrait") => vec!["nameplate"],
+        (_, "diagram") => vec!["supporting_footage"],
+        _ => vec!["restrained_typography"]
     };
-    secondary.retain(|name| *name != primary);
-    let role = if index == 1 { "opening" } else if index == total { "closing" } else { "body" };
+    let role = if total == 1 { "opening_and_closing" }
+        else if index == 1 { "opening" }
+        else if index == total { "closing" }
+        else { "body" };
+    let (layout, visual_stack, cinematic_motion) = match primary {
+        "source_card" => ("centered_evidence_card",
+            &["contextual_background","verified_source_identity","verified_excerpt","focused_highlight"][..],
+            "controlled_fade_and_subtle_highlight"),
+        "timeline" => ("horizontal_event_timeline",
+            &["archival_or_contextual_footage","date_markers","event_labels","connecting_line"][..],
+            "staggered_marker_reveal"),
+        "statistics" => ("data_hero",
+            &["contextual_footage","hero_value","unit_and_timeframe","source_attribution"][..],
+            "count_up_only_for_verified_values"),
+        "map" => ("map_with_verified_markers",
+            &["accurate_map","verified_location_markers","confirmed_route_if_applicable","place_labels"][..],
+            "marker_reveal_route_only_if_verified"),
+        "comparison" => ("matched_split_screen",
+            &["left_visual","right_visual","matched_labels","comparison_emphasis"][..],
+            "matched_split_reveal"),
+        "quote" => ("quote_card",
+            &["contextual_footage_or_portrait","verified_quote","speaker_attribution"][..],
+            "gentle_quote_reveal"),
+        "portrait" => ("portrait_and_lower_third",
+            &["verified_portrait","nameplate","verified_role"][..],
+            "slow_camera_push"),
+        "diagram" => ("animated_process_diagram",
+            &["process_nodes","connecting_arrows","short_labels"][..],
+            "sequential_node_reveal"),
+        _ => ("full_bleed_supporting_footage",
+            &["supporting_footage","restrained_kinetic_typography"][..],
+            "slow_push_or_parallax_when_justified")
+    };
+    let motion = if style == "minimal" { "static_or_soft_fade" }
+        else if style == "balanced" { "subtle_reveal" }
+        else { cinematic_motion };
+    let motion_intensity = if style == "cinematic" && matches!(primary, "broll" | "portrait") {
+        "medium"
+    } else { "low" };
+    let transition_searches: &[&str] = match role {
+        "opening" => &["fade-in","dissolve"],
+        "closing" | "opening_and_closing" => &["fade-out","dissolve"],
+        _ => &["clean-cut","match-cut","cross-dissolve"]
+    };
 
     json!({
         "sceneIndex":index,
         "sceneId":format!("scene-{index:02}"),
         "sceneRole":role,
         "title":title(text),
+        "narrationText":text,
         "narrationExcerpt":truncate(text,520),
         "wordCount":word_count(text),
         "primaryVisual":primary,
         "secondaryVisuals":secondary,
+        "composition":{
+            "layout":layout,
+            "visualStack":visual_stack,
+            "motion":motion,
+            "motionIntensity":motion_intensity,
+            "transitionIn":if role == "opening" || role == "opening_and_closing" { "fade_from_black" } else { "cut_or_match_cut" },
+            "transitionOut":if role == "closing" || role == "opening_and_closing" { "fade_to_black" } else { "cut_on_narrative_beat" }
+        },
+        "transitionSearches":transition_searches,
         "reason":reason,
         "visualTreatments":treatments,
         "recommendedAssets":assets,
@@ -342,6 +449,8 @@ fn analyze_segment(text: &str, index: usize, total: usize, style: &str) -> Value
         },
         "confidence":confidence,
         "confidenceLabel":confidence_label,
+        "confidenceBasis":"heuristic_signal_strength",
+        "confidenceNote":"This score measures the strength of matched wording cues. It is not factual confidence and does not verify any source or claim.",
         "verification":{
             "sourceRequired":source_score > 0,
             "quoteRequired":quote_score > 0,
@@ -403,5 +512,41 @@ mod tests {
     #[test]
     fn empty_script_is_rejected() {
         assert!(analyze(&json!({"script":"  "})).is_err());
+    }
+
+    #[test]
+    fn keyword_matching_uses_word_boundaries() {
+        let result = analyze(&json!({
+            "script":"This documentary uses separate prose to explain the story."
+        })).unwrap();
+        assert_eq!(result["scenes"][0]["primaryVisual"], "broll");
+        assert_eq!(result["scenes"][0]["detectedSignals"]["sources"].as_array().unwrap().len(), 0);
+        assert_eq!(result["scenes"][0]["detectedSignals"]["data"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn sentence_splitting_preserves_common_abbreviations_and_decimals() {
+        let sentences = split_sentences("Dr. Smith measured 2.5 units. The U.S. report followed.");
+        assert_eq!(sentences, vec![
+            "Dr. Smith measured 2.5 units.",
+            "The U.S. report followed."
+        ]);
+    }
+
+    #[test]
+    fn full_scene_narration_is_preserved() {
+        let script = "narration ".repeat(90);
+        let result = analyze(&json!({"script":script})).unwrap();
+        let narration = result["scenes"][0]["narrationText"].as_str().unwrap();
+        assert_eq!(narration, script.trim());
+        assert!(narration.len() > 520);
+    }
+
+    #[test]
+    fn one_scene_is_marked_as_both_opening_and_closing() {
+        let result = analyze(&json!({"script":"A short documentary opening."})).unwrap();
+        assert_eq!(result["scenes"][0]["sceneRole"], "opening_and_closing");
+        assert_eq!(result["scenes"][0]["composition"]["transitionIn"], "fade_from_black");
+        assert_eq!(result["scenes"][0]["composition"]["transitionOut"], "fade_to_black");
     }
 }

@@ -53,7 +53,7 @@ pub fn schema(name: &str) -> Value {
             "type":"object",
             "properties":{
                 "script":{"type":"string","minLength":1,"maxLength":100000,
-                    "description":"Complete documentary narration or script. Paragraph breaks are preferred scene boundaries."},
+                    "description":"Complete documentary narration or script. Paragraph breaks are preferred scene boundaries. Full narration text is retained in each planned scene; visual classifications are explainable keyword heuristics, not factual verification."},
                 "maxScenes":{"type":"integer","minimum":1,"maximum":80},
                 "style":{"type":"string","enum":["balanced","cinematic","minimal"]}
             },
