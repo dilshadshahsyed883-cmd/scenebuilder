@@ -236,6 +236,7 @@ def _validated_timeline(document):
             transition_id = transition.get("id")
             if (kind not in ("image", "video") or not isinstance(transition_id, str)
                     or (transition_id not in TRANSITIONS and transition_id not in NATIVE_TRANSITIONS)
+                    or type(transition.get("timing", "linear")) is not str
                     or transition.get("timing", "linear") not in TRANSITION_TIMINGS
                     or set(transition) - {"id", "duration", "intensity", "params", "timing"}):
                 raise ValueError(f"Unsupported GPU transition {transition_id} on clip {ident}")

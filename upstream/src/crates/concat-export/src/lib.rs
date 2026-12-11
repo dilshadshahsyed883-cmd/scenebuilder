@@ -803,10 +803,12 @@ fn resolve_transitions_with_audio(
         }
     }
     for mut cut in cuts {
-        // Exact native package equivalents for compound-connected cuts.
-        // Flat projects retain their historical resolver and timing.
+        // Compound-connected cuts always use the shared native package path.
+        // Flat cuts keep the historical resolver for linear timing; choosing a
+        // non-linear curve opts into the equivalent package so all render paths
+        // evaluate the same frame-index timing function.
         let compound_cut=compound_chain.contains(&cut.incoming)||compound_chain.contains(&cut.outgoing);
-        if compound_cut {
+        if compound_cut || cut.timing != TransitionTiming::Linear {
             let package = match cut.kind.as_str() {
                 "cross-fade" => Some("concat.cross-dissolve"),
                 "fade-black" => Some("concat.fade-black"),
@@ -3293,6 +3295,23 @@ mod tests {
         assert_eq!(TransitionTiming::EaseOut.apply(0.5), 0.75);
         assert_eq!(TransitionTiming::EaseInOut.apply(0.25), 0.125);
         assert_eq!(TransitionTiming::Smoothstep.apply(0.25), 0.15625);
+    }
+
+    #[test]
+    fn non_linear_legacy_transitions_use_the_shared_package_clock() {
+        let mut clips = vec![
+            clip("video", 0, 0.0, 2.0, 0.0),
+            clip("video", 0, 2.0, 2.0, 0.0),
+        ];
+        clips[1].transition = spec("cross-fade", 1.0);
+        clips[1].transition.as_mut().unwrap().timing = TransitionTiming::EaseIn;
+        let spans = resolve_transitions(&mut clips, FrameRate::THIRTY);
+        let span = spans.iter()
+            .find(|span| span.id == "concat.cross-dissolve")
+            .expect("non-linear legacy cross-fade uses the native package");
+        assert_eq!(span.progress(Rational::from_int(2)), 0.25);
+        assert_eq!(span.progress(span.start), 0.0);
+        assert_eq!(span.progress(span.end), 1.0);
     }
 
     #[test]
