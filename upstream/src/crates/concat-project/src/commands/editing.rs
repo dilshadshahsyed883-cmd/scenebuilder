@@ -1756,6 +1756,7 @@ mod tests {
                             duration: 0.9,
                             intensity: None,
                             params: Default::default(),
+                            timing: Default::default(),
                         })),
                         ..Default::default()
                     },
