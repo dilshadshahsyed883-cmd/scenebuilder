@@ -1504,7 +1504,7 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
         return Err(error);
     }
 
-    let add_command: concat_project::Command = serde_json::from_value(json!({
+    let add_command = serde_json::from_value(json!({
         "op":"addClip",
         "mediaId":media_id,
         "trackId":track_id,
