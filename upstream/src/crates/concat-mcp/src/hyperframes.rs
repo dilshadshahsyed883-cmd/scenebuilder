@@ -2682,4 +2682,25 @@ mod tests {
         assert!(!track_obscured_by_above(&clips,&tracks,"T1",2.5,1.0));
         assert!(track_accepts_render(&clips,&tracks,"T1",2.5,1.0,false));
     }
+
+    #[test]
+    fn scene_planner_action_is_exposed_with_bounded_script_input() {
+        assert!(is_action("hyperframes_scene_plan"));
+        let contract = schema("hyperframes_scene_plan");
+        assert_eq!(contract["required"][0], "script");
+        assert_eq!(contract["properties"]["maxScenes"]["maximum"], 80);
+        assert_eq!(contract["additionalProperties"], false);
+    }
+
+    #[test]
+    fn scene_planner_returns_an_ordered_read_only_plan() {
+        let plan = scene_plan::analyze(&json!({
+            "script":"In 1947, the first event took place. Later, the second event followed in 1948."
+        })).unwrap();
+        assert!(plan["readOnly"].as_bool().unwrap());
+        assert_eq!(plan["sceneCount"], 1);
+        assert_eq!(plan["scenes"][0]["sceneIndex"], 1);
+        assert_eq!(plan["scenes"][0]["primaryVisual"], "timeline");
+    }
+
 }
