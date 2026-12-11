@@ -16,6 +16,7 @@ struct CaptionWord {
     text: String,
     start: f64,
     end: f64,
+    page_break_after: bool,
 }
 
 pub(super) fn schema() -> Value {
@@ -24,7 +25,7 @@ pub(super) fn schema() -> Value {
         "properties":{
             "path":{"type":"string","minLength":1,"maxLength":4096},
             "transcript":{"type":"string","minLength":1,"maxLength":4096,
-                "description":"Project-local word-timed JSON, SRT or VTT transcript. Word-level JSON preserves supplied timings; multiword subtitle cues receive estimated per-word timing."},
+                "description":"Project-local JSON (including Remotion Caption[] with startMs/endMs and pageBreakAfter), SRT or VTT. Word-level JSON preserves supplied timings; multiword cues receive estimated per-word timing."},
             "start":{"type":"number","minimum":0,"maximum":86400},
             "style":{"type":"string","enum":["clean","highlight","karaoke","editorial"]},
             "fontSize":{"type":"integer","minimum":12,"maximum":200,"description":"Caption font size in pixels; defaults to 50."},
@@ -86,6 +87,7 @@ fn append_words(
     text: &str,
     start: f64,
     end: f64,
+    page_break_after: bool,
     estimated: &mut bool,
 ) -> Result<(), ApiError> {
     if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start || end > 86400.0 {
@@ -98,7 +100,8 @@ fn append_words(
     if tokens.len() > 1 {
         *estimated = true;
     }
-    let span = (end - start) / tokens.len() as f64;
+    let token_count = tokens.len();
+    let span = (end - start) / token_count as f64;
     for (index, token) in tokens.into_iter().enumerate() {
         if words.len() >= MAX_CAPTION_WORDS {
             return Err(invalid(format!("Transcript exceeds the {MAX_CAPTION_WORDS}-word caption limit")));
@@ -107,6 +110,7 @@ fn append_words(
             text: token.to_owned(),
             start: start + index as f64 * span,
             end: start + (index + 1) as f64 * span,
+            page_break_after: page_break_after && index + 1 == token_count,
         });
     }
     Ok(())
@@ -121,7 +125,7 @@ fn entries(value: &Value) -> Option<&Vec<Value>> {
         return Some(array);
     }
     let object = value.as_object()?;
-    for key in ["words", "segments", "transcript"] {
+    for key in ["words", "segments", "transcript", "captions"] {
         if let Some(array) = object.get(key).and_then(Value::as_array).filter(|array| !array.is_empty()) {
             return Some(array);
         }
@@ -135,23 +139,52 @@ fn append_json_item(
     estimated: &mut bool,
 ) -> Result<(), ApiError> {
     let Some(object) = item.as_object() else { return Ok(()); };
+    let page_break_after = object.get("pageBreakAfter")
+        .or_else(|| object.get("page_break_after"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
     if let Some(nested_words) = object.get("words").and_then(Value::as_array).filter(|items| !items.is_empty()) {
+        let previous_len = words.len();
         for word in nested_words {
             append_json_item(words, word, estimated)?;
         }
+        if page_break_after && words.len() > previous_len {
+            if let Some(last) = words.last_mut() {
+                last.page_break_after = true;
+            }
+        }
         return Ok(());
     }
+
     let text = object.get("text").and_then(Value::as_str)
         .or_else(|| object.get("word").and_then(Value::as_str))
         .unwrap_or("");
     if text.trim().is_empty() {
         return Ok(());
     }
-    let start = object.get("start").and_then(json_number)
-        .ok_or_else(|| invalid("Transcript entries with text must include a numeric start time"))?;
-    let end = object.get("end").and_then(json_number)
-        .ok_or_else(|| invalid("Transcript entries with text must include a numeric end time"))?;
-    append_words(words, text, start, end, estimated)
+
+    let has_millisecond_times = object.contains_key("startMs")
+        || object.contains_key("endMs")
+        || object.contains_key("start_ms")
+        || object.contains_key("end_ms");
+    let (start, end) = if has_millisecond_times {
+        let start = object.get("startMs").or_else(|| object.get("start_ms"))
+            .and_then(json_number)
+            .ok_or_else(|| invalid("Remotion caption entries with text must include numeric startMs and endMs"))?;
+        let end = object.get("endMs").or_else(|| object.get("end_ms"))
+            .and_then(json_number)
+            .ok_or_else(|| invalid("Remotion caption entries with text must include numeric startMs and endMs"))?;
+        (start / 1000.0, end / 1000.0)
+    } else {
+        let start = object.get("start").and_then(json_number)
+            .ok_or_else(|| invalid("Transcript entries with text must include a numeric start time"))?;
+        let end = object.get("end").and_then(json_number)
+            .ok_or_else(|| invalid("Transcript entries with text must include a numeric end time"))?;
+        (start, end)
+    };
+
+    append_words(words, text, start, end, page_break_after, estimated)
 }
 
 fn load_words(path: &Path) -> Result<(Vec<CaptionWord>, bool), ApiError> {
@@ -184,7 +217,7 @@ fn load_words(path: &Path) -> Result<(Vec<CaptionWord>, bool), ApiError> {
                 .collect::<Vec<_>>()
                 .join(" ");
             let cue_text = strip_markup(&cue_text);
-            append_words(&mut words, &cue_text, start, end, &mut estimated)?;
+            append_words(&mut words, &cue_text, start, end, false, &mut estimated)?;
         }
     } else {
         let payload: Value = serde_json::from_str(raw)
@@ -213,21 +246,19 @@ fn ends_sentence(text: &str) -> bool {
 fn push_caption_groups(
     groups: &mut Vec<Vec<CaptionWord>>,
     run: &mut Vec<CaptionWord>,
-    minimum: usize,
     maximum: usize,
 ) {
-    while run.len() > maximum {
-        let remainder = run.len() - maximum;
-        // Avoid leaving a tiny final group when the run can be balanced.
-        let take = if remainder > 0 && remainder < minimum {
-            run.len() - minimum
-        } else {
-            maximum
-        };
-        groups.push(run.drain(..take).collect());
+    if run.is_empty() {
+        return;
     }
-    if !run.is_empty() {
-        groups.push(std::mem::take(run));
+    // Remotion-style pages are easier to read when a short remainder is balanced
+    // across the preceding group instead of becoming a one-word tail.
+    let group_count = (run.len() + maximum - 1) / maximum;
+    let base_size = run.len() / group_count;
+    let extra_words = run.len() % group_count;
+    for group_index in 0..group_count {
+        let group_size = base_size + if group_index < extra_words { 1 } else { 0 };
+        groups.push(run.drain(..group_size).collect());
     }
 }
 
@@ -249,16 +280,16 @@ fn group_words(
         if let Some(previous) = current.last() {
             let gap = (word.start - previous.end).max(0.0);
             if pause > 0.0 && gap >= pause {
-                push_caption_groups(&mut groups, &mut current, minimum, maximum);
+                push_caption_groups(&mut groups, &mut current, maximum);
             }
         }
         let sentence_end = ends_sentence(&word.text);
         current.push(word.clone());
         if sentence_end {
-            push_caption_groups(&mut groups, &mut current, minimum, maximum);
+            push_caption_groups(&mut groups, &mut current, maximum);
         }
     }
-    push_caption_groups(&mut groups, &mut current, minimum, maximum);
+    push_caption_groups(&mut groups, &mut current, maximum);
     Ok(groups)
 }
 
@@ -467,6 +498,27 @@ mod tests {
     }
 
     #[test]
+    fn remotion_caption_json_supports_millisecond_times_and_page_breaks() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("remotion-captions.json");
+        fs::write(&path, r#"{"captions":[
+            {"text":"Hello there","startMs":0,"endMs":1000,"pageBreakAfter":true},
+            {"text":"Welcome back","startMs":1000,"endMs":2000}
+        ]}"#).unwrap();
+
+        let (words, estimated) = load_words(&path).unwrap();
+        assert!(estimated);
+        assert_eq!(words.len(), 4);
+        assert!((words[0].start - 0.0).abs() < 0.0001);
+        assert!((words[1].end - 1.0).abs() < 0.0001);
+        assert!(words[1].page_break_after);
+        assert!(!words[3].page_break_after);
+
+        let groups = group_words(&words, 3, 6, 0.15).unwrap();
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2]);
+    }
+
+    #[test]
     fn segment_json_estimates_word_timings_and_reads_nested_word_arrays() {
         let temp = tempdir().unwrap();
         let path = temp.path().join("segments.json");
@@ -480,13 +532,13 @@ mod tests {
     #[test]
     fn caption_groups_respect_sentence_boundaries_and_word_limits() {
         let words = vec![
-            CaptionWord { text:"One".into(), start:0.0, end:0.2 },
-            CaptionWord { text:"two".into(), start:0.21, end:0.4 },
-            CaptionWord { text:"three.".into(), start:0.41, end:0.7 },
-            CaptionWord { text:"Four".into(), start:0.71, end:0.9 },
-            CaptionWord { text:"five".into(), start:0.91, end:1.1 },
-            CaptionWord { text:"six".into(), start:1.11, end:1.3 },
-            CaptionWord { text:"seven".into(), start:1.31, end:1.5 },
+            CaptionWord { text:"One".into(), start:0.0, end:0.2, page_break_after:false },
+            CaptionWord { text:"two".into(), start:0.21, end:0.4, page_break_after:false },
+            CaptionWord { text:"three.".into(), start:0.41, end:0.7, page_break_after:false },
+            CaptionWord { text:"Four".into(), start:0.71, end:0.9, page_break_after:false },
+            CaptionWord { text:"five".into(), start:0.91, end:1.1, page_break_after:false },
+            CaptionWord { text:"six".into(), start:1.11, end:1.3, page_break_after:false },
+            CaptionWord { text:"seven".into(), start:1.31, end:1.5, page_break_after:false },
         ];
         let groups = group_words(&words, 3, 6, 0.15).unwrap();
         assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![3, 4]);
@@ -498,6 +550,7 @@ mod tests {
             text: format!("word{index}"),
             start: index as f64 * 0.21,
             end: index as f64 * 0.21 + 0.18,
+            page_break_after: false,
         }).collect::<Vec<_>>();
         let groups = group_words(&words, 3, 6, 0.15).unwrap();
         assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 3]);
@@ -505,12 +558,37 @@ mod tests {
     }
 
     #[test]
+    fn caption_groups_balance_many_words_without_oversized_or_tiny_tails() {
+        let words = (0..13).map(|index| CaptionWord {
+            text: format!("word{index}"),
+            start: index as f64 * 0.21,
+            end: index as f64 * 0.21 + 0.18,
+            page_break_after: false,
+        }).collect::<Vec<_>>();
+        let groups = group_words(&words, 3, 6, 0.15).unwrap();
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![5, 4, 4]);
+        assert!(groups.iter().all(|group| (3..=6).contains(&group.len())));
+    }
+
+    #[test]
+    fn impossible_minimum_still_produces_balanced_caption_groups() {
+        let words = (0..7).map(|index| CaptionWord {
+            text: format!("word{index}"),
+            start: index as f64 * 0.21,
+            end: index as f64 * 0.21 + 0.18,
+            page_break_after: false,
+        }).collect::<Vec<_>>();
+        let groups = group_words(&words, 6, 6, 0.15).unwrap();
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 3]);
+    }
+
+    #[test]
     fn caption_groups_split_on_long_pauses() {
         let words = vec![
-            CaptionWord { text:"First".into(), start:0.0, end:0.2 },
-            CaptionWord { text:"group".into(), start:0.21, end:0.4 },
-            CaptionWord { text:"continues".into(), start:0.41, end:0.7 },
-            CaptionWord { text:"then".into(), start:1.5, end:1.7 },
+            CaptionWord { text:"First".into(), start:0.0, end:0.2, page_break_after:false },
+            CaptionWord { text:"group".into(), start:0.21, end:0.4, page_break_after:false },
+            CaptionWord { text:"continues".into(), start:0.41, end:0.7, page_break_after:false },
+            CaptionWord { text:"then".into(), start:1.5, end:1.7, page_break_after:false },
         ];
         let groups = group_words(&words, 3, 6, 0.15).unwrap();
         assert_eq!(groups.len(), 2);
@@ -520,12 +598,12 @@ mod tests {
     #[test]
     fn short_caption_groups_still_respect_pause_boundaries() {
         let words = vec![
-            CaptionWord { text:"A".into(), start:0.0, end:0.2 },
-            CaptionWord { text:"short".into(), start:0.21, end:0.4 },
-            CaptionWord { text:"pause".into(), start:1.0, end:1.2 },
-            CaptionWord { text:"starts".into(), start:1.21, end:1.4 },
-            CaptionWord { text:"a".into(), start:1.41, end:1.5 },
-            CaptionWord { text:"new".into(), start:1.51, end:1.7 },
+            CaptionWord { text:"A".into(), start:0.0, end:0.2, page_break_after:false },
+            CaptionWord { text:"short".into(), start:0.21, end:0.4, page_break_after:false },
+            CaptionWord { text:"pause".into(), start:1.0, end:1.2, page_break_after:false },
+            CaptionWord { text:"starts".into(), start:1.21, end:1.4, page_break_after:false },
+            CaptionWord { text:"a".into(), start:1.41, end:1.5, page_break_after:false },
+            CaptionWord { text:"new".into(), start:1.51, end:1.7, page_break_after:false },
         ];
         let groups = group_words(&words, 3, 6, 0.15).unwrap();
         assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 4]);
@@ -534,9 +612,9 @@ mod tests {
     #[test]
     fn caption_html_is_transparent_animated_and_escapes_transcript_text() {
         let groups = vec![vec![
-            CaptionWord { text:"A".into(), start:0.0, end:0.2 },
-            CaptionWord { text:"<script>".into(), start:0.2, end:0.4 },
-            CaptionWord { text:"safe".into(), start:0.4, end:0.7 },
+            CaptionWord { text:"A".into(), start:0.0, end:0.2, page_break_after:false },
+            CaptionWord { text:"<script>".into(), start:0.2, end:0.4, page_break_after:false },
+            CaptionWord { text:"safe".into(), start:0.4, end:0.7, page_break_after:false },
         ]];
         let (html, duration) = build_html("captions-test", &groups, 50, 80, "highlight").unwrap();
         assert!(html.contains("background: transparent"));
@@ -563,11 +641,11 @@ mod tests {
 
     #[test]
     fn caption_grouping_rejects_invalid_limits_and_timestamps() {
-        let words = vec![CaptionWord { text:"word".into(), start:0.0, end:0.2 }];
+        let words = vec![CaptionWord { text:"word".into(), start:0.0, end:0.2, page_break_after:false }];
         assert!(group_words(&words, 0, 6, 0.15).is_err());
         assert!(group_words(&words, 4, 3, 0.15).is_err());
         assert!(group_words(&words, 1, 6, f64::NAN).is_err());
         let mut estimated = false;
-        assert!(append_words(&mut Vec::new(), "word", 1.0, 1.0, &mut estimated).is_err());
+        assert!(append_words(&mut Vec::new(), "word", 1.0, 1.0, false, &mut estimated).is_err());
     }
 }
