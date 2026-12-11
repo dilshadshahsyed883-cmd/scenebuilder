@@ -1,3 +1,4 @@
+# Manual release verification is run on the hyperframes branch after explicit approval.
 name: HyperFrames MCP verification
 
 on:
