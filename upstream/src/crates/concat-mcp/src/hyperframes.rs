@@ -24,6 +24,7 @@ const WORKSPACE_NAME: &str = "HyperFrames";
 const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SOURCE_CLIPS: usize = 100;
 const DEFAULT_PAGE_SIZE: usize = 100;
+const DEFAULT_CATALOG_LIMIT: usize = 50;
 
 pub fn is_action(name: &str) -> bool {
     matches!(
@@ -761,7 +762,7 @@ fn safe_filename(value: &str) -> String {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("media");
-    let safe: String = basename
+    let sanitized: String = basename
         .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
@@ -770,9 +771,17 @@ fn safe_filename(value: &str) -> String {
                 '_'
             }
         })
-        .take(96)
         .collect();
-    if safe.is_empty() { "media".to_owned() } else { safe }
+    if sanitized.len() <= 96 {
+        return if sanitized.is_empty() { "media".to_owned() } else { sanitized };
+    }
+    let extension = Path::new(&sanitized).extension().and_then(|value|value.to_str())
+        .map(|value|format!(".{}",value.chars().take(16).collect::<String>()))
+        .unwrap_or_default();
+    let stem = Path::new(&sanitized).file_stem().and_then(|value|value.to_str()).unwrap_or("media");
+    let max_stem = 96usize.saturating_sub(extension.len());
+    let shortened: String = stem.chars().take(max_stem).collect();
+    if shortened.is_empty() { format!("media{extension}") } else { format!("{shortened}{extension}") }
 }
 
 fn prepare_sources(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
@@ -813,8 +822,10 @@ fn prepare_sources(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiE
         }
         let source_text = item.get("path").and_then(Value::as_str)
             .ok_or_else(|| failed(format!("Source media {media_id:?} has no file path")))?;
-        let source = fs::canonicalize(source_text)
-            .map_err(|error| failed(format!("Could not resolve source media {source_text:?}: {error}")))?;
+        let source_candidate = PathBuf::from(source_text);
+        let source_candidate = if source_candidate.is_absolute() { source_candidate } else { root.join(source_candidate) };
+        let source = fs::canonicalize(&source_candidate)
+            .map_err(|error| failed(format!("Could not resolve source media {}: {error}",source_candidate.display())))?;
         if !source.is_file() {
             return Err(failed(format!("Source media file is missing: {}", source.display())));
         }
@@ -897,20 +908,26 @@ fn catalog(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     }
     let output = run_cli(&command, &cwd, 300)?;
     let mut payload = parse_json_output(&output.stdout, "catalog")?;
-    if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-        let limit = limit as usize;
-        if let Some(rows) = payload.as_array_mut() {
-            rows.truncate(limit);
-        } else if let Some(rows) = payload.get_mut("items").and_then(Value::as_array_mut) {
-            rows.truncate(limit);
-        } else if let Some(rows) = payload.get_mut("results").and_then(Value::as_array_mut) {
-            rows.truncate(limit);
-        }
+    let total_items = array_in_payload(&payload).map(Vec::len).unwrap_or(0);
+    let limit = args.get("limit").and_then(Value::as_u64)
+        .map(|value|value as usize)
+        .unwrap_or(DEFAULT_CATALOG_LIMIT);
+    if let Some(rows) = payload.as_array_mut() {
+        rows.truncate(limit);
+    } else if let Some(rows) = payload.get_mut("items").and_then(Value::as_array_mut) {
+        rows.truncate(limit);
+    } else if let Some(rows) = payload.get_mut("results").and_then(Value::as_array_mut) {
+        rows.truncate(limit);
+    } else if let Some(rows) = payload.get_mut("catalog").and_then(Value::as_array_mut) {
+        rows.truncate(limit);
     }
     let _ = view;
     Ok(json!({
         "ok":true,
         "catalog":payload,
+        "limit":limit,
+        "totalItems":total_items,
+        "truncated":total_items>limit,
         "stderr":tail(&output.stderr,1200),
         "registry":"official HyperFrames registry"
     }))
@@ -2052,6 +2069,20 @@ mod tests {
         assert_eq!(parse_node_version("v22.19.0\n"),Some((22,19,0)));
         assert_eq!(parse_node_version("v23.2.1"),Some((23,2,1)));
         assert_eq!(parse_node_version("not-node"),None);
+    }
+
+    #[test]
+    fn registry_catalog_can_list_without_query_or_tag() {
+        let args = json!({"path":"C:/SceneBuilderProject"});
+        assert!(crate::schema::check(&schema("hyperframes_catalog"),&args).is_ok());
+    }
+
+    #[test]
+    fn long_source_filenames_keep_their_extension() {
+        let long = format!("{}.mp4","a".repeat(180));
+        let safe = safe_filename(&long);
+        assert!(safe.len() <= 96);
+        assert!(safe.ends_with(".mp4"));
     }
 
     #[test]
