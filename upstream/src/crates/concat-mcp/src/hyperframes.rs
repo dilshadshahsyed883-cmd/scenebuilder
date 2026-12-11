@@ -590,19 +590,40 @@ fn canonical_project(path: &str) -> Result<PathBuf, ApiError> {
 
 fn workspace_path(project_root: &Path) -> Result<PathBuf, ApiError> {
     let workspace = project_root.join(WORKSPACE_NAME);
-    if workspace.exists() {
-        let canonical = fs::canonicalize(&workspace)
-            .map_err(|error| failed(format!("Could not resolve the HyperFrames workspace: {error}")))?;
-        if !canonical.starts_with(project_root) {
-            return Err(refused("The HyperFrames workspace resolves outside the Scene Builder project"));
+    match fs::symlink_metadata(&workspace) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(refused(format!(
+                    "Refusing to use a non-directory or symbolic-link HyperFrames workspace: {}",
+                    workspace.display()
+                )));
+            }
+            let canonical = fs::canonicalize(&workspace)
+                .map_err(|error| failed(format!("Could not resolve the HyperFrames workspace: {error}")))?;
+            if !canonical.starts_with(project_root) {
+                return Err(refused("The HyperFrames workspace resolves outside the Scene Builder project"));
+            }
+            Ok(canonical)
         }
-        Ok(canonical)
-    } else {
-        Ok(workspace)
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(workspace),
+        Err(error) => Err(failed(format!("Could not inspect the HyperFrames workspace: {error}"))),
     }
 }
 
 fn ensure_workspace(project_root: &Path, view: &Value) -> Result<PathBuf, ApiError> {
+    let workspace = workspace_path(project_root)?;
+    if !workspace.exists() {
+        match fs::create_dir(&workspace) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(failed(format!(
+                    "Could not create the HyperFrames workspace {}: {error}",
+                    workspace.display()
+                )));
+            }
+        }
+    }
     let workspace = workspace_path(project_root)?;
     let index = workspace.join("index.html");
     if index.is_file() {
@@ -1145,7 +1166,7 @@ fn media(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
             command.extend(["audio".to_owned(),input.to_string_lossy().into_owned(),"--json".to_owned()]);
         }
         "transcribe" => {
-            let input = checked_input_file(string_arg(&args,"input")?, &root)?;
+            let input = checked_input_file(string_arg(&args,"input")?, &root, &workspace)?;
             command.extend([
                 "transcribe".to_owned(),
                 input.to_string_lossy().into_owned(),
@@ -1251,6 +1272,10 @@ fn track_has_overlap(clips: &[Value], track_id: &str, start: f64, duration: f64)
     })
 }
 
+fn track_is_visible(track: &Value) -> bool {
+    track.get("visible").and_then(Value::as_bool).unwrap_or(true)
+}
+
 fn track_is_editable(track_id: &str, editable_ids: Option<&Vec<String>>) -> bool {
     editable_ids.map(|ids|ids.iter().any(|candidate|candidate==track_id)).unwrap_or(true)
 }
@@ -1259,10 +1284,10 @@ fn topmost_visible_editable_track<'a>(
     tracks: &'a [Value],
     editable_ids: Option<&Vec<String>>,
 ) -> Option<&'a str> {
-    let track = tracks.iter().rev()
-        .find(|track|track.get("visible").and_then(Value::as_bool).unwrap_or(true))?;
-    let id = track.get("id").and_then(Value::as_str)?;
-    track_is_editable(id,editable_ids).then_some(id)
+    tracks.iter().rev().find_map(|track| {
+        let id = track.get("id").and_then(Value::as_str)?;
+        (track_is_visible(track) && track_is_editable(id,editable_ids)).then_some(id)
+    })
 }
 
 fn track_obscured_by_above(
@@ -1390,7 +1415,7 @@ fn render_import(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiErr
 
     if let Some(requested) = requested_track {
         let track = tracks.iter().find(|track|track.get("id").and_then(Value::as_str)==Some(requested));
-        let valid = track.is_some_and(|track|is_visible(track) && track_is_editable(requested,editable_ids.as_ref()));
+        let valid = track.is_some_and(|track|track_is_visible(track) && track_is_editable(requested,editable_ids.as_ref()));
         if !valid {
             cleanup_imported_media(path,&media_id,backend);
             return Err(invalid(format!("trackId {requested:?} is not a visible editable track in the active timeline")));
@@ -1653,6 +1678,7 @@ fn checked_input_file(input: &str, project_root: &Path, workspace: &Path) -> Res
 fn checked_workspace_dir(relative: &str, workspace: &Path) -> Result<PathBuf, ApiError> {
     if relative.is_empty() || relative == "." || relative == ".."
         || relative.contains('/') || relative.contains('\\')
+        || relative.contains(':') || relative.chars().any(char::is_control)
     {
         return Err(invalid("HyperFrames output directory must be a single safe child folder"));
     }
@@ -2074,7 +2100,8 @@ mod tests {
     #[test]
     fn registry_catalog_can_list_without_query_or_tag() {
         let args = json!({"path":"C:/SceneBuilderProject"});
-        assert!(crate::schema::check(&schema("hyperframes_catalog"),&args).is_ok());
+        let contract = schema("hyperframes_catalog");
+        assert!(crate::schema::check(&contract,&args,&contract,"hyperframes_catalog").is_ok());
     }
 
     #[test]
@@ -2144,6 +2171,19 @@ mod tests {
         assert!(checked_workspace_file("escape.html",&workspace).is_err());
     }
 
+    #[test]
+    fn workspace_directory_guard_rejects_unsafe_relative_paths() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join("HyperFrames");
+        fs::create_dir_all(&workspace).unwrap();
+        for relative in ["", ".", "..", "../outside", "nested/assets", r"..\outside", r"C:\outside"] {
+            assert!(
+                checked_workspace_dir(relative,&workspace).is_err(),
+                "unsafe workspace folder was accepted: {relative:?}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn workspace_directory_guard_rejects_symlink_escape() {
@@ -2154,6 +2194,50 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside,workspace.join("assets")).unwrap();
         assert!(checked_workspace_dir("assets",&workspace).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn workspace_directory_guard_rejects_symlink_escape() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join("HyperFrames");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let link = workspace.join("assets");
+        if let Err(error) = std::os::windows::fs::symlink_dir(&outside,&link) {
+            eprintln!("Skipping Windows symlink creation because the runner denied it: {error}");
+            return;
+        }
+        assert!(checked_workspace_dir("assets",&workspace).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_root_guard_rejects_symlink_escape() {
+        let temp = tempdir().unwrap();
+        let project = temp.path().join("Project");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside,project.join(WORKSPACE_NAME)).unwrap();
+        assert!(workspace_path(&project).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn workspace_root_guard_rejects_symlink_escape() {
+        let temp = tempdir().unwrap();
+        let project = temp.path().join("Project");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let link = project.join(WORKSPACE_NAME);
+        if let Err(error) = std::os::windows::fs::symlink_dir(&outside,&link) {
+            eprintln!("Skipping Windows symlink creation because the runner denied it: {error}");
+            return;
+        }
+        assert!(workspace_path(&project).is_err());
     }
 
     #[test]
@@ -2253,8 +2337,10 @@ mod tests {
             json!({"id":"T3","visible":true})
         ];
         assert_eq!(topmost_visible_editable_track(&tracks,None),Some("T3"));
-        let editable = vec!["T1".to_owned(),"T2".to_owned()];
-        assert_eq!(topmost_visible_editable_track(&tracks,Some(&editable)),None);
+        let editable = vec!["T1".to_owned()];
+        assert_eq!(topmost_visible_editable_track(&tracks,Some(&editable)),Some("T1"));
+        let none_editable = vec!["T2".to_owned()];
+        assert_eq!(topmost_visible_editable_track(&tracks,Some(&none_editable)),None);
     }
 
     #[test]
