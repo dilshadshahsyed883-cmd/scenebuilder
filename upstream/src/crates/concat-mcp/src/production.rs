@@ -16,7 +16,7 @@ pub fn revision(project: &Value) -> String {
 }
 fn zip_action(name:&str)->bool{matches!(name,"gpu_zip_prepare"|"gpu_zip_status"|"gpu_zip_cancel")}
 fn narration_action(name:&str)->bool {matches!(name,"narration_sections"|"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import"|"narration_normalization_preview")}
-fn read_only(name:&str)->bool{matches!(name,"hyperframes_doctor"|"hyperframes_context"|"hyperframes_catalog"|"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"narration_normalization_preview"|"gpu_zip_status")}
+fn read_only(name:&str)->bool{matches!(name,"hyperframes_scene_plan"|"hyperframes_doctor"|"hyperframes_context"|"hyperframes_catalog"|"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"narration_normalization_preview"|"gpu_zip_status")}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
