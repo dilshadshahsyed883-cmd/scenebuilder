@@ -439,6 +439,9 @@ impl Studio {
         if (batch_id.is_some() || has_explicit_operation_ids) && spec["expectedRevision"].as_str().is_none() {
             return Err(refused("Stable batch or operation IDs require expectedRevision; re-read the project before retrying an interrupted request"));
         }
+        if spec.get("minimumFontSizePx").is_some() && spec["expectedRevision"].as_str().is_none() {
+            return Err(refused("minimumFontSizePx requires expectedRevision so the text audit is bound to the inspected project"));
+        }
         let mut operation_ids = Vec::with_capacity(raw_operations.len());
         let mut clean_operations = Vec::with_capacity(raw_operations.len());
         for (index, raw) in raw_operations.iter().enumerate() {
