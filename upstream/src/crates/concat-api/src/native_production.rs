@@ -205,9 +205,13 @@ fn title_style_with_px(base:&TextStyle,patch:&Value,frame_height:u32)->Result<Te
         }
         let height=f64::from(frame_height).max(6.0);
         let px=number(px,6.0,height)?;
+        let normalized=px/height;
+        if normalized<0.005 {
+            return Err(invalid("fontSizePx resolves below the native minimum of 0.005 times frame height"));
+        }
         let fields=resolved.as_object_mut().ok_or_else(||invalid("Text style must be an object"))?;
         fields.remove("fontSizePx");
-        fields.insert("fontSize".to_owned(),json!(px/height));
+        fields.insert("fontSize".to_owned(),json!(normalized));
     }
     title_style(base,&resolved)
 }
@@ -1936,7 +1940,9 @@ pub trait NativeEditor {
     /// not represented as a Text clip and is intentionally excluded.
     fn minimum_font_size_report(&self,minimum_px:f64)->Result<Value,ApiError>{
         let project=self.project();
-        let height=f64::from(project.active().video.height).max(6.0);
+        let width=project.active().video.width;
+        let frame_height=project.active().video.height;
+        let height=f64::from(frame_height).max(6.0);
         if !minimum_px.is_finite()||minimum_px<6.0||minimum_px>height{
             return Err(invalid("minimumFontSizePx must be between 6 px and the active timeline height"));
         }
@@ -1956,6 +1962,7 @@ pub trait NativeEditor {
         }
         Ok(json!({
             "minimumFontSizePx":minimum_px,"timelineHeightPx":height,
+            "timelineResolution":{"width":width,"height":frame_height},
             "authoredTextClipCount":authored,"violationCount":violations.len(),
             "violations":violations,"bakedTextExcluded":true
         }))
@@ -3339,9 +3346,11 @@ pub trait NativeEditor {
             let duration=number(&op["duration"],0.017,14400.0)?;
             if start+duration>14400.0{return Err(invalid("Text exceeds supported timeline range"));}
             if op["style"]["content"].as_str().is_none_or(|s|s.trim().is_empty()){return Err(invalid("Supply title content"));}
+            let frame_width=self.project().active().video.width;
             let frame_height=self.project().active().video.height;
             let style=title_style_with_px(&TextStyle::default(),&op["style"],frame_height)?;
-            let resolved_font_size_px=style.font_size*f64::from(frame_height);
+            let normalized_font_size=style.font_size;
+            let resolved_font_size_px=normalized_font_size*f64::from(frame_height);
             let view=self.apply_result(Command::AddAuthoredTextClip{track_id:Some(track.to_owned()),above:false,start,
                 style:Some(style),duration:Some(duration),offset_y:None}).map_err(ApiError::failed)?;
             let id=view.created_id.ok_or_else(||refused("Native title creation did not return an ID"))?;
@@ -3353,7 +3362,8 @@ pub trait NativeEditor {
             if !commands.is_empty(){self.apply_result(Command::Batch{commands}).map_err(ApiError::failed)?;}
             return Ok(Reply::Document(json!({"productionReport":{
                 "requested":1,"changed":1,"createdClipId":id,
-                "resolvedFontSizePx":resolved_font_size_px,"timelineHeightPx":frame_height
+                "resolvedFontSizePx":resolved_font_size_px,"normalizedFontSize":normalized_font_size,
+                "timelineHeightPx":frame_height,"timelineResolution":{"width":frame_width,"height":frame_height}
             }})));
         }
         let raw=op["clipIds"].as_array().ok_or_else(||invalid("Missing title targets"))?;
@@ -3362,6 +3372,7 @@ pub trait NativeEditor {
         let mut commands=Vec::new();
         let mut expected_timing=None;
         let mut resolved_font_sizes=Vec::new();
+        let frame_width=self.project().active().video.width;
         let frame_height=self.project().active().video.height;
         let timing=op.get("start").is_some()||op.get("trackId").is_some()||op.get("duration").is_some();
         if timing&&raw.len()!=1{return Err(invalid("Title timing edits require one explicit clip"));}
@@ -3395,7 +3406,8 @@ pub trait NativeEditor {
                 }
                 if let Some(style)=op.get("style"){
                     let text=title_style_with_px(c.text.as_ref().expect("title style"),style,frame_height)?;
-                    resolved_font_sizes.push(json!({"clipId":id,"fontSizePx":text.font_size*f64::from(frame_height)}));
+                    resolved_font_sizes.push(json!({"clipId":id,"fontSizePx":text.font_size*f64::from(frame_height),
+                        "normalizedFontSize":text.font_size}));
                     commands.push(Command::UpdateClip{clip_id:id.to_owned(),patch:ClipPatch{text:Some(Some(text)),..Default::default()}});
                 }
                 if op["replaceMotion"]==true {
@@ -3432,6 +3444,7 @@ pub trait NativeEditor {
             if let Reply::Document(value)=&mut reply {
                 value["productionReport"]["resolvedFontSizesPx"]=json!(resolved_font_sizes);
                 value["productionReport"]["timelineHeightPx"]=json!(frame_height);
+                value["productionReport"]["timelineResolution"]=json!({"width":frame_width,"height":frame_height});
             }
         }
         Ok(reply)
