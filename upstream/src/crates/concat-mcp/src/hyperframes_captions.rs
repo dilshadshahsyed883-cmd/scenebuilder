@@ -30,7 +30,7 @@ pub(super) fn schema() -> Value {
             "style":{"type":"string","enum":["clean","highlight","karaoke","editorial"]},
             "fontSize":{"type":"integer","minimum":12,"maximum":200,"description":"Caption font size in pixels; defaults to 50."},
             "bottomMargin":{"type":"integer","minimum":0,"maximum":600},
-            "minWords":{"type":"integer","minimum":1,"maximum":10,"description":"Preferred minimum group size; sentence boundaries and the end of the transcript can produce shorter groups."},
+            "minWords":{"type":"integer","minimum":1,"maximum":10,"description":"Preferred minimum group size when feasible; groups are balanced under maxWords, while sentence, pause or explicit page breaks may produce shorter groups."},
             "maxWords":{"type":"integer","minimum":1,"maximum":10},
             "pause":{"type":"number","minimum":0,"maximum":3},
             "trackIndex":{"type":"integer","minimum":0,"maximum":1024}
@@ -516,6 +516,20 @@ mod tests {
 
         let groups = group_words(&words, 3, 6, 0.15).unwrap();
         assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2]);
+    }
+
+    #[test]
+    fn remotion_word_caption_json_preserves_exact_millisecond_word_times() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("remotion-word-captions.json");
+        fs::write(&path, r#"[{"text":"Exact","startMs":125,"endMs":375,"timestampMs":250,"confidence":0.98}]"#).unwrap();
+
+        let (words, estimated) = load_words(&path).unwrap();
+        assert!(!estimated);
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0].text, "Exact");
+        assert!((words[0].start - 0.125).abs() < 0.0001);
+        assert!((words[0].end - 0.375).abs() < 0.0001);
     }
 
     #[test]
