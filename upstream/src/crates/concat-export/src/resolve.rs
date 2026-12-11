@@ -12,6 +12,7 @@
 //! what this builds and never look at an `ExportClip` again.
 
 use super::*;
+use concat_project::model::TransitionTiming;
 use concat_vision::stabilize::{self, Correction, Motion};
 
 /// The tint a highlighted cutout wears: the interface's accent, the same
@@ -491,9 +492,7 @@ pub(crate) fn shaded(effects: &[AppliedFilter]) -> Vec<AppliedFilter> {
 
 /// The engine's keys for a flattened clip's animation, or None for none.
 pub(crate) fn animation_of(keys: &[ExportKey]) -> Option<Animation> {
-    use concat_project::model::TransitionTiming;
-
-use concat_core::animate::{Ease, Key, Track};
+    use concat_core::animate::{Ease, Key, Track};
     if keys.is_empty() {
         return None;
     }
