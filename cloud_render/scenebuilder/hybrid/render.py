@@ -291,6 +291,7 @@ def apply_picture_filters(pixels, clip, index, *, placement_index=None, include_
             pixels = filter_picture(pixels, settings)
     return pixels
 
+
 def apply_layer_filters(pixels, clip, index):
     """Apply a full-canvas layer's effects to its isolated lower-stack surface."""
     for settings in clip.filters:
