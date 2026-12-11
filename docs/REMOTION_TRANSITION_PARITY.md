@@ -73,11 +73,11 @@ Treat these as existing implementations, not proof of complete Remotion API pari
 
 | Priority | Gap | Required behavior |
 | --- | --- | --- |
-| 1 | Shared timing contract | Bounded linear/eased/spring timing, deterministic integer-frame evaluation, unchanged defaults and exact endpoints |
-| 2 | Transition motion blur | Optional shutter-angle/sample-based temporal sampling on CUDA, disabled by default and bounded for performance |
-| 3 | Cut-relative overlays | Center on a selected cut, support an integer-frame offset and preserve both scene durations |
-| 4 | Presentation audit | Compare each Remotion presentation with existing native IDs; add only genuinely unique effects |
-| 5 | Visual acceptance | Compare desktop preview with real NVIDIA CUDA exports, including alpha, timing, SFX and render cost |
+| 1 | Shared timing contract | **Implemented:** six bounded curves, deterministic frame-index evaluation, linear default and exact endpoints across desktop preview/export and Python CUDA |
+| 2 | Transition motion blur | Pending: optional shutter-angle/sample-based temporal sampling on CUDA, disabled by default and bounded for performance |
+| 3 | Cut-relative overlays | Pending: center on a selected cut, support an integer-frame offset and preserve both scene durations |
+| 4 | Presentation audit | Pending: compare each Remotion presentation with existing native IDs; add only genuinely unique effects |
+| 5 | Visual acceptance | Pending: compare desktop preview with real NVIDIA CUDA exports, including alpha, timing, SFX and render cost |
 
 ## Acceptance rules
 

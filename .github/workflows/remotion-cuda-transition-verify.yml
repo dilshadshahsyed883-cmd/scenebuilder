@@ -25,6 +25,7 @@ on:
       - "upstream/src/crates/concat-effects/**"
       - "upstream/src/crates/concat-core/**"
       - "upstream/src/crates/concat-project/**"
+      - "upstream/src/crates/concat-export/**"
       - "upstream/src/Cargo.toml"
       - "upstream/src/Cargo.lock"
       - "upstream/src/crates/concat-effects/packages/concat.particles-film-scratches/**"
@@ -58,6 +59,7 @@ on:
       - "upstream/src/crates/concat-effects/**"
       - "upstream/src/crates/concat-core/**"
       - "upstream/src/crates/concat-project/**"
+      - "upstream/src/crates/concat-export/**"
       - "upstream/src/Cargo.toml"
       - "upstream/src/Cargo.lock"
       - "upstream/src/crates/concat-render/**"
@@ -89,6 +91,12 @@ jobs:
       - name: Validate built-in effect manifests, WGSL shaders and GPU probe fixtures
         working-directory: upstream/src
         run: cargo test --locked -p concat-effects
+      - name: Test shared transition timing and parent-boundary model
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-project --lib parent_transition
+      - name: Test desktop transition timing and frame-span resolver
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-export --lib transition_
       - name: Install Vulkan software adapter for native shader probes
         run: |
           sudo apt-get update
