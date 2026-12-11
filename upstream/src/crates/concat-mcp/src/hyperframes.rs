@@ -2015,10 +2015,8 @@ fn relative_installed_files(payload: &Value, workspace: &Path) -> Vec<String> {
                     };
                 let candidate = PathBuf::from(value);
                 let candidate = if candidate.is_absolute() { candidate } else { workspace.join(candidate) };
-                let Ok(canonical) = fs::canonicalize(&candidate) else { continue; };
-                if !canonical.is_file() || !canonical.starts_with(workspace) {
-                    continue;
-                }
+                let candidate_text = candidate.to_string_lossy().into_owned();
+                let Ok(canonical) = checked_workspace_file(&candidate_text,workspace) else { continue; };
                 let Ok(relative) = canonical.strip_prefix(workspace) else { continue; };
                 let relative = relative.to_string_lossy().replace('\\',"/");
                 if !files.contains(&relative) {
