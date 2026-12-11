@@ -27,9 +27,10 @@ from .scaling import fit_rgba_to_canvas
 from .compositor import Layer, composite
 from .contract import FrameRate, cuda
 from .filters import (FilterSettings, apply as filter_picture, apply_contrast,
-                      apply_exposure, apply_saturation, CINEMATIC_LUT_IDS, apply_cinematic_lut)
+                      apply_exposure, apply_saturation, apply_vignette,
+                      CINEMATIC_LUT_IDS, apply_cinematic_lut)
 from .adjust import Adjust, apply_adjust
-from .project import CONTRAST, EXPOSURE, SATURATION, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, load_project
+from .project import CONTRAST, EXPOSURE, SATURATION, VIGNETTE, FPS, HEIGHT, WIDTH, NativeColorEffect, MotionBlur, AnimationBlur, GaussianBlur, NativeCut, load_project
 from .motion_blur import apply_motion_blur, apply_animation_blur
 from .performance import StageProfiler
 from .transitions import render_transition
@@ -261,7 +262,7 @@ def fitted(pixels):
 
 
 NATIVE_COLOR_PASSES = {EXPOSURE: apply_exposure, CONTRAST: apply_contrast,
-                       SATURATION: apply_saturation}
+                       SATURATION: apply_saturation, VIGNETTE: apply_vignette}
 
 
 def apply_picture_filters(pixels, clip, index, *, placement_index=None, include_canvas_particles=False):
@@ -286,6 +287,28 @@ def apply_picture_filters(pixels, clip, index, *, placement_index=None, include_
             else:
                 handler = NATIVE_COLOR_PASSES[settings.id]
                 pixels = handler(pixels, settings.at_frame(index))
+        else:
+            pixels = filter_picture(pixels, settings)
+    return pixels
+
+def apply_layer_filters(pixels, clip, index):
+    """Apply a full-canvas layer's effects to its isolated lower-stack surface."""
+    for settings in clip.filters:
+        if isinstance(settings, Adjust):
+            pixels = apply_adjust(pixels, settings, index)
+        elif isinstance(settings, ParticleEffect):
+            pixels = apply_particles(pixels, settings, index)
+        elif isinstance(settings, MotionBlur):
+            pixels = apply_motion_blur(pixels, *settings.at_frame(index))
+        elif isinstance(settings, GaussianBlur):
+            pixels = filter_picture(pixels, FilterSettings(gaussian_radius=settings.radius.at_frame(index)))
+        elif isinstance(settings, NativeColorEffect):
+            if settings.id in CINEMATIC_LUT_IDS:
+                pixels = apply_cinematic_lut(pixels, settings.id, settings.at_frame(index))
+            elif settings.id == VIGNETTE:
+                pixels = apply_vignette(pixels, settings.at_frame(index))
+            else:
+                raise ValueError(f"Unsupported native full-canvas layer effect {settings.id}")
         else:
             pixels = filter_picture(pixels, settings)
     return pixels
@@ -589,20 +612,7 @@ def timeline_frames(plan, temporary, log, profiler=None):
                         if background[3] == 0 and opacity <= 0:
                             layers = [Layer(below)]
                             continue
-                        effect = below
-                        for settings in clip.filters:
-                            if isinstance(settings, Adjust):
-                                effect=apply_adjust(effect,settings,index)
-                            elif isinstance(settings, ParticleEffect):
-                                effect=apply_particles(effect,settings,index)
-                            elif isinstance(settings, MotionBlur):
-                                effect=apply_motion_blur(effect,*settings.at_frame(index))
-                            elif isinstance(settings, GaussianBlur):
-                                effect=filter_picture(effect, FilterSettings(gaussian_radius=settings.radius.at_frame(index)))
-                            elif isinstance(settings, NativeColorEffect) and settings.id in CINEMATIC_LUT_IDS:
-                                effect=apply_cinematic_lut(effect, settings.id, settings.at_frame(index))
-                            else:
-                                effect=filter_picture(effect,settings)
+                        effect = apply_layer_filters(below, clip, index)
                         if background[3] == 0:
                             # A treatment replaces/mixes the isolated stack;
                             # source-over of the same translucent content

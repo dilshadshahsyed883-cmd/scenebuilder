@@ -41,6 +41,7 @@ EASE = {"in": (.42, 0, 1, 1), "out": (0, 0, .58, 1), "inOut": (.42, 0, .58, 1)}
 EXPOSURE = "concat.exposure"
 CONTRAST = "concat.contrast"
 SATURATION = "concat.saturation"
+VIGNETTE = "concat.vignette"
 MOTION_BLUR = "concat.motion-blur"
 ANIMATION_BLUR = "concat.animation-motion-blur"
 NATIVE_COLOR_PARAMS = {EXPOSURE: ("stops", -4, 4), CONTRAST: ("amount", -100, 100),
@@ -224,6 +225,7 @@ def _validated_timeline(document):
                             or effect_id == ADJUST
                             or (kind != "layer" and effect_id in NATIVE_COLOR_PARAMS)
                             or effect_id in CINEMATIC_LUT_IDS
+                            or effect_id == VIGNETTE
                             or (kind == "layer" and effect_id in FILTER_LOOKS)
                             or effect_id in PARTICLE_IDS)):
                 raise ValueError(f"Unsupported GPU effect {effect_id} on clip {ident}")
@@ -963,6 +965,10 @@ def filters_for(clip, start, duration):
                     parameter_range=("radius", 1, 50), default=10)
                 settings = (GaussianBlur(radius) if radius.keys else
                             FilterSettings(gaussian_radius=radius.value))
+            elif ident == VIGNETTE:
+                settings = _native_color_effect(
+                    effect, params, start, duration,
+                    parameter_range=("strength", 10, 100), default=50)
             elif ident in NATIVE_COLOR_PARAMS:
                 settings = _native_color_effect(effect, params, start, duration)
             elif ident in CINEMATIC_LUT_IDS:

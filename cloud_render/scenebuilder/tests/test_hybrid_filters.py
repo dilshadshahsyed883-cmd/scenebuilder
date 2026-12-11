@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from cloud_render.scenebuilder.hybrid.contract import cuda
-from cloud_render.scenebuilder.hybrid.filters import CubeLut, FilterSettings, apply, apply_contrast, apply_exposure
+from cloud_render.scenebuilder.hybrid.filters import (CubeLut, FilterSettings, apply,
+                                                      apply_contrast, apply_exposure, apply_vignette)
 
 
 def identity_cube():
@@ -21,6 +22,11 @@ class FilterValidationTests(unittest.TestCase):
                          {"blur_radius": True}, {"blur_radius": 17}, {"sharpen": 5}):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 FilterSettings(**settings)
+
+    def test_vignette_strength_validation_is_fail_closed(self):
+        for strength in (9, 101, float("nan"), float("inf"), True, "50"):
+            with self.subTest(strength=strength), self.assertRaisesRegex(ValueError, "Vignette strength"):
+                apply_vignette(None, strength)
 
     def test_cube_retains_red_fastest_axis_order(self):
         lut = CubeLut.parse(identity_cube())
@@ -51,6 +57,23 @@ class FilterValidationTests(unittest.TestCase):
         for cube in invalid:
             with self.subTest(cube=cube), self.assertRaises(ValueError):
                 CubeLut.parse(cube)
+
+
+class NativeVignetteDispatchTests(unittest.TestCase):
+    def test_leaf_and_full_canvas_layer_dispatch_use_vignette_handler(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cloud_render.scenebuilder.hybrid.project import NativeColorEffect
+        from cloud_render.scenebuilder.hybrid import render as gpu_render
+
+        settings = NativeColorEffect("concat.vignette", 75, (), 0, 1, (10, 100))
+        clip = SimpleNamespace(filters=(settings,))
+        with patch.dict(gpu_render.NATIVE_COLOR_PASSES,
+                        {"concat.vignette": lambda pixels, strength: ("leaf", strength)}):
+            self.assertEqual(gpu_render.apply_picture_filters("input", clip, 15), ("leaf", 75))
+        with patch.object(gpu_render, "apply_vignette",
+                          side_effect=lambda pixels, strength: ("layer", strength)):
+            self.assertEqual(gpu_render.apply_layer_filters("input", clip, 15), ("layer", 75))
 
 
 class CudaFilterTests(unittest.TestCase):
@@ -91,6 +114,30 @@ class CudaFilterTests(unittest.TestCase):
         cp.testing.assert_array_equal(blurred[..., 3], frame[..., 3])
         sharpened = apply(frame, FilterSettings(sharpen=1))
         self.assertAlmostEqual(float(sharpened[0, 1, 2]), 0.9, places=5)
+
+    def test_vignette_matches_native_shader_and_preserves_alpha(self):
+        cp = self.cp
+        frame = cp.ones((5, 5, 4), dtype=cp.float32)
+        frame[..., 3] = .35
+        original = frame.copy()
+        expected = []
+        for y in range(5):
+            row = []
+            for x in range(5):
+                u, v = (x + .5) / 5, (y + .5) / 5
+                distance = (((u - .5) * 2) ** 2 + ((v - .5) * 2) ** 2) ** .5
+                amount = 1.0
+                edge0, edge1 = 1.4 - amount * .9, 1.6 - amount * .3
+                t = min(1.0, max(0.0, (distance - edge0) / (edge1 - edge0)))
+                falloff = t * t * (3 - 2 * t)
+                gain = (1 - falloff * (0.4 + 0.6 * amount)) ** 2.4
+                row.append([gain, gain, gain, .35])
+            expected.append(row)
+        result = apply_vignette(frame, 100)
+        cp.testing.assert_allclose(result, cp.asarray(expected, dtype=cp.float32), atol=1e-6)
+        cp.testing.assert_array_equal(frame, original)
+        self.assertAlmostEqual(float(result[2, 2, 0]), 1.0, places=6)
+        self.assertLess(float(result[0, 0, 0]), float(result[2, 2, 0]))
 
     def test_native_exposure_matches_light_gain_and_retains_highlights(self):
         cp = self.cp

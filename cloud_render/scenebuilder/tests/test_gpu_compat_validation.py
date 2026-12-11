@@ -608,12 +608,64 @@ class GpuManifestValidationTests(unittest.TestCase):
         from cloud_render.scenebuilder.hybrid.particles import PARTICLE_IDS
         from cloud_render.scenebuilder.hybrid.filters import CINEMATIC_LUT_IDS
         self.assertEqual(set(capabilities["video_effects"]), {*CINEMATIC_LUT_IDS, "concat.exposure", "concat.contrast", "concat.saturation", "concat.adjust",
-                          "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur", *PARTICLE_IDS})
+                          "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur",
+                          "concat.vignette", *PARTICLE_IDS})
         for effect_id in ("concat.sharpen", "concat.unsupported-test-effect"):
             with self.subTest(effect=effect_id):
                 document = minimal_project()
                 document["timelines"][0]["clips"][0]["videoEffects"] = [{"id": effect_id}]
                 with self.assertRaisesRegex(ValueError, rf"{effect_id}.*photo1"):
+                    validate_gpu_manifest(document)
+
+    def test_native_vignette_is_admitted_for_clips_and_global_layers(self):
+        document = minimal_project()
+        clip = document["timelines"][0]["clips"][0]
+        clip["videoEffects"] = [{"id": "concat.vignette"}]
+        validate_gpu_manifest(document)
+        vignette, = load_fixture(document).lanes[0][0].filters
+        self.assertIsInstance(vignette, NativeColorEffect)
+        self.assertEqual(vignette.id, "concat.vignette")
+        self.assertEqual(vignette.value, 50)
+        self.assertEqual(vignette.bounds, (10, 100))
+
+        document = minimal_project()
+        timeline = document["timelines"][0]
+        timeline["tracks"].append({"id": "vignette-layer", "visible": True})
+        timeline["clips"].append({
+            "id": "vignette-layer-clip", "kind": "layer", "trackId": "vignette-layer",
+            "start": 0.0, "duration": 1.0, "opacity": .55,
+            "videoEffects": [{"id": "concat.vignette", "params": {"strength": 75}}],
+        })
+        validate_gpu_manifest(document)
+        layer, = load_fixture(document).lanes[1]
+        vignette, = layer.filters
+        self.assertIsInstance(vignette, NativeColorEffect)
+        self.assertEqual(vignette.id, "concat.vignette")
+        self.assertEqual(vignette.value, 75)
+
+        document = minimal_project()
+        clip = document["timelines"][0]["clips"][0]
+        clip.update(start=.5, duration=2, videoEffects=[{
+            "id": "concat.vignette", "params": {"strength": 20},
+            "keys": {"strength": [
+                {"at": .25, "value": 20}, {"at": .75, "value": 80},
+            ]},
+        }])
+        validate_gpu_manifest(document)
+        vignette, = load_fixture(document).lanes[0][0].filters
+        self.assertAlmostEqual(vignette.at_frame(45), 50)
+
+    def test_invalid_native_vignette_strength_is_rejected(self):
+        for effect in (
+            {"id": "concat.vignette", "params": {"strength": 9}},
+            {"id": "concat.vignette", "params": {"strength": 101}},
+            {"id": "concat.vignette", "params": {"amount": 50}},
+            {"id": "concat.vignette", "keys": {"strength": [{"at": .5, "value": 101}]}},
+        ):
+            with self.subTest(effect=effect):
+                document = minimal_project()
+                document["timelines"][0]["clips"][0]["videoEffects"] = [effect]
+                with self.assertRaisesRegex(ValueError, r"concat.vignette.*photo1"):
                     validate_gpu_manifest(document)
 
     def test_native_saturation_and_adjust_are_admitted_and_parsed(self):

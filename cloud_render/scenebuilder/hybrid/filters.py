@@ -231,6 +231,38 @@ extern "C" __global__ void apply_filters(
 """
 
 
+_CUDA_VIGNETTE = r"""
+extern "C" __global__ void apply_vignette(
+    const float* image, float* out, int width, int height, float strength
+) {
+    const long long index = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    const long long count = (long long)width * height;
+    if (index >= count) return;
+    const int x = (int)(index % width);
+    const int y = (int)(index / width);
+    const float u = ((float)x + 0.5f) / (float)width;
+    const float v = ((float)y + 0.5f) / (float)height;
+    const float dx = (u - 0.5f) * 2.0f;
+    const float dy = (v - 0.5f) * 2.0f;
+    const float distance = sqrtf(dx * dx + dy * dy);
+    const float amount = strength / 100.0f;
+    const float edge0 = 1.4f - amount * 0.9f;
+    const float edge1 = 1.6f - amount * 0.3f;
+    const float t = fminf(1.0f, fmaxf(0.0f, (distance - edge0) / (edge1 - edge0)));
+    const float falloff = t * t * (3.0f - 2.0f * t);
+    const float gain = powf(1.0f - falloff * (0.4f + 0.6f * amount), 2.4f);
+    for (int channel = 0; channel < 3; ++channel)
+        out[4 * index + channel] = image[4 * index + channel] * gain;
+    out[4 * index + 3] = image[4 * index + 3];
+}
+"""
+
+
+@cache
+def _vignette_kernel():
+    return cuda().RawKernel(_CUDA_VIGNETTE, "apply_vignette")
+
+
 @cache
 def _kernels():
     module = cuda().RawModule(code=_CUDA_FILTERS)
@@ -298,6 +330,25 @@ def apply(pixels, settings: FilterSettings = FilterSettings(), lut: CudaLut | No
                                     *map(cp.float32, parameters), cp.int32(size),
                                     *map(cp.float32, (*low, *scale)),
                                     cp.float32(-1 if lut_intensity is None else lut_intensity)))
+    return out
+
+
+def apply_vignette(pixels, strength: float):
+    """Apply the native Concat vignette shader to a straight-alpha CUDA surface."""
+    if (type(strength) not in (int, float) or not isfinite(strength)
+            or not 10 <= strength <= 100):
+        raise ValueError("Vignette strength must be within 10 to 100")
+    pixels = rgba(pixels)
+    height, width = pixels.shape[:2]
+    if height * width > 2 ** 29 - 1:
+        raise ValueError("Vignette surface exceeds CUDA kernel indexing limit")
+    cp = cuda()
+    image = cp.ascontiguousarray(pixels)
+    out = cp.empty_like(image)
+    _vignette_kernel()(
+        ((height * width + 255) // 256,), (256,),
+        (image, out, cp.int32(width), cp.int32(height), cp.float32(strength)),
+    )
     return out
 
 
