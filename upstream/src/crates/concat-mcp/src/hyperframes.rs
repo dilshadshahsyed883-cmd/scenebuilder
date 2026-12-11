@@ -2701,7 +2701,7 @@ mod tests {
         // Windows canonicalize() returns an extended-length path; production passes this canonical workspace.
         let workspace = fs::canonicalize(workspace).unwrap();
 
-        mount_composition(workspace,"intro","compositions/intro.html",2.0,4.0,7,1920,1080,Some(r#"{"title":"A & B"}"#)).unwrap();
+        mount_composition(&workspace,"intro","compositions/intro.html",2.0,4.0,7,1920,1080,Some(r#"{"title":"A & B"}"#)).unwrap();
         let first = fs::read_to_string(workspace.join("index.html")).unwrap();
         assert!(first.contains(r#"data-composition-src="compositions/intro.html""#));
         assert!(first.contains(r#"data-start="2""#));
@@ -2710,7 +2710,7 @@ mod tests {
         assert!(first.contains(r#"data-variable-values="{&quot;title&quot;:&quot;A &amp; B&quot; }""#) || first.contains(r#"data-variable-values="{&quot;title&quot;:&quot;A &amp; B&quot;}"#));
         assert!(!first.contains("<iframe"));
 
-        mount_composition(workspace,"intro","compositions/intro.html",5.0,6.0,9,1920,1080,None).unwrap();
+        mount_composition(&workspace,"intro","compositions/intro.html",5.0,6.0,9,1920,1080,None).unwrap();
         let second = fs::read_to_string(workspace.join("index.html")).unwrap();
         assert_eq!(second.matches(r#"data-composition-id="intro""#).count(),1);
         assert!(second.contains(r#"data-start="5""#));
@@ -2870,7 +2870,7 @@ mod tests {
         let written = workspace.join("blocks/card.html").to_string_lossy().into_owned();
         let preserved = workspace.join("components/shared.html").to_string_lossy().into_owned();
         let payload = json!({"written":[written],"preserved":[preserved]});
-        let files = relative_installed_files(&payload,workspace);
+        let files = relative_installed_files(&payload,&workspace);
         assert_eq!(files,vec!["blocks/card.html".to_owned(),"components/shared.html".to_owned()]);
     }
 
