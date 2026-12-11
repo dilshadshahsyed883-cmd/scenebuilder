@@ -459,6 +459,15 @@ pub fn schema(name:&str)->Value{
             choices.push(concat_api::native_production::adjustment_layer_schema());
             choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
             choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema(),"compoundGroupId":{"type":"string","minLength":1,"maxLength":128}},"required":["action","commands"],"additionalProperties":false}));
+            // Batch correlation metadata belongs to the outer operation envelope,
+            // not to the native command handlers. The executor strips it before dispatch.
+            for choice in &mut choices {
+                if let Some(fields) = choice["properties"].as_object_mut() {
+                    fields.insert("operationId".into(),json!({"type":"string","minLength":1,"maxLength":128}));
+                }
+            }
+            props["batchId"]=json!({"type":"string","minLength":1,"maxLength":128,
+                "description":"Stable caller-supplied batch identifier for correlating dry-run, commit and recovery reports."});
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
             props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing."});
