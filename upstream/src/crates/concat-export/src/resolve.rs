@@ -197,6 +197,7 @@ pub(crate) struct TransitionSpan {
     pub(crate) compound: bool,
     pub(crate) id: String,
     pub(crate) params: BTreeMap<String, f64>,
+    pub(crate) timing: TransitionTiming,
     /// Present only for a transition owned by a native parent boundary.
     pub(crate) parent_boundary: Option<crate::ParentTransitionSpec>,
 }
@@ -212,7 +213,7 @@ impl TransitionSpan {
         if span <= 0.0 {
             return 1.0;
         }
-        ((time.as_f64() - self.start.as_f64()) / span).clamp(0.0, 1.0)
+        self.timing.apply(((time.as_f64() - self.start.as_f64()) / span).clamp(0.0, 1.0))
     }
 }
 
@@ -490,7 +491,9 @@ pub(crate) fn shaded(effects: &[AppliedFilter]) -> Vec<AppliedFilter> {
 
 /// The engine's keys for a flattened clip's animation, or None for none.
 pub(crate) fn animation_of(keys: &[ExportKey]) -> Option<Animation> {
-    use concat_core::animate::{Ease, Key, Track};
+    use concat_project::model::TransitionTiming;
+
+use concat_core::animate::{Ease, Key, Track};
     if keys.is_empty() {
         return None;
     }

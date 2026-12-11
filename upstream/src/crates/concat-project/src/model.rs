@@ -1471,6 +1471,63 @@ pub struct Enhanced {
     pub on: bool,
 }
 
+/// A deterministic timing curve applied to a transition's normalized frame progress.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransitionTiming {
+    /// Preserve the historical linear transition clock.
+    #[default]
+    Linear,
+    /// Start slowly and accelerate.
+    EaseIn,
+    /// Start quickly and decelerate.
+    EaseOut,
+    /// Ease in during the first half and ease out during the second.
+    EaseInOut,
+    /// Cubic smoothstep, with zero velocity at both ends.
+    Smoothstep,
+    /// A bounded, critically damped spring response with exact endpoints.
+    Spring,
+}
+
+impl TransitionTiming {
+    /// Whether this is the legacy default, omitted from saved project files.
+    pub fn is_linear(&self) -> bool {
+        matches!(self, Self::Linear)
+    }
+
+    /// Map normalized progress through the selected deterministic timing curve.
+    pub fn apply(self, progress: f64) -> f64 {
+        let t = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
+        match self {
+            Self::Linear => t,
+            Self::EaseIn => t * t,
+            Self::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::EaseInOut => {
+                if t < 0.5 {
+                    2.0 * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
+                }
+            }
+            Self::Smoothstep => t * t * (3.0 - 2.0 * t),
+            Self::Spring => {
+                // Unit-mass critically damped step response, normalized at t=1.
+                // It has no overshoot, remains stable on every frame and lands exactly.
+                const OMEGA: f64 = 5.0;
+                let denominator = 1.0 - (1.0 + OMEGA) * (-OMEGA).exp();
+                let response = 1.0 - (1.0 + OMEGA * t) * (-OMEGA * t).exp();
+                if denominator > f64::EPSILON {
+                    (response / denominator).clamp(0.0, 1.0)
+                } else {
+                    t
+                }
+            }
+        }
+    }
+}
+
 /// A transition on the cut into a clip.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -1481,6 +1538,9 @@ pub struct Transition {
     /// Seconds the transition covers.
     #[serde(default = "unity")]
     pub duration: f64,
+    /// Timing curve for the overlap; linear is omitted to preserve old documents.
+    #[serde(default, skip_serializing_if = "TransitionTiming::is_linear")]
+    pub timing: TransitionTiming,
     /// Optional GPU strength override. Missing means the original preset's
     /// default (70% for procedural effects, 100% for fades).
     #[serde(default, skip_serializing_if = "Option::is_none")]

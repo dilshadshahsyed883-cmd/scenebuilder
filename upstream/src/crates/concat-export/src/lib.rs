@@ -48,7 +48,7 @@ use concat_media::audio::{self, AudioClip};
 use concat_media::{
     DecodeOptions, Decoder, EncodeOptions, Encoder, FrameSink, FrameSource, RateMode, VideoCodec,
 };
-use concat_project::model::{AppliedFilter, ClipMask, ColorSpace, Cutout};
+use concat_project::model::{AppliedFilter, ClipMask, ColorSpace, Cutout, TransitionTiming};
 use concat_render::{
     Compositor, FramePlan, PlannedLayer, PlannedTreatment, Transition, WgpuCompositor, plan_frame,
 };
@@ -92,6 +92,8 @@ pub struct ParentTransitionSpec {
     pub track: usize,
     pub id: String,
     pub duration: f64,
+    #[serde(default)]
+    pub timing: TransitionTiming,
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
 }
@@ -424,6 +426,9 @@ pub struct TransitionSpec {
     pub kind: String,
     /// Seconds the transition covers.
     pub duration: f64,
+    /// Shared transition clock; omitted by older frontends and defaults to linear.
+    #[serde(default)]
+    pub timing: TransitionTiming,
     /// Explicit package parameters, resolved by the same catalogue for preview and export.
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
@@ -727,7 +732,7 @@ fn resolve_transitions_with_audio(
             }
             if valid && duration>0.0{
                 cuts.push(Cut{incoming,outgoing,kind:transition.kind.clone(),
-                    duration,params:transition.params.clone()});
+                    duration,params:transition.params.clone(),timing:transition.timing});
             }
         }
     }
@@ -989,6 +994,7 @@ fn resolve_transitions_with_audio(
                     compound: compound_cut,
                     id: cut.kind.clone(),
                     params: cut.params.clone(),
+                    timing: cut.timing,
                     parent_boundary: None,
                 });
             }
@@ -1038,7 +1044,8 @@ fn resolve_transitions_with_audio(
         }
         clips.extend(holds);
         let track=track_bases.get(record.track).copied().unwrap_or(record.track*2)+1;
-        spans.push(TransitionSpan{start,end,to_track:track,compound:true,id,params,parent_boundary:Some(record)});
+        spans.push(TransitionSpan{start,end,to_track:track,compound:true,id,params,
+            timing:record.timing,parent_boundary:Some(record)});
     }
     spans
 }
@@ -1051,6 +1058,7 @@ struct Cut {
     kind: String,
     duration: f64,
     params: BTreeMap<String,f64>,
+    timing: TransitionTiming,
 }
 
 fn parent_surface_member(clip:&ExportClip,surface_id:&str,group:bool)->bool{
@@ -3261,9 +3269,49 @@ mod tests {
         Some(TransitionSpec {
             kind: kind.to_owned(),
             duration,
-            params: BTreeMap::new(),
+            params: BTreeMap::new(), timing: Default::default(),
         })
     }
+    #[test]
+    fn transition_timing_curves_are_bounded_and_endpoint_exact() {
+        let curves = [
+            TransitionTiming::Linear,
+            TransitionTiming::EaseIn,
+            TransitionTiming::EaseOut,
+            TransitionTiming::EaseInOut,
+            TransitionTiming::Smoothstep,
+            TransitionTiming::Spring,
+        ];
+        for curve in curves {
+            assert_eq!(curve.apply(0.0), 0.0);
+            assert_eq!(curve.apply(1.0), 1.0);
+            let values: Vec<f64> = (0..=100).map(|i| curve.apply(i as f64 / 100.0)).collect();
+            assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
+            assert!(values.windows(2).all(|pair| pair[0] <= pair[1] + 1e-12));
+        }
+        assert_eq!(TransitionTiming::EaseIn.apply(0.5), 0.25);
+        assert_eq!(TransitionTiming::EaseOut.apply(0.5), 0.75);
+        assert_eq!(TransitionTiming::EaseInOut.apply(0.25), 0.125);
+        assert_eq!(TransitionTiming::Smoothstep.apply(0.25), 0.15625);
+    }
+
+    #[test]
+    fn transition_span_uses_the_same_timing_curve_for_preview_and_export() {
+        let span = TransitionSpan {
+            start: Rational::from_int(0),
+            end: Rational::from_int(4),
+            to_track: 0,
+            compound: false,
+            id: "concat.cross-dissolve".into(),
+            params: BTreeMap::new(),
+            timing: TransitionTiming::EaseIn,
+            parent_boundary: None,
+        };
+        assert_eq!(span.progress(Rational::from_int(2)), 0.25);
+        assert_eq!(span.progress(Rational::from_int(0)), 0.0);
+        assert_eq!(span.progress(Rational::from_int(4)), 1.0);
+    }
+
 
     /// The monitor draws a wipe and a fade to black as the export does:
     /// halfway through the wipe the old picture on one side and the new on
@@ -4494,7 +4542,7 @@ mod tests {
             track: 0,
             id: "concat.cross-dissolve".into(),
             duration: 1.0,
-            params: BTreeMap::new(),
+            params: BTreeMap::new(), timing: Default::default(),
         });
         let mut nested = vec![outgoing, incoming];
         let nested_spans = resolve_transitions_at(&mut nested, FrameRate::THIRTY, 0.0);
@@ -4514,7 +4562,7 @@ mod tests {
         preview[0].parent_transitions.push(ParentTransitionSpec {
             scope_id: None, outgoing_id: "out".into(), incoming_id: "in".into(),
             outgoing_group: false, incoming_group: false, seam: 2.0, track: 0,
-            id: "concat.cross-dissolve".into(), duration: 0.75, params: BTreeMap::new(),
+            id: "concat.cross-dissolve".into(), duration: 0.75, params: BTreeMap::new(), timing: Default::default(),
         });
         let mut export = preview.clone();
         let preview_spans = resolve_transitions(&mut preview, FrameRate::THIRTY);
@@ -4560,7 +4608,7 @@ mod tests {
         let boundary = ParentTransitionSpec {
             scope_id: None, outgoing_id: "outgoing-clip".into(), incoming_id: "incoming-group".into(),
             outgoing_group: false, incoming_group: true, seam: 2.0, track: 0,
-            id: "concat.cross-dissolve".into(), duration: 1.0, params: BTreeMap::new(),
+            id: "concat.cross-dissolve".into(), duration: 1.0, params: BTreeMap::new(), timing: Default::default(),
         };
         let span = TransitionSpan {
             start: Rational::new(3, 2), end: Rational::new(5, 2), to_track: 1,

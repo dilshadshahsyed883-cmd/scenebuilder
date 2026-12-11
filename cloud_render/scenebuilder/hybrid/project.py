@@ -22,7 +22,7 @@ from .contract import FrameSpan
 from .filters import FilterSettings, CINEMATIC_LUT_IDS, CINEMATIC_EFFECT_PARAMS
 from .adjust import ADJUST, Adjust, parse_adjust
 from .looks import FILTER_LOOKS
-from .transitions import NATIVE_TRANSITIONS, Transition
+from .transitions import NATIVE_TRANSITIONS, TRANSITION_TIMINGS, Transition
 from .transition_sfx import project_transition_audio, local_sfx_available
 
 FPS = 30
@@ -231,10 +231,13 @@ def _validated_timeline(document):
                 raise ValueError(f"Unsupported GPU effect {effect_id} on clip {ident}")
         transition = clip.get("transitionIn")
         if transition is not None:
-            transition_id = transition.get("id") if isinstance(transition, dict) else None
+            if not isinstance(transition, dict):
+                raise ValueError(f"Unsupported GPU transition on clip {ident}")
+            transition_id = transition.get("id")
             if (kind not in ("image", "video") or not isinstance(transition_id, str)
                     or (transition_id not in TRANSITIONS and transition_id not in NATIVE_TRANSITIONS)
-                    or set(transition) - {"id", "duration", "intensity", "params"}):
+                    or transition.get("timing", "linear") not in TRANSITION_TIMINGS
+                    or set(transition) - {"id", "duration", "intensity", "params", "timing"}):
                 raise ValueError(f"Unsupported GPU transition {transition_id} on clip {ident}")
         if kind == "text" and any(clip.get(field) for field in ("flipH", "flipV")):
             raise ValueError(f"Unsupported text mirroring on clip {ident}")
@@ -849,7 +852,8 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents, rec
         try:
             transition = Transition(
                 kind, FrameSpan(start_frame, end_frame), direction,
-                record["intensity"], tuple(sorted(record["params"].items())))
+                record["intensity"], tuple(sorted(record["params"].items())),
+                record.get("timing", "linear"))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Unsupported CUDA parent transition {ident} on {incoming_id}: {exc}") from exc
         cuts.append(NativeCut(
@@ -873,7 +877,7 @@ def _transition_boundary_matches(previous: Picture, incoming: Picture) -> bool:
     return abs((previous_start + previous_duration) - incoming_start) < 0.5 / FPS
 
 
-def _native_cut(rank, previous, incoming, ident, duration, media_duration, intensity=None):
+def _native_cut(rank, previous, incoming, ident, duration, media_duration, intensity=None, timing="linear"):
     length = min(duration, (previous.span.end - previous.span.start) / FPS,
                  (incoming.span.end - incoming.span.start) / FPS)
     frames = floor(length * FPS + .5)
@@ -896,7 +900,7 @@ def _native_cut(rank, previous, incoming, ident, duration, media_duration, inten
     hold = previous.kind == "video" and (bool(previous.speed_curve) or
                                             (available * FPS - previous_frames - 1) < tail - .5)
     return NativeCut(rank, Transition(NATIVE_TRANSITIONS[ident], FrameSpan(start, end),
-                                      intensity=intensity),
+                                      intensity=intensity, timing=timing),
                      previous, incoming, hold)
 
 
@@ -1633,7 +1637,8 @@ def _plan_project(document, timeline, resolve_media):
             if not _transition_boundary_matches(previous, incoming):
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
             if ident in NATIVE_TRANSITIONS:
-                cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id], intensity)
+                cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id],
+                                 intensity, spec.get("timing", "linear"))
                 parameters=spec.get("params",{})
                 if not isinstance(parameters,dict):raise ValueError("Invalid transition parameters")
                 if compound_cut and legacy_ident in ("wipe-left", "wipe-right"):
@@ -1647,7 +1652,8 @@ def _plan_project(document, timeline, resolve_media):
             length = floor(duration * FPS + .5)
             if not 2 <= length <= span.end - span.start:
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
-            transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1])
+            transition = Transition(mode[0], FrameSpan(span.start, span.start+length), mode[1],
+                                         timing=spec.get("timing", "linear"))
             if compound_cut:
                 # All compound cuts, even legacy cuts between siblings, must
                 # blend two independently composed scope surfaces. Keep the

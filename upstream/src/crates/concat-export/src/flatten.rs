@@ -85,7 +85,8 @@ pub fn flatten_timeline_in(
         parent_transition_specs.push(crate::ParentTransitionSpec{
             scope_id:boundary.scope_id,outgoing_id:boundary.outgoing_id,incoming_id:boundary.incoming_id,
             outgoing_group,incoming_group,seam:boundary.seam,track:boundary.track,
-            id:record.transition.id.clone(),duration:record.transition.duration,params,
+            id:record.transition.id.clone(),duration:record.transition.duration,
+            timing:record.transition.timing,params,
         });
     }
 
@@ -181,6 +182,7 @@ pub fn flatten_timeline_in(
                     .map(|transition| TransitionSpec {
                         kind: transition.id.clone(),
                         duration: transition.duration,
+                        timing: transition.timing,
                         params: {
                             let mut params=transition.params.clone();
                             if let Some(amount)=transition.intensity {params.insert("intensity".into(),amount*100.0);}

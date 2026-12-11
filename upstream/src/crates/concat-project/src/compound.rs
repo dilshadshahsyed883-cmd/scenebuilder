@@ -1967,7 +1967,7 @@ mod singleton_tests {
         set_path(&mut right,vec!["right".into()],vec!["right".into()]);
         p.active_mut().clips.extend([Arc::new(left),Arc::new(right)]);
         set_parent_transition(&mut p,None,"left".into(),"right".into(),Some(Transition{
-            id:"cross-fade".into(),duration:0.4,intensity:None,params:Default::default()
+            id:"cross-fade".into(),duration:0.4,intensity:None,params:Default::default() timing: Default::default(),
         }),&[]).unwrap();
         let specs=render_specs(p.active()).unwrap();
         assert!(specs.contains_key("left"));
@@ -1990,7 +1990,7 @@ mod singleton_tests {
         set_path(&mut right,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
         p.active_mut().clips.extend([Arc::new(left),Arc::new(right)]);
         set_parent_transition(&mut p,Some("outer".into()),"left".into(),"right".into(),Some(Transition{
-            id:"cross-fade".into(),duration:0.4,intensity:None,params:Default::default()
+            id:"cross-fade".into(),duration:0.4,intensity:None,params:Default::default() timing: Default::default(),
         }),&[]).unwrap();
         let specs=render_specs(p.active()).unwrap();
         for id in ["outer","left","right"]{assert!(specs.contains_key(id),"{id}");}
@@ -2184,7 +2184,7 @@ mod singleton_tests {
         set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
         set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
         p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
-        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default() timing: Default::default(),};
         set_parent_transition(&mut p,Some("outer".into()),"left".into(),"right".into(),Some(transition),&[]).unwrap();
         retime_parent(&mut p,"outer",2.0,&[]).unwrap();
         let record=parent_transitions(p.active()).unwrap().remove("right").unwrap();
@@ -2239,7 +2239,7 @@ mod singleton_tests {
         set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
         set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
         before.active_mut().clips.extend([Arc::new(a.clone()),Arc::new(b.clone())]);
-        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default() timing: Default::default(),};
         set_parent_transition(&mut before,Some("outer".into()),"left".into(),"right".into(),Some(transition.clone()),&[]).unwrap();
 
         let groups=std::collections::HashMap::from([
@@ -2277,7 +2277,7 @@ mod singleton_tests {
             Arc::new(Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0)),
             Arc::new(Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0)),
         ]);
-        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default() timing: Default::default(),};
         set_parent_transition(&mut p,None,"a".into(),"b".into(),Some(transition),&[]).unwrap();
         p.active_mut().clips.retain(|clip|clip.id!="b");
         prune_parent_transitions(p.active_mut());
@@ -2292,7 +2292,7 @@ mod singleton_tests {
             Arc::new(Clip::blank("a","T1",ClipKind::Image,"still",0.0,2.0)),
             Arc::new(Clip::blank("b","T1",ClipKind::Image,"still",2.0,2.0)),
         ]);
-        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default() timing: Default::default(),};
         set_parent_transition(&mut p,None,"a".into(),"b".into(),Some(transition.clone()),&[]).unwrap();
         for id in ["a","b"]{set_path(p.active_mut().clip_mut(id).unwrap(),vec!["g".into()],vec!["g".into()]);}
         prune_parent_transitions(p.active_mut());
@@ -2313,7 +2313,7 @@ mod singleton_tests {
         set_path(&mut a,vec!["outer".into()],vec!["outer".into()]);
         set_path(&mut b,vec!["outer".into()],vec!["outer".into()]);
         p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
-        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default() timing: Default::default(),};
         set_parent_transition(&mut p,Some("outer".into()),"a".into(),"b".into(),Some(transition),&[]).unwrap();
         assert!(set_parent_geometry(&mut p,"outer",Some(CompoundGeometry{start:0.0,duration:2.1}),&[]).is_err());
         assert_eq!(nodes(p.active()).unwrap()["outer"].duration,4.0);
@@ -2410,7 +2410,7 @@ mod singleton_tests {
         set_path(&mut a,vec!["outer".into()],vec!["outer".into()]);
         set_path(&mut b,vec!["outer".into()],vec!["outer".into()]);
         p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
-        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default() timing: Default::default(),};
         set_parent_transition(&mut p,Some("outer".into()),"a".into(),"b".into(),Some(transition.clone()),&[]).unwrap();
         let before=p.active().clone();
         let roots=split_roots(&before,&["a".into(),"b".into()],2.0).unwrap();
@@ -2436,7 +2436,7 @@ mod singleton_tests {
         set_path(&mut a,vec!["left".into(),"outer".into()],vec!["left".into(),"outer".into()]);
         set_path(&mut b,vec!["right".into(),"outer".into()],vec!["right".into(),"outer".into()]);
         p.active_mut().clips.extend([Arc::new(a),Arc::new(b)]);
-        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default()};
+        let transition=Transition{id:"cross-fade".into(),duration:0.5,intensity:None,params:Default::default() timing: Default::default(),};
         set_parent_transition(&mut p,Some("outer".into()),"left".into(),"right".into(),Some(transition.clone()),&[]).unwrap();
         let before=p.active().clone();
         let roots=split_roots(&before,&["a".into(),"b".into()],1.0).unwrap();
