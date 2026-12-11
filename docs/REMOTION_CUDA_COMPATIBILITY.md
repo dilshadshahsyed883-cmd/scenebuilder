@@ -1,40 +1,68 @@
-# Remotion-inspired CUDA compatibility
+# Remotion-inspired CUDA video features
 
-Scene Builder does not embed Remotion's React/Chromium renderer. Remotion is used as a
-feature reference; compatible transitions are independently implemented in the existing
-Rust/Concat + CuPy CUDA pipeline.
+Scene Builder does not embed Remotion's React/Chromium renderer. Remotion is a
+feature reference. Compatible effects are independently implemented in the existing
+Rust/Concat + CuPy CUDA pipeline; desktop WGSL packages provide the catalogue metadata
+and preview shader contract.
 
-## Newly admitted native transition packages
+## 1. Transitions
 
-| Effect package | CUDA kernel mode | Controls | Automatic SFX |
+New native CUDA transition packages:
+
+| Package | CUDA kernel mode | Controls | Automatic SFX |
 | --- | ---: | --- | --- |
 | `concat.cube` | 207 | none | Air Sweep 01 |
-| `concat.iris` | 208 | softness (0–100; default 15) | Quick Air Sweep |
-| `concat.film-burn` | 209 | heat (0–100; default 70) | Cinematic Impact |
-| `concat.light-leak-transition` | 210 | warmth (0–100; default 70) | Air Sweep 02 |
-| `concat.zoom-blur-transition` | 211 | strength (0–100; default 70) | Quick Whoosh |
+| `concat.iris` | 208 | softness (0–100) | Quick Air Sweep |
+| `concat.film-burn` | 209 | heat (0–100) | Cinematic Impact |
+| `concat.light-leak-transition` | 210 | warmth (0–100) | Air Sweep 02 |
+| `concat.zoom-blur-transition` | 211 | strength (0–100) | Quick Whoosh |
 
-The desktop effect packages already provide their own preview shaders and parameter
-metadata. The GPU capability allowlist now admits these same package IDs, and the CUDA
-worker executes the corresponding native transition modes without a CPU-render fallback.
+Existing equivalents include Blur Slide, Clock Wipe, Cross Zoom, Dissolve, Fade,
+Book Flip/Page Curl, Linear Blur, Push/Slide and Wipe. The transition engine retains
+the native half-open timing contract and explicit SFX mapping.
 
-## Existing Remotion-style equivalents
+## 2. Clip effects
 
-Several Remotion presentations already have Scene Builder counterparts, although the
-visual implementations are not guaranteed to be pixel-identical:
+The CUDA worker now admits and dispatches these eight native effect packages:
 
-- Blur Slide → `concat.motion-blur-slide`
-- Clock Wipe → `concat.clock-wipe`
-- Cross Zoom / Zoom In-Out → `concat.smooth-zoom`
-- Dissolve → `concat.cross-dissolve`
-- Fade → `concat.fade-black` / `concat.fade-white`
-- Book Flip / paper reveal → `concat.page-curl`
-- Linear Blur → `concat.blur-dissolve`
-- Push Cut / Slide → `concat.push`
-- Wipe → `concat.linear-wipe`
+| Package | Main control | CUDA implementation |
+| --- | --- | --- |
+| `concat.vignette` | Strength | Per-pixel radial falloff |
+| `concat.film-grain` | Amount | Deterministic frame-seeded grain in log light |
+| `concat.chromatic-aberration` | Shift (px) | Bilinear channel sampling |
+| `concat.fisheye` | Strength | Aspect-correct lens remapping |
+| `concat.pixelate` | Block size | 4×4 premultiplied block sampling |
+| `concat.halftone` | Dot size | Luma-driven halftone dots |
+| `concat.glow` | Amount | Quarter-resolution Gaussian bloom and screen blend |
+| `concat.sharpen` | Amount | Five-by-five Gaussian unsharp mask |
 
-## Verification required
+They use the same project effect IDs and bounded parameter ranges as the desktop
+catalogue. Existing Adjust, colour, LUT, Gaussian blur, motion blur and timeline-look
+paths remain available.
 
-The Python suite covers constructor validation, package allowlisting, preflight loading,
-CUDA midpoint rendering, finite output, and exact source endpoints. A real NVIDIA GPU
-acceptance render is still required before calling the feature production-verified.
+## 3. Overlays
+
+The procedural overlay renderer keeps source frames on CUDA and supports independent
+timing, seed, opacity, animation, clip-only/full-canvas scope and blend modes.
+
+Existing presets cover stars, sparkles, embers, fireflies, bokeh, dust, snow, rain,
+ash, light leaks, shooting stars, confetti, smoke-like dark plumes, debris, grunge and ink.
+
+Four additional packages are now registered in both the desktop effect catalogue and
+CUDA worker:
+
+- `concat.particles-film-scratches`
+- `concat.particles-lens-flare`
+- `concat.particles-smoke`
+- `concat.particles-film-dirt`
+
+Imported transparent PNG/video overlays can also use the normal GPU layer compositor;
+supported layer blend modes are Normal, Multiply, Screen, Add, Lighten and Darken.
+
+## Verification and limitations
+
+Python CI validates effect parameter bounds, project preflight, overlay package metadata,
+deterministic reference output, transition timing and SFX mappings. The hosted Python
+runner has no working CuPy CUDA runtime, so CUDA kernel execution is skipped there.
+The Windows CI also validates built-in effect manifests and WGSL shader interfaces.
+A real NVIDIA GPU acceptance render remains required before production sign-off.
