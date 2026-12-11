@@ -33,7 +33,7 @@ The CUDA worker now admits and dispatches these eight native effect packages:
 | `concat.fisheye` | Strength | Aspect-correct lens remapping |
 | `concat.pixelate` | Block size | 4×4 premultiplied block sampling |
 | `concat.halftone` | Dot size | Luma-driven halftone dots |
-| `concat.glow` | Amount | Quarter-resolution Gaussian bloom and screen blend |
+| `concat.glow` | Amount | Linear-light, premultiplied Gaussian bloom with antialiased 4× downsampling |
 | `concat.sharpen` | Amount | Five-by-five Gaussian unsharp mask |
 
 They use the same project effect IDs and bounded parameter ranges as the desktop
@@ -65,4 +65,33 @@ Python CI validates effect parameter bounds, project preflight, overlay package 
 deterministic reference output, transition timing and SFX mappings. The hosted Python
 runner has no working CuPy CUDA runtime, so CUDA kernel execution is skipped there.
 The Windows CI also validates built-in effect manifests and WGSL shader interfaces.
-A real NVIDIA GPU acceptance render remains required before production sign-off.
+Hosted CI does not provide a CUDA runtime, so a passing Python job is not a GPU render
+acceptance test.
+
+### Local NVIDIA GPU acceptance
+
+Run these on a machine with a supported NVIDIA driver, CUDA runtime and CuPy installed.
+The environment flags deliberately turn a missing GPU into a test failure instead of
+silently skipping the GPU-only suites.
+
+PowerShell:
+
+```powershell
+$env:CONCAT_REQUIRE_CUDA = "1"
+python -m unittest cloud_render.scenebuilder.tests.test_hybrid_filters.CudaFilterTests -v
+python -m unittest cloud_render.scenebuilder.tests.test_hybrid_particles.CudaProceduralOverlayTests -v
+python -m unittest cloud_render.scenebuilder.tests.test_hybrid_transitions.TransitionGpuTests -v
+```
+
+Then validate the native WGSL package probes, including the four new overlay probes:
+
+```powershell
+$env:CONCAT_REQUIRE_GPU = "1"
+cd upstream/src
+cargo test --locked -p concat-render every_package_probe_holds -- --nocapture
+```
+
+The final acceptance pass should export a representative 1080p timeline containing
+each new transition, clip effect and overlay, then compare the desktop preview and
+CUDA export for timing, alpha edges, highlight handling, frame-to-frame stability and
+render time. Do not mark production-ready until that GPU pass succeeds.
