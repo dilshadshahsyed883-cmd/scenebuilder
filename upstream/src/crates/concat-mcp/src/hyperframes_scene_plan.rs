@@ -42,8 +42,10 @@ pub(super) fn analyze(args: &Value) -> Result<Value, ApiError> {
     let source_segment_count = raw.len();
     let segments = merge_to_limit(raw, max_scenes);
     let total = segments.len();
-    let scenes: Vec<Value> = segments.iter().enumerate()
+    let mut scenes: Vec<Value> = segments.iter().enumerate()
         .map(|(i, segment)| analyze_segment(segment, i + 1, total, style)).collect();
+    let sequence_notes = apply_sequence_guidance(&mut scenes);
+    let visual_summary = summarize_visuals(&scenes);
 
     let mut warnings = vec![
         "Deterministic first-pass recommendations only; review before editing.".to_owned(),
@@ -62,6 +64,10 @@ pub(super) fn analyze(args: &Value) -> Result<Value, ApiError> {
         "sceneCount":total,
         "maxScenes":max_scenes,
         "segmentsGrouped":source_segment_count > total,
+        "visualSummary":visual_summary,
+        "sequenceNotes":sequence_notes,
+        "editorialDecisionRequired":true,
+        "editorialGuidance":"Treat the ranked visual candidates as evidence for an editorial decision. Read the full narration and select or override the primary visual based on meaning, narrative role, verified assets and adjacent scenes; do not blindly follow keyword matches.",
         "scenes":scenes,
         "warnings":warnings,
         "readOnly":true
@@ -187,6 +193,60 @@ fn merge_to_limit(segments: Vec<String>, limit: usize) -> Vec<String> {
 
 fn word_count(text: &str) -> usize { text.split_whitespace().count() }
 
+fn summarize_visuals(scenes: &[Value]) -> Value {
+    let mut counts = serde_json::Map::new();
+    for scene in scenes {
+        if let Some(key) = scene.get("primaryVisual").and_then(Value::as_str) {
+            let count = counts.get(key).and_then(Value::as_u64).unwrap_or(0);
+            counts.insert(key.to_owned(), json!(count + 1));
+        }
+    }
+    Value::Object(counts)
+}
+
+fn apply_sequence_guidance(scenes: &mut [Value]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for index in 0..scenes.len() {
+        let current = scenes[index].get("primaryVisual")
+            .and_then(Value::as_str).unwrap_or("broll").to_owned();
+        let previous = if index == 0 { None } else {
+            scenes[index - 1].get("primaryVisual")
+                .and_then(Value::as_str).map(str::to_owned)
+        };
+        let repeated = previous.as_deref() == Some(current.as_str()) && current != "broll";
+        let recommendation = if repeated {
+            match current.as_str() {
+                "source_card" => "Avoid back-to-back full-screen source cards. Alternate with verified supporting footage or a timeline, and vary the source-card layout.",
+                "statistics" => "Avoid repeating the same data-hero layout. Vary the chart form or return to contextual footage between data reveals.",
+                "timeline" => "Vary the timeline scale, archival image or event-marker treatment so consecutive chronology scenes do not look duplicated.",
+                "map" => "Vary the geographic scale or highlighted area. Animate only routes and borders that have been verified.",
+                "quote" => "Avoid consecutive full-screen quote cards. Alternate with a verified speaker portrait or contextual footage.",
+                "comparison" => "Vary the compared material or framing while keeping units and labels consistent.",
+                "portrait" => "Vary portrait framing or supporting archival footage rather than repeating the same lower-third composition.",
+                "diagram" => "Vary the diagram focus or reveal only the next relevant process stage.",
+                _ => "Vary the visual asset, crop or composition to avoid repetition."
+            }
+        } else {
+            "Maintain continuity with the previous scene while choosing footage and framing that add new information."
+        };
+        let guidance = json!({
+            "previousVisual":previous,
+            "repetitionRisk":repeated,
+            "recommendation":recommendation
+        });
+        if let Some(object) = scenes[index].as_object_mut() {
+            object.insert("sequenceGuidance".to_owned(), guidance);
+        }
+        if repeated {
+            notes.push(format!(
+                "Scenes {} and {} both use {} as their primary visual. {}",
+                index, index + 1, current, recommendation
+            ));
+        }
+    }
+    notes
+}
+
 fn normalize_phrase(text: &str) -> String {
     let mut normalized = String::new();
     let mut pending_space = false;
@@ -206,7 +266,7 @@ fn hits<'a>(text: &str, terms: &'a [&'a str]) -> Vec<&'a str> {
     let normalized = format!(" {} ", normalize_phrase(text));
     terms.iter().copied().filter(|term| {
         let needle = format!(" {} ", normalize_phrase(term));
-        !needle.trim().is_empty() && normalized.contains(&needle)
+        !needle.trim().is_empty() && normalized.contains(needle.as_str())
     }).collect()
 }
 
@@ -214,7 +274,7 @@ fn years(text: &str) -> usize {
     text.split_whitespace().filter(|token| {
         let digits: String = token.chars().filter(char::is_ascii_digit).collect();
         digits.len() == 4 && digits.parse::<u32>()
-            .map(|year| (1800..=2100).contains(&year)).unwrap_or(false)
+            .map(|year| (1000..=2199).contains(&year)).unwrap_or(false)
     }).count()
 }
 
@@ -223,7 +283,7 @@ fn numbers(text: &str) -> usize {
         if !token.chars().any(|c| c.is_ascii_digit()) { return false; }
         let digits: String = token.chars().filter(char::is_ascii_digit).collect();
         !(digits.len() == 4 && digits.parse::<u32>()
-            .map(|year| (1800..=2100).contains(&year)).unwrap_or(false))
+            .map(|year| (1000..=2199).contains(&year)).unwrap_or(false))
     }).count()
 }
 
@@ -242,16 +302,20 @@ fn analyze_segment(text: &str, index: usize, total: usize, style: &str) -> Value
     let s = text.to_lowercase();
     let source = hits(&s, &[
         "newspaper","headline","article","report","tweet","post","social media",
-        "press release","official statement","official document","court filing",
-        "letter","interview","published","announcement","memo","filing","document","record"
+        "press release","press conference","public statement","official statement",
+        "official document","government notice","government order","court filing",
+        "court ruling","court judgment","testimony","hearing","archival record",
+        "official record","letter","interview","published","announcement","memo",
+        "filing","document","record","archive"
     ]);
     let attribution = hits(&s, &[
         "according to","as reported by","the statement said","the report says",
         "in an interview","the document states","the article says"
     ]);
     let chronology = hits(&s, &[
-        "first","then","later","afterward","afterwards","before","eventually",
-        "finally","next","meanwhile","subsequently","by then","in the same year"
+        "first","then","later","after","afterward","afterwards","before","during","earlier",
+        "previously","eventually","finally","next","meanwhile","subsequently","by then",
+        "in the same year","in the following year","the next year","at the time"
     ]);
     let data = hits(&s, &[
         "percent","percentage","million","billion","thousand","population","statistics",
@@ -259,21 +323,27 @@ fn analyze_segment(text: &str, index: usize, total: usize, style: &str) -> Value
         "revenue","cost","budget","average"
     ]);
     let geography = hits(&s, &[
-        "map","route","border","capital","province","region","coast","river","mountain",
+        "map","route","border","capital","province","region","city","town","village",
+        "island","country","state","district","territory","continent","coast","coastline",
+        "river","mountain","sea","ocean","port","valley","desert","harbor","harbour",
         "northern","southern","eastern","western","north","south","east","west",
         "located","distance","kilometer","kilometre","kilometers","kilometres"
     ]);
     let comparison = hits(&s, &[
-        "versus","vs.","compared to","compared with","in contrast","unlike","whereas",
-        "more than","less than","higher than","lower than","doubled","twice as"
+        "versus","vs.","compared to","compared with","in comparison","in contrast",
+        "as opposed to","similar to","unlike","whereas","difference between",
+        "the difference","more than","less than","higher than","lower than","doubled","twice as"
     ]);
     let quote = hits(&s, &["said","stated","remarked","declared","quoted","quote","told reporters","told the"]);
     let people = hits(&s, &[
-        "president","prime minister","minister","leader","founder","scientist","activist",
-        "commander","historian","speaker","dr.","mr.","mrs.","professor","biography","born"
+        "president","prime minister","minister","king","queen","emperor","empress",
+        "general","judge","lawyer","author","writer","poet","leader","founder",
+        "scientist","activist","commander","historian","speaker","dr.","mr.","mrs.",
+        "professor","biography","born"
     ]);
     let process = hits(&s, &[
-        "because","therefore","as a result","led to","resulted in","caused",
+        "because","therefore","as a result","as a consequence","led to","resulted in",
+        "caused","caused by","triggered","contributed to","enabled","prevented",
         "process","how it works","steps","system","mechanism","stages","works by"
     ]);
 
@@ -330,6 +400,24 @@ fn analyze_segment(text: &str, index: usize, total: usize, style: &str) -> Value
             treatments:&["Reveal the process one step at a time","Connect causes and outcomes with clear labels"],
             assets:&["Verified steps or relationships","Short labels for each stage"] }
     ];
+
+    let mut ranked: Vec<&Candidate> = candidates.iter().filter(|item| item.score > 0).collect();
+    ranked.sort_by(|a, b| b.score.cmp(&a.score));
+    let visual_candidates: Vec<Value> = if ranked.is_empty() {
+        vec![json!({
+            "visualType":"broll",
+            "signalScore":0,
+            "reason":"No strong visual cue was detected; use relevant supporting footage and restrained typography.",
+            "registrySearches":["footage","image","background"]
+        })]
+    } else {
+        ranked.iter().take(3).map(|item| json!({
+            "visualType":item.key,
+            "signalScore":item.score,
+            "reason":item.reason,
+            "registrySearches":item.searches
+        })).collect()
+    };
 
     let mut best = &candidates[0];
     for item in candidates.iter().skip(1) {
@@ -410,7 +498,8 @@ fn analyze_segment(text: &str, index: usize, total: usize, style: &str) -> Value
     } else { "low" };
     let transition_searches: &[&str] = match role {
         "opening" => &["fade-in","dissolve"],
-        "closing" | "opening_and_closing" => &["fade-out","dissolve"],
+        "closing" => &["fade-out","dissolve"],
+        "opening_and_closing" => &["fade-in","fade-out","dissolve"],
         _ => &["clean-cut","match-cut","cross-dissolve"]
     };
 
@@ -423,6 +512,7 @@ fn analyze_segment(text: &str, index: usize, total: usize, style: &str) -> Value
         "narrationExcerpt":truncate(text,520),
         "wordCount":word_count(text),
         "primaryVisual":primary,
+        "visualCandidates":visual_candidates,
         "secondaryVisuals":secondary,
         "composition":{
             "layout":layout,
@@ -451,11 +541,19 @@ fn analyze_segment(text: &str, index: usize, total: usize, style: &str) -> Value
         "confidenceLabel":confidence_label,
         "confidenceBasis":"heuristic_signal_strength",
         "confidenceNote":"This score measures the strength of matched wording cues. It is not factual confidence and does not verify any source or claim.",
+        "editorialReviewRequired":confidence_label == "low" || source_score > 0 || timeline_score > 0 ||
+            data_score > 0 || map_score > 0 || comparison_score > 0 || quote_score > 0 ||
+            !people.is_empty() || !process.is_empty(),
+        "editorialGuidance":"Read the full narration and compare the ranked candidates. Override the heuristic primary visual whenever the scene meaning, story context or available verified assets point to a better treatment.",
         "verification":{
             "sourceRequired":source_score > 0,
             "quoteRequired":quote_score > 0,
             "dataRequired":data_score > 0,
+            "dateRequired":timeline_score > 0,
             "locationRequired":map_score > 0,
+            "identityRequired":!people.is_empty(),
+            "comparisonRequired":comparison_score > 0,
+            "processRequired":!process.is_empty(),
             "note":"This planner does not verify external sources, quotations, identities, dates, locations or numerical claims."
         }
     })
@@ -548,5 +646,44 @@ mod tests {
         assert_eq!(result["scenes"][0]["sceneRole"], "opening_and_closing");
         assert_eq!(result["scenes"][0]["composition"]["transitionIn"], "fade_from_black");
         assert_eq!(result["scenes"][0]["composition"]["transitionOut"], "fade_to_black");
+        assert_eq!(result["scenes"][0]["transitionSearches"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn historical_dates_are_not_misclassified_as_statistics() {
+        let result = analyze(&json!({"script":"In 1492, the expedition reached the island."})).unwrap();
+        assert_eq!(result["scenes"][0]["primaryVisual"], "timeline");
+        assert!(!result["scenes"][0]["verification"]["dataRequired"].as_bool().unwrap());
+        assert!(result["scenes"][0]["verification"]["dateRequired"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn ranked_visual_candidates_include_the_primary_recommendation() {
+        let result = analyze(&json!({
+            "script":"The official report published the 1947 figures. According to the newspaper, population rose to 3 million."
+        })).unwrap();
+        let scene = &result["scenes"][0];
+        assert_eq!(scene["visualCandidates"][0]["visualType"], scene["primaryVisual"]);
+        assert!(scene["visualCandidates"].as_array().unwrap().len() >= 2);
+    }
+
+    #[test]
+    fn visual_summary_counts_each_primary_visual() {
+        let result = analyze(&json!({
+            "script":"The newspaper published an official report.\n\nThe route crossed the border into the northern province."
+        })).unwrap();
+        assert_eq!(result["visualSummary"]["source_card"], 1);
+        assert_eq!(result["visualSummary"]["map"], 1);
+    }
+
+    #[test]
+    fn repeated_source_cards_receive_sequence_guidance() {
+        let result = analyze(&json!({
+            "script":"The newspaper published an official report.\n\nThe newspaper later issued an official statement."
+        })).unwrap();
+        assert_eq!(result["scenes"][0]["primaryVisual"], "source_card");
+        assert_eq!(result["scenes"][1]["primaryVisual"], "source_card");
+        assert_eq!(result["scenes"][1]["sequenceGuidance"]["repetitionRisk"], true);
+        assert_eq!(result["sequenceNotes"].as_array().unwrap().len(), 1);
     }
 }
