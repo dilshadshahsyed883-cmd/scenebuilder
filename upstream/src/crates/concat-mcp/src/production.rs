@@ -16,7 +16,7 @@ pub fn revision(project: &Value) -> String {
 }
 fn zip_action(name:&str)->bool{matches!(name,"gpu_zip_prepare"|"gpu_zip_status"|"gpu_zip_cancel")}
 fn narration_action(name:&str)->bool {matches!(name,"narration_sections"|"narration_transcribe"|"narration_status"|"narration_read"|"narration_cancel"|"narration_export"|"narration_import"|"narration_normalization_preview")}
-fn read_only(name:&str)->bool{matches!(name,"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"narration_normalization_preview"|"gpu_zip_status")}
+fn read_only(name:&str)->bool{matches!(name,"hyperframes_doctor"|"hyperframes_context"|"hyperframes_catalog"|"hyperframes_check"|"text_placement_plan"|"narration_sync_plan"|"project_summary"|"clips_select"|"timeline_validate"|"preset_catalogue"|"editing_quality"|"recipe_plan"|"editing_capabilities"|"narration_status"|"narration_read"|"narration_normalization_preview"|"gpu_zip_status")}
 #[path="narration_page.rs"]
 mod narration_page;
 pub use narration_page::page as narration_page;
@@ -258,6 +258,7 @@ fn animation_settings_schema()->Value {
 }
 
 pub fn schema(name:&str)->Value{
+    if crate::hyperframes::is_action(name){return crate::hyperframes::schema(name);}
     if name=="narration_sync_plan"{return narration_sync::schema();}
     if zip_action(name){
         let mut props=json!({"path":{"type":"string","minLength":1,"maxLength":4096}});
@@ -1069,6 +1070,7 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
+    if crate::hyperframes::is_action(name){let schema=crate::hyperframes::schema(name);crate::schema::check(&schema,&args)?;return crate::hyperframes::run(name,args,backend);}
     let request=build_request(name,args.clone())?;
     if shared_builder_action(name) {
         if backend.describe()["mode"]!="headless"{return Err(ApiError::new(ErrorCode::Refused,"Start concat --mcp headless for shared-folder generation"));}
