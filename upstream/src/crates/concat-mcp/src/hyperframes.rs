@@ -23,6 +23,8 @@ use std::{
 const WORKSPACE_NAME: &str = "HyperFrames";
 const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SOURCE_CLIPS: usize = 100;
+const MAX_MOTION_ASSERTIONS: usize = 128;
+const MAX_MOTION_SELECTOR_BYTES: usize = 512;
 const DEFAULT_PAGE_SIZE: usize = 100;
 const DEFAULT_CATALOG_LIMIT: usize = 50;
 
@@ -41,6 +43,7 @@ pub fn is_action(name: &str) -> bool {
             | "hyperframes_catalog"
             | "hyperframes_add"
             | "hyperframes_compose"
+            | "hyperframes_motion_assert"
             | "hyperframes_check"
             | "hyperframes_media"
             | "hyperframes_captions"
@@ -132,6 +135,39 @@ pub fn schema(name: &str) -> Value {
             "required":["path","compositionId","html","start","duration"],
             "additionalProperties":false
         }),
+        "hyperframes_motion_assert" => json!({
+            "type":"object",
+            "properties":{
+                "path":path,
+                "assertions":{
+                    "type":"array","minItems":1,"maxItems":MAX_MOTION_ASSERTIONS,
+                    "items":{"oneOf":[
+                        {"type":"object","properties":{
+                            "kind":{"const":"appearsBy"},
+                            "selector":{"type":"string","minLength":1,"maxLength":MAX_MOTION_SELECTOR_BYTES},
+                            "bySec":{"type":"number","minimum":0}
+                        },"required":["kind","selector","bySec"],"additionalProperties":false},
+                        {"type":"object","properties":{
+                            "kind":{"const":"before"},
+                            "a":{"type":"string","minLength":1,"maxLength":MAX_MOTION_SELECTOR_BYTES},
+                            "b":{"type":"string","minLength":1,"maxLength":MAX_MOTION_SELECTOR_BYTES}
+                        },"required":["kind","a","b"],"additionalProperties":false},
+                        {"type":"object","properties":{
+                            "kind":{"const":"staysInFrame"},
+                            "selector":{"type":"string","minLength":1,"maxLength":MAX_MOTION_SELECTOR_BYTES}
+                        },"required":["kind","selector"],"additionalProperties":false},
+                        {"type":"object","properties":{
+                            "kind":{"const":"keepsMoving"},
+                            "withinSelector":{"type":"string","minLength":1,"maxLength":MAX_MOTION_SELECTOR_BYTES},
+                            "maxStaticSec":{"type":"number","exclusiveMinimum":0}
+                        },"required":["kind"],"additionalProperties":false}
+                    ]}
+                },
+                "replaceExisting":{"type":"boolean"}
+            },
+            "required":["path","assertions"],
+            "additionalProperties":false
+        }),
         "hyperframes_media" => json!({
             "type":"object",
             "properties":{
@@ -185,6 +221,7 @@ pub fn run(
         "hyperframes_catalog" => catalog(args, backend),
         "hyperframes_add" => add_item(args, backend),
         "hyperframes_compose" => compose(args, backend),
+        "hyperframes_motion_assert" => motion_assert(args, backend),
         "hyperframes_check" => check(args, backend),
         "hyperframes_media" => media(args, backend),
         "hyperframes_captions" => captions::run(args, backend),
@@ -1168,6 +1205,174 @@ fn prepare_composition_html(
     Ok(format!("{}{}{}", &html[..open_start], new_tag, &html[open_end..]))
 }
 
+
+fn motion_selector(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    assertion_index: usize,
+) -> Result<String, ApiError> {
+    let value = object.get(key).and_then(Value::as_str).map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid(format!("assertions[{assertion_index}].{key} must be a non-empty CSS selector")))?;
+    if value.len() > MAX_MOTION_SELECTOR_BYTES {
+        return Err(invalid(format!(
+            "assertions[{assertion_index}].{key} exceeds {MAX_MOTION_SELECTOR_BYTES} bytes"
+        )));
+    }
+    Ok(value.to_owned())
+}
+
+fn build_motion_spec(
+    assertions: &Value,
+    duration: Option<f64>,
+) -> Result<(String, usize), ApiError> {
+    let values = assertions.as_array()
+        .ok_or_else(|| invalid("assertions must be an array"))?;
+    if values.is_empty() {
+        return Err(invalid("At least one motion assertion is required"));
+    }
+    if values.len() > MAX_MOTION_ASSERTIONS {
+        return Err(invalid(format!(
+            "Motion assertions are limited to {MAX_MOTION_ASSERTIONS} entries"
+        )));
+    }
+
+    let mut normalized = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        let object = value.as_object()
+            .ok_or_else(|| invalid(format!("assertions[{index}] must be an object")))?;
+        let kind = object.get("kind").and_then(Value::as_str)
+            .ok_or_else(|| invalid(format!("assertions[{index}].kind must be a string")))?;
+        let allowed: &[&str] = match kind {
+            "appearsBy" => &["kind", "selector", "bySec"],
+            "before" => &["kind", "a", "b"],
+            "staysInFrame" => &["kind", "selector"],
+            "keepsMoving" => &["kind", "withinSelector", "maxStaticSec"],
+            _ => return Err(invalid(format!("assertions[{index}] has unknown motion assertion kind {kind:?}"))),
+        };
+        if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+            return Err(invalid(format!("assertions[{index}] contains unsupported fields for {kind}")));
+        }
+
+        let assertion = match kind {
+            "appearsBy" => {
+                let selector = motion_selector(object, "selector", index)?;
+                let by_sec = object.get("bySec").and_then(Value::as_f64)
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .ok_or_else(|| invalid(format!(
+                        "assertions[{index}].bySec must be a finite number greater than or equal to zero"
+                    )))?;
+                json!({"kind":"appearsBy","selector":selector,"bySec":by_sec})
+            }
+            "before" => {
+                let a = motion_selector(object, "a", index)?;
+                let b = motion_selector(object, "b", index)?;
+                json!({"kind":"before","a":a,"b":b})
+            }
+            "staysInFrame" => {
+                let selector = motion_selector(object, "selector", index)?;
+                json!({"kind":"staysInFrame","selector":selector})
+            }
+            "keepsMoving" => {
+                let mut assertion = json!({"kind":"keepsMoving"});
+                if object.contains_key("withinSelector") {
+                    let selector = motion_selector(object, "withinSelector", index)?;
+                    if selector == "*" {
+                        return Err(invalid(format!(
+                            "assertions[{index}].withinSelector cannot be \"*\"; omit it to check the whole composition"
+                        )));
+                    }
+                    assertion["withinSelector"] = json!(selector);
+                }
+                if object.contains_key("maxStaticSec") {
+                    let max_static = object.get("maxStaticSec").and_then(Value::as_f64)
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                        .ok_or_else(|| invalid(format!(
+                            "assertions[{index}].maxStaticSec must be a finite number greater than zero"
+                        )))?;
+                    assertion["maxStaticSec"] = json!(max_static);
+                }
+                assertion
+            }
+            _ => unreachable!(),
+        };
+        normalized.push(assertion);
+    }
+
+    let mut spec = json!({"version":1,"assertions":normalized});
+    if let Some(duration) = duration.filter(|value| value.is_finite() && *value > 0.0) {
+        spec["duration"] = json!(duration);
+    }
+    let count = values.len();
+    let serialized = serde_json::to_string_pretty(&spec)
+        .map_err(|error| failed(format!("Could not serialize HyperFrames motion assertions: {error}")))?;
+    Ok((serialized, count))
+}
+
+fn write_motion_spec(
+    workspace: &Path,
+    content: &str,
+    replace_existing: bool,
+) -> Result<PathBuf, ApiError> {
+    let path = workspace.join("index.motion.json");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(refused(format!(
+                    "Refusing to overwrite a non-regular or symbolic-link motion sidecar: {}",
+                    path.display()
+                )));
+            }
+            if !replace_existing {
+                return Err(refused(
+                    "index.motion.json already exists. Set replaceExisting=true to replace its project-level assertions."
+                ));
+            }
+            write_atomic(&path, content)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            write_exclusive(&path, content)?;
+        }
+        Err(error) => {
+            return Err(failed(format!("Could not inspect motion sidecar {}: {error}", path.display())));
+        }
+    }
+    Ok(path)
+}
+
+fn motion_assert(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
+    let path = string_arg(&args, "path")?;
+    let assertions = args.get("assertions")
+        .ok_or_else(|| invalid("assertions is required"))?;
+    let replace_existing = args.get("replaceExisting")
+        .and_then(Value::as_bool).unwrap_or(false);
+
+    let view = project_view(backend, path)?;
+    let root = canonical_project(path)?;
+    let workspace = ensure_workspace(&root, &view)?;
+    let index = checked_workspace_file("index.html", &workspace)?;
+    let html = fs::read_to_string(&index)
+        .map_err(|error| failed(format!("Could not read HyperFrames index.html: {error}")))?;
+    let (root_start, root_end, _) = find_root(&html)
+        .ok_or_else(|| failed("HyperFrames index.html has no complete #root element"))?;
+    let root_tag = &html[root_start..root_end];
+    let duration = attribute(root_tag, "data-duration")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0);
+
+    let (content, count) = build_motion_spec(assertions, duration)?;
+    let sidecar = write_motion_spec(&workspace, &content, replace_existing)?;
+    Ok(json!({
+        "ok":true,
+        "motionSpecPath":"index.motion.json",
+        "assertionCount":count,
+        "duration":duration,
+        "replaceExisting":replace_existing,
+        "workspace":workspace.to_string_lossy(),
+        "note":"hyperframes_check discovers index.motion.json automatically and tests these assertions against the seeked browser timeline. A missing selector or failed assertion is reported as a finding; review and fix findings before rendering."
+    }))
+}
+
 fn check(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     let path = string_arg(&args, "path")?;
     let _view = project_view(backend, path)?;
@@ -1184,6 +1389,7 @@ fn check(args: Value, backend: &mut dyn Backend) -> Result<Value, ApiError> {
     Ok(json!({
         "ok":ok,
         "completed":output.success,
+        "motionAssertionsEnabled":workspace.join("index.motion.json").is_file(),
         "exitCode":output.exit_code,
         "report":report,
         "stderr":tail(&output.stderr,1800),
@@ -2361,6 +2567,80 @@ mod tests {
         assert!(prepared.contains(r#"data-height="1920""#));
         assert!(prepared.contains(r#"data-duration="3.5""#));
         assert!(prepared.contains(r#"data-fps="30000/1001""#));
+    }
+
+
+    #[test]
+    fn motion_assertions_serialize_a_versioned_project_level_spec() {
+        let assertions = json!([
+            {"kind":"appearsBy","selector":"#headline","bySec":0.5},
+            {"kind":"before","a":"#headline","b":"#cta"},
+            {"kind":"staysInFrame","selector":".card"},
+            {"kind":"keepsMoving","withinSelector":".scene","maxStaticSec":1.5}
+        ]);
+        let (content, count) = build_motion_spec(&assertions, Some(6.0)).unwrap();
+        let spec: Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(spec["version"], 1);
+        assert_eq!(spec["duration"], 6.0);
+        assert_eq!(spec["assertions"].as_array().unwrap().len(), 4);
+        assert_eq!(spec["assertions"][3]["maxStaticSec"], 1.5);
+    }
+
+    #[test]
+    fn motion_assertions_reject_unknown_fields_kinds_and_invalid_thresholds() {
+        for assertions in [
+            json!([{"kind":"unknown","selector":"#x"}]),
+            json!([{"kind":"appearsBy","selector":"#x","bySec":-0.1}]),
+            json!([{"kind":"staysInFrame","selector":"  "}]),
+            json!([{"kind":"keepsMoving","withinSelector":"*"}]),
+            json!([{"kind":"keepsMoving","maxStaticSec":0}]),
+            json!([{"kind":"staysInFrame","selector":".card","extra":true}]),
+        ] {
+            assert!(build_motion_spec(&assertions, Some(5.0)).is_err(), "{assertions}");
+        }
+    }
+
+    #[test]
+    fn motion_assertions_are_bounded() {
+        let too_many = Value::Array((0..=MAX_MOTION_ASSERTIONS)
+            .map(|_| json!({"kind":"staysInFrame","selector":".card"}))
+            .collect());
+        assert!(build_motion_spec(&too_many, Some(5.0)).is_err());
+    }
+
+    #[test]
+    fn motion_sidecar_requires_explicit_replace_and_keeps_existing_content_safe() {
+        let temp = tempdir().unwrap();
+        let first = r#"{"version":1,"assertions":[{"kind":"staysInFrame","selector":".card"}]}"#;
+        let second = r#"{"version":1,"assertions":[{"kind":"keepsMoving"}]}"#;
+        let path = write_motion_spec(temp.path(), first, false).unwrap();
+        assert_eq!(path.file_name().unwrap(), "index.motion.json");
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+        assert!(write_motion_spec(temp.path(), second, false).is_err());
+        write_motion_spec(temp.path(), second, true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), second);
+    }
+
+    #[test]
+    fn motion_assert_schema_is_explicit_and_bounded() {
+        let contract = schema("hyperframes_motion_assert");
+        let args = json!({
+            "path":"C:/SceneBuilderProject",
+            "assertions":[
+                {"kind":"appearsBy","selector":"#headline","bySec":0.5},
+                {"kind":"before","a":"#headline","b":"#cta"},
+                {"kind":"staysInFrame","selector":".card"},
+                {"kind":"keepsMoving","withinSelector":".scene"}
+            ]
+        });
+        assert!(crate::schema::check(
+            &contract,&args,&contract,"hyperframes_motion_assert"
+        ).is_ok());
+        let invalid = json!({"path":"C:/SceneBuilderProject","assertions":[]});
+        assert!(crate::schema::check(
+            &contract,&invalid,&contract,"hyperframes_motion_assert"
+        ).is_err());
     }
 
     #[test]
