@@ -345,6 +345,59 @@ impl Studio {
             return Ok(Reply::Document(page));
         }
         if action == "preset_catalogue" { return self.live_preset_catalogue(args); }
+        if action == "editor_readiness" {
+            if !args.as_object().is_some_and(|fields| fields.keys().all(|key| key == "path")) {
+                return Err(invalid("Unexpected editor readiness field"));
+            }
+            let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
+            let mut busy_reasons = Vec::new();
+            let active_drag = self.echo.is_some() || self.drag_request.is_some();
+            let active_gesture = self.gesture.blocks_live_edit();
+            let modal_dialog = self.confirm.is_some() || self.export.open;
+            if active_drag {
+                busy_reasons.push(json!({"state":"active_drag","recovery":"Finish or cancel the current drag in the editor, then retry."}));
+            }
+            if self.commit_pending {
+                busy_reasons.push(json!({"state":"pending_commit","recovery":"Wait for the current timeline commit to finish, then retry."}));
+            }
+            if self.playing {
+                busy_reasons.push(json!({"state":"playback","recovery":"Pause playback in the editor, then retry. MCP will not stop playback."}));
+            }
+            if self.voiceover.recording() {
+                busy_reasons.push(json!({"state":"recording","recovery":"Finish or stop the recording in the editor, then retry. MCP will not stop it."}));
+            }
+            if active_gesture {
+                busy_reasons.push(json!({"state":"active_gesture","recovery":"Finish or cancel the active editor gesture, then retry."}));
+            }
+            if self.confirm.is_some() {
+                busy_reasons.push(json!({"state":"confirmation_dialog","recovery":"Resolve the open confirmation dialog in the editor, then retry."}));
+            }
+            if self.cb_home {
+                busy_reasons.push(json!({"state":"c_builder_home","recovery":"Return to the timeline from C Builder Home, then retry."}));
+            }
+            if self.export.open {
+                busy_reasons.push(json!({"state":"export_dialog","recovery":"Close or finish the export dialog in the editor, then retry."}));
+            }
+            let project = serde_json::to_value(self.project()).map_err(|error| ApiError::failed(error.to_string()))?;
+            let revision = concat_mcp::production::revision(&project);
+            return Ok(Reply::Document(json!({
+                "mode":"live",
+                "guiState":"available",
+                "readyForMutation":busy_reasons.is_empty(),
+                "playback":{"active":self.playing},
+                "activeDrag":{"active":active_drag},
+                "activeGesture":{"active":active_gesture},
+                "recording":{"active":self.voiceover.recording()},
+                "modalDialog":{"active":modal_dialog,"confirmation":self.confirm.is_some(),"export":self.export.open},
+                "pendingCommit":{"active":self.commit_pending},
+                "cBuilderHome":{"active":self.cb_home},
+                "busyReasons":busy_reasons,
+                "revision":revision,
+                "snapshotOnly":true,
+                "mutationRechecksReadiness":true,
+                "note":"Read-only snapshot. GUI state can change immediately; every mutation rechecks readiness on the UI thread before changing the project."
+            })));
+        }
         let session = self.session.as_ref().ok_or_else(|| refused("Project closed"))?;
         let mut view = serde_json::to_value(session.view()).map_err(|e| ApiError::failed(e.to_string()))?;
         view["guiSelection"] = serde_json::json!(&self.selection);
