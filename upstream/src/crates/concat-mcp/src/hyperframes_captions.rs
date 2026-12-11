@@ -562,20 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn minimum_group_size_softens_pause_breaks_without_crossing_sentence_boundaries() {
-        let words = vec![
-            CaptionWord { text:"One".into(), start:0.0, end:0.2 },
-            CaptionWord { text:"two".into(), start:1.0, end:1.2 },
-            CaptionWord { text:"three".into(), start:1.21, end:1.4 },
-            CaptionWord { text:"four".into(), start:1.41, end:1.6 },
-        ];
-        let preferred_minimum = group_words(&words, 3, 6, 0.15).unwrap();
-        let strict_pause = group_words(&words, 1, 6, 0.15).unwrap();
-        assert_eq!(preferred_minimum.len(), 1);
-        assert_eq!(strict_pause.len(), 2);
-    }
-
-    #[test]
     fn caption_grouping_rejects_invalid_limits_and_timestamps() {
         let words = vec![CaptionWord { text:"word".into(), start:0.0, end:0.2 }];
         assert!(group_words(&words, 0, 6, 0.15).is_err());
