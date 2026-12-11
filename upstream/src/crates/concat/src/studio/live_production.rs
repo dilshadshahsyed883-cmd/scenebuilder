@@ -426,12 +426,37 @@ impl Studio {
     /// save, preview, or history step is published.
     fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
-        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "expectedRevision" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision" | "requireGpuPreflight")) {
+        if fields.keys().any(|k| !matches!(k.as_str(), "action" | "operations" | "batchId" | "expectedRevision" | "requireAll" | "dryRun" | "includeCandidate" | "expectedCandidateRevision" | "requireGpuPreflight")) {
             return Err(invalid("Unknown batch field"));
         }
-        let operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
+        let raw_operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
             .ok_or_else(|| invalid("Supply 1 to 128 scoped operations"))?;
-        let resolved_operations=concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,operations)?;
+        let batch_id = spec.get("batchId").map(|value| {
+            value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .map(str::to_owned).ok_or_else(|| invalid("batchId must be a nonempty string of at most 128 bytes"))
+        }).transpose()?;
+        let has_explicit_operation_ids = raw_operations.iter().any(|operation| operation.get("operationId").is_some());
+        if (batch_id.is_some() || has_explicit_operation_ids) && spec["expectedRevision"].as_str().is_none() {
+            return Err(refused("Stable batch or operation IDs require expectedRevision; re-read the project before retrying an interrupted request"));
+        }
+        let mut operation_ids = Vec::with_capacity(raw_operations.len());
+        let mut clean_operations = Vec::with_capacity(raw_operations.len());
+        for (index, raw) in raw_operations.iter().enumerate() {
+            let id = match raw.get("operationId") {
+                Some(value) => value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                    .map(str::to_owned).ok_or_else(|| invalid("operationId must be a nonempty string of at most 128 bytes"))?,
+                None => format!("operation-{}", index + 1),
+            };
+            if operation_ids.contains(&id) {
+                return Err(invalid("operationId values must be unique within a batch"));
+            }
+            operation_ids.push(id);
+            let mut operation = raw.clone();
+            operation.as_object_mut().ok_or_else(|| invalid("Every batch operation must be an object"))?
+                .remove("operationId");
+            clean_operations.push(operation);
+        }
+        let resolved_operations=concat_mcp::production::overlay_library::resolve_operations(&self.host.dirs.config,&clean_operations)?;
         let operations=&resolved_operations;
         let require_all = match spec.get("requireAll") {
             None => false,
@@ -552,7 +577,10 @@ impl Studio {
                     concat_api::native_production::NativeEditor::saved_preset_operation(self,operation,&prefs,std::path::Path::new(""),&[])
                 } else {
                     self.live_production_operation(operation.clone(), candidate_bound)
-                }.map_err(|e| refused(&format!("Batch operation {} refused: {}", index + 1, e.message)))?;
+                }.map_err(|e| refused(&format!(
+                    "Batch {} operation {} ({}) refused: {}. The atomic transaction was rolled back; earlier staged operations were not committed and later operations were not attempted.",
+                    batch_id.as_deref().unwrap_or("unspecified"), index + 1, operation_ids[index], e.message
+                )))?;
                 let Reply::Document(view) = reply else { return Err(invalid("Missing bulk operation report")); };
                 let report = &view["productionReport"];
                 let changed = report["changed"].as_u64().unwrap_or(0);
@@ -562,9 +590,18 @@ impl Studio {
                 let optional_preset = spec["requireAll"] == false && matches!(operation["action"].as_str(),
                     Some("bulk_canvas" | "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_adjustment"));
                 if (changed == 0 && !optional_preset) || (require_all && changed != requested) {
-                    return Err(refused(&format!("Batch operation {} did not change the required targets", index + 1)));
+                    return Err(refused(&format!(
+                        "Batch {} operation {} ({}) did not change the required targets; the atomic transaction was rolled back.",
+                        batch_id.as_deref().unwrap_or("unspecified"), index + 1, operation_ids[index]
+                    )));
                 }
-                reports.push(serde_json::json!({"action":operation["action"],"report":report,"skipped":changed==0}));
+                reports.push(serde_json::json!({
+                    "operationId":operation_ids[index],
+                    "action":operation["action"],
+                    "status":if changed==0 {"skipped"} else if dry_run {"validated"} else {"applied"},
+                    "report":report,
+                    "skipped":changed==0
+                }));
             }
             let candidate = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
             if candidate == before { return Err(refused("Batch made no net change")); }
@@ -602,17 +639,18 @@ impl Studio {
                     Ok((reports,candidate_revision,candidate,_)) => {
                         let view = self.session.as_ref().expect("live bulk retains the session").view();
                         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-                        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,
+                        result["batchReport"] = serde_json::json!({"batchId":batch_id,"status":"validated",
+                            "operationCount":reports.len(),"operations":reports,
                             "dryRun":true,"committed":false,"singleUndo":false,"autosaveScheduled":false,
                             "gpuVerified":false,"gpuPreflightRequired":require_gpu,"candidateRevision":candidate_revision,"note":"Native staged changes rolled back. GPU gate runs on commit; no rendering was performed."});
                         if let Some(candidate) = candidate { result["batchReport"]["candidateManifest"] = candidate; }
                         compact_reply(&result)
                     }
-                    Err(e) => Err(refused(&format!("Dry run rolled back: {}", e.message))),
+                    Err(e) => Err(refused(&format!("Batch {} dry run rolled back: {}", batch_id.as_deref().unwrap_or("unspecified"), e.message))),
                 };
             }
             return Err(match staged {
-                Err(e) => refused(&format!("Batch rolled back: {}", e.message)),
+                Err(e) => refused(&format!("Batch {} rolled back: {}", batch_id.as_deref().unwrap_or("unspecified"), e.message)),
                 Ok(_) => refused("Batch made no net change; rolled back"),
             });
         }
@@ -621,7 +659,8 @@ impl Studio {
         let (reports,candidate_revision,_,gpu_receipt) = staged.expect("committed only on success");
         let view = self.session.as_ref().expect("live bulk retains the session").view();
         let mut result = serde_json::to_value(view).map_err(|e| ApiError::failed(e.to_string()))?;
-        result["batchReport"] = serde_json::json!({"operationCount":reports.len(),"operations":reports,"dryRun":false,"committed":true,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision,"gpuVerified":false,"gpuPreflightRequired":require_gpu});
+        result["batchReport"] = serde_json::json!({"batchId":batch_id,"status":"committed",
+            "operationCount":reports.len(),"operations":reports,"dryRun":false,"committed":true,"singleUndo":true,"autosaveScheduled":true,"candidateRevision":candidate_revision,"gpuVerified":false,"gpuPreflightRequired":require_gpu});
         if let Some(receipt)=gpu_receipt {result["batchReport"]["gpuPreflight"]=receipt;}
         compact_reply(&result)
     }
