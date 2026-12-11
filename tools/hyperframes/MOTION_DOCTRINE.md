@@ -30,3 +30,26 @@ This is the Scene Builder integration summary of HyperFrames' motion-continuity 
 ## Verification
 
 Run the HyperFrames browser check before rendering. Review actual frames and the final exported asset. A motion ledger validates the declared seam plan only; it cannot inspect the real movement or certify visual quality.
+
+
+## Transition and overlay timing
+
+- Treat each cut as one seam slot: use one transition or one seam overlay, not both at
+  the same seam. Do not place adjacent transition/overlay items.
+- A transition uses an explicit positive integer frame span. It must fit inside both
+  neighboring visual scenes; do not silently extend, trim or retime source footage to
+  make an invalid transition fit.
+- A transition overlap may change the combined sequence duration. A visual overlay
+  must not shorten the adjacent scenes; place it on its own layer with explicit timing.
+- When a cut-relative overlay is authored, center it on the seam by default and express
+  any adjustment as an integer-frame offset. Validate that it remains within the
+  neighboring scene boundaries.
+- Keep the existing half-open frame-span and exact endpoint contract. Any future
+  linear, eased or spring timing curve must be deterministic from the frame index,
+  preserve the first and last frame endpoints, and keep current defaults unchanged.
+- Motion blur is opt-in. Bound shutter angle and sample count, account for its render
+  cost, and keep it on the native GPU path. Do not substitute a cheaper CPU effect or
+  label a single directional blur preset as general transition motion blur.
+- Transition SFX belong to the render-only audio projection. Do not add generated cues
+  to the authored timeline, duplicate existing narration/music, or create sound for
+  gentle/unknown cuts without an explicit mapping.
