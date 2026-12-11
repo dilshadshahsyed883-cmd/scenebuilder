@@ -42,6 +42,7 @@ pub fn is_action(name: &str) -> bool {
             | "hyperframes_check"
             | "hyperframes_media"
             | "hyperframes_render"
+            | "hyperframes_scene_plan"
     )
 }
 
