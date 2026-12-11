@@ -68,7 +68,9 @@ before rounding either endpoint to a frame. Their rounded frame indices can
 legitimately differ by one when the boundary straddles a rounding midpoint;
 that alone is not a gap or overlap. Real gaps/overlaps outside the half-frame
 tolerance, unsupported clip kinds and unsupported transition IDs remain
-rejected.
+rejected. Parent-owned transitions require direct image/video endpoints or
+compound surfaces containing at least one image/video member; shape/text-only
+surfaces are not transition endpoints.
 
 ## Fixed Canvas viewports (contract version 2)
 

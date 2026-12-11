@@ -611,7 +611,7 @@ def _compound_plan(timeline, track_order, transition_groups=(), *, details=False
             node[2] = max(node[2], end)
             rank = track_order[clip["trackId"]]
             node[4] = max(node[4], rank)
-            if clip["kind"] != "audio":
+            if clip["kind"] in ("image", "video"):
                 node[3] = max(node[3], rank)
     # A parent transition explicitly activates each referenced compound
     # surface and its ancestors; ordinary legacy groups remain grouping-only.
@@ -771,7 +771,13 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents, rec
                        if clip["kind"] != "audio"]
             if not members:
                 raise ValueError(f"Parent transition surface {ident} has no visual members")
-            for member in members:
+            visual_members = [member for member in members if member["kind"] in ("image", "video")]
+            if not visual_members:
+                raise ValueError(f"Parent transition surface {ident} has no image/video members")
+            # Native parent transitions inspect visibility/locks on picture
+            # members only; hidden text/shape decorations do not invalidate
+            # an otherwise valid image/video surface.
+            for member in visual_members:
                 track = tracks.get(member["trackId"])
                 if track is None or not track.get("visible", True) or locked(track):
                     raise ValueError(f"Parent transition surface {ident} contains a hidden or locked track")
@@ -780,7 +786,7 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents, rec
         if raw is None:
             raise ValueError(f"Parent transition surface {ident} no longer exists")
         kind = raw.get("kind")
-        if kind not in ("image", "video", "shape"):
+        if kind not in ("image", "video"):
             raise ValueError(f"Unsupported CUDA parent transition surface {ident} ({kind})")
         track = tracks.get(raw.get("trackId"))
         if track is None or not track.get("visible", True) or locked(track):

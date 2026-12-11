@@ -116,6 +116,42 @@ class ParentTransitionGpuPlanningTests(unittest.TestCase):
         self.assertEqual(cut.scope_path, ("parent",))
         self.assertIn("parent", project.compound_parents)
 
+    def test_rejects_shape_only_parent_transition_surfaces(self):
+        shape = {"kind": "square", "size": .35, "fill": "#ffffff"}
+
+        direct_shape = clip("out-shape", 0, 2, kind="shape")
+        direct_shape["shape"] = shape
+        doc = document_for(
+            [direct_shape, clip("in", 2, 2)],
+            {"outgoingId": "out-shape", "incomingId": "in"})
+        with self.assertRaisesRegex(ValueError, "Unsupported CUDA parent transition surface out-shape"):
+            validate_gpu_manifest(doc)
+
+        grouped_shape = clip("out-shape", 0, 2, group="outgoing", kind="shape")
+        grouped_shape["shape"] = shape
+        doc = document_for(
+            [grouped_shape, clip("in", 2, 2, group="incoming")],
+            {"outgoingId": "outgoing", "incomingId": "incoming"})
+        with self.assertRaisesRegex(ValueError, "outgoing has no image/video members"):
+            validate_gpu_manifest(doc)
+
+    def test_compound_parent_rank_uses_picture_members_not_shape_overlays(self):
+        shape = clip("out-shape", 0, 2, group="outgoing", kind="shape")
+        shape["shape"] = {"kind": "square", "size": .35, "fill": "#ffffff"}
+        shape["trackId"] = "overlay"
+        doc = document_for(
+            [clip("out-image", 0, 2, group="outgoing"), shape,
+             clip("in-image", 2, 2, group="incoming")],
+            {"outgoingId": "outgoing", "incomingId": "incoming"})
+        doc["timelines"][0]["tracks"].append(
+            {"id": "overlay", "visible": True, "muted": False})
+
+        project = load_fixture(doc)
+        self.assertEqual(project.compound_parents["outgoing"][0], 0)
+        self.assertEqual(project.compound_parents["incoming"][0], 0)
+        cut, = [item for item in project.native_cuts if item.parent_owned]
+        self.assertEqual(cut.rank, 0)
+
     def test_rejects_root_scope_for_clips_still_inside_parent(self):
         doc = document_for(
             [clip("out", 0, 2, group="parent"), clip("in", 2, 2, group="parent")],
