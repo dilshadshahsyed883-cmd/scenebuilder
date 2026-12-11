@@ -7,7 +7,7 @@ HyperFrames is integrated into the existing Scene Builder MCP. There is **no sec
 1. Read the open Scene Builder timeline with hyperframes_context.
 2. Analyze the complete documentary narration with hyperframes_scene_plan. It returns ordered visual recommendations, evidence requirements and registry search terms; it does not invent sources or alter the timeline.
 3. Copy only the selected source footage into HyperFrames/assets with hyperframes_prepare_sources. The originals are never moved or modified. The returned relativePath values are relative to the HyperFrames workspace and can be used directly in composition HTML.
-3. Search or list the official HyperFrames registry with hyperframes_catalog.
+4. Search or list the official HyperFrames registry with hyperframes_catalog.
 4. Install blocks/components with hyperframes_add. Blocks are mounted using HyperFrames' native data-composition-src nested-composition contract; the MCP does not create ordinary iframes. Optional variables are passed to the official CLI and mounted as data-variable-values.
 5. Or author an editable HTML/CSS/JavaScript composition with hyperframes_compose. The supplied HTML must wrap its div#root with data-composition-id inside a template element, as required by HyperFrames for external nested compositions.
 6. Validate with hyperframes_check. This runs HyperFrames' browser, layout, motion, contrast and runtime checks. The CLI may write a check report and browser-compatible proxy media into the workspace; the tool is non-read-only and non-idempotent. Its JSON report is returned even when the CLI exits with a findings status.
