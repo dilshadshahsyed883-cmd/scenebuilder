@@ -1070,7 +1070,11 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
-    if crate::hyperframes::is_action(name){let schema=crate::hyperframes::schema(name);crate::schema::check(&schema,&args)?;return crate::hyperframes::run(name,args,backend);}
+    if crate::hyperframes::is_action(name) {
+        let contract = crate::hyperframes::schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        return crate::hyperframes::run(name,args,backend);
+    }
     let request=build_request(name,args.clone())?;
     if shared_builder_action(name) {
         if backend.describe()["mode"]!="headless"{return Err(ApiError::new(ErrorCode::Refused,"Start concat --mcp headless for shared-folder generation"));}
