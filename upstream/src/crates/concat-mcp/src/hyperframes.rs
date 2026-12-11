@@ -26,6 +26,9 @@ const MAX_SOURCE_CLIPS: usize = 100;
 const DEFAULT_PAGE_SIZE: usize = 100;
 const DEFAULT_CATALOG_LIMIT: usize = 50;
 
+#[path = "hyperframes_scene_plan.rs"]
+mod scene_plan;
+
 pub fn is_action(name: &str) -> bool {
     matches!(
         name,
