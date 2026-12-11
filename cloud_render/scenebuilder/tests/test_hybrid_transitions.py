@@ -6,7 +6,8 @@ from cloud_render.scenebuilder.hybrid.contract import FrameSpan, cuda
 from cloud_render.scenebuilder.hybrid.project import NativeCut, Picture
 from cloud_render.scenebuilder.hybrid.render import native_transition_frame
 from cloud_render.scenebuilder.hybrid.transitions import (Transition, render_transition,
-    PROFESSIONAL_IDS, professional_controls, NATIVE_TRANSITIONS)
+    PROFESSIONAL_IDS, professional_controls, NATIVE_PRESET_IDS, NATIVE_PRESET_KINDS,
+    native_preset_controls, NATIVE_TRANSITIONS)
 
 
 class TransitionTimingTests(unittest.TestCase):
@@ -38,6 +39,24 @@ class TransitionTimingTests(unittest.TestCase):
                                ("blur-dissolve", {"softness": 5}), ("dip-to-color", {"dip_red": -1})):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 Transition(kind, FrameSpan(10, 14), params=tuple(controls.items()))
+
+    def test_remotion_inspired_package_controls_are_bounded(self):
+        self.assertEqual(len(NATIVE_PRESET_IDS), 5)
+        for ident, kind in NATIVE_PRESET_IDS.items():
+            self.assertEqual(NATIVE_TRANSITIONS[ident], kind)
+            self.assertEqual(Transition(kind, FrameSpan(10, 14)).progress(12), .5)
+        self.assertEqual(native_preset_controls("iris", {})["softness"], 15.)
+        self.assertEqual(native_preset_controls("film-burn", {})["strength"], 70.)
+        invalid = (
+            ("cube", {"softness": 10}),
+            ("iris", {"softness": 101}),
+            ("film-burn", {"heat": -1}),
+            ("light-leak-transition", {"warmth": float("nan")}),
+            ("zoom-blur-transition", {"strength": 101}),
+        )
+        for kind, params in invalid:
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                Transition(kind, FrameSpan(10, 14), params=tuple(params.items()))
 
     def test_native_stage_composites_both_stacks_and_holds_the_outgoing_source(self):
         outgoing = Picture("old", "image", None, FrameSpan(0, 10), 0., 1., {})
@@ -122,6 +141,21 @@ class TransitionGpuTests(unittest.TestCase):
         frame = render_transition(self.a, self.b, slide, 12)
         self.assertGreater(float(frame[0, 0, 2]), float(frame[0, 0, 0]))
         self.assertGreater(float(frame[0, -1, 0]), float(frame[0, -1, 2]))
+
+    def test_remotion_inspired_presets_render_on_cuda_with_exact_endpoints(self):
+        cp = self.cp
+        for kind in NATIVE_PRESET_KINDS:
+            with self.subTest(kind=kind):
+                transition = Transition(kind, FrameSpan(10, 14))
+                self.assertIs(render_transition(self.a, self.b, transition, 10), self.a)
+                self.assertIs(render_transition(self.a, self.b, transition, 14), self.b)
+                frame = render_transition(self.a, self.b, transition, 12)
+                self.assertEqual(frame.shape, self.a.shape)
+                self.assertTrue(bool(cp.isfinite(frame).all()))
+        iris = render_transition(self.a, self.b,
+            Transition("iris", FrameSpan(10, 14)), 12)
+        self.assertGreater(float(iris[1, 1, 2]), float(iris[1, 1, 0]))
+        self.assertGreater(float(iris[0, 0, 0]), float(iris[0, 0, 2]))
 
     def test_fade_middle_is_black(self):
         cp = self.cp
