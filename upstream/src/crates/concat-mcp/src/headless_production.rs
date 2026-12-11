@@ -30,7 +30,17 @@ impl State{
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
             let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            let mut entries=if family=="project-style"{json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?)}else if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{native_production::shared_overlay_asset_catalogue(&api.dirs().config)?}else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
+            let mut entries=if family=="project-style"{json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?)}else if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{
+                let mut rows=native_production::shared_overlay_asset_catalogue(&api.dirs().config)?;
+                let lib=production::overlay_library::load(&api.dirs().config)?;
+                if let Some(items)=rows.as_array_mut(){
+                    for row in items{
+                        let favorite_id=row["id"].as_str().map(|id|format!("png:{id}"));
+                        row["favorite"]=json!(favorite_id.as_ref().is_some_and(|id|lib.favourites.iter().any(|saved|saved==id)));
+                    }
+                }
+                rows
+            }else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
                 {let settings=args["includeSettings"]==true;let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));json!(rows)}
             }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
             let mut prefs=favorite_preferences(api);

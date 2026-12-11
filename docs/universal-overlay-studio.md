@@ -2,14 +2,23 @@
 
 ## Coded on the consolidated branch
 - Effects sidebar: Filters (Looks/Color), Particles, Overlays; existing rendering engines.
-- Searchable cards, PNG previews, native presets, custom recipes and Favorites. GUI reads the shared native catalogue.
-- Nine native composition/shape presets and twelve original CC0 transparent PNG assets.
+- Searchable cards, original-pixel PNG previews, native presets, custom recipes and Favorites. The GUI, Live MCP and Headless MCP discover the same shared PNG catalogue.
+- Nine native composition/shape presets and 56 original procedural CC0 PNG assets. Shared custom PNGs are also discoverable, previewed from their decoded pixels and can be favourited by their content-addressed ID.
+- PNG catalogue metadata is decoded from image bytes: dimensions, reduced and numeric aspect ratio, alpha-channel presence, actual transparent pixels, colour type, bit depth and byte size. Bundled assets expose their recorded CC0/source attribution; user-supplied assets are explicitly marked as having no recorded licence/source.
+- Live preview support and GPU export verification are separate fields. Native preview support is reported from the image-layer path; GPU export remains marked not verified until an actual deployed render succeeds.
 - Overlay inspector: duration, original/darkened/solid/PNG/blurred/gradient backgrounds, opacity, fades.
 - Native shape, text, PNG and Gaussian blur-layer compositions, clip ownership, native grouping, relative transform, opacity and removal/ungroup.
 - Independent IN and OUT slide/zoom selection, duration and strength using editable shared native keyframes.
 - GUI custom preset save, rename, update, delete, reuse, supported typography and normalized keyframes. Portable PNG files use bounded content-addressed local storage and are materialized in the destination project. Built-ins retain their stable IDs.
 - Live/Headless MCP catalogue, asset/gradient preparation and revision-bound overlay batch actions. Prepare/import portable PNGs before applying a saved recipe in MCP. No generated file writes occur during timeline batch dry runs.
 - Gradients use existing native PNG media, retain two colors and angle on overlay clips and saved recipes, and can be replaced on a selected overlay layer through GUI or revision-bound Live/Headless overlay_gradient_edit. Old PNG assets remain intact for undo and other clips. Blur uses existing Gaussian Blur.
+
+## Asset-library work in this change
+
+- The PNG Assets shelf now includes validated shared custom PNGs as well as bundled artwork. Cards use the original decoded PNG pixels rather than filenames or generated placeholder artwork; missing or hash-mismatched assets are not silently represented as valid.
+- `preset_catalogue` with `family: "overlay-asset"` is searchable and paginated through the existing catalogue query. Each row reports source/licence, local availability, dimensions, aspect ratio, alpha and colour metadata, live-preview compatibility and a separate GPU-export status.
+- Custom shared PNG favourites now use the same persisted overlay-favourites list as bundled PNGs in the GUI, Live MCP and Headless MCP.
+- Screenshot-to-project transfer, asset tags/collections, project-copy media import and GPU render verification remain follow-up work; they are not claimed by this change.
 
 ## Remaining limitations and verification
 - Persistent nested compound group IDs now retain per-node collapse states on grouping, ungrouping and copy; GUI opens a parent to reveal collapsed child nodes, and Live/Headless clip_group supports explicit groupId for collapse/expand. Native render lanes remain separate; nested-sequence compositing and parent effects are not implemented. Child editing now has an explicit GUI scope (existing context menu) and revision-bound native_commands compoundGroupId, with native free drag/trim/property edits, split/delete, and transactional guards against outside edits. The scoped view retains parent timeline time and original lanes; media insertion, ripple, duplication, and a separate local time ruler are not yet implemented. Group motion remains outer-group atomic.

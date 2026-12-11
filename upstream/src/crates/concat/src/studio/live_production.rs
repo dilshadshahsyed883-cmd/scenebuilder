@@ -213,7 +213,14 @@ impl Studio {
         match family {
             "editing-template" => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
             "project-style" => {entries=concat_host::templates::styles::catalogue(&self.host.dirs.config,settings).map_err(ApiError::failed)?;},
-            "overlay-asset" => {entries=concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;},
+            "overlay-asset" => {
+                entries=concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;
+                let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
+                for row in &mut entries{
+                    let favorite_id=row["id"].as_str().map(|id|format!("png:{id}"));
+                    row["favorite"]=json!(favorite_id.as_ref().is_some_and(|id|lib.favourites.iter().any(|saved|saved==id)));
+                }
+            },
             "overlay" => {
                 entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?;
                 let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;

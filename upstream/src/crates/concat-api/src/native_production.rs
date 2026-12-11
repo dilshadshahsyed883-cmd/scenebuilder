@@ -1405,10 +1405,34 @@ fn overlay_media_effects(raw:&Value)->Result<Vec<AppliedFilter>,ApiError>{
 /// Discover saved recipes without requiring a separate rendering or edit path.
 /// Discover built-in PNGs separately from composition recipes.
 pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
-    let assets=concat_project::overlay_assets::builtin_catalog().map_err(|e|ApiError::failed(e.to_string()))?;
-    Ok(json!(assets.into_iter().map(|a|json!({"id":a.id,"name":a.name,"category":a.category,"family":"overlay-asset",
-        "width":a.width,"height":a.height,"license":a.license,"prepareTool":"overlay_asset_prepare",
-        "placementAction":"overlay_add","layerKind":"image"})).collect::<Vec<_>>()))
+    // Built-in artwork is immutable, so decode its metadata once per process.
+    // This keeps repeated GUI search keystrokes and paged MCP discovery cheap.
+    static CACHE:std::sync::OnceLock<Result<Value,String>>=std::sync::OnceLock::new();
+    match CACHE.get_or_init(||{
+        let assets=concat_project::overlay_assets::builtin_catalog().map_err(|e|e.to_string())?;
+        let mut rows=Vec::with_capacity(assets.len());
+        for asset in assets{
+            let bytes=concat_project::overlay_assets::builtin_png(&asset.id)
+                .ok_or_else(||format!("Missing embedded PNG bytes for {}",asset.id))?;
+            let meta=overlay_png_metadata(bytes).map_err(|e|e.to_string())?;
+            rows.push(json!({
+                "id":asset.id,"name":asset.name,"category":asset.category,"family":"overlay-asset",
+                "width":meta["width"],"height":meta["height"],"aspectRatio":meta["aspectRatio"],
+                "aspectRatioValue":meta["aspectRatioValue"],"hasAlphaChannel":meta["hasAlphaChannel"],
+                "hasTransparency":meta["hasTransparency"],"colorType":meta["colorType"],
+                "decodedColorType":meta["decodedColorType"],"bitDepth":meta["bitDepth"],
+                "decodedBitDepth":meta["decodedBitDepth"],"byteSize":meta["byteSize"],
+                "license":asset.license,"source":asset.origin,"origin":asset.origin,
+                "availability":"bundled","livePreviewCompatibility":"supported",
+                "gpuExportCompatibility":"not-verified","thumbnailSource":"original-png",
+                "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
+            }));
+        }
+        Ok(json!(rows))
+    }){
+        Ok(rows)=>Ok(rows.clone()),
+        Err(error)=>Err(ApiError::failed(error.clone())),
+    }
 }
 
 /// Discover shared custom PNGs as well as the embedded catalogue.
@@ -1434,10 +1458,19 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
     for (id,path) in custom{
         let bytes=overlay_png_bytes(&path)?;
         if overlay_hash(&bytes)!=id{return Err(refused("Shared overlay content hash mismatch"));}
-        let (width,height)=overlay_png_dimensions(&bytes)?;
-        rows.push(json!({"id":id,"name":overlay_display_name(&path,&id),"category":"Custom",
-            "family":"overlay-asset","width":width,"height":height,
-            "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"}));
+        let meta=overlay_png_metadata(&bytes)?;
+        rows.push(json!({
+            "id":id,"name":overlay_display_name(&path,&id),"category":"Custom","family":"overlay-asset",
+            "width":meta["width"],"height":meta["height"],"aspectRatio":meta["aspectRatio"],
+            "aspectRatioValue":meta["aspectRatioValue"],"hasAlphaChannel":meta["hasAlphaChannel"],
+            "hasTransparency":meta["hasTransparency"],"colorType":meta["colorType"],
+            "decodedColorType":meta["decodedColorType"],"bitDepth":meta["bitDepth"],
+            "decodedBitDepth":meta["decodedBitDepth"],"byteSize":meta["byteSize"],
+            "license":"Not recorded","source":"User-supplied shared asset","origin":"User-supplied shared asset",
+            "availability":"shared-library","livePreviewCompatibility":"supported",
+            "gpuExportCompatibility":"not-verified","thumbnailSource":"original-png",
+            "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
+        }));
     }
     Ok(json!(rows))
 }
@@ -1458,19 +1491,55 @@ fn overlay_png_bytes(path:&std::path::Path)->Result<Vec<u8>,ApiError>{
     overlay_png_dimensions(&bytes)?;
     Ok(bytes)
 }
-pub fn overlay_png_dimensions(bytes:&[u8])->Result<(u32,u32),ApiError>{
-    if bytes.len()>OVERLAY_ASSET_LIMIT{return Err(invalid("Overlay PNG exceeds size limit"));}
-    let decoder=png::Decoder::new(std::io::Cursor::new(bytes));
+pub fn overlay_png_metadata(bytes:&[u8])->Result<Value,ApiError>{
+    if bytes.is_empty()||bytes.len()>OVERLAY_ASSET_LIMIT{return Err(invalid("Overlay PNG is empty or exceeds size limit"));}
+    let mut decoder=png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND|png::Transformations::STRIP_16);
     let mut reader=decoder.read_info().map_err(|e|invalid(&format!("Invalid overlay PNG: {e}")))?;
-    let (w,h)=(reader.info().width,reader.info().height);
-    if w==0||h==0||w>4096||h>4096||reader.info().animation_control.is_some(){
+    let (width,height)=(reader.info().width,reader.info().height);
+    let source_color_type=format!("{:?}",reader.info().color_type);
+    let source_bit_depth=format!("{:?}",reader.info().bit_depth);
+    if width==0||height==0||width>4096||height>4096||reader.info().animation_control.is_some(){
         return Err(invalid("Use a still PNG no larger than 4096 × 4096"));
     }
     let size=reader.output_buffer_size();
     if size>64*1024*1024{return Err(invalid("Decoded overlay PNG exceeds limit"));}
     let mut buf=vec![0;size];
-    reader.next_frame(&mut buf).map_err(|e|invalid(&format!("Invalid overlay PNG: {e}")))?;
-    Ok((w,h))
+    let frame=reader.next_frame(&mut buf).map_err(|e|invalid(&format!("Invalid overlay PNG: {e}")))?;
+    let decoded_color_type=format!("{:?}",frame.color_type);
+    let (channels,alpha_index)=match decoded_color_type.as_str(){
+        "Rgba"=>(4,Some(3)),
+        "GrayscaleAlpha"=>(2,Some(1)),
+        "Rgb"=>(3,None),
+        "Grayscale"=>(1,None),
+        other=>return Err(invalid(&format!("Unsupported decoded PNG color type: {other}"))),
+    };
+    let pixels=&buf[..size];
+    let has_transparency=alpha_index.is_some_and(|index|
+        pixels.chunks_exact(channels).any(|pixel|pixel[index]<u8::MAX));
+    let mut divisor_left=width;
+    let mut divisor_right=height;
+    while divisor_right!=0{
+        let remainder=divisor_left%divisor_right;
+        divisor_left=divisor_right;
+        divisor_right=remainder;
+    }
+    let divisor=divisor_left.max(1);
+    Ok(json!({
+        "width":width,"height":height,
+        "aspectRatio":format!("{}:{}",width/divisor,height/divisor),
+        "aspectRatioValue":width as f64/height as f64,
+        "hasAlphaChannel":alpha_index.is_some(),"hasTransparency":has_transparency,
+        "colorType":source_color_type,"decodedColorType":decoded_color_type,
+        "bitDepth":source_bit_depth,"decodedBitDepth":format!("{:?}",frame.bit_depth),
+        "byteSize":bytes.len()
+    }))
+}
+pub fn overlay_png_dimensions(bytes:&[u8])->Result<(u32,u32),ApiError>{
+    let metadata=overlay_png_metadata(bytes)?;
+    let width=metadata["width"].as_u64().ok_or_else(||invalid("Missing PNG width"))? as u32;
+    let height=metadata["height"].as_u64().ok_or_else(||invalid("Missing PNG height"))? as u32;
+    Ok((width,height))
 }
 fn overlay_hash(bytes:&[u8])->String{
     use sha2::{Digest,Sha256};

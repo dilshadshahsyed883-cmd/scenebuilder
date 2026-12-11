@@ -5003,7 +5003,11 @@ impl Studio {
 
     fn place_builtin_overlay_inner(&mut self, id: &str) -> Result<(), String> {
         if self.compound_edit_scope.is_some(){return Err("Return to the main timeline before inserting overlay layers".into());}
-        if concat_project::overlay_assets::builtin_png(id).is_none(){return Err("Unknown built-in overlay PNG".into());}
+        if !concat_project::overlay_assets::valid_asset_id(id){return Err("Unknown overlay PNG asset ID".into());}
+        if concat_project::overlay_assets::builtin_png(id).is_none(){
+            concat_api::native_production::materialize_portable_overlay_asset(
+                &self.host.dirs.config,&self.host.dirs.config,id).map_err(|e|e.message)?;
+        }
         self.flush_commit();
         let start=f64::from(self.playhead.max(0.0));
         let before=self.timeline().clips.iter().map(|c|c.id.clone()).collect::<std::collections::HashSet<_>>();
@@ -5622,8 +5626,15 @@ impl Studio {
         let preview=|id:&str|->slint::Image{
             if let Some(png)=id.strip_prefix("png:"){
                 return ART.with(|art|art.borrow_mut().entry(id.to_owned()).or_insert_with(||{
-                    let image=concat_project::overlay_assets::builtin_png(png)
-                        .and_then(|bytes|image::load_from_memory(bytes).ok()).map(|i|i.to_rgba8());
+                    let decoded=concat_project::overlay_assets::builtin_png(png)
+                        .and_then(|bytes|image::load_from_memory(bytes).ok())
+                        .or_else(||{
+                            let (path,_,_)=concat_api::native_production::materialize_portable_overlay_asset(
+                                &self.host.dirs.config,&self.host.dirs.config,png).ok()?;
+                            let bytes=std::fs::read(path).ok()?;
+                            image::load_from_memory(&bytes).ok()
+                        });
+                    let image=decoded.map(|i|i.to_rgba8());
                     let image=image.map(|pixels|{
                         let buffer=slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
                             pixels.as_raw(),pixels.width(),pixels.height());
@@ -5699,7 +5710,15 @@ impl Studio {
                 }
             }
         }
-        if let Ok(assets)=concat_project::overlay_assets::builtin_catalog(){for asset in assets{push(format!("png:{}",asset.id),asset.name,asset.category,1);}}
+        let assets=concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)
+            .or_else(|_|concat_api::native_production::overlay_asset_catalogue());
+        if let Ok(assets)=assets{
+            for asset in assets.as_array().into_iter().flatten(){
+                if let (Some(id),Some(name),Some(category))=(asset["id"].as_str(),asset["name"].as_str(),asset["category"].as_str()){
+                    push(format!("png:{id}"),name.to_owned(),category.to_owned(),1);
+                }
+            }
+        }
         for name in self.prefs.overlay_presets.keys(){push(format!("custom:{name}"),name.clone(),"Custom".into(),2);}
         rows
     }
