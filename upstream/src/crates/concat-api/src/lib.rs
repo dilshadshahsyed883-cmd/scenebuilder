@@ -505,7 +505,7 @@ impl Api {
             Request::MediaProbe { path } => {
                 Ok(Reply::Media(media::probe(&path).map_err(ApiError::failed)?))
             }
-            Request::MediaImport { path, file } => view(self.import(&path, &file)?),
+            Request::MediaImport { path, file, copy_to_project } => view(self.import(&path, &file, copy_to_project)?),
             Request::CatalogueList { kind } => Ok(Reply::Packages(catalogue(kind.as_deref())?)),
             Request::TemplateList => Ok(Reply::Templates(templates::list(&self.dirs.config))),
             Request::TemplateInstantiate {
@@ -729,10 +729,45 @@ impl Api {
         self.session_mut(path)?.apply(command).map_err(refused)
     }
 
-    /// [`Request::MediaImport`]: the probe and the add, as one.
-    pub fn import(&mut self, path: &str, file: &str) -> Result<EditorView, ApiError> {
-        let item = media::probe(file).map_err(ApiError::failed)?.to_new_media();
-        self.apply(path, Command::AddMedia { item })
+    /// [`Request::MediaImport`]: probe, optionally copy into the project,
+    /// then add the exact copied file to the media bin.
+    pub fn import(&mut self, path: &str, file: &str, copy_to_project: bool) -> Result<EditorView, ApiError> {
+        self.writable(path)?;
+        let source_path = std::path::Path::new(file).canonicalize()
+            .map_err(|e| ApiError::failed(e.to_string()))?;
+        let source_text = source_path.to_str()
+            .ok_or_else(|| ApiError::failed("source media path is not valid Unicode"))?;
+        let source = media::probe(source_text).map_err(ApiError::failed)?;
+        let mut copied: Option<(PathBuf, bool)> = None;
+        let item = if copy_to_project {
+            let (destination, created) = media::copy_to_project(std::path::Path::new(path), source_text)
+                .map_err(ApiError::failed)?;
+            let destination_text = match destination.to_str() {
+                Some(path) => path,
+                None => {
+                    if created { let _ = std::fs::remove_file(&destination); }
+                    return Err(ApiError::failed("project media path is not valid Unicode"));
+                }
+            };
+            let summary = match media::probe(destination_text) {
+                Ok(summary) => summary,
+                Err(error) => {
+                    if created { let _ = std::fs::remove_file(&destination); }
+                    return Err(ApiError::failed(error));
+                }
+            };
+            copied = Some((destination, created));
+            summary.to_new_media()
+        } else {
+            source.to_new_media()
+        };
+        let result = self.apply(path, Command::AddMedia { item });
+        if result.is_err() {
+            if let Some((destination, true)) = copied {
+                let _ = std::fs::remove_file(destination);
+            }
+        }
+        result
     }
 
     /// [`Request::TemplateInstantiate`].
