@@ -3244,11 +3244,29 @@ impl Studio {
         // active. Never replace a drag's echo or an in-flight take.
         // The painting flag is a brush preference (true by default), not
         // evidence of an active stroke. Guard the actual pointer gesture.
-        if self.echo.is_some() || self.commit_pending || self.drag_request.is_some()
-            || self.playing || self.voiceover.recording()
-            || self.gesture.blocks_live_edit() || self.confirm.is_some() || self.cb_home || self.export.open
-        {
-            return Err(ApiError::new(ErrorCode::Busy, "Finish the current GUI gesture, playback, recording or dialog before live editing"));
+        // Keep refusals specific so callers can recover without stopping or
+        // dismissing user-controlled editor state on their behalf.
+        let busy_reason = if self.echo.is_some() || self.drag_request.is_some() {
+            Some("A timeline drag is active. Finish or cancel it in the editor, then retry; no MCP edit was applied.")
+        } else if self.commit_pending {
+            Some("A timeline edit is still committing. Wait for it to finish, then retry; no new MCP edit was applied.")
+        } else if self.playing {
+            Some("Timeline playback is active. Pause playback in the editor, then retry; MCP will not stop playback.")
+        } else if self.voiceover.recording() {
+            Some("Voiceover recording is active. Finish or stop recording in the editor, then retry; MCP will not stop it.")
+        } else if self.gesture.blocks_live_edit() {
+            Some("An editor gesture is active. Finish or cancel it in the editor, then retry.")
+        } else if self.confirm.is_some() {
+            Some("A confirmation dialog is open. Resolve it in the editor, then retry.")
+        } else if self.cb_home {
+            Some("C Builder Home is active. Return to the timeline, then retry.")
+        } else if self.export.open {
+            Some("The export dialog is open. Close or finish it in the editor, then retry.")
+        } else {
+            None
+        };
+        if let Some(reason) = busy_reason {
+            return Err(ApiError::new(ErrorCode::Busy, reason));
         }
         if let Request::PreviewFrame {time,output,width,height,..} = &request {
             if output.is_some() { return Err(ApiError::new(ErrorCode::Refused,"Live preview is inline only")); }
