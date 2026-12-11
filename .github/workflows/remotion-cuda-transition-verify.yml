@@ -92,11 +92,17 @@ jobs:
       - name: Install Vulkan software adapter for native shader probes
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers vulkan-tools
+      - name: Confirm lavapipe Vulkan adapter is discoverable
+        run: |
+          ls -l /usr/share/vulkan/icd.d
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json vulkaninfo --summary
       - name: Render native effect and overlay probes on Vulkan
         working-directory: upstream/src
         env:
           CONCAT_REQUIRE_GPU: "1"
+          XDG_RUNTIME_DIR: /tmp
+          WGPU_BACKEND: vulkan
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
         run: cargo test --locked -p concat-render every_package_probe_holds -- --nocapture
 
