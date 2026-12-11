@@ -482,9 +482,14 @@ __device__ float4 ce_sample(const float* src,float px,float py,int width,int hei
                        top.z+(bottom.z-top.z)*ty,top.w+(bottom.w-top.w)*ty);
 }
 __device__ float ce_hash(int x,int y,int frame) {
-    unsigned int h=(unsigned int)x*1664525u+(unsigned int)y*1013904223u+
-                   (unsigned int)frame*374761393u+668265263u;
-    h=(h^(h>>13u))*1274126177u;
+    float seconds=(float)frame/30.f;
+    float seed=seconds*7.31f-floorf(seconds*7.31f);
+    unsigned int h=__float_as_uint((float)x) ^
+        (__float_as_uint((float)y)*0x9e3779b9u) ^
+        (__float_as_uint(seed)*0x85ebca6bu);
+    h=(h^(h>>16u))*0x7feb352du;
+    h=(h^(h>>15u))*0x846ca68bu;
+    h=h^(h>>16u);
     return (float)(h>>8u)/16777216.f;
 }
 extern "C" __global__ void cinematic_effect(
@@ -504,11 +509,17 @@ extern "C" __global__ void cinematic_effect(
         out[4*i+2]=c.z*factor;out[4*i+3]=c.w;
     } else if(mode==2) {
         float noise=ce_hash(x,y,frame)-.5f;
-        float gain=exp2f(noise*amount*.008f);
         float values[3]={c.x,c.y,c.z};
         for(int k=0;k<3;k++) {
-            float linear=copysignf(powf(fabsf(values[k]),2.4f),values[k])*gain;
-            out[4*i+k]=copysignf(powf(fabsf(linear),1.f/2.4f),linear);
+            float linear=copysignf(powf(fabsf(values[k]),2.4f),values[k]);
+            float log_value=linear<=.0078125f
+                ? linear*10.5402377416545f+.0729055341958355f
+                : (log2f(fmaxf(linear,.0078125f))+9.72f)/17.52f;
+            log_value+=noise*amount*.008f;
+            float toe=(log_value-.0729055341958355f)/10.5402377416545f;
+            float curve=fminf(exp2f(log_value*17.52f-9.72f),65504.f);
+            float treated=log_value<=.155251141552511f?toe:curve;
+            out[4*i+k]=copysignf(powf(fabsf(treated),1.f/2.4f),treated);
         }
         out[4*i+3]=c.w;
     } else if(mode==3) {
