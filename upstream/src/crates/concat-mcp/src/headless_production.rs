@@ -338,6 +338,15 @@ impl State{
                     "skipped":changed==0
                 }));
             }
+            let minimum_font_size_audit = if let Some(value)=args.get("minimumFontSizePx") {
+                let minimum=value.as_f64().filter(|n|n.is_finite())
+                    .ok_or_else(||invalid("minimumFontSizePx must be a finite pixel value"))?;
+                let report=editor.minimum_font_size_report(minimum)?;
+                if report["violationCount"].as_u64().unwrap_or(0)>0 {
+                    return Err(refused(&format!("Minimum text size guard rejected the batch: {}",report["violations"])));
+                }
+                Some(report)
+            } else {None};
             let project=serde_json::to_value(editor.project()).map_err(|e|ApiError::failed(e.to_string()))?;
             if project==view["project"]{return Err(refused("Batch made no net change"));}
             let actual=production::revision(&project);
@@ -345,7 +354,8 @@ impl State{
             let receipt=if gpu&&!dry{Some(concat_api::gpu_preflight::validate(&project).map_err(ApiError::failed)?)}else{None};
             let mut result=json!({"revision":if dry{revision.clone()}else{actual.clone()},"batchReport":{
                 "batchId":batch_id,"status":if dry {"validated"} else {"committed"},
-                "operationCount":reports.len(),"operations":reports,"dryRun":dry,"committed":!dry,"singleUndo":!dry,
+                "operationCount":reports.len(),"operations":reports,"minimumFontSizeAudit":minimum_font_size_audit,
+                "dryRun":dry,"committed":!dry,"singleUndo":!dry,
                 "saved":!dry,"candidateRevision":actual,"gpuPreflightRequired":gpu,"gpuVerified":false
             }});
             if let Some(receipt)=receipt{result["batchReport"]["gpuPreflight"]=receipt;}
