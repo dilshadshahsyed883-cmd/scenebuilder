@@ -44,7 +44,11 @@
     "concat.pixelate",
     "concat.halftone",
     "concat.glow",
-    "concat.sharpen"
+    "concat.sharpen",
+    "concat.particles-film-scratches",
+    "concat.particles-lens-flare",
+    "concat.particles-smoke",
+    "concat.particles-film-dirt"
   ],
   "transitions": [
     "concat.fade-black",
