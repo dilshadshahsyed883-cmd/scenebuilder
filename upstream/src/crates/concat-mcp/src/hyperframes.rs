@@ -2527,7 +2527,7 @@ mod tests {
         assert!(validate_render_media(&wrong_rate,&view).is_err());
         let wrapped_width = json!({"width":4294969216u64,"height":1080,"frameRateFraction":"30000/1001","duration":12.5});
         assert!(validate_render_media(&wrapped_width,&view).is_err());
-        let non_finite_rate = json!({"width":1920,"height":1080,"frameRateFraction":"NaN","frameRate":30.0,"duration":12.5});
+        let non_finite_rate = json!({"width":1920,"height":1080,"frameRateFraction":"NaN","duration":12.5});
         assert!(validate_render_media(&non_finite_rate,&view).is_err());
     }
 
