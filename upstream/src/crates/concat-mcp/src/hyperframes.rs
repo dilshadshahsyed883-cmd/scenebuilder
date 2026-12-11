@@ -140,6 +140,7 @@ pub fn schema(name: &str) -> Value {
                 "input":{"type":"string","minLength":1,"maxLength":4096},
                 "model":{"type":"string","enum":["tiny.en","base.en","small.en","medium.en","small","medium","large-v3"]},
                 "language":{"type":"string","minLength":2,"maxLength":12},
+                "format":{"type":"string","enum":["srt","vtt"],"description":"Optional subtitle file output format for transcription."},
                 "selector":{"type":"string","minLength":1,"maxLength":512},
                 "file":{"type":"string","minLength":1,"maxLength":4096},
                 "grading":{"type":"object","maxProperties":64},
