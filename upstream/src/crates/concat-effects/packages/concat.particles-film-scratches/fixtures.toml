@@ -1,3 +1,22 @@
+# Catalogue baseline probes: default, minimum and maximum parameter sets.
+[[probe]]
+name = "default"
+at = "default"
+input = [0.2, 0.2, 0.2, 1.0]
+expect = [0.2, 0.2, 0.2, 1.0]
+
+[[probe]]
+name = "minimum"
+at = "min"
+input = [0.2, 0.2, 0.2, 1.0]
+expect = [0.2, 0.2, 0.2, 1.0]
+
+[[probe]]
+name = "maximum"
+at = "max"
+input = [0.2, 0.2, 0.2, 1.0]
+expect = [0.2, 0.2, 0.2, 1.0]
+
 # A centre-pixel probe with a deliberately enlarged scratch, at 8x8.
 [[probe]]
 name = "visible scratch on grey"
