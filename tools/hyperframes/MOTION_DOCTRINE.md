@@ -27,9 +27,38 @@ This is the Scene Builder integration summary of HyperFrames' motion-continuity 
 - Do not tween display, visibility or autoAlpha on a HyperFrames clip; animate a child element.
 - Use local assets and fonts. Keep source material and source attribution intact.
 
+## Automated motion assertions
+
+Use the integrated \`hyperframes_motion_assert\` MCP operation after authoring the compositions and before \`hyperframes_check\`. It writes the project-level \`index.motion.json\` sidecar, which the official HyperFrames check discovers automatically and evaluates against the seeked browser timeline.
+
+Supported assertions:
+
+- \`appearsBy\`: a critical title or callout must become visible by a stated time.
+- \`before\`: one element must appear before another, for example a headline before its supporting line.
+- \`staysInFrame\`: a card, map label or other important element must remain inside the canvas.
+- \`keepsMoving\`: a scene or selected region must not exceed its allowed static interval.
+
+Example assertion set:
+
+\`\`\`json
+{
+  "assertions": [
+    { "kind": "appearsBy", "selector": "#headline", "bySec": 0.6 },
+    { "kind": "before", "a": "#headline", "b": "#supporting-line" },
+    { "kind": "staysInFrame", "selector": ".source-card" },
+    { "kind": "keepsMoving", "withinSelector": ".scene-motion", "maxStaticSec": 2 }
+  ]
+}
+\`\`\`
+
+- Use selectors copied from the actual composition HTML. Never guess IDs or classes; missing selectors are reported as errors.
+- Submit the complete project-level assertion set. Replacing an existing \`index.motion.json\` requires \`replaceExisting=true\`.
+- Apply \`keepsMoving\` only to scenes that are meant to remain animated. Intentional holds and end cards should not be treated as frozen motion; the HyperFrames audit already exempts the final three seconds and declared hold elements.
+- Keep assertions meaningful and sparse. A failed assertion is a review signal, not permission to add unnecessary movement.
+
 ## Verification
 
-Run the HyperFrames browser check before rendering. Review actual frames and the final exported asset. A motion ledger validates the declared seam plan only; it cannot inspect the real movement or certify visual quality.
+Run \`hyperframes_check\` before rendering. It evaluates layout, motion, contrast, runtime behavior and any declared motion assertions. Review the actual sampled frames and final exported asset as well: automated assertions catch seek and motion-contract failures, but they do not certify the creative quality of the edit.
 
 
 ## Transition and overlay timing
