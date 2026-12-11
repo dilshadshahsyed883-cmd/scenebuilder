@@ -616,10 +616,22 @@ def _newspaper_composition(
 def _timestamp(value: str) -> float:
     normalized = value.strip().replace(",", ".")
     parts = normalized.split(":")
-    if len(parts) != 3:
+    if len(parts) == 3:
+        hours_text, minutes_text, seconds_text = parts
+    elif len(parts) == 2:
+        hours_text = "0"
+        minutes_text, seconds_text = parts
+    else:
         raise ValueError(f"Invalid subtitle timestamp: {value}")
-    hours, minutes, seconds = parts
-    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    try:
+        hours = int(hours_text)
+        minutes = int(minutes_text)
+        seconds = float(seconds_text)
+    except ValueError as error:
+        raise ValueError(f"Invalid subtitle timestamp: {value}") from error
+    if hours < 0 or not 0 <= minutes < 60 or not math.isfinite(seconds) or not 0 <= seconds < 60:
+        raise ValueError(f"Invalid subtitle timestamp: {value}")
+    return hours * 3600 + minutes * 60 + seconds
 
 
 def _load_words(path: Path) -> tuple[list[dict[str, Any]], bool]:
@@ -692,15 +704,28 @@ def _load_words(path: Path) -> tuple[list[dict[str, Any]], bool]:
 
 
 def _ends_sentence(text: str) -> bool:
-    return bool(re.search(r"[.!?][\"')\\]]?$", text))
+    return text.rstrip("\"')]}").endswith((".", "!", "?"))
 
 
 def group_words(words: list[dict[str, Any]], minimum: int = 3, maximum: int = 6, pause: float = 0.15) -> list[list[dict[str, Any]]]:
     if minimum < 1 or maximum < minimum:
         raise BridgeError("Caption word limits must satisfy 1 <= minimum <= maximum.")
+    if not math.isfinite(pause) or pause < 0:
+        raise BridgeError("Caption pause must be finite and non-negative.")
+    ordered_words: list[dict[str, Any]] = []
+    for word in words:
+        try:
+            start, end = float(word["start"]), float(word["end"])
+            text = str(word["text"]).strip()
+        except (KeyError, TypeError, ValueError) as error:
+            raise BridgeError("Every caption word needs text, start, and end values.") from error
+        if not text or not math.isfinite(start) or not math.isfinite(end) or end <= start:
+            raise BridgeError("Caption words must have text and finite, increasing timestamps.")
+        ordered_words.append({**word, "text": text, "start": start, "end": end})
+    ordered_words.sort(key=lambda word: (word["start"], word["end"]))
     groups: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
-    for word in words:
+    for word in ordered_words:
         if current:
             gap = max(0.0, float(word["start"]) - float(current[-1]["end"]))
             if len(current) >= maximum or gap >= pause or _ends_sentence(str(current[-1]["text"])):
@@ -728,13 +753,14 @@ def _captions_composition(
 ) -> tuple[str, float]:
     if not groups:
         raise BridgeError("No caption groups were generated from the transcript.")
-    duration = max(float(group[-1]["end"]) for group in groups)
+    duration = 0.0
     group_markup = []
     for group_index, group in enumerate(groups):
         first = float(group[0]["start"])
         last = float(group[-1]["end"])
         group_start = max(0.1, first)
         group_end = max(group_start + 0.12, last + 0.12)
+        duration = max(duration, group_end)
         spans = []
         for word in group:
             text = html_lib.escape(str(word["text"]))
@@ -978,8 +1004,13 @@ def validate_motion_ledger(path: Path) -> tuple[list[str], list[str]]:
         try:
             exit_speed = float(outgoing.get("speed", 0))
             entry_speed = float(incoming.get("speed", 0))
-            if exit_speed <= 0 or entry_speed <= 0:
-                errors.append(f"{left_id} -> {right_id}: seam speeds must be greater than zero.")
+            if (
+                not math.isfinite(exit_speed)
+                or not math.isfinite(entry_speed)
+                or exit_speed <= 0
+                or entry_speed <= 0
+            ):
+                errors.append(f"{left_id} -> {right_id}: seam speeds must be finite and greater than zero.")
             elif entry_speed < exit_speed * 0.5:
                 warnings.append(f"{left_id} -> {right_id}: incoming speed is below 50% of outgoing speed.")
         except (TypeError, ValueError):
@@ -991,7 +1022,9 @@ def validate_motion_ledger(path: Path) -> tuple[list[str], list[str]]:
                 if delta is not None:
                     try:
                         value = float(delta)
-                        if (direction == "push" and value <= 0) or (direction == "pull" and value >= 0):
+                        if not math.isfinite(value):
+                            errors.append(f"{left_id} -> {right_id}: Z-axis {edge_name} scale_delta must be finite.")
+                        elif (direction == "push" and value <= 0) or (direction == "pull" and value >= 0):
                             errors.append(f"{left_id} -> {right_id}: Z-axis {edge_name} scale sign contradicts its direction.")
                     except (TypeError, ValueError):
                         errors.append(f"{left_id} -> {right_id}: Z-axis scale_delta must be numeric.")

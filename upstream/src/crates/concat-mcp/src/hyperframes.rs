@@ -1303,7 +1303,21 @@ fn track_obscured_by_above(
     tracks.iter().skip(index+1)
         .filter(|track|track_is_visible(track))
         .filter_map(|track|track.get("id").and_then(Value::as_str))
-        .any(|upper_id|track_has_overlap(clips,upper_id,start,duration))
+        .any(|upper_id|track_has_visual_overlap(clips,upper_id,start,duration))
+}
+
+fn track_has_visual_overlap(clips: &[Value], track_id: &str, start: f64, duration: f64) -> bool {
+    let render_end = start + duration;
+    clips.iter().any(|clip| {
+        if clip.get("trackId").and_then(Value::as_str)!=Some(track_id)
+            || clip.get("kind").and_then(Value::as_str)==Some("audio")
+        {
+            return false;
+        }
+        let clip_start = clip.get("start").and_then(Value::as_f64).unwrap_or(0.0);
+        let clip_duration = clip.get("duration").and_then(Value::as_f64).unwrap_or(f64::INFINITY);
+        clip_start < render_end && clip_start + clip_duration > start
+    })
 }
 
 fn track_accepts_render(
@@ -2202,6 +2216,22 @@ mod tests {
         assert!(checked_workspace_file("escape.html",&workspace).is_err());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn workspace_file_guard_rejects_symlink_escape() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join("HyperFrames");
+        let outside = temp.path().join("outside.html");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(&outside,"outside").unwrap();
+        let link = workspace.join("escape.html");
+        if let Err(error) = std::os::windows::fs::symlink_file(&outside,&link) {
+            eprintln!("Skipping Windows symlink creation because the runner denied it: {error}");
+            return;
+        }
+        assert!(checked_workspace_file("escape.html",&workspace).is_err());
+    }
+
     #[test]
     fn workspace_directory_guard_rejects_unsafe_relative_paths() {
         let temp = tempdir().unwrap();
@@ -2402,5 +2432,19 @@ mod tests {
         assert!(!track_accepts_render(&clips,&tracks,"T1",2.5,1.0,false));
         assert!(track_accepts_render(&clips,&tracks,"T1",2.5,1.0,true));
         assert!(track_accepts_render(&clips,&tracks,"T1",5.0,1.0,false));
+    }
+
+    #[test]
+    fn upper_audio_track_does_not_obscure_a_render() {
+        let tracks = vec![
+            json!({"id":"T1","visible":true}),
+            json!({"id":"T2","visible":true})
+        ];
+        let clips = vec![
+            json!({"trackId":"T2","kind":"audio","start":2.0,"duration":3.0})
+        ];
+        assert!(!track_has_visual_overlap(&clips,"T2",2.5,1.0));
+        assert!(!track_obscured_by_above(&clips,&tracks,"T1",2.5,1.0));
+        assert!(track_accepts_render(&clips,&tracks,"T1",2.5,1.0,false));
     }
 }
