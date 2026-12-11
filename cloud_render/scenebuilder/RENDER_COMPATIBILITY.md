@@ -50,8 +50,25 @@ and does not invent renderer feature flags. The worker owns final validation
 and communicates its real failed/rendered status.
 
 The EXE may call `POST /api/validate` directly for immediate user feedback
-before upload. Worker media support must be implemented separately; this
-contract does **not** claim existing PNG decoding or GPU ASR capability.
+before upload. The current CUDA worker accepts still JPEG/PNG files
+(`.jpg`, `.jpeg`, `.png`) and verifies that the file contents match the
+extension. It normalizes RGB, RGBA, grayscale, palette transparency and CMYK
+JPEG through Pillow, applies EXIF orientation, preserves PNG alpha and uses
+alpha-aware CUDA resizing/compositing. Still-image inputs are limited to
+100 million pixels; GIF, WebP, TIFF and BMP are not admitted. Video decoding
+uses the worker's NVDEC path. This format support does not imply physical GPU
+acceptance or GPU ASR availability.
+
+## Timeline transition boundary tolerance
+
+The desktop accepts an incoming transition when the outgoing clip's authored
+end and incoming clip's authored start differ by less than half a frame at the
+timeline frame rate. The worker applies that same check to authored seconds
+before rounding either endpoint to a frame. Their rounded frame indices can
+legitimately differ by one when the boundary straddles a rounding midpoint;
+that alone is not a gap or overlap. Real gaps/overlaps outside the half-frame
+tolerance, unsupported clip kinds and unsupported transition IDs remain
+rejected.
 
 ## Fixed Canvas viewports (contract version 2)
 

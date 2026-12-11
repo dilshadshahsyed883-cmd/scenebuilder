@@ -456,6 +456,27 @@ class GpuManifestValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "caption1.*overlaps video or effects on its track"):
             validate_gpu_manifest(document)
 
+    def test_accepts_native_cross_dissolve_when_subframe_boundary_rounds_apart(self):
+        document = minimal_project()
+        timeline = document["timelines"][0]
+        timeline["clips"][0]["duration"] = 1.0 + 1.49 / 30
+        timeline["clips"].append({
+            "id": "photo2", "kind": "image", "trackId": "video", "mediaId": "photo",
+            "start": 1.0 + 1.51 / 30, "duration": 1.0,
+            "transitionIn": {"id": "concat.cross-dissolve", "duration": 0.4},
+        })
+
+        validate_gpu_manifest(document)
+        project = load_fixture(document)
+        outgoing, incoming = project.lanes[0]
+        # This is the regression: frame rounding differs by one even though
+        # the original desktop boundary is less than half a frame apart.
+        self.assertEqual(incoming.span.start - outgoing.span.end, 1)
+        cut, = project.native_cuts
+        self.assertEqual((cut.outgoing.id, cut.incoming.id), ("photo1", "photo2"))
+        self.assertEqual(cut.transition.kind, "cross-dissolve")
+        self.assertEqual(cut.transition.span.end - cut.transition.span.start, 12)
+
     def test_rejects_unaligned_transition_in_preflight_and_renderer(self):
         document = minimal_project()
         document["timelines"][0]["clips"].append({

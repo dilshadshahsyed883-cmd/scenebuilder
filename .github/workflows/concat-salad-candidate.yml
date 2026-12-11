@@ -1,6 +1,27 @@
 name: Concat Salad candidate
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'cloud_render/scenebuilder/gpu/**'
+      - 'cloud_render/scenebuilder/hybrid/**'
+      - 'cloud_render/scenebuilder/project_bundle.py'
+      - 'cloud_render/scenebuilder/tests/test_gpu_compat_validation.py'
+      - 'cloud_render/scenebuilder/tests/test_gpu_png_support.py'
+      - 'cloud_render/scenebuilder/tests/test_gpu_worker.py'
+      - 'cloud_render/scenebuilder/tests/test_hybrid_transitions.py'
+      - 'cloud_render/scenebuilder/tests/test_parent_transitions_gpu.py'
+      - 'cloud_render/scenebuilder/tests/test_hybrid_filters.py'
+      - 'cloud_render/scenebuilder/tests/test_render_contract.py'
+      - 'cloud_render/scenebuilder/tests/test_hybrid_last_frame_hold.py'
+      - 'cloud_render/scenebuilder/RENDER_COMPATIBILITY.md'
+      - 'tools/release_image_smoke.py'
+      - 'tools/verify_container_entrypoint.py'
+      - 'upstream/src/crates/concat-project/**'
+      - 'upstream/src/crates/concat-text/**'
+      - 'upstream/src/crates/concat-effects/cinematic-luts/**'
+      - '.github/workflows/concat-salad-candidate.yml'
   workflow_dispatch:
   workflow_call:
     inputs:

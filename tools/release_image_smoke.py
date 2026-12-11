@@ -77,6 +77,9 @@ suite = unittest.defaultTestLoader.loadTestsFromNames([
     'cloud_render.scenebuilder.tests.test_gpu_png_support',
     'cloud_render.scenebuilder.tests.test_gpu_caption_jobs',
     'cloud_render.scenebuilder.tests.test_gpu_compat_validation',
+    'cloud_render.scenebuilder.tests.test_hybrid_transitions',
+    'cloud_render.scenebuilder.tests.test_parent_transitions_gpu',
+    'cloud_render.scenebuilder.tests.test_hybrid_filters',
 ])
 result = unittest.TextTestRunner(stream=sys.stderr, verbosity=2).run(suite)
 assert result.wasSuccessful(), 'image contract regressions failed'

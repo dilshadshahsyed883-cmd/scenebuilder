@@ -853,6 +853,20 @@ def _plan_parent_transitions(timeline, track_order, lanes, compound_parents, rec
     return tuple(cuts)
 
 
+def _transition_boundary_matches(previous: Picture, incoming: Picture) -> bool:
+    """Match the desktop's half-frame adjacency test before frame rounding.
+
+    The desktop compares authored seconds. Independently rounding the outgoing
+    end and incoming start can put a valid boundary on opposite sides of a
+    frame midpoint, making their integer frame indices differ by one.
+    """
+    if previous.key_timing is None or incoming.key_timing is None:
+        return previous.span.end == incoming.span.start
+    previous_start, previous_duration = previous.key_timing
+    incoming_start, _ = incoming.key_timing
+    return abs((previous_start + previous_duration) - incoming_start) < 0.5 / FPS
+
+
 def _native_cut(rank, previous, incoming, ident, duration, media_duration, intensity=None):
     length = min(duration, (previous.span.end - previous.span.start) / FPS,
                  (incoming.span.end - incoming.span.start) / FPS)
@@ -1549,12 +1563,16 @@ def _plan_project(document, timeline, resolve_media):
     sorted_lanes = []
     # Native track index zero is the bottom of the picture stack.
     for rank, lane in enumerate(lanes.values()):
-        lane.sort(key=lambda clip: clip.span.start)
+        # Match the desktop's start-time ordering, including clips whose
+        # distinct authored starts round to the same output frame.
+        lane.sort(key=lambda clip: (
+            clip.key_timing[0] if clip.key_timing is not None else clip.span.start / FPS,
+            clip.id))
         # Propagate explicit compound membership through adjacent cuts.
         connected = {clip.id for clip in lane if compound_paths.get(clip.id)}
         for pairs in (zip(lane, lane[1:]), zip(reversed(lane[:-1]), reversed(lane[1:]))):
             for previous, incoming in pairs:
-                if (incoming.id in pending and previous.span.end == incoming.span.start
+                if (incoming.id in pending and _transition_boundary_matches(previous, incoming)
                         and (previous.id in connected or incoming.id in connected)):
                     connected.update((previous.id, incoming.id))
         for previous, incoming in zip(lane, lane[1:]):
@@ -1602,7 +1620,11 @@ def _plan_project(document, timeline, resolve_media):
                 raise ValueError(f"GPU transition intensity on {incoming.id} must be 0..1")
             if intensity is not None and ident not in NATIVE_TRANSITIONS:
                 raise ValueError(f"GPU transition intensity is unsupported for {ident}")
-            if previous.span.end != span.start or "layer" in (incoming.kind, previous.kind):
+            if previous.kind not in ("image", "video") or incoming.kind not in ("image", "video"):
+                raise ValueError(
+                    f"Unsupported GPU transition {ident} on {incoming.id}: "
+                    "transitions require adjacent image/video clips")
+            if not _transition_boundary_matches(previous, incoming):
                 raise ValueError(f"Unsupported or unaligned GPU transition {ident} on {incoming.id}")
             if ident in NATIVE_TRANSITIONS:
                 cut=_native_cut(rank, previous, incoming, ident, duration, media_durations[previous.id], intensity)
