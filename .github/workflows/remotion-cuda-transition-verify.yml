@@ -22,6 +22,16 @@ on:
       - "upstream/src/crates/concat-effects/packages/concat.particles-film-dirt/**"
       - "upstream/src/crates/concat-effects/packages/concat.particles-smoke/**"
       - "upstream/src/crates/concat-effects/packages/concat.particles-lens-flare/**"
+      - "upstream/src/crates/concat-effects/**"
+      - "upstream/src/crates/concat-core/**"
+      - "upstream/src/crates/concat-project/**"
+      - "upstream/src/Cargo.toml"
+      - "upstream/src/Cargo.lock"
+      - "upstream/src/crates/concat-effects/**"
+      - "upstream/src/crates/concat-core/**"
+      - "upstream/src/crates/concat-project/**"
+      - "upstream/src/Cargo.toml"
+      - "upstream/src/Cargo.lock"
       - "upstream/src/crates/concat-effects/packages/concat.particles-film-scratches/**"
       - "cloud_render/scenebuilder/tests/test_hybrid_particles.py"
       - "cloud_render/scenebuilder/hybrid/particles.py"
@@ -59,6 +69,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-effect-packages:
+    name: Native effect manifests, WGSL and overlay probes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.93
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: "1.93.0"
+      - name: Validate built-in effect manifests, WGSL shaders and GPU probe fixtures
+        working-directory: upstream/src
+        run: cargo test --locked -p concat-effects
+
   python-contract:
     name: Python contract and preflight (GPU tests auto-skip without NVIDIA hardware)
     runs-on: ubuntu-24.04
