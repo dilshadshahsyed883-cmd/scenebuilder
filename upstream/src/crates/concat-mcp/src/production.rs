@@ -144,7 +144,7 @@ fn text_operation_schema()->Value {
         "decoration":accent,"backdrop":accent,"backgroundFit":{"type":"boolean"},
         "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
         "fontSize":{"type":"number","minimum":0.01,"maximum":1,"description":"Normalized cap height as a fraction of timeline height."},
-        "fontSizePx":{"type":"number","minimum":6,"maximum":16384,"description":"Absolute pixel cap height; mutually exclusive with fontSize and resolved against active timeline height."},
+        "fontSizePx":{"type":"number","minimum":6,"maximum":16384,"description":"Absolute pixel cap height; mutually exclusive with fontSize, resolved against active timeline height, and must meet the native 0.005 frame-height minimum."},
         "fontWeight":{"type":"number","minimum":100,"maximum":900},
         "italic":{"type":"boolean"},"color":{"type":"string"},"align":{"enum":["left","center","right"]},
         "opacity":{"type":"number","minimum":0,"maximum":1},"strokeWidth":{"type":"number","minimum":0,"maximum":1},
