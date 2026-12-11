@@ -56,6 +56,22 @@ class ProceduralOverlayContractTests(unittest.TestCase):
                 self.assertEqual(frame_a, frame_b)
                 self.assertEqual(len(frame_a), 3)
 
+    def test_each_new_overlay_has_a_visible_reference_shape(self):
+        params = {
+            "density": 100.0, "size": 0.04, "size_variance": 0.0,
+            "speed": 0.0, "direction": 0.0, "seed": 1.0,
+            "lifetime": 8.0, "fade": 0.0, "opacity": 0.5,
+            "glow": 0.0, "twinkle": 0.0,
+        }
+        base = (0.5, 0.5, 0.5)
+        for ident in NEW_OVERLAYS:
+            with self.subTest(overlay=ident):
+                result = sample_reference(
+                    ident, params, (0.5625, 0.5625), 0.0,
+                    aspect=1.0, base=base,
+                )
+                self.assertNotEqual(result, base)
+
 
 class CudaProceduralOverlayTests(unittest.TestCase):
     @classmethod
