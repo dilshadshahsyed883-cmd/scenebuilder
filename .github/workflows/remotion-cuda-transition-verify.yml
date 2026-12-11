@@ -88,3 +88,5 @@ jobs:
           python -m unittest cloud_render.scenebuilder.tests.test_hybrid_transitions -v
           python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_inspired_transition_packages_are_admitted_by_cuda_preflight -v
           python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_remotion_cinematic_effect_packages_are_admitted_by_cuda_preflight -v
+          python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_new_procedural_overlays_are_admitted_by_cuda_preflight -v
+          python -m unittest cloud_render.scenebuilder.tests.test_gpu_compat_validation.GpuManifestValidationTests.test_rejects_inexact_packaged_filters_in_preflight -v

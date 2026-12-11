@@ -700,9 +700,12 @@ class GpuManifestValidationTests(unittest.TestCase):
                                    / "gpu_ui_capabilities.json").read_text())
         from cloud_render.scenebuilder.hybrid.particles import PARTICLE_IDS
         from cloud_render.scenebuilder.hybrid.filters import CINEMATIC_LUT_IDS
-        self.assertEqual(set(capabilities["video_effects"]), {*CINEMATIC_LUT_IDS, "concat.exposure", "concat.contrast", "concat.saturation", "concat.adjust",
-                          "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur",
-                          "concat.vignette", *PARTICLE_IDS})
+        self.assertEqual(set(capabilities["video_effects"]), {
+            *CINEMATIC_LUT_IDS, *CINEMATIC_EFFECT_PARAMS,
+            "concat.exposure", "concat.contrast", "concat.saturation", "concat.adjust",
+            "concat.gaussian-blur", "concat.motion-blur", "concat.animation-motion-blur",
+            *PARTICLE_IDS,
+        })
         for effect_id in ("concat.sharpen", "concat.unsupported-test-effect"):
             with self.subTest(effect=effect_id):
                 document = minimal_project()
