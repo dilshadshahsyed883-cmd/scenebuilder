@@ -188,10 +188,14 @@ pub fn edit(config:&Path,spec:&Value,recipe:Option<Value>)->Result<Value,ApiErro
             lib.favourites.retain(|v|v!=id);
         },
         "favorite"=>{
+            let asset_known=if let Some(asset_id)=id.strip_prefix("png:"){
+                let assets=concat_api::native_production::shared_overlay_asset_catalogue(&config)?;
+                assets.as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(asset_id)))
+            }else{false};
             let known=concat_api::native_production::overlay_catalogue(false).as_array().is_some_and(|rows|rows.iter().any(|r|r["id"].as_str()==Some(id)))
                 ||old.is_some_and(|n|lib.templates.contains_key(n))
-                ||id.strip_prefix("png:").is_some_and(|n|concat_project::overlay_assets::builtin_png(n).is_some());
-            if !known{return Err(invalid("Choose an existing overlay preset"));}
+                ||asset_known;
+            if !known{return Err(invalid("Choose an existing overlay preset or PNG asset"));}
             let starred=spec["favorite"].as_bool().unwrap_or(!lib.favourites.iter().any(|v|v==id));
             lib.favourites.retain(|v|v!=id);if starred{lib.favourites.push(id.to_owned());}
         },
