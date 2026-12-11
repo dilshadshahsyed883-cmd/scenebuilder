@@ -1087,6 +1087,12 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
     let request=build_request(name,args.clone())?;
+    if name=="editor_readiness" && matches!(backend.describe()["mode"].as_str(),Some("live"|"window")) {
+        if let Request::ProjectGet{path}=request {
+            return backend.call(Request::LiveInspect{path,action:name.to_owned(),args});
+        }
+        return Err(ApiError::invalid("Editor readiness requires a project inspection request"));
+    }
     if shared_builder_action(name) {
         if backend.describe()["mode"]!="headless"{return Err(ApiError::new(ErrorCode::Refused,"Start concat --mcp headless for shared-folder generation"));}
         let schema=schema(name);
