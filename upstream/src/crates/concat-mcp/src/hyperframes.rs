@@ -183,6 +183,7 @@ pub fn run(
         "hyperframes_check" => check(args, backend),
         "hyperframes_media" => media(args, backend),
         "hyperframes_render" => render_import(args, backend),
+        "hyperframes_scene_plan" => scene_plan::analyze(&args),
         _ => Err(ApiError::invalid(format!("unknown HyperFrames action {name:?}"))),
     }
 }
