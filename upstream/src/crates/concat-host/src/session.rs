@@ -755,11 +755,13 @@ mod tests {
             1920, 1080, 30, 1).expect("creates project");
         let media_dir = Path::new(&info.path).join("media");
         std::fs::create_dir_all(&media_dir).expect("creates media folder");
+        let media_file = media_dir.join("missing.png");
+        std::fs::write(&media_file, b"temporary media").expect("writes media file");
 
         let mut session = Session::open_info(&info).expect("opens project");
         session.apply(Command::AddMedia {
             item: concat_project::commands::NewMedia {
-                path: media_dir.join("missing.png").to_string_lossy().into_owned(),
+                path: media_file.to_string_lossy().into_owned(),
                 name: "missing.png".into(),
                 duration: None,
                 kind: concat_project::model::MediaKind::Image,
@@ -780,7 +782,7 @@ mod tests {
 
         let outside = scratch.path().join("outside");
         std::fs::create_dir(&outside).expect("creates outside folder");
-        std::fs::remove_dir(&media_dir).expect("removes real media folder");
+        std::fs::remove_dir_all(&media_dir).expect("removes real media folder");
         std::os::unix::fs::symlink(&outside, &media_dir).expect("installs outside symlink");
         assert!(Session::open(&info.path, settings()).is_err());
     }
