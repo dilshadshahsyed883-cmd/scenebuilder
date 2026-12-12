@@ -307,3 +307,5 @@ The `editing_capabilities` response includes a `batchOperationCapabilities` map 
 Headless batch commits require the current `expectedRevision` and a successful dry-run candidate revision. Live batches require revision binding for stable batch/operation IDs, the authored-text minimum-size guard, compound parent/scoped commits and GPU-preflight-gated commits. The capability report describes these conditional rules explicitly. A GPU profile or local preflight is never reported as a verified deployed GPU render.
 
 The native batch limit is 1024 operations. The runtime refusal message, tool description and input schema use the same limit.
+
+The capability report also exposes a structured `executionConstraints` field for direct tools. Batch operations distinguish project-timing edits, authored text, audio insertion, overlay composition, native command execution and preset-driven visual operations; audio insertion does not claim a rendered-frame preview. Library-only actions and job-control actions report no timeline preview/export path.
