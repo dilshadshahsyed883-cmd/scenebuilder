@@ -1224,7 +1224,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     let project_revision=view.get("revision").cloned().unwrap_or(Value::Null);
 
     let mut result=json!({
-        "clipId":clip_id,"sampleTime":sample_time,"projectRevision":project_revision,
+        "clipId":clip_id,"sampleTime":sample_time,"projectRevision":project_revision.clone(),
         "inspectionRange":if is_range {json!({"start":range_start,"end":range_end})} else {Value::Null},
         "clipProgress":(sample_time-target.start)/target.duration.max(1.0/60.0),
         "target":target_layer,"targetVisible":target_visible,
