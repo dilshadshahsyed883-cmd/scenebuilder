@@ -45,7 +45,10 @@ pub struct Profile {
     /// Zero means unlimited.
     pub max_videos: usize,
     pub max_images: usize,
-    pub cooldown: usize,
+    /// Maximum additional uses per source after its first placement.
+    #[serde(alias = "cooldown")]
+    pub repeat_limit: usize,
+    /// Legacy master switch; false continues to disable all source reuse.
     pub allow_repeats: bool,
     /// Correct probabilities for differing shot durations when targeting seconds.
     pub ratio_by_seconds: bool,
@@ -229,7 +232,7 @@ impl Default for Profile {
             video_seconds: [2.5, 4.0],
             max_videos: 2,
             max_images: 0,
-            cooldown: 3,
+            repeat_limit: 3,
             allow_repeats: true,
             ratio_by_seconds: true,
             overall_video_percent: None,
@@ -320,8 +323,8 @@ impl Profile {
         if self.overall_video_percent.is_some_and(|v| v > 100) {
             return Err("Overall video ratio must be 0–100".into());
         }
-        if self.cooldown > 10000 || self.max_videos > 10000 || self.max_images > 10000 {
-            return Err("Sequence controls exceed safety limits".into());
+        if self.repeat_limit > 10000 || self.max_videos > 10000 || self.max_images > 10000 {
+            return Err("Repeat limit and sequence controls exceed safety limits".into());
         }
         for selection in self
             .media_selection
@@ -432,7 +435,7 @@ impl Random {
         (self.next() >> 11) as f64 / ((1_u64 << 53) as f64)
     }
 }
-/// Exhausted hard constraints return an error; availability/cooldown relaxations are reported.
+/// Per-source repeat and run limits are hard constraints; exhausted pools return an error.
 pub fn generate(sources: &[Source], total_us: u64, profile: &Profile) -> Result<Plan, String> {
     generate_with_intro_pool(sources, total_us, profile, None)
 }
@@ -530,6 +533,13 @@ pub fn generate_with_intro_pool(
         warnings: Vec::new(),
     };
     let mut uses = vec![0_usize; sources.len()];
+    // The first placement is not a reuse. repeat_limit counts additional uses.
+    // Keep the legacy allowRepeats switch as a backward-compatible master gate.
+    let max_total_uses = if profile.allow_repeats {
+        profile.repeat_limit.saturating_add(1)
+    } else {
+        1
+    };
     let mut at = 0;
     let mut video_run = 0;
     let mut image_run = 0;
@@ -553,7 +563,7 @@ pub fn generate_with_intro_pool(
                 .ok_or("Pinned source missing")?;
             let video = sources[index].video;
             if single_kind.is_some_and(|kind| kind != video)
-                || (!profile.allow_repeats && uses[index] > 0)
+                || uses[index] >= max_total_uses
                 || (single_kind.is_none()
                     && video
                     && profile.max_videos > 0
@@ -564,7 +574,7 @@ pub fn generate_with_intro_pool(
                     && image_run >= profile.max_images)
             {
                 return Err(
-                    "Pinned shot violates hard repetition/run limits; adjust profile".into(),
+                    "Pinned shot exceeds its source repeat limit or a run limit".into(),
                 );
             }
             plan.shots.push(Placement {
@@ -595,7 +605,7 @@ pub fn generate_with_intro_pool(
                         && single_kind.is_none_or(|kind| kind == video)
                         && s.weight > 0.0
                         && (!video || s.duration_us >= (profile.video_seconds[0] * 1e6) as u64)
-                        && (profile.allow_repeats || uses[*i] == 0)
+                        && uses[*i] < max_total_uses
                 })
                 .map(|(i, _)| i)
                 .collect()
@@ -611,7 +621,7 @@ pub fn generate_with_intro_pool(
                 return Err("Video-only intro requires eligible selected video sources for its entire duration".into());
             }
             return Err(format!(
-                "Hard sequence/repeat constraints exhausted at {:.3}s; adjust profile",
+                "Repeat limit or run constraints exhausted at {:.3}s; increase the limit or add eligible media",
                 at as f64 / 1e6
             ));
         }
@@ -658,23 +668,29 @@ pub fn generate_with_intro_pool(
             }
         }
         let mut candidates = if video { videos } else { images };
-        let recent = &plan.shots[plan.shots.len().saturating_sub(profile.cooldown)..];
-        let fresh: Vec<_> = candidates
+        // Exhaust the unused pool before allowing any source to be reused.
+        let unused: Vec<_> = candidates
             .iter()
             .copied()
-            .filter(|i| {
-                !recent
-                    .iter()
-                    .any(|s| sources[s.source].id == sources[*i].id)
-            })
+            .filter(|i| uses[*i] == 0)
             .collect();
-        if !fresh.is_empty() {
-            candidates = fresh;
-        } else if profile.cooldown > 0 && !recent.is_empty() {
-            let warning =
-                "Source cooldown relaxed because no unused candidate is available".to_owned();
-            if !plan.warnings.contains(&warning) {
-                plan.warnings.push(warning);
+        if !unused.is_empty() {
+            candidates = unused;
+        } else {
+            // Avoid an immediate duplicate whenever another eligible source exists.
+            if let Some(previous) = plan.shots.last().map(|shot| shot.source) {
+                let alternatives: Vec<_> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|i| *i != previous)
+                    .collect();
+                if !alternatives.is_empty() {
+                    candidates = alternatives;
+                }
+            }
+            // Balance reuse in rounds: prefer the least-used eligible sources first.
+            if let Some(min_uses) = candidates.iter().map(|i| uses[*i]).min() {
+                candidates.retain(|i| uses[*i] == min_uses);
             }
         }
         // Pick keyword groups before assets. Library size must not silently
@@ -699,14 +715,11 @@ pub fn generate_with_intro_pool(
             }
         }
         candidates.retain(|i| sources[*i].group == selected_group);
-        let sum: f64 = candidates
-            .iter()
-            .map(|i| sources[*i].weight / (1.0 + uses[*i] as f64))
-            .sum();
+        let sum: f64 = candidates.iter().map(|i| sources[*i].weight).sum();
         let mut ticket = rng.unit() * sum;
         let mut picked = *candidates.last().ok_or("No source available")?;
         for index in candidates {
-            ticket -= sources[index].weight / (1.0 + uses[index] as f64);
+            ticket -= sources[index].weight;
             if ticket < 0.0 {
                 picked = index;
                 break;
@@ -798,6 +811,32 @@ mod tests {
             })
             .collect()
     }
+    fn repeat_profile(limit: usize) -> Profile {
+        let mut profile = Profile::default();
+        profile.curve = vec![
+            Anchor { at: 0.0, video: 1.0 },
+            Anchor { at: 1.0, video: 1.0 },
+        ];
+        profile.image_seconds = [1.0, 1.0];
+        profile.video_seconds = [1.0, 1.0];
+        profile.max_videos = 0;
+        profile.max_images = 0;
+        profile.overall_video_percent = Some(100);
+        profile.repeat_limit = limit;
+        profile.seed = 42;
+        profile
+    }
+    fn video_pool(count: usize) -> Vec<Source> {
+        (0..count)
+            .map(|i| Source {
+                id: format!("video-{i}"),
+                group: "all".into(),
+                video: true,
+                duration_us: 10_000_000,
+                weight: 1.0,
+            })
+            .collect()
+    }
     #[test]
     fn dedicated_intro_pool_isolated_from_body_even_with_same_keyword() {
         let s = sources();
@@ -860,7 +899,8 @@ mod tests {
     }
     #[test]
     fn deterministic_exact_fit_and_opening_bias() {
-        let p = Profile::default();
+        let mut p = Profile::default();
+        p.repeat_limit = 100;
         let s = sources();
         let a = generate(&s, 1_200_000_000, &p).unwrap();
         assert_eq!(a.shots, generate(&s, 1_200_000_000, &p).unwrap().shots);
@@ -892,6 +932,82 @@ mod tests {
                 .windows(2)
                 .any(|p| s[p[0].source].video && s[p[1].source].video)
         );
+    }
+    #[test]
+    fn repeat_limit_zero_prevents_reuse_and_exhaustion_is_a_hard_error() {
+        let pool = video_pool(3);
+        let profile = repeat_profile(0);
+        let plan = generate(&pool, 3_000_000, &profile).unwrap();
+        assert_eq!(plan.shots.len(), 3);
+        let used: std::collections::HashSet<_> =
+            plan.shots.iter().map(|shot| shot.source).collect();
+        assert_eq!(used.len(), 3);
+        assert!(generate(&pool, 4_000_000, &profile).is_err());
+
+        let mut legacy_disabled = repeat_profile(2);
+        legacy_disabled.allow_repeats = false;
+        assert!(generate(&pool, 4_000_000, &legacy_disabled).is_err());
+    }
+    #[test]
+    fn repeat_limit_one_uses_unused_sources_first_and_caps_each_source_at_two_uses() {
+        let pool = video_pool(3);
+        let profile = repeat_profile(1);
+        let plan = generate(&pool, 6_000_000, &profile).unwrap();
+        assert_eq!(plan.shots.len(), 6);
+        let first_three: std::collections::HashSet<_> =
+            plan.shots[..3].iter().map(|shot| shot.source).collect();
+        assert_eq!(first_three.len(), 3);
+        let mut counts = vec![0_usize; pool.len()];
+        for shot in &plan.shots {
+            counts[shot.source] += 1;
+        }
+        assert!(counts.iter().all(|count| *count == 2));
+        assert!(plan.shots.windows(2).all(|pair| pair[0].source != pair[1].source));
+    }
+    #[test]
+    fn repeat_limit_two_caps_each_source_at_three_total_uses() {
+        let pool = video_pool(3);
+        let profile = repeat_profile(2);
+        let plan = generate(&pool, 9_000_000, &profile).unwrap();
+        let mut counts = vec![0_usize; pool.len()];
+        for shot in &plan.shots {
+            counts[shot.source] += 1;
+        }
+        assert!(counts.iter().all(|count| *count == 3));
+        assert!(plan.shots.windows(2).all(|pair| pair[0].source != pair[1].source));
+        assert!(generate(&pool, 10_000_000, &profile).is_err());
+    }
+    #[test]
+    fn legacy_cooldown_json_migrates_to_repeat_limit() {
+        let mut value = serde_json::to_value(Profile::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("repeatLimit");
+        object.insert("cooldown".into(), serde_json::json!(2));
+        let loaded = Profile::from_json(&value.to_string()).unwrap();
+        assert_eq!(loaded.repeat_limit, 2);
+        let saved = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(saved["repeatLimit"], 2);
+        assert!(saved.get("cooldown").is_none());
+    }
+    #[test]
+    fn pinned_placements_count_toward_the_per_source_repeat_limit() {
+        let pool = video_pool(1);
+        let mut profile = repeat_profile(0);
+        profile.pins = vec![
+            Pin {
+                source_id: "video-0".into(),
+                start_us: 0,
+                duration_us: 1_000_000,
+                trim_us: 0,
+            },
+            Pin {
+                source_id: "video-0".into(),
+                start_us: 1_000_000,
+                duration_us: 1_000_000,
+                trim_us: 0,
+            },
+        ];
+        assert!(generate(&pool, 2_000_000, &profile).is_err());
     }
     #[test]
     fn overall_duration_target_rescales_curve_and_honors_extremes() {
@@ -995,6 +1111,7 @@ mod pin_tests {
         ];
         let mut p = Profile::default();
         p.max_videos = 0;
+        p.repeat_limit = 100;
         p.pins = vec![Pin {
             source_id: "video".into(),
             start_us: 10_000_000,
