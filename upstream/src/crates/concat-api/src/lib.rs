@@ -1525,8 +1525,8 @@ mod tests {
         assert_eq!(saved_provenance["recorded"]["sourcePath"].as_str(),
             Some(source.canonicalize().unwrap().to_str().unwrap()));
         assert_eq!(saved_provenance["recorded"]["originalFilename"], "screenshot.png");
-        assert_eq!(saved_provenance["recorded"]["contentSha256"].as_str(),
-            Some(concat_host::media::sha256_file(&source).unwrap().as_str()));
+        let expected_sha256 = concat_host::media::sha256_file(&source).unwrap();
+        assert_eq!(saved_provenance["recorded"]["contentSha256"].as_str(), Some(expected_sha256.as_str()));
         assert!(saved_provenance["recorded"]["importedAtUnixMs"].as_u64().unwrap_or(0) > 0);
         let saved_path = initial_document["media"][0]["path"]
             .as_str().expect("media path").to_owned();
