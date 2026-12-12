@@ -4449,6 +4449,22 @@ mod tests{
         assert_eq!(video.kind,ClipKind::Video);
         assert_eq!(video.muted,Some(true));
         assert_eq!(concat_export::flatten::flatten_timeline(project,None).len(),2);
+
+        editor.session.save(None).expect("saves filled media slots and layer layout");
+        drop(editor);
+        let reopened=concat_host::Session::open_info(&info).expect("reopens filled media slots");
+        let project=reopened.project();
+        let image=project.active().clip(&image_clip_id).unwrap();
+        let video=project.active().clip(&video_clip_id).unwrap();
+        assert_eq!(image.media_id.as_str(),image_slot_id.as_str());
+        assert_eq!(video.media_id.as_str(),video_slot_id.as_str());
+        assert!(!project.media_by_id(&image_slot_id).unwrap().placeholder);
+        assert!(!project.media_by_id(&video_slot_id).unwrap().placeholder);
+        assert!((image.scale-0.32).abs()<1e-6);
+        assert!((image.offset_x-0.12).abs()<1e-6);
+        assert!((image.offset_y+0.08).abs()<1e-6);
+        assert!((image.rotation-12.0).abs()<1e-6);
+        assert_eq!(concat_export::flatten::flatten_timeline(project,None).len(),2);
     }
 
     #[test]
