@@ -1846,3 +1846,51 @@ mod mask_geometry_tests {
         assert!(mask_geometry(&json!({"sourceWidth":1920,"sourceHeight":1080,"canvasWidth":1920,"canvasHeight":1080,"effectiveScaleX":0.0})).is_err());
     }
 }
+
+#[cfg(test)]
+mod framing_plan_tests {
+    use super::*;
+
+    #[test]
+    fn fill_reports_source_crop_while_fit_reports_letterboxed_canvas() {
+        let input=json!({"sourceWidth":1920,"sourceHeight":1080,
+            "canvasWidth":1080,"canvasHeight":1920});
+        let mut fill=input.clone();
+        fill["framing"]=json!("fill");
+        let fill=framing_plan(&fill).unwrap();
+        assert_eq!(fill["coversCanvas"],true);
+        assert!(fill["visibleSourceBoundsPx"]["width"].as_f64().unwrap()<1920.0);
+        assert_eq!(fill["resolvedCropBoundsPx"]["width"],1920.0);
+
+        let mut fit=input;
+        fit["framing"]=json!("fit");
+        let fit=framing_plan(&fit).unwrap();
+        assert_eq!(fit["coversCanvas"],false);
+        assert_eq!(fit["visibleSourceBoundsPx"]["width"],1920.0);
+        assert_eq!(fit["visibleSourceBoundsPx"]["height"],1080.0);
+    }
+
+    #[test]
+    fn focal_point_changes_the_resolved_source_window_without_stretching() {
+        let base=json!({"sourceWidth":1920,"sourceHeight":1080,
+            "canvasWidth":1080,"canvasHeight":1920,"framing":"fill"});
+        let mut left=base.clone();
+        left["focalX"]=json!(0.2);
+        let mut right=base;
+        right["focalX"]=json!(0.8);
+        let left=framing_plan(&left).unwrap();
+        let right=framing_plan(&right).unwrap();
+        assert!(right["visibleSourceBoundsPx"]["left"].as_f64().unwrap()
+            >left["visibleSourceBoundsPx"]["left"].as_f64().unwrap());
+        assert_eq!(left["containFit"]["width"].as_f64().unwrap()
+            /left["containFit"]["height"].as_f64().unwrap(),1920.0/1080.0);
+    }
+
+    #[test]
+    fn framing_plan_rejects_unknown_modes_and_invalid_dimensions() {
+        assert!(framing_plan(&json!({"sourceWidth":1920,"sourceHeight":1080,
+            "canvasWidth":1080,"canvasHeight":1920,"framing":"stretch"})).is_err());
+        assert!(framing_plan(&json!({"sourceWidth":0,"sourceHeight":1080,
+            "canvasWidth":1080,"canvasHeight":1920,"framing":"fill"})).is_err());
+    }
+}
