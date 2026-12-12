@@ -217,8 +217,9 @@ timing, overlay or motion-blur APIs are implemented.
 
 ### Implementation order
 
-1. **Temporal shutter source implementation:** committed on the hybrid CUDA worker;
-   execute the authorized verification suite and complete real-NVIDIA/desktop-preview
+1. **Temporal shutter source implementation:** committed on the hybrid CUDA worker
+   and desktop WGPU monitor preview. Implement the final local WGPU export path, then
+   execute the authorized verification suite and complete real-NVIDIA/preview/export
    parity acceptance before marking this item done.
 2. Add a cut-relative overlay placement helper that preserves the underlying clip
    durations and validates the overlay against the adjacent scene boundaries.
