@@ -13,7 +13,7 @@
 
 use concat_project::model::VideoSettings;
 use concat_project::{Command, DocumentSettings, Editor, Project};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::projects;
@@ -117,6 +117,38 @@ impl PreparedSpeechDucking {
         }
         let command = Session::prepare_speech_ducking(&project, &path, command)?;
         Ok(Self { path, project, command })
+    }
+}
+
+// Resolve a media path relative to the project even when Windows spells the
+// same directory through an 8.3 alias or a verbatim/ordinary path variant.
+fn relative_media_path(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    if let Ok(relative) = candidate.strip_prefix(root) {
+        return Some(relative.to_path_buf());
+    }
+
+    #[cfg(windows)]
+    {
+        let root_text = root.to_string_lossy();
+        let mut ancestor = candidate;
+        let mut tail = Vec::new();
+        loop {
+            let ancestor_text = ancestor.to_string_lossy();
+            if projects::same_path(ancestor_text.as_ref(), root_text.as_ref()) {
+                let mut relative = PathBuf::new();
+                for component in tail.iter().rev() {
+                    relative.push(component);
+                }
+                return Some(relative);
+            }
+            tail.push(ancestor.file_name()?.to_os_string());
+            ancestor = ancestor.parent()?;
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -565,9 +597,8 @@ impl Session {
                     let Some(raw) = item.get("path").and_then(serde_json::Value::as_str) else { continue; };
                     let source = Path::new(raw);
                     let candidate = if source.is_absolute() { source.to_path_buf() } else { root.join(source) };
-                    if !candidate.starts_with(&root) { continue; }
                     let resolved = candidate.canonicalize().unwrap_or(candidate);
-                    if let Ok(relative) = resolved.strip_prefix(&root) {
+                    if let Some(relative) = relative_media_path(&root, &resolved) {
                         if !relative.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
                             item["path"] = serde_json::Value::String(relative.to_string_lossy().replace('\\', "/"));
                         }
