@@ -1096,7 +1096,6 @@ pub fn schema(name: &str) -> Value {
                     "document":{"type":"object","description":"Complete native Concat document JSON. Preserve every narration source and its full source range."},
                     "editorialNotes":{"type":"string","maxLength":12000}
                 },"additionalProperties":false}
-            }
         },"required":["expectedRevision","confirm"],"additionalProperties":false});
     }
     if narration_action(name) {
