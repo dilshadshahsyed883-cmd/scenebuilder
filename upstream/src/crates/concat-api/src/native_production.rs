@@ -1369,7 +1369,8 @@ pub fn overlay_catalogue(settings: bool) -> Value {
         let layers=overlay_preset_layers(id).unwrap_or_default();
         let media_slots=layers.iter().enumerate().filter_map(|(index,layer)|{
             let slot=layer.get("slot")?;
-            Some(json!({"layerIndex":index,"kind":layer["kind"],"slot":slot,"fields":["mediaId"]}))
+            Some(json!({"layerIndex":index,"kind":layer["kind"],"acceptedMediaKind":layer["kind"],
+                "slot":slot,"fields":["mediaId"],"replacementPath":"overlay_group.parameters.mediaId"}))
         }).collect::<Vec<_>>();
         row["mediaSlots"]=json!(media_slots);
         row["mediaSlotCount"]=json!(media_slots.len());
@@ -3910,7 +3911,7 @@ pub trait NativeEditor {
                             return Err(refused("Replacement video must cover the template slot duration"));
                         }
                         let item=concat_project::commands::NewMedia{
-                            path:media.path.clone(),name:media.name.clone(),duration:media.duration,kind:media.kind,
+                            path:media.path.clone(),name:media.name.clone(),duration:media.duration,kind:media.kind.clone(),
                             width:media.width,height:media.height,frame_rate:media.frame_rate,
                             frame_rate_fraction:media.frame_rate_fraction.clone(),video_codec:media.video_codec.clone(),
                             audio_codec:media.audio_codec.clone(),has_audio:media.has_audio,audio_tracks:media.audio_tracks.clone(),
