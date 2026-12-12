@@ -48,6 +48,7 @@ pub struct ImportedMedia {
     summary: MediaSummary,
     display_name: String,
     cleanup: Option<Arc<PendingMediaCleanup>>,
+    provenance: Option<model::MediaProvenance>,
 }
 impl ImportedMedia {
     fn keep(&self) {
@@ -229,7 +230,9 @@ impl MediaBin {
                                 path: copied.path.clone(),
                                 keep: AtomicBool::new(false),
                             }));
-                            let source_path = PathBuf::from(&source.path);
+                            let source_path = copied.source_path.clone();
+                            let content_sha256 = copied.sha256.clone();
+                            let is_image = source.kind == model::MediaKind::Image;
                             let summary = if copied.created_file || copied.path != source_path {
                                 let destination = copied.path.to_str()
                                     .ok_or_else(|| "project media path is not valid Unicode".to_owned())?;
@@ -237,7 +240,12 @@ impl MediaBin {
                             } else {
                                 source
                             };
-                            Ok(ImportedMedia { summary, display_name, cleanup })
+                            let provenance = if is_image {
+                                Some(media::make_provenance(&source_path, &content_sha256, None)?)
+                            } else {
+                                None
+                            };
+                            Ok(ImportedMedia { summary, display_name, cleanup, provenance })
                         }).collect::<Vec<_>>()
                     },
                     |studio, _, _, results| studio.handle(Msg::Media(MediaMsg::Imported(results))),
@@ -255,7 +263,11 @@ impl MediaBin {
                         Ok(media) => {
                             let mut item = media.summary.to_new_media();
                             item.name = media.display_name.clone();
-                            commands.push(Command::AddMedia { item });
+                            if let Some(provenance) = media.provenance.clone() {
+                                commands.push(Command::AddMediaWithProvenance { item, provenance });
+                            } else {
+                                commands.push(Command::AddMedia { item });
+                            }
                             imported.push(media);
                         }
                         Err(error) => failures.push(error),
