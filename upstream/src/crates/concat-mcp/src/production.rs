@@ -1031,19 +1031,21 @@ pub(crate) fn mask_geometry(args:&Value)->Result<Value,ApiError>{
         }
         Ok(value)
     };
-    let source_width=f64::from(dimension("sourceWidth",1,32768)?);
-    let source_height=f64::from(dimension("sourceHeight",1,32768)?);
-    let canvas_width=f64::from(dimension("canvasWidth",16,8192)?);
-    let canvas_height=f64::from(dimension("canvasHeight",16,8192)?);
-    let crop_left=number("cropLeft",0.0,0.0,0.9)?;
-    let crop_top=number("cropTop",0.0,0.0,0.9)?;
-    let crop_right=number("cropRight",0.0,0.0,0.9)?;
-    let crop_bottom=number("cropBottom",0.0,0.0,0.9)?;
-    let scale_x=number("effectiveScaleX",1.0,0.005,640.0)?;
-    let scale_y=number("effectiveScaleY",1.0,0.005,640.0)?;
-    let rotation=number("clipRotationDegrees",0.0,-360000.0,360000.0)?;
-    let canvas_offset_x=number("canvasOffsetXPx",0.0,-1000000.0,1000000.0)?;
-    let canvas_offset_y=number("canvasOffsetYPx",0.0,-1000000.0,1000000.0)?;
+    // The render geometry uses f32 throughout. Mirror its conversion and
+    // rounding so offsets at pixel boundaries agree with the compositor.
+    let source_width=dimension("sourceWidth",1,32768)? as f32;
+    let source_height=dimension("sourceHeight",1,32768)? as f32;
+    let canvas_width=dimension("canvasWidth",16,8192)? as f32;
+    let canvas_height=dimension("canvasHeight",16,8192)? as f32;
+    let crop_left=number("cropLeft",0.0,0.0,0.9)? as f32;
+    let crop_top=number("cropTop",0.0,0.0,0.9)? as f32;
+    let crop_right=number("cropRight",0.0,0.0,0.9)? as f32;
+    let crop_bottom=number("cropBottom",0.0,0.0,0.9)? as f32;
+    let scale_x=number("effectiveScaleX",1.0,0.005,640.0)? as f32;
+    let scale_y=number("effectiveScaleY",1.0,0.005,640.0)? as f32;
+    let rotation=number("clipRotationDegrees",0.0,-360000.0,360000.0)? as f32;
+    let canvas_offset_x=number("canvasOffsetXPx",0.0,-1000000.0,1000000.0)? as f32;
+    let canvas_offset_y=number("canvasOffsetYPx",0.0,-1000000.0,1000000.0)? as f32;
 
     // Keep this in step with concat_render::plan::Crop::rect: each edge is
     // clamped independently, while the remaining rectangle is at least 10%.
@@ -1661,7 +1663,7 @@ mod mask_geometry_tests {
 
     #[test]
     fn full_reveal_is_aspect_independent_for_portrait_landscape_and_wide_sources() {
-        for (source_width,source_height) in [(1080,1920),(1920,1080),(4096,1024)] {
+        for (source_width,source_height) in [(1080,1920),(1920,1080),(4096,1024),(8192,512)] {
             let result=mask_geometry(&json!({
                 "sourceWidth":source_width,"sourceHeight":source_height,
                 "canvasWidth":1920,"canvasHeight":1080
