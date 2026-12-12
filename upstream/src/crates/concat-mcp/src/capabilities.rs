@@ -72,24 +72,16 @@ pub const CATALOGUE_FAMILIES: &[&str] = &[
 ];
 
 const NO_TARGETS: &[&str] = &[];
-const PROJECT: &[&str] = NO_TARGETS;
 const PROJECT_COMPOUND: &[&str] = &["compound"];
-const PRESET: &[&str] = NO_TARGETS;
-const EDITOR: &[&str] = NO_TARGETS;
-const CONTRACT: &[&str] = NO_TARGETS;
-const ASSET: &[&str] = NO_TARGETS;
 const IMAGE: &[&str] = &["image"];
 const IMAGE_VIDEO: &[&str] = &["image", "video"];
 const VISUAL_COMPOUND: &[&str] = &["image", "video", "compound"];
 const VISUAL_TYPES: &[&str] = &["image", "video", "text", "shape"];
 const AUDIO_TEXT: &[&str] = &["audio", "text"];
-const AUDIO_VIDEO: &[&str] = &["audio", "video"];
 const AUDIO_VISUAL: &[&str] = &["audio", "image", "video"];
-const AUDIO_ASSET: &[&str] = NO_TARGETS;
 const TEXT_VISUAL: &[&str] = &["text", "image", "video"];
 const OVERLAY_TYPES: &[&str] = &["image", "video", "text", "shape", "compound"];
 const ALL_CLIP_TYPES: &[&str] = &["image", "video", "text", "audio", "shape", "compound"];
-const PROJECT_MEDIA: &[&str] = NO_TARGETS;
 
 #[derive(Clone, Copy)]
 struct Policy {
@@ -114,6 +106,10 @@ macro_rules! policy {
             gpu_compatibility: $gpu,
         }
     };
+}
+
+fn gpu_verification_status(compatibility: &str) -> &'static str {
+    if compatibility.starts_with("not_applicable") { "not_applicable" } else { "not_verified" }
 }
 
 fn policy(name: &str) -> Option<Policy> {
@@ -508,7 +504,7 @@ fn operation_policy(action: &str) -> Option<BatchOperationPolicy> {
             &["Destination track must be visible and unlocked.", "Layer duration and position must be valid for the active timeline."]),
         "sfx_add" => operation_policy!(false, &["audio"],
             "Creates one audio clip from an imported mediaId on an explicit audio track at the requested start/gain.",
-            "timeline_and_audio_asset_preview", "native_project_export_pipeline", "not_applicable_audio_timing_operation",
+            "timeline_readback_only_audio_playback_preview_not_exposed_by_batch_edit", "native_project_export_pipeline", "not_applicable_audio_timing_operation",
             &["mediaId must identify an imported audio asset.", "trackId must identify a visible unlocked audio track.", "start is timeline seconds; volume is linear gain."]),
         "bulk_color" => operation_policy!(true, VISUAL_COMPOUND,
             "Explicit original image/video clip IDs or target filter; compoundGroupId enables isolated child-scope edits.",
@@ -765,11 +761,7 @@ impl Entry {
     fn report(&self, mode: &str) -> Value {
         let revision = self.revision_requirements();
         let parameters = self.parameter_contract();
-        let gpu_verification = if self.policy.gpu_compatibility == "not_applicable" {
-            "not_applicable"
-        } else {
-            "not_verified"
-        };
+        let gpu_verification = gpu_verification_status(self.policy.gpu_compatibility);
         json!({
             "name": self.name,
             "title": self.title,
@@ -786,7 +778,7 @@ impl Entry {
                 "projectAccess": if self.read_only { "read_only" } else { "write" },
                 "liveEditGrantRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"live"),
                 "headlessAuthorizedRootsRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"headless"),
-                "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "visible_and_unlocked_required" } else { "not_applicable_or_operation_specific" },
+                "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" },
                 "explicitConfirmationFields": revision["confirmationFields"]
             },
             "acceptedModes": self.accepted_modes(),
@@ -824,7 +816,7 @@ impl Entry {
                 "projectAccess": if self.read_only { "read_only" } else { "write" },
                 "liveEditGrantRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"live"),
                 "headlessAuthorizedRootsRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"headless"),
-                "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "visible_and_unlocked_required" } else { "not_applicable_or_operation_specific" }
+                "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "required_when_timeline_targets_are_mutated" } else { "not_applicable_or_operation_specific" }
             },
             "parameters": self.parameter_contract()["parameters"],
             "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
@@ -837,7 +829,7 @@ impl Entry {
             "previewSupport": self.policy.preview_support,
             "exportSupport": self.policy.export_support,
             "gpuCompatibility": self.policy.gpu_compatibility,
-            "gpuVerification": if self.policy.gpu_compatibility == "not_applicable" { "not_applicable" } else { "not_verified" },
+            "gpuVerification": gpu_verification_status(self.policy.gpu_compatibility),
             "gpuVerified": false
         })
     }
@@ -1116,7 +1108,7 @@ pub fn catalogue_family_report(mode: &str, family: &str) -> Value {
         _ => ("unsupported_family", "not_applicable", "not_applicable")
     };
     let supported = supports_catalogue_family(mode, family);
-    let gpu_verification = if gpu == "not_applicable" { "not_applicable" } else { "not_verified" };
+    let gpu_verification = gpu_verification_status(gpu);
     json!({
         "family": family,
         "supported": supported,
@@ -1148,8 +1140,9 @@ pub fn decorate_editing_capabilities(out: &mut Value, mode: &str) {
         "tool": "batch_edit",
         "supportedModes": LIVE_HEADLESS,
         "actions": supported_batch_actions(mode),
-        "expectedRevision": "required for stable IDs and every Headless batch",
-        "headlessCommit": "dryRun followed by expectedCandidateRevision",
+        "expectedRevision": "Headless: every dry-run and commit. Live: stable batch/operation IDs, minimumFontSizePx, compound parent/scoped commits and GPU-preflight-gated commits.",
+        "expectedCandidateRevision": "Headless: every commit after a successful dry-run. Live: compound parent/scoped and GPU-preflight-gated commits.",
+        "dryRun": "Headless commits require a successful dry-run; Live parent/scoped and GPU-preflight-gated commits require candidate binding.",
         "liveUndo": "one undo step for a successful batch"
     });
     out["gpu"] = report["gpu"].clone();
@@ -1204,7 +1197,7 @@ mod tests {
         let report = registry().report("live");
         for tool in report["tools"].as_array().into_iter().flatten() {
             assert_eq!(tool["gpuVerified"], false);
-            if tool["gpuCompatibility"] != "not_applicable" {
+            if !tool["gpuCompatibility"].as_str().unwrap_or("").starts_with("not_applicable") {
                 assert_eq!(tool["gpuVerification"], "not_verified");
             }
         }
@@ -1275,6 +1268,33 @@ mod tests {
             let headless = catalogue_family_report("headless", family);
             assert_eq!(headless["supported"], true, "missing Headless family {family}");
         }
+    }
+
+
+    #[test]
+    fn library_only_overlay_presets_do_not_claim_a_gpu_render_verification_path() {
+        let report = registry().entry("overlay_preset_library").unwrap().report("live");
+        assert_eq!(report["gpuVerification"], "not_applicable");
+        assert_eq!(report["previewSupport"], "not_applicable_library_only");
+        assert_eq!(report["exportSupport"], "not_applicable_library_only");
+    }
+
+    #[test]
+    fn batch_operation_contract_exposes_units_from_the_actual_schema() {
+        let schema = crate::production::schema("batch_edit");
+        let report = collect_batch_operation_capabilities(&schema);
+        let transition = report["bulk_transition"]["parameters"].as_array().unwrap();
+        let duration = transition.iter().find(|p| p["name"] == "duration").unwrap();
+        assert_eq!(duration["unit"], "seconds");
+        let adjustment = report["bulk_adjustment"]["parameters"].as_array().unwrap();
+        let at = adjustment.iter().find(|p| p["name"] == "at").unwrap();
+        assert_eq!(at["unit"], "normalized_clip_progress_0_to_1");
+    }
+
+    #[test]
+    fn window_mode_read_only_planning_is_reported_separately_from_mutation() {
+        assert!(registry().entry("text_placement_plan").unwrap().supported_directly("window"));
+        assert!(!registry().entry("batch_edit").unwrap().supported_directly("window"));
     }
 
 }
