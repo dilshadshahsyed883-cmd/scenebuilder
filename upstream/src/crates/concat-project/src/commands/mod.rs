@@ -642,7 +642,19 @@ pub enum Command {
         linked_audio: bool,
     },
     /// Probe/import a replacement source and update the slot atomically, retaining one Undo.
-    ReplaceMediaFromFile { clip_id:String, item:NewMedia, use_source_duration:bool, keep_edits:bool, tracks:Vec<String>, locked_tracks:Vec<String>, #[serde(default)] linked_audio:bool },
+    ReplaceMediaFromFile {
+        clip_id: String,
+        item: NewMedia,
+        use_source_duration: bool,
+        keep_edits: bool,
+        tracks: Vec<String>,
+        locked_tracks: Vec<String>,
+        #[serde(default)]
+        linked_audio: bool,
+        /// Host-generated facts only; never accepted from serialized commands.
+        #[serde(skip)]
+        provenance: Option<MediaProvenance>,
+    },
     /// Replaces a visual source, optionally resizing its slot and rippling the explicit scope.
     ReplaceMediaInSlot {
         clip_id: String, media_id: String, use_source_duration: bool, keep_edits: bool,
