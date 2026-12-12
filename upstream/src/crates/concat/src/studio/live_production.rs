@@ -21,6 +21,24 @@ fn receipt_key(project_path: &str, id: &str) -> String {
 /// JSON object keys are serialized in a stable order by serde_json's map.
 /// Excluding the revision allows a committed request to be retried with its
 /// original stable ID after the project has advanced to the receipt revision.
+fn canonical_json(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => {
+            let mut sorted = std::collections::BTreeMap::new();
+            for (key, value) in fields {
+                sorted.insert(key.clone(), canonical_json(value));
+            }
+            let mut canonical = serde_json::Map::new();
+            for (key, value) in sorted {
+                canonical.insert(key, value);
+            }
+            Value::Object(canonical)
+        }
+        Value::Array(values) => Value::Array(values.iter().map(canonical_json).collect()),
+        _ => value.clone(),
+    }
+}
+
 fn payload_fingerprint(value: &Value, excluded_fields: &[&str]) -> Result<String, ApiError> {
     let mut payload = value.clone();
     if let Some(fields) = payload.as_object_mut() {
@@ -28,7 +46,8 @@ fn payload_fingerprint(value: &Value, excluded_fields: &[&str]) -> Result<String
             fields.remove(*field);
         }
     }
-    let bytes = serde_json::to_vec(&payload).map_err(|error| ApiError::failed(error.to_string()))?;
+    let canonical = canonical_json(&payload);
+    let bytes = serde_json::to_vec(&canonical).map_err(|error| ApiError::failed(error.to_string()))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -109,7 +128,6 @@ fn rollback_batch_error(
 ) -> ApiError {
     let mut rows = Vec::with_capacity(operations.len());
     let mut safe_to_retry = Vec::new();
-    let mut refused_count = 0usize;
 
     for index in 0..operations.len() {
         if let Some(receipt) = replayed[index].as_ref() {
@@ -117,7 +135,6 @@ fn rollback_batch_error(
             row["safeToRetry"] = serde_json::json!(false);
             rows.push(row);
         } else if failed_operation == Some(index) {
-            refused_count += 1;
             rows.push(serde_json::json!({
                 "operationId":operation_ids[index],
                 "action":operations[index]["action"],
@@ -619,12 +636,9 @@ impl Studio {
         concat_api::native_production::NativeEditor::live_native_commands(self,spec)
     }
 
-    /// A bounded transaction of the native scoped visual tools. The GUI
-    /// event loop owns the session for the entire call; no intermediate
-    /// save, preview, or history step is published.
-    /// A bounded transaction of native scoped visual tools. Stable batch and
-    /// operation receipts make retries idempotent while the project remains at
-    /// the exact revision produced by the original commit.
+    /// A bounded GUI-thread transaction with stable batch and operation
+    /// receipts. Retries are idempotent while the project remains at the
+    /// exact revision produced by the original commit.
     fn live_batch(&mut self, spec: &Value) -> Result<Reply, ApiError> {
         let fields = spec.as_object().ok_or_else(|| invalid("Expected batch object"))?;
         if fields.keys().any(|key| !matches!(key.as_str(),
@@ -1789,6 +1803,16 @@ mod batch_retry_receipt_tests {
         assert_eq!(
             payload_fingerprint(&first, &["batchId", "expectedRevision"]).unwrap(),
             payload_fingerprint(&retry, &["batchId", "expectedRevision"]).unwrap()
+        );
+        let reordered = serde_json::json!({
+            "operations":[{"volume":0.8,"mode":"gain","operationId":"audio-1","action":"bulk_audio"}],
+            "expectedRevision":"another-revision",
+            "batchId":"different-batch",
+            "action":"batch_edit"
+        });
+        assert_eq!(
+            payload_fingerprint(&first, &["batchId", "expectedRevision"]).unwrap(),
+            payload_fingerprint(&reordered, &["batchId", "expectedRevision"]).unwrap()
         );
         let changed = serde_json::json!({
             "action":"batch_edit",
