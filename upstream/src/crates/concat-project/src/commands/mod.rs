@@ -824,6 +824,24 @@ pub enum Command {
         /// Which properties change, and to what.
         patch: ClipPatch,
     },
+    /// Sets or removes a shape mask while making the incoming-transition
+    /// interaction explicit. Combining adds mask-opacity reveal keys without
+    /// replacing any existing transition or unrelated keyframes.
+    SetClipMask {
+        /// The clip to mask.
+        clip_id: String,
+        /// A ClipMask object, or null to remove the mask.
+        mask: serde_json::Value,
+        /// Required when the clip already has an incoming transition.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transition_behavior: Option<crate::model::MaskTransitionBehavior>,
+        /// Normalized clip progress where the combined reveal starts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entrance_start_at: Option<f64>,
+        /// Normalized clip progress where the combined reveal completes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entrance_end_at: Option<f64>,
+    },
     /// Changes playback rate while holding the amount of source covered
     /// constant - the clip's timeline duration is what stretches, which is
     /// what makes this a speed change rather than a trim.
