@@ -2051,6 +2051,8 @@ export component MediaPane inherits Rectangle {
     /// its pick and the answer comes back here, so the editor can narrow
     /// the bin itself - to all its media, for a file it just made.
     in property <MediaFilter> filter: MediaFilter.all;
+    /// Search across media names, original source paths and provenance facts.
+    in property <string> media-query;
     /// See Editor.media-jump-token: turn to the Media page.
     in property <int> jump-token;
     changed jump-token => { root.tab = 0; }
@@ -2085,6 +2087,7 @@ export component MediaPane inherits Rectangle {
 
     callback import-media();
     callback filter-changed(filter: MediaFilter);
+    callback search-changed(query: string);
     /// The sort dropdown beside the import button picked a new order.
     callback sort-changed(index: int);
     /// A press on the bin's floor; see Editor.blur.
@@ -2981,7 +2984,15 @@ export component MediaPane inherits Rectangle {
                         busy: root.importing;
                         clicked => { root.import-media(); }
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                    SearchField {
+                        horizontal-stretch: 1;
+                        height: Theme.h;
+                        text: root.media-query;
+                        placeholder: "Search name, source, capture time or SHA-256";
+                        edited(text) => { root.search-changed(text); }
+                        property <string> held: root.media-query;
+                        changed held => { self.text = self.held; }
+                    }
                     // Sort, and sort only: narrowing the bin by kind is the
                     // sidebar's, where each kind carries its count and the
                     // current one stays lit. A second control saying the same
@@ -3072,7 +3083,9 @@ export component MediaPane inherits Rectangle {
 
                 if root.tab == 0 && !root.media-audio-view && root.items.length == 0: Empty {
                     glyph: Glyph.import;
-                    text: root.filter == MediaFilter.speech
+                    text: !root.media-query.is-empty
+                        ? "No media matches your search."
+                        : root.filter == MediaFilter.speech
                         ? I18n.t("mediaPane.nothingReadAloudYet")
                         : root.filter == MediaFilter.processed
                         ? I18n.t("mediaPane.nothingRenderedYetRight")
