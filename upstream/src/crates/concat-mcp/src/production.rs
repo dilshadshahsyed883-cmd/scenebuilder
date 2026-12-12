@@ -1140,7 +1140,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         json!({
             "clipId":clip.id,"trackId":clip.track_id,"trackOrderIndex":track_index,
             "kind":clip.kind,"mediaId":if clip.media_id.is_empty(){Value::Null}else{json!(clip.media_id)},
-            "name":clip.name,"start":clip.start,"end":clip.start+clip.duration,
+            "name":clip.name,"start":clip.start,"end":clip.start+clip.duration,"evaluatedAt":at,
             "effectiveOpacityAtTime":opacity,
             "opacityScope":"clip-level opacity after keyframes; per-pixel alpha also depends on source alpha, mask coverage and transition shading",
             "blendMode":blend,"mask":mask,"maskOpacityAtTime":mask_opacity,
