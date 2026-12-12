@@ -3304,7 +3304,7 @@ impl Studio {
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
         match request {
             Request::LiveBulk { spec, .. } => self.live_production(spec),
-            Request::MediaImport { file, copy_to_project, .. } => {
+            Request::MediaImport { file, copy_to_project, provenance, .. } => {
                 let project_path = self.session.as_ref()
                     .ok_or_else(|| ApiError::new(ErrorCode::NotOpen, "Project closed"))?
                     .path().to_owned();
@@ -3327,11 +3327,11 @@ impl Studio {
                 let cleanup_copy = |path: &Path| {
                     let _ = std::fs::remove_file(path);
                 };
-                let (import_path, created) = if copy_to_project {
+                let (import_path, created, content_sha256) = if copy_to_project {
                     let copied = concat_host::media::copy_to_project(&project_root, source_text).map_err(refusal)?;
-                    (copied.path, copied.created_file)
+                    (copied.path, copied.created_file, Some(copied.sha256))
                 } else {
-                    (Path::new(source_text).to_path_buf(), false)
+                    (Path::new(source_text).to_path_buf(), false, None)
                 };
                 let import_size = match std::fs::metadata(&import_path) {
                     Ok(metadata) => metadata.len(),
@@ -3363,7 +3363,24 @@ impl Studio {
                 } else { source };
                 let mut item = summary.to_new_media();
                 item.name = display_name;
-                let result = self.apply_result(Command::AddMedia { item });
+                let digest = match content_sha256 {
+                    Some(digest) => digest,
+                    None => match concat_host::media::sha256_file(&source_path) {
+                        Ok(digest) => digest,
+                        Err(error) => {
+                            if created { cleanup_copy(&import_path); }
+                            return Err(refusal(error));
+                        }
+                    },
+                };
+                let provenance = match concat_host::media::make_provenance(&source_path, &digest, provenance) {
+                    Ok(provenance) => provenance,
+                    Err(error) => {
+                        if created { cleanup_copy(&import_path); }
+                        return Err(refusal(error));
+                    }
+                };
+                let result = self.apply_result(Command::AddMediaWithProvenance { item, provenance });
                 if result.is_err() && created { cleanup_copy(&import_path); }
                 result.map(|view| Reply::View(Box::new(view))).map_err(refusal)
             }
