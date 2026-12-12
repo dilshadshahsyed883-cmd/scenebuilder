@@ -429,7 +429,9 @@ fn collect(folder: &Path) -> Result<Vec<PathBuf>, String> {
             let ty = entry.file_type().map_err(|e| e.to_string())?;
             if ty.is_symlink() { continue; }
             if ty.is_dir() {
-                if !entry.file_name().to_string_lossy().eq_ignore_ascii_case("used")
+                let name=entry.file_name();
+                if !name.to_string_lossy().eq_ignore_ascii_case("used")
+                    && !name.to_string_lossy().eq_ignore_ascii_case("Supporting clips")
                     && !is_project_intro_path(&entry.path()) {
                     todo.push(entry.path());
                 }
@@ -2552,15 +2554,20 @@ mod tests {
     #[test]
     fn archived_compatibility_paths_leave_inventory_without_reprobing_remaining_files() {
         let root=std::env::temp_dir().join(format!("c-builder-archive-cache-{}",random_seed()));
-        let library=root.join("library");let outputs=root.join("projects");fs::create_dir_all(&library).unwrap();fs::create_dir(&outputs).unwrap();
-        let library=library.canonicalize().unwrap();let voice=root.join("narration.wav");fs::write(&voice,b"voice").unwrap();
+        let library=root.join("library");let outputs=root.join("projects");let clips=library.join("Clips");
+        let supporting=library.join("Supporting clips");fs::create_dir_all(&clips).unwrap();fs::create_dir(&supporting).unwrap();fs::create_dir(&outputs).unwrap();
+        let library=library.canonicalize().unwrap();let clips=library.join("Clips");let voice=root.join("narration.wav");fs::write(&voice,b"voice").unwrap();
+        let supporting_file=supporting.join("not-main.jpg");fs::write(&supporting_file,b"supporting").unwrap();
         let mut cache=Cache::default();let mut sources=Vec::new();
-        for index in 0..2 {let path=library.join(format!("Eala {index}.jpg"));fs::write(&path,format!("source {index}")).unwrap();
+        for index in 0..2 {let path=clips.join(format!("Eala {index}.jpg"));fs::write(&path,format!("source {index}")).unwrap();
             let mut asset=image("fixture");let m=fs::metadata(&path).unwrap();asset.path=path.to_string_lossy().into_owned();asset.size=m.len();asset.modified_ns=stamp(&m);cache.entries.insert(asset.path.clone(),asset.clone());sources.push(asset);}
         let cache_path=root.join("cache.json");save_cache(&cache_path,&cache).unwrap();
         let shots=vec![Shot{asset:sources[0].clone(),start_us:0,duration_us:1_000_000,trim_us:0}];
         let project=write_native(&shots,&voice,1.0,&outputs,"Story").unwrap();
         crate::c_builder_used::relocate_used(&library,&project,&[PathBuf::from(&sources[0].path)]).unwrap();
+        let collected=collect(&library).unwrap();
+        assert!(!collected.contains(&supporting_file));
+        assert!(!collected.iter().any(|path|path.starts_with(clips.join("used"))));
         let report=scan(&library,&cache_path,|_,_|{}).unwrap();assert_eq!(report.assets.len(),1);assert_eq!(report.probed,0);assert_eq!(report.reused,1);
         assert_eq!(report.assets[0].path,sources[1].path);assert!(!Path::new(&sources[0].path).exists());
         fs::remove_dir_all(root).unwrap();

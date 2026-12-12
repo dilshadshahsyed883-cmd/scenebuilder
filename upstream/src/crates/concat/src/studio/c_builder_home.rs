@@ -41,6 +41,7 @@ pub struct PendingUsed {
     pub project:std::path::PathBuf,
     pub sources:Vec<std::path::PathBuf>,
     pub cache:std::path::PathBuf,
+    pub supporting:Option<(std::path::PathBuf,Vec<std::path::PathBuf>)>,
     pub intro:Option<(std::path::PathBuf,Vec<std::path::PathBuf>,std::path::PathBuf)>,
 }
 impl Studio {
@@ -62,6 +63,9 @@ impl Studio {
             Err(error) => self.notify(&format!("Project saved; recent history update failed: {error}"), true),
         }
         self.refresh_home_projects();
+        let refresh_package_root=if finish.result.is_ok()&&pending.supporting.is_some(){
+            self.c_builder.project_package.as_ref().and_then(|package|package.root.clone())
+        }else{None};
         if let Some(scan)=finish.intro_refresh {self.c_builder.apply_intro_report(scan);}
         match finish.result {
             Ok(report)=>{
@@ -78,7 +82,7 @@ impl Studio {
                 // full rescan. Refresh shared rules before rebuilding automatic matches.
                 self.refresh_c_builder_learned_rules();
                 self.c_builder.invalidate_narration_matching();
-                let mut base_status=format!("{} media ready in used/ ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
+                let mut base_status=format!("{} media archived in their library used/ folders ({} archived now, {} already completed); {} remaining; 0 archival failures. {} compatibility links created.{}",
                     report.entries.len()+report.already_archived,report.entries.len(),report.already_archived,self.c_builder.assets.len(),report.compatibility_links,
                     finish.cache_warning.map(|e|format!(" Cache warning: {e}")).unwrap_or_default());
                 if let Some(analysis)=self.c_builder.narration_analysis.clone().filter(|_|!self.c_builder.assets.is_empty()) {
@@ -109,6 +113,9 @@ impl Studio {
                             studio.c_builder.generation_step=3;
                             studio.c_builder.status=format!("{base_status}{match_status}");
                             studio.notify("C Builder project and used media verified. Open in Editor when ready.",false);
+                            if let Some(root)=refresh_package_root.clone(){
+                                crate::c_builder_load_input_with_mode(studio,root,true,false);
+                            }
                         }
                     );
                     return;
@@ -120,14 +127,19 @@ impl Studio {
                 self.c_builder.generation_step=3;
                 self.c_builder.status=base_status;
                 self.notify("C Builder project and used media verified. Open in Editor when ready.",false);
+                if let Some(root)=refresh_package_root{
+                    crate::c_builder_load_input_with_mode(self,root,true,false);
+                }
             }
             Err(error)=>{
                 let cancelled=error.to_ascii_lowercase().contains("cancelled");
                 self.c_builder.generation_stage=(if cancelled {"cancelled"} else {"failed"}).into();
                 let pending_count=pending.sources.len()
+                    +pending.supporting.as_ref().map_or(0,|(_,sources)|sources.len())
                     +pending.intro.as_ref().map_or(0,|(_,sources,_)|sources.len());
                 self.c_builder.status=format!("Project retained at {}. Used-media completion is not confirmed; {} cached media entries; {} sources require retry or recovery. {error}",pending.project.display(),self.c_builder.assets.len(),pending_count);
                 let has_pending_sources=!pending.sources.is_empty()
+                    ||pending.supporting.as_ref().is_some_and(|(_,sources)|!sources.is_empty())
                     ||pending.intro.as_ref().is_some_and(|(_,sources,_)|!sources.is_empty());
                 self.cb_pending_used=if cancelled&&!has_pending_sources{None}else{Some(pending)};
                 self.notify(&error,true);
@@ -143,7 +155,8 @@ impl Studio {
         self.c_builder.generation_step=2;
         self.c_builder.status="Retrying used-media transaction and refreshing inventory...".into();
         let work=pending.clone();
-        crate::host::spawn(move||crate::c_builder_used::finish_all_libraries(&work.library,&work.project,&work.sources,&work.cache,work.intro.as_ref(),&cancel),
+        crate::host::spawn(move||crate::c_builder_used::finish_all_libraries_with_supporting(
+            &work.library,&work.project,&work.sources,&work.cache,work.supporting.as_ref(),work.intro.as_ref(),&cancel),
             move|studio,_,_,result|studio.builder_archive_finished(pending,result));
     }
 }

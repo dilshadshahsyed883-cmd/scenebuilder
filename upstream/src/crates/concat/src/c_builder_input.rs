@@ -260,6 +260,60 @@ pub fn resolve_v2(
     folder: Option<&Path>,
     assets: &[Asset],
 ) -> Result<Vec<ResolvedSupportingClip>, String> {
+    let (Some(folder),Some(media_rows),Some(clip_rows),Some(scene_rows))=(
+        folder,
+        value.get("media").and_then(Value::as_array),
+        value.get("clips").and_then(Value::as_array),
+        value.get("scenes").and_then(Value::as_array),
+    ) else {
+        return resolve_v2_unfiltered(value,narration_duration,folder,assets);
+    };
+    if !folder.is_dir() {
+        return resolve_v2_unfiltered(value,narration_duration,Some(folder),assets);
+    }
+    let archive_root=crate::c_builder_used::supporting_archive_root(folder);
+    let archived=crate::c_builder_used::archived_sources(&archive_root)?;
+    let mut archived_ids=BTreeSet::new();
+    for row in media_rows {
+        let (Some(id),Some(filename))=(row.get("id").and_then(Value::as_str),row.get("file").and_then(Value::as_str)) else {
+            return resolve_v2_unfiltered(value,narration_duration,Some(folder),assets);
+        };
+        if !safe_relative_media_path(filename) {
+            return resolve_v2_unfiltered(value,narration_duration,Some(folder),assets);
+        }
+        if crate::c_builder_used::archived_source_matches(&archived,&folder.join(filename)) {
+            archived_ids.insert(id.to_owned());
+        }
+    }
+    if archived_ids.is_empty() {
+        return resolve_v2_unfiltered(value,narration_duration,Some(folder),assets);
+    }
+    let mut filtered=value.clone();
+    filtered["media"]=Value::Array(media_rows.iter().filter(|row|
+        row.get("id").and_then(Value::as_str).is_none_or(|id|!archived_ids.contains(id))
+    ).cloned().collect());
+    let active_clips=clip_rows.iter().filter(|clip|
+        clip.get("mediaId").and_then(Value::as_str).is_none_or(|id|!archived_ids.contains(id))
+    ).cloned().collect::<Vec<_>>();
+    let active_clip_ids=active_clips.iter().filter_map(|clip|clip.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect::<BTreeSet<_>>();
+    filtered["clips"]=Value::Array(active_clips);
+    filtered["scenes"]=Value::Array(scene_rows.iter().map(|scene|{
+        let mut scene=scene.clone();
+        if let Some(ids)=scene.get_mut("clipIds").and_then(Value::as_array_mut){
+            ids.retain(|id|id.as_str().is_some_and(|id|active_clip_ids.contains(id)));
+        }
+        scene
+    }).collect());
+    resolve_v2_unfiltered(&filtered,narration_duration,Some(folder),assets)
+}
+
+fn resolve_v2_unfiltered(
+    value: &Value,
+    narration_duration: f64,
+    folder: Option<&Path>,
+    assets: &[Asset],
+) -> Result<Vec<ResolvedSupportingClip>, String> {
     if !narration_duration.is_finite() || narration_duration <= 0.0 || narration_duration > MAX_SECONDS {
         return Err("Narration duration is outside the supported range".into());
     }
