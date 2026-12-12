@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/main-full-verification.yml
+      - .github/workflows/concat-planned-source.yml
 permissions:
   contents: read
   actions: read
