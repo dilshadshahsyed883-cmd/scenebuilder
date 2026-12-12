@@ -476,35 +476,74 @@ pub(super) fn apply(
             clip_id,
             framing,
             at,
+            focal_x,
+            focal_y,
         } => {
-            let timeline = project.active();
-            let frame = (timeline.video.width, timeline.video.height);
-            let Some(media) = timeline
-                .clip(&clip_id)
-                .and_then(|clip| project.media_by_id(&clip.media_id))
-                .map(|item| (item.width, item.height))
-            else {
-                return Ok(Outcome::default());
+            if !at.is_finite() || !(0.0..=1.0).contains(&at) {
+                return Err(CommandError::UnsafeEdit { reason: "Fit/Fill key time must be between 0 and 1 of the clip".into() });
+            }
+            let (frame, clip_snapshot, media_width, media_height) = {
+                let timeline = project.active();
+                let frame = (timeline.video.width, timeline.video.height);
+                if frame.0 == 0 || frame.1 == 0 {
+                    return Err(CommandError::UnsafeEdit { reason: "Timeline dimensions are invalid; set a valid output size before framing media".into() });
+                }
+                let clip = timeline.clip(&clip_id).ok_or_else(||CommandError::UnsafeEdit {
+                    reason:"The framing target no longer exists; re-read the selected clips".into()
+                })?;
+                if !clip.kind.is_visual() {
+                    return Err(CommandError::UnsafeEdit { reason: "Fit/Fill only supports original image and video clips".into() });
+                }
+                let media = project.media_by_id(&clip.media_id).ok_or(CommandError::MediaGone)?;
+                let width = media.width.filter(|value|*value>0).ok_or_else(||CommandError::UnsafeEdit {
+                    reason:format!("Source width is missing or invalid for {}; re-probe or reimport the media",clip.name)
+                })?;
+                let height = media.height.filter(|value|*value>0).ok_or_else(||CommandError::UnsafeEdit {
+                    reason:format!("Source height is missing or invalid for {}; re-probe or reimport the media",clip.name)
+                })?;
+                (frame,clip.clone(),width,height)
             };
-            let Some(clip) = project.active_mut().clip_mut(&clip_id) else {
-                return Ok(Outcome::default());
+            let media=(Some(media_width),Some(media_height));
+            let scale=clip_snapshot.framing_scale(framing,media,frame,at).ok_or_else(||CommandError::UnsafeEdit {
+                reason:"The source dimensions or crop geometry cannot be framed safely".into()
+            })?;
+            let has_focal=focal_x.is_some()||focal_y.is_some();
+            let (offset_x,offset_y)=if has_focal {
+                if crate::canvas_viewport::Viewport::of(&clip_snapshot).is_some() {
+                    return Err(CommandError::UnsafeEdit { reason:"Canvas viewport focal framing is not supported yet; clear the viewport or use its native foreground controls".into() });
+                }
+                let focal=(focal_x.unwrap_or(0.5),focal_y.unwrap_or(0.5));
+                if !focal.0.is_finite()||!focal.1.is_finite()
+                    ||!(0.0..=1.0).contains(&focal.0)||!(0.0..=1.0).contains(&focal.1) {
+                    return Err(CommandError::UnsafeEdit { reason:"Focal coordinates must be fractions from 0 to 1 of the cropped picture".into() });
+                }
+                let crop=clip_snapshot.crop.unwrap_or_default().tidy();
+                let picture=(
+                    f64::from(media_width)*(1.0-crop.left-crop.right),
+                    f64::from(media_height)*(1.0-crop.top-crop.bottom),
+                );
+                let rotation=clip_snapshot.value_at(KeyProperty::Rotation,at);
+                let (x,y)=crate::model::framing_focal_offset(picture,frame,scale,rotation,focal)
+                    .ok_or_else(||CommandError::UnsafeEdit { reason:"The focal point cannot be resolved for this source geometry".into() })?;
+                if x.abs()>crate::model::ranges::MAX_OFFSET||y.abs()>crate::model::ranges::MAX_OFFSET {
+                    return Err(CommandError::UnsafeEdit { reason:"That focal point would move the picture beyond the native ±3-frame offset range; choose a nearer point".into() });
+                }
+                (x,y)
+            } else {
+                (0.0,0.0)
             };
-            let at = at.clamp(0.0, 1.0);
-            let Some(scale) = clip.framing_scale(framing, media, frame, at) else {
-                return Ok(Outcome::default());
-            };
-            let before = clip.clone();
-            clip.write_at(KeyProperty::Scale, scale, at);
-            clip.write_at(KeyProperty::OffsetX, 0.0, at);
-            clip.write_at(KeyProperty::OffsetY, 0.0, at);
+            let clip=project.active_mut().clip_mut(&clip_id).ok_or_else(||CommandError::UnsafeEdit {
+                reason:"The framing target disappeared before the edit could be applied".into()
+            })?;
+            let before=clip.clone();
+            clip.write_at(KeyProperty::Scale,scale,at);
+            clip.write_at(KeyProperty::OffsetX,offset_x,at);
+            clip.write_at(KeyProperty::OffsetY,offset_y,at);
             // A stretch is a picture pulled out of its shape, and neither a
             // fit nor a fill is: both are the picture as it was shot.
-            clip.stretch_x = 1.0;
-            clip.stretch_y = 1.0;
-            Ok(Outcome {
-                created_id: None,
-                applied: *clip != before,
-            })
+            clip.stretch_x=1.0;
+            clip.stretch_y=1.0;
+            Ok(Outcome { created_id:None, applied:*clip!=before })
         }
 
         _ => unreachable!("commands::apply routes only this module's commands here"),
