@@ -733,6 +733,7 @@ impl Api {
     /// then add the exact copied file to the media bin.
     pub fn import(&mut self, path: &str, file: &str, copy_to_project: bool) -> Result<EditorView, ApiError> {
         self.writable(path)?;
+        self.session(path)?;
         let source_path = std::path::Path::new(file).canonicalize()
             .map_err(|e| ApiError::failed(e.to_string()))?;
         let source_text = source_path.to_str()
@@ -1442,6 +1443,57 @@ mod tests {
             video: None,
         }));
         scratch.path().join(name).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn media_import_copy_to_project_survives_save_close_and_reopen() {
+        let (mut api, scratch, _) = api();
+        let path = project(&mut api, &scratch, "PortableMedia");
+        let source_root = tempfile::tempdir().expect("temporary source");
+        let source = source_root.path().join("screenshot.png");
+        let asset_id = concat_project::overlay_assets::builtin_catalog()
+            .expect("built-in overlay catalogue")
+            .into_iter().next().expect("at least one built-in PNG").id;
+        let bytes = concat_project::overlay_assets::builtin_png(&asset_id)
+            .expect("built-in PNG bytes");
+        std::fs::write(&source, bytes).expect("writes source screenshot");
+
+        let reply = ok(api.dispatch(Request::MediaImport {
+            path: path.clone(),
+            file: source.to_string_lossy().into_owned(),
+            copy_to_project: true,
+        }));
+        let _ = view(reply);
+        let saved_path = api.session(&path).expect("open project").document()["media"][0]["path"]
+            .as_str().expect("media path").to_owned();
+        assert!(saved_path.starts_with("media/"));
+        assert_eq!(std::fs::read(&source).expect("source is unchanged").as_slice(), bytes);
+
+        ok(api.dispatch(Request::ProjectClose { path: path.clone(), save: true }));
+        ok(api.dispatch(Request::ProjectOpen { path: path.clone() }));
+        assert_eq!(
+            api.session(&path).expect("reopened project").document()["media"][0]["path"].as_str(),
+            Some(saved_path.as_str())
+        );
+        assert!(std::path::Path::new(&path).join(&saved_path).is_file());
+    }
+
+    #[test]
+    fn media_import_does_not_copy_when_project_is_closed() {
+        let (mut api, scratch, _) = api();
+        let path = project(&mut api, &scratch, "ClosedPortableMedia");
+        ok(api.dispatch(Request::ProjectClose { path: path.clone(), save: true }));
+        let source_root = tempfile::tempdir().expect("temporary source");
+        let source = source_root.path().join("screenshot.png");
+        std::fs::write(&source, b"not probed because the project is closed").expect("writes source");
+
+        let error = err(api.dispatch(Request::MediaImport {
+            path: path.clone(),
+            file: source.to_string_lossy().into_owned(),
+            copy_to_project: true,
+        }));
+        assert_eq!(error.code, ErrorCode::NotOpen);
+        assert!(!std::path::Path::new(&path).join("media").exists());
     }
 
     #[test]
