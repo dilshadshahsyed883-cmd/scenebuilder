@@ -43,6 +43,12 @@ fn validate_mode_fields(action: &str, mode: &str, spec: &Value) -> Result<(), Ap
             || (!matches!(mode, "particle" | "apply") && spec.get("settings").is_some()),
         "bulk_canvas" => mode != "apply" && (spec.get("presetNumber").is_some() || spec.get("settings").is_some()),
         "bulk_adjustment" => !matches!(mode, "set" | "canvas") && spec.get("settings").is_some(),
+        "bulk_audio" => match mode {
+            "gain" => spec.get("keys").is_some() || spec.get("durationSeconds").is_some(),
+            "keyframes" => spec.get("volume").is_some() || spec.get("durationSeconds").is_some(),
+            "fade_in" | "fade_out" => spec.get("volume").is_some() || spec.get("keys").is_some(),
+            _ => true,
+        },
         _ => false,
     };
     if incompatible { return Err(invalid("Supplied fields are incompatible with the requested mode")); }
@@ -529,9 +535,14 @@ impl Studio {
             }
             if matches!(op["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
                 concat_mcp::production::validate_text_operation(op)?;
-                let targets=op["clipIds"].as_array().map_or(1,Vec::len);
+                let targets=op["clipIds"].as_array().map_or(if op.get("target").is_some(){concat_mcp::production::MAX_BULK_CLIPS}else{1},Vec::len);
                 let keys=op["keys"].as_array().map_or(0,Vec::len);
                 native_work=native_work.saturating_add(targets.saturating_mul(keys+2+if op["replaceMotion"]==true{5}else{0}));
+            }
+            if op["action"]=="bulk_audio" {
+                let targets=op["clipIds"].as_array().map_or(concat_mcp::production::MAX_BULK_CLIPS,Vec::len);
+                let keys=op["keys"].as_array().map_or(0,Vec::len);
+                native_work=native_work.saturating_add(targets.saturating_mul(keys.max(1)));
             }
             if op["action"]=="native_commands" {
                 concat_mcp::production::native_command_targets(&op["commands"])?;
@@ -596,12 +607,14 @@ impl Studio {
                     concat_api::native_production::NativeEditor::native_sfx_add(self,operation)
                 } else if operation["action"]=="bulk_color" {
                     self.live_color_operation(operation)
+                } else if operation["action"]=="bulk_audio" {
+                    concat_api::native_production::NativeEditor::live_audio_operation(self,operation)
                 } else if matches!(operation["action"].as_str(),Some("text_add"|"text_edit"|"text_remove"|"text_group")) {
                     self.live_text_operation(operation)
                 } else if operation.get("compoundGroupId").is_some() || native_replay_random(operation) {
                     if operation.get("compoundGroupId").is_some(){
                         let action=operation["action"].as_str().ok_or_else(||invalid("Missing action"))?;
-                        if !matches!(action,"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_adjustment"){return Err(invalid("Unsupported scoped bulk action"));}
+                        if !matches!(action,"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_adjustment"|"bulk_audio"){return Err(invalid("Unsupported scoped bulk action"));}
                         validate_mode_fields(action,operation["mode"].as_str().ok_or_else(||invalid("Missing mode"))?,operation)?;
                     }
                     let prefs=serde_json::json!({"favourites":&self.prefs.favourites,"physicsMotionFavourites":&self.prefs.physics_motion_favourites,"canvasPresetFavourites":&self.prefs.canvas_preset_favourites,"animationPresetSettings":&self.prefs.animation_preset_settings,"animationPresetDefaults":&self.prefs.animation_preset_defaults});
@@ -619,7 +632,7 @@ impl Studio {
                 // Match headless: only explicitly best-effort preset operations
                 // may skip a validated no-op. Native errors still abort the batch.
                 let optional_preset = spec["requireAll"] == false && matches!(operation["action"].as_str(),
-                    Some("bulk_canvas" | "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_adjustment"));
+                    Some("bulk_canvas" | "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_adjustment" | "bulk_audio"));
                 if (changed == 0 && !optional_preset) || (require_all && changed != requested) {
                     return Err(refused(&format!(
                         "Batch {} operation {} ({}) did not change the required targets; the atomic transaction was rolled back.",
@@ -911,8 +924,12 @@ impl Studio {
         };
         if fields.keys().any(|key| key != "expectedRevision" && !allowed.contains(&key.as_str())) { return Err(invalid("Unknown operation field")); }
         let before = serde_json::to_value(self.project()).map_err(|e| ApiError::failed(e.to_string()))?;
-        if let Some(expected) = spec.get("expectedRevision") {
-            let expected = expected.as_str().ok_or_else(|| invalid("expectedRevision must be a string"))?;
+        let revision_required=matches!(action,"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_canvas"|"bulk_adjustment");
+        let expected=spec.get("expectedRevision").and_then(Value::as_str);
+        if revision_required && expected.is_none() {
+            return Err(refused("expectedRevision is required for every Live bulk commit; inspect the current project before editing"));
+        }
+        if let Some(expected) = expected {
             if expected != concat_mcp::production::revision(&before) { return Err(refused("Project revision changed; inspect and plan again")); }
         }
         // Both explicit seconds and independent IN/OUT use the same native
@@ -1174,6 +1191,11 @@ mod production_report_tests {
         }
         assert!(validate_mode_fields("bulk_transition","random",&serde_json::json!({"duration":1.2})).is_ok());
         assert!(validate_mode_fields("bulk_canvas","apply",&serde_json::json!({"presetNumber":1,"settings":{"radius":0.02}})).is_ok());
+        assert!(validate_mode_fields("bulk_audio","gain",&serde_json::json!({"volume":1.5})).is_ok());
+        assert!(validate_mode_fields("bulk_audio","keyframes",&serde_json::json!({"keys":[{"at":0.0,"value":0.0}]})).is_ok());
+        assert!(validate_mode_fields("bulk_audio","fade_in",&serde_json::json!({"durationSeconds":0.4})).is_ok());
+        assert!(validate_mode_fields("bulk_audio","gain",&serde_json::json!({"volume":1.0,"keys":[{"at":0.0,"value":1.0}]})).is_err());
+        assert!(validate_mode_fields("bulk_audio","fade_out",&serde_json::json!({"durationSeconds":0.2,"volume":1.0})).is_err());
     }
 
     #[test]

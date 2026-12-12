@@ -33,7 +33,7 @@ pub const MAX_BATCH_NATIVE_COMMANDS: usize = 8192;
 
 /// Narrow allowlist, rather than arbitrary legacy edit_apply.
 fn native_commands_schema() -> Value {
-    let property=json!({"type":"string","enum":["scale","offsetX","offsetY","rotation","opacity"]});
+    let property=json!({"type":"string","enum":["scale","offsetX","offsetY","rotation","opacity","volume"]});
     let at=json!({"type":"number","minimum":0,"maximum":1});
     let clip=json!({"type":"string","minLength":1,"maxLength":128});
     let moves=json!({"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"clipId":clip,"trackId":clip,"start":{"type":"number","minimum":0}},"required":["clipId","trackId","start"],"additionalProperties":false}});
@@ -134,91 +134,59 @@ pub fn validate_pacing(op:&Value)->Result<(),ApiError>{
 }
 
 fn text_operation_schema()->Value {
-    let accent=json!({"type":["object","null"],"properties":{
-        "kind":{"type":"integer","minimum":0,"maximum":3},"color":{"type":"string"},
-        "width":{"type":"number","minimum":0.01,"maximum":1},"height":{"type":"number","minimum":0.002,"maximum":1},
-        "spacing":{"type":"number","minimum":0,"maximum":0.2},"offsetX":{"type":"number","minimum":-0.5,"maximum":0.5},
-        "offsetY":{"type":"number","minimum":-0.5,"maximum":0.5},"opacity":{"type":"number","minimum":0,"maximum":1},
-        "feather":{"type":"number","minimum":0,"maximum":1}},"additionalProperties":false});
-    let style=json!({"type":"object","minProperties":1,"properties":{
-        "decoration":accent,"backdrop":accent,"backgroundFit":{"type":"boolean"},
-        "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
-        "fontSize":{"type":"number","minimum":0.01,"maximum":1,"description":"Normalized cap height as a fraction of timeline height."},
-        "fontSizePx":{"type":"number","minimum":6,"maximum":16384,"description":"Absolute pixel cap height; mutually exclusive with fontSize, resolved against active timeline height, and must meet the native 0.005 frame-height minimum."},
-        "fontWeight":{"type":"number","minimum":100,"maximum":900},
-        "italic":{"type":"boolean"},"color":{"type":"string"},"align":{"enum":["left","center","right"]},
-        "opacity":{"type":"number","minimum":0,"maximum":1},"strokeWidth":{"type":"number","minimum":0,"maximum":1},
-        "strokeColor":{"type":"string"},"shadow":{"type":"boolean"},"background":{"type":"string"},
-        "backgroundRadius":{"type":"number","minimum":0,"maximum":1},
-        "backgroundPaddingX":{"type":"number","minimum":0,"maximum":1},"backgroundPaddingY":{"type":"number","minimum":0,"maximum":1},
-        "lineHeight":{"type":"number","minimum":0.5,"maximum":10},"tracking":{"type":"number","minimum":-1,"maximum":1},
-        "maxWidth":{"type":"number","minimum":0,"maximum":1},"maxHeight":{"type":"number","minimum":0,"maximum":1}
-    },"additionalProperties":false});
     let ids=json!({"type":"array","minItems":1,"maxItems":MAX_BULK_CLIPS,"items":{"type":"string","minLength":1,"maxLength":128}});
-    let transform=json!({"type":"object","minProperties":1,"properties":{
+    let style=json!({"type":"object","properties":{
+        "content":{"type":"string","minLength":1,"maxLength":4096},"fontFamily":{"type":"string","maxLength":256},
+        "fontSizePx":{"type":"number","minimum":1,"maximum":4096},"fontSize":{"type":"number","minimum":0.001,"maximum":4},
+        "fontWeight":{"type":"integer","minimum":100,"maximum":900},"color":{"type":"string","maxLength":64},
+        "align":{"type":"string","enum":["left","center","right"]},"lineHeight":{"type":"number","minimum":0.5,"maximum":3},
+        "letterSpacing":{"type":"number","minimum":-0.2,"maximum":1},"outline":{"type":"number","minimum":0,"maximum":0.2},
+        "shadow":{"type":"number","minimum":0,"maximum":1},"background":{"type":"string","maxLength":64},
+        "padding":{"type":"number","minimum":0,"maximum":1},"radius":{"type":"number","minimum":0,"maximum":1}
+    },"additionalProperties":false,"minProperties":1});
+    let transform=json!({"type":"object","properties":{
         "scale":{"type":"number","minimum":0.05,"maximum":8},"offsetX":{"type":"number","minimum":-3,"maximum":3},
-        "offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180}
-    },"additionalProperties":false});
-    let keys=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{
-        "property":{"enum":["scale","offsetX","offsetY","rotation","opacity"]},
+        "offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180},
+        "opacity":{"type":"number","minimum":0,"maximum":1}
+    },"additionalProperties":false,"minProperties":1});
+    let keys=json!({"type":"array","maxItems":2048,"items":{"type":"object","properties":{
+        "property":{"type":"string","enum":["scale","offsetX","offsetY","rotation","opacity"]},
         "at":{"type":"number","minimum":0,"maximum":1},"value":{"type":"number"},
         "ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}
     },"required":["property","at","value"],"additionalProperties":false}});
+    let target=json!({"type":"object","properties":{
+        "kind":{"type":"string","const":"text"},"trackId":{"type":"string","minLength":1,"maxLength":128},
+        "start":{"type":"number","minimum":0},"end":{"type":"number","minimum":0},
+        "selectedOnly":{"type":"boolean","const":true}
+    },"additionalProperties":false,"minProperties":1,
+        "description":"Shared target filter: authored text kind, visible/unlocked track, time overlap and optional GUI selection."});
+    let compound=json!({"type":"string","minLength":1,"maxLength":128,
+        "description":"Required when editing/removing a title inside a compound; scopes the operation to that parent's children. Text grouping inside compounds is refused."});
     json!({"oneOf":[
         {"type":"object","properties":{"action":{"const":"text_add"},"trackId":{"type":"string","minLength":1,"maxLength":128},
             "start":{"type":"number","minimum":0},"duration":{"type":"number","minimum":0.017,"maximum":14400},
             "style":style,"transform":transform,"keys":keys},"required":["action","trackId","start","duration","style"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"style":style,"transform":transform,"keys":keys,"replaceMotion":{"type":"boolean","description":"Explicitly replace existing title transform/opacity keyframes; default false."},"start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},"trackId":{"type":"string","minLength":1,"maxLength":128}},
-            "required":["action","clipIds"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids},"required":["action","clipIds"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"type":"string","const":"text_group"},"clipIds":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["action","clipIds"],"additionalProperties":false}
+        {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"target":target,"compoundGroupId":compound,
+            "style":style,"transform":transform,"keys":keys,"replaceMotion":{"type":"boolean","description":"Explicitly replace existing title transform/opacity keyframes; default false."},
+            "start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},
+            "trackId":{"type":"string","minLength":1,"maxLength":128}},
+            "required":["action"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids,"target":target,"compoundGroupId":compound},
+            "required":["action"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"type":"string","const":"text_group"},"clipIds":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":128}},"target":target},
+            "required":["action"],"additionalProperties":false}
     ]})
-}
-/// Bound the actual native work, including user-provided layer keyframes.
-pub fn overlay_operation_cost(op:&Value)->usize {
-    if op["action"]=="overlay_group"{
-        if op["mode"]!="parameters"{return 512;}
-        return op["parameters"].as_array().map_or(512,|rows|rows.iter().map(|row|{
-            if row["field"]=="motionStyle"{
-                let keys=row["value"].as_str().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).and_then(|value|value["keys"].as_array().map(Vec::len)).unwrap_or(0);
-                3usize.saturating_add(keys)
-            }else if row["field"]=="mediaId"{2}else{1}
-        }).fold(1usize,usize::saturating_add));
-    }
-    let parent_cost=std::iter::once(&op["parentStyle"]).chain(op["compoundHierarchy"].as_array().into_iter().flatten().map(|g|&g["style"])).map(|parent|parent["keys"].as_array().map_or(0,Vec::len)
-        .saturating_add(parent["motion"]["keys"].as_array().map_or(0,Vec::len))
-        .saturating_add(parent["effects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
-            1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
-                .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
-        }).sum::<usize>()))).fold(0usize,usize::saturating_add)
-        .saturating_add(op["compoundHierarchy"].as_array().map_or(0,|g|g.len().saturating_mul(24)));
-    op["layers"].as_array().map_or(512,|layers|layers.iter().map(|l|{
-        let effects=l["videoEffects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
-            1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
-                .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
-        }).sum::<usize>());
-        26usize.saturating_add(l["keys"].as_array().map_or(0,Vec::len)).saturating_add(effects)
-            .saturating_add(if l.get("assetId").is_some(){1}else{0})
-    }).sum::<usize>().saturating_add(32)).saturating_add(parent_cost)
-        .saturating_add(if op.get("backgroundGradient").is_some()&&op.get("backgroundMediaId").is_none(){1}else{0})
-}
-pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{
-    let contract=if op["action"]=="overlay_group"{concat_api::native_production::overlay_group_schema()}
-        else{concat_api::native_production::overlay_operation_schema()};
-    crate::schema::check(&contract,op,&contract,"overlay operation")
-        .map_err(|_|ApiError::invalid("Invalid overlay operation"))?;
-    if let Some(style)=op.get("parentStyle"){
-        if !op["layers"].as_array().is_some_and(|layers|layers.len()>=2){
-            return Err(ApiError::invalid("Portable compound appearance requires at least two explicit overlay layers"));
-        }
-        concat_api::native_production::portable_overlay_parent(style)?;
-    }
-    concat_api::native_production::portable_overlay_hierarchy(op)?;
-    Ok(())
 }
 pub fn validate_text_operation(op:&Value)->Result<(),ApiError>{
     let contract=text_operation_schema();
-    crate::schema::check(&contract,op,&contract,"text operation").map_err(|_|ApiError::invalid("Invalid text operation"))
+    crate::schema::check(&contract,op,&contract,"text operation").map_err(|_|ApiError::invalid("Invalid text operation"))?;
+    if !matches!(op["action"].as_str(),Some("text_add")) && op.get("clipIds").is_none() && op.get("target").is_none() {
+        return Err(ApiError::invalid("Supply clipIds or a target filter for this text operation"));
+    }
+    if op.get("target").is_some() && op["target"]["kind"].as_str().is_some_and(|kind|kind!="text") {
+        return Err(ApiError::invalid("Text operations only accept kind=text target filters"));
+    }
+    Ok(())
 }
 fn custom_text(c:&Value)->bool{
     c["kind"]=="text" && c.get("canvasOwner").is_none() && c.get("gpuCaptionSource").is_none()
@@ -770,7 +738,13 @@ pub fn schema(name:&str)->Value{
             choices.push(concat_api::native_production::clip_group_schema());
             choices.push(concat_api::native_production::adjustment_layer_schema());
             choices.extend(text_operation_schema()["oneOf"].as_array().expect("text schemas").iter().cloned());
-            choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema(),"compoundGroupId":{"type":"string","minLength":1,"maxLength":128}},"required":["action","commands"],"additionalProperties":false}));
+            choices.push(json!({"type":"object","properties":{"action":{"const":"native_commands"},"commands":native_commands_schema(),
+        "compoundGroupId":{"type":"string","minLength":1,"maxLength":128},
+        "target":{"type":"object","properties":{"kind":{"type":"string","enum":["image","video","both","text","audio","shape","layer","any"]},
+            "trackId":{"type":"string","minLength":1,"maxLength":128},"start":{"type":"number","minimum":0},"end":{"type":"number","minimum":0},
+            "selectedOnly":{"type":"boolean","const":true}},"additionalProperties":false,"minProperties":1,
+            "description":"Shared target filter; every explicit clip target in commands must satisfy it. Parent group commands use groupId instead."}},
+        "required":["action","commands"],"additionalProperties":false}));
             // Batch correlation metadata belongs to the outer operation envelope,
             // not to the native command handlers. The executor strips it before dispatch.
             for choice in &mut choices {
@@ -779,7 +753,7 @@ pub fn schema(name:&str)->Value{
                 }
             }
             props["batchId"]=json!({"type":"string","minLength":1,"maxLength":128,
-                "description":"Stable caller-supplied batch identifier for correlating dry-run, commit and recovery reports."});
+                "description":"Stable caller-supplied idempotency key. Reusing the same ID and payload returns the prior commit receipt instead of applying edits again; omitted IDs are generated deterministically."});
             props["minimumFontSizePx"]=json!({"type":"number","minimum":6,"maximum":16384,"unit":"pixels",
                 "description":"Optional batch-wide guard for authored Text clips, resolved using active timeline height; baked footage text is excluded."});
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
@@ -789,6 +763,7 @@ pub fn schema(name:&str)->Value{
             props["requireGpuPreflight"]=json!({"type":"boolean","description":"Commit only after local pinned worker manifest validation. Requires both revisions."});
             props["expectedCandidateRevision"]=json!({"type":"string","description":"Headless commits require the candidate revision from a successful dry-run. Live compound parent/scoped and GPU-preflight-gated commits also require it."});
             required.push("operations");
+            required.push("expectedRevision");
         }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");
             props["fontSizePx"]=json!({"type":"number","minimum":6,"maximum":16384});
@@ -801,15 +776,23 @@ pub fn schema(name:&str)->Value{
         n if !read_only(n)=>{
             props["clipIds"]=json!({"type":"array","minItems":1,"maxItems":MAX_BULK_CLIPS,"items":{"type":"string"}});
             props["target"]=json!({"type":"object","properties":{
-                "kind":{"type":"string","enum":["image","video","both"]},
-                "trackId":{"type":"string"},
-                "start":{"type":"number","minimum":0},
-                "end":{"type":"number","minimum":0},
+                "kind":{"type":"string","enum":if n=="bulk_audio" {json!(["audio"])} else {json!(["image","video","both"])}},
+                "trackId":{"type":"string"},"start":{"type":"number","minimum":0},"end":{"type":"number","minimum":0},
                 "selectedOnly":{"type":"boolean","enum":[true]}
-            },"additionalProperties":false,"minProperties":1,"description":"Scope."});
-            let modes=match n{"bulk_adjustment"=>json!(["set","canvas","fit","fill"]),"bulk_color"=>json!(["set"]),"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["apply","remove_preset","random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites","in_out","smart_apply","smart_random","smart_favorites","unified","unified_random","unified_favorites","unified_remove"]),_=>json!(["apply","random","favorites","remove"])};
+            },"additionalProperties":false,"minProperties":1,
+                "description":if n=="bulk_audio" {"Audio clips only; shares the track/time/selection filter with text and native commands."} else {"Scope."}});
+            let modes=match n{"bulk_audio"=>json!(["gain","keyframes","fade_in","fade_out"]),"bulk_adjustment"=>json!(["set","canvas","fit","fill"]),"bulk_color"=>json!(["set"]),"bulk_canvas"=>json!(["apply","remove"]),"bulk_effects"=>json!(["apply","remove_preset","random","remove","particle","remove_particles"]),"bulk_animation"=>json!(["apply","random","favorites","remove","canvas_random","canvas_favorites","in_out","smart_apply","smart_random","smart_favorites","unified","unified_random","unified_favorites","unified_remove"]),_=>json!(["apply","random","favorites","remove"])};
             props["mode"]=json!({"type":"string","enum":modes});required.push("mode");
-            match n{"bulk_color"=>{props["settings"]=json!({"type":"object","minProperties":1,"maxProperties":20,"description":"Native adjustment keys: scalar, partial wheel {x,y,master}, curve point array, or null reset."});required.push("settings");},"bulk_adjustment"=>{
+            match n{
+                "bulk_audio"=>{
+                    props["volume"]=json!({"type":"number","minimum":0,"maximum":16,"description":"Linear gain; 1.0 is unity."});
+                    props["keys"]=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{
+                        "at":{"type":"number","minimum":0,"maximum":1},"value":{"type":"number","minimum":0,"maximum":16},
+                        "ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}
+                    },"required":["at","value"],"additionalProperties":false},"description":"Volume keys at normalized clip progress; keys at other positions are preserved."});
+                    props["durationSeconds"]=json!({"type":"number","minimum":0,"maximum":14400,"description":"Fade-in/out length in seconds; zero clears the fade and the length cannot exceed the clip duration."});
+                },
+                "bulk_color"=>{props["settings"]=json!({"type":"object","minProperties":1,"maxProperties":20,"description":"Native adjustment keys: scalar, partial wheel {x,y,master}, curve point array, or null reset."});required.push("settings");},"bulk_adjustment"=>{
                 props["settings"]=json!({"type":"object","description":"Partial scale,x,y,rotation,opacity,flip_h,flip_v; fit/fill do not accept settings."});
                 props["at"]=json!({"type":"number","minimum":0,"maximum":1,"default":0,"description":"Normalized clip progress where fit/fill scale and focal offsets are written; existing keys elsewhere remain."});
                 props["focalX"]=json!({"type":"number","minimum":0,"maximum":1,"description":"Fit/fill only: point on the cropped picture to align to frame centre, 0 left and 1 right. Omit for centre; 0.5 resets."});
@@ -820,11 +803,14 @@ pub fn schema(name:&str)->Value{
     }
     if !read_only(name){
         let description = match name {
-            "batch_edit" => "Headless: required for every dry-run and commit. Live: required for stable batch/operation IDs, minimumFontSizePx, compound parent/scoped commits and GPU-preflight-gated commits.",
+            "batch_edit" => "Required for every Live and Headless dry-run and commit; rejects stale project state. Live uses stable batch/operation receipts for idempotent retry and refuses replays after intervening edits.",
             "caption_configure" => "Required for every Headless caption configuration mutation; optional in Live, where a supplied value must match the current project revision.",
             _ => "Reject stale revision."
         };
         props["expectedRevision"]=json!({"type":"string","description":description});
+        if matches!(name,"bulk_animation"|"bulk_transition"|"bulk_effects"|"bulk_canvas"|"bulk_adjustment") {
+            required.push("expectedRevision");
+        }
     }
     let mut result=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     if result["properties"].get("target").is_some(){result["oneOf"]=json!([{"required":["clipIds"]},{"required":["target"]}]);}
