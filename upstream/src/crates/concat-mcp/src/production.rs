@@ -260,6 +260,17 @@ fn animation_settings_schema()->Value {
 }
 
 pub fn schema(name:&str)->Value{
+    if name=="compositing_inspect" {
+        return json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "path":{"type":"string","minLength":1,"maxLength":4096},
+                "clipId":{"type":"string","minLength":1,"maxLength":128},
+                "time":{"type":"number","minimum":0,"description":"Optional timeline seconds; defaults to the selected clip's midpoint."}
+            },
+            "required":["path","clipId"]
+        });
+    }
     if name=="framing_plan" {
         return json!({
             "type":"object","additionalProperties":false,
@@ -1037,6 +1048,113 @@ fn quality_report(view: &Value) -> Result<Value, ApiError> {
 }
 
 
+/// Inspect one visual clip and the compositing stack at a bounded instant.
+/// Alpha-channel presence is never inferred from a filename or extension:
+/// the current MediaItem model does not persist a decoded alpha probe.
+pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiError>{
+    let invalid=|message:&str|ApiError::invalid(format!("compositing_inspect: {message}"));
+    let clip_id=args.get("clipId").and_then(Value::as_str)
+        .filter(|id|!id.trim().is_empty())
+        .ok_or_else(||invalid("clipId is required"))?;
+    let project:concat_project::model::Project=serde_json::from_value(view["project"].clone())
+        .map_err(|error|ApiError::failed(format!("could not read project for compositing inspection: {error}")))?;
+    let timeline=project.active();
+    let target=timeline.clip(clip_id).ok_or_else(||invalid("selected clip does not exist on the active timeline"))?;
+    if !target.kind.is_visual(){
+        return Err(invalid("compositing inspection requires a visual clip"));
+    }
+    let target_track_index=timeline.tracks.iter().position(|track|track.id==target.track_id)
+        .ok_or_else(||invalid("selected clip refers to a missing track"))?;
+    let time=match args.get("time"){
+        None=>target.start+target.duration*0.5,
+        Some(value)=>value.as_f64().filter(|time|time.is_finite())
+            .ok_or_else(||invalid("time must be finite timeline seconds"))?,
+    };
+    let target_end=target.start+target.duration;
+    if time<target.start||time>=target_end{
+        return Err(invalid("time must fall inside the selected clip's [start, end) interval"));
+    }
+
+    let alpha_status=|clip:&concat_project::model::Clip|->Value{
+        if clip.media_id.is_empty(){
+            json!({"status":"not_applicable","reason":"This authored clip has no source media."})
+        }else if project.media_by_id(&clip.media_id).is_none(){
+            json!({"status":"missing_media_reference","reason":"The clip's mediaId is not present in the project media bin."})
+        }else{
+            json!({"status":"not_recorded","reason":"The current media model does not persist decoded alpha-channel availability. No filename or extension inference was used."})
+        }
+    };
+    let layer_of=|clip:&concat_project::model::Clip,track_index:usize|->Value{
+        let progress=((time-clip.start)/clip.duration.max(1.0/60.0)).clamp(0.0,1.0);
+        let opacity=clip.value_at(concat_project::model::KeyProperty::Opacity,progress);
+        let mask_opacity=clip.mask.as_ref().map(|_|clip.value_at(concat_project::model::KeyProperty::MaskOpacity,progress));
+        let mask=clip.mask.as_ref().map(|mask|{
+            let mut value=serde_json::to_value(mask).unwrap_or(Value::Null);
+            if let Some(object)=value.as_object_mut(){
+                object.insert("opacityAtTime".into(),json!(mask_opacity.unwrap_or(mask.opacity)));
+            }
+            value
+        }).unwrap_or(Value::Null);
+        let blend=if clip.blend.is_empty(){"normal"}else{clip.blend.as_str()};
+        json!({
+            "clipId":clip.id,"trackId":clip.track_id,"trackOrderIndex":track_index,
+            "kind":clip.kind,"mediaId":if clip.media_id.is_empty(){Value::Null}else{json!(clip.media_id)},
+            "name":clip.name,"start":clip.start,"end":clip.start+clip.duration,
+            "opacityAtTime":opacity,"blendMode":blend,
+            "mask":mask,"maskOpacityAtTime":mask_opacity,
+            "alphaAvailability":alpha_status(clip)
+        })
+    };
+
+    // The render plan's contract is bottom-most first. Track order is the
+    // timeline's stored order; clips on one track are ordered by start.
+    let mut stack:Vec<(usize,f64,Value)>=Vec::new();
+    for clip in &timeline.clips{
+        let track_index=match timeline.tracks.iter().position(|track|track.id==clip.track_id){
+            Some(index)=>index,None=>continue,
+        };
+        if !timeline.tracks[track_index].visible||!clip.kind.is_visual()
+            ||clip.start>time||clip.start+clip.duration<=time {
+            continue;
+        }
+        stack.push((track_index,clip.start,layer_of(clip,track_index)));
+    }
+    stack.sort_by(|left,right|left.0.cmp(&right.0).then_with(||left.1.total_cmp(&right.1)));
+    let stack_values:Vec<Value>=stack.iter().map(|(_,_,value)|value.clone()).collect();
+    let target_position=stack.iter().position(|(_,_,value)|value["clipId"]==clip_id);
+    let underlying:Vec<Value>=target_position.map(|position|stack_values[..position].to_vec()).unwrap_or_default();
+    let above:Vec<Value>=target_position.map(|position|stack_values[position+1..].to_vec()).unwrap_or_default();
+    let target_visible=target_position.is_some();
+    let same_track_overlaps:Vec<Value>=stack_values.iter()
+        .filter(|layer|layer["trackId"]==target.track_id&&layer["clipId"]!=clip_id).cloned().collect();
+    let target_layer=layer_of(target,target_track_index);
+    let crop=target.crop.map(|crop|serde_json::to_value(crop).unwrap_or(Value::Null)).unwrap_or(Value::Null);
+    let transition=serde_json::to_value(&target.transition_in).unwrap_or(Value::Null);
+    let restore_visibility:Vec<Value>=timeline.tracks.iter()
+        .map(|track|json!({"trackId":track.id,"visible":track.visible})).collect();
+    let temporary_visibility:Vec<Value>=timeline.tracks.iter()
+        .map(|track|json!({"trackId":track.id,"visible":track.id==target.track_id})).collect();
+
+    Ok(json!({
+        "clipId":clip_id,"time":time,"clipProgress":(time-target.start)/target.duration.max(1.0/60.0),
+        "target":target_layer,"targetVisible":target_visible,"crop":crop,"transitionIn":transition,
+        "visibleLayerStackBottomToTop":stack_values,
+        "underlyingVisibleLayers":underlying,
+        "upperVisibleLayers":above,
+        "sameTrackOverlaps":same_track_overlaps,
+        "underlyingVisibleLayerCount":underlying.len(),
+        "multipleVisibleContributors":stack_values.len()>1,
+        "isolationPlan":{
+            "temporaryTrackVisibility":temporary_visibility,
+            "restoreTrackVisibility":restore_visibility,
+            "note":"Plan only; no project changes were made. This isolates by track, not by individual clip; same-track overlaps are listed separately."
+        },
+        "recommendedPreview":{"tool":"preview_frame","time":time,
+            "note":"Use this timestamp to inspect the actual composited frame; this report is structural and does not prove visual alpha or perceptual correctness."},
+        "alphaEvidence":"MediaItem has no persisted decoded alpha-channel flag. Alpha availability is reported as unknown unless the media reference itself is missing or not applicable."
+    }))
+}
+
 /// Resolve source crop bounds and the source-space quadrilateral visible
 /// through a fit/fill frame. This is a calculation only; editor commands
 /// remain the authority for mutations and preview_frame verifies the render.
@@ -1360,6 +1478,13 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
+    if name=="compositing_inspect" {
+        let contract=schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        let path=args.get("path").and_then(Value::as_str).ok_or_else(||ApiError::invalid("path is required"))?;
+        let view=backend.call(request("project.get",json!({"path":path}))?)?;
+        return compositing_inspect(&view,&args);
+    }
     if name=="framing_plan" {
         let contract=schema(name);
         crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
