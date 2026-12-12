@@ -620,3 +620,81 @@ pub(super) fn apply(
         _ => unreachable!("commands::apply routes only this module's commands here"),
     }
 }
+
+#[cfg(test)]
+mod mask_transition_behavior_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn project_with_incoming_transition() -> Project {
+        let mut project=Project::new();
+        let mut clip=Clip::blank("c1","T1",ClipKind::Video,"clip",0.0,5.0);
+        clip.transition_in=Some(Transition {
+            id:"cross-fade".into(),
+            duration:1.0,
+            intensity:None,
+            params:Default::default(),
+        });
+        project.active_mut().clips.push(Arc::new(clip));
+        project
+    }
+
+    fn set_mask(behavior:Option<crate::model::MaskTransitionBehavior>)->Command {
+        Command::SetClipMask {
+            clip_id:"c1".into(),
+            mask:serde_json::json!({"shape":"circle"}),
+            transition_behavior:behavior,
+            entrance_start_at:None,
+            entrance_end_at:None,
+        }
+    }
+
+    #[test]
+    fn an_existing_incoming_transition_requires_an_explicit_policy() {
+        let mut project=project_with_incoming_transition();
+        let before=project.clone();
+        let result=apply(&mut project,&mut IdMint::default(),set_mask(None));
+        assert!(result.is_err());
+        assert_eq!(project,before);
+    }
+
+    #[test]
+    fn preserve_keeps_the_transition_and_replace_removes_only_that_transition() {
+        let mut preserved=project_with_incoming_transition();
+        apply(&mut preserved,&mut IdMint::default(),
+            set_mask(Some(crate::model::MaskTransitionBehavior::Preserve))).unwrap();
+        assert_eq!(preserved.active().clips[0].transition_in.as_ref().unwrap().id,"cross-fade");
+        assert!(preserved.active().clips[0].mask.is_some());
+
+        let mut replaced=project_with_incoming_transition();
+        apply(&mut replaced,&mut IdMint::default(),
+            set_mask(Some(crate::model::MaskTransitionBehavior::Replace))).unwrap();
+        assert!(replaced.active().clips[0].transition_in.is_none());
+        assert!(replaced.active().clips[0].mask.is_some());
+    }
+
+    #[test]
+    fn combine_keeps_transition_and_adds_only_mask_opacity_reveal_keys() {
+        let mut project=project_with_incoming_transition();
+        apply(&mut project,&mut IdMint::default(),
+            set_mask(Some(crate::model::MaskTransitionBehavior::Combine))).unwrap();
+        let clip=&project.active().clips[0];
+        assert_eq!(clip.transition_in.as_ref().unwrap().id,"cross-fade");
+        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity).len(),2);
+        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity)[0].value,1.0);
+        assert_eq!(clip.keys_on(KeyProperty::MaskOpacity)[1].value,0.0);
+        assert_eq!(clip.keys_on(KeyProperty::Opacity).len(),0);
+    }
+
+    #[test]
+    fn combine_refuses_to_overwrite_existing_mask_opacity_keys() {
+        let mut project=project_with_incoming_transition();
+        let clip=project.active_mut().clip_mut("c1").unwrap();
+        clip.set_key(KeyProperty::MaskOpacity,0.4,0.6,KeyEase::LINEAR);
+        let before=project.clone();
+        let result=apply(&mut project,&mut IdMint::default(),
+            set_mask(Some(crate::model::MaskTransitionBehavior::Combine)));
+        assert!(result.is_err());
+        assert_eq!(project,before);
+    }
+}
