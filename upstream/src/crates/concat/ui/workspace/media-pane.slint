@@ -3459,6 +3459,11 @@ export component MediaPane inherits Rectangle {
                         current: root.overlay-section == 6 ? 4 : root.overlay-section;
                         changed(index) => { root.overlay-section = index == 4 ? 6 : index; OverlayControls.refresh(); }
                     }
+                    if !root.typography-shelf && (root.overlay-section == 1 || root.overlay-section == 6): SegmentedControl {
+                        options: ["All", "Bundled", "Shared", "Project", "Missing"];
+                        current: OverlayControls.availability-filter;
+                        changed(index) => { OverlayControls.availability-filter = index; OverlayControls.refresh(); }
+                    }
                     SearchField { text <=> OverlayControls.query; placeholder: root.typography-shelf ? "Search typography" : "Search overlays"; edited(value) => { OverlayControls.query = value; OverlayControls.refresh(); } }
                     OverlayCardGrid {
                         entries: OverlayControls.entries;
