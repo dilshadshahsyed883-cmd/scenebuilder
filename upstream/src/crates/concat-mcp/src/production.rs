@@ -1144,6 +1144,8 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
             "effectiveOpacityAtTime":opacity,
             "opacityScope":"clip-level opacity after keyframes; per-pixel alpha also depends on source alpha, mask coverage and transition shading",
             "blendMode":blend,"mask":mask,"maskOpacityAtTime":mask_opacity,
+            "fadeIn":clip.fade_in,"fadeOut":clip.fade_out,
+            "transitionIn":serde_json::to_value(&clip.transition_in).unwrap_or(Value::Null),
             "alphaAvailability":alpha_status(clip)
         })
     };
@@ -1195,6 +1197,11 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         if !wants("blend"){if let Some(object)=layer.as_object_mut(){object.remove("blendMode");}}
         if !wants("mask"){
             if let Some(object)=layer.as_object_mut(){object.remove("mask");object.remove("maskOpacityAtTime");}
+        }
+        if !wants("transitions"){
+            if let Some(object)=layer.as_object_mut(){
+                object.remove("fadeIn");object.remove("fadeOut");object.remove("transitionIn");
+            }
         }
         if !wants("alpha"){if let Some(object)=layer.as_object_mut(){object.remove("alphaAvailability");}}
     };
