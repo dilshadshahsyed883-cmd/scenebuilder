@@ -318,7 +318,7 @@ Before mutation, direct bulk target filters and nested `batch_edit` target filte
 
 ### Capability metadata: direct and batch execution
 
-The MCP capability contract is exposed in four connected places: `concat_version` reports the active backend summary, `editing_capabilities` returns the detailed registry, each production `tools/list` schema carries an `x-scene-builder-capability` extension, and `preset_catalogue` returns the selected family's preview/export/GPU contract.
+The MCP capability contract is exposed in four connected places: `concat_version` reports the active backend summary, `editing_capabilities` returns the detailed registry, each production `tools/list` schema carries an `x-scene-builder-capability` extension, and `preset_catalogue` returns the selected family's preview/export/GPU contract. A single `CatalogueFamily` registry drives the schema family list and exhaustive Live and Headless dispatch; adding a family requires both runtime matches to handle it.
 
 Keep direct execution separate from batch execution when reading these fields:
 
