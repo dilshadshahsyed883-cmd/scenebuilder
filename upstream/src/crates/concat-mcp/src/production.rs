@@ -2750,7 +2750,7 @@ pub(crate) fn compositing_inspect(view: &Value, args: &Value) -> Result<Value, A
                 "underlyingLayers",
                 "isolationPlan",
             ];
-            let mut output = Vec::with_capacity(values.len());
+            let mut output: Vec<String> = Vec::with_capacity(values.len());
             for value in values {
                 let field = value
                     .as_str()
@@ -3442,7 +3442,7 @@ pub fn run(name: &str, args: Value, backend: &mut dyn Backend) -> Result<Value, 
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| ApiError::invalid("path is required"))?;
-        let view = backend.call(request("project.get", json!({"path":path}))?)?;
+        let view = backend.call(Request::ProjectGet { path: path.to_owned() })?;
         return compositing_inspect(&view, &args);
     }
     if name == "framing_plan" {
