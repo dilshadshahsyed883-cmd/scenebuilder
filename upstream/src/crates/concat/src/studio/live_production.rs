@@ -868,7 +868,7 @@ impl Studio {
             }
         }
 
-        if expected_revision != current_revision {
+        if expected_revision != current_revision.as_str() {
             return Err(refused("Project revision changed; inspect and plan again"));
         }
 
