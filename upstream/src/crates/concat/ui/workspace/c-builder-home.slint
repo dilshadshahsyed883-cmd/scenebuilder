@@ -85,9 +85,9 @@ export component CBuilderHome inherits Rectangle {
                 plan-image-min: Editor.cb-plan-image-min; plan-image-max: Editor.cb-plan-image-max;
                 plan-video-min: Editor.cb-plan-video-min; plan-video-max: Editor.cb-plan-video-max;
                 plan-max-videos: Editor.cb-plan-max-videos; plan-max-images: Editor.cb-plan-max-images;
-                plan-cooldown: Editor.cb-plan-cooldown; plan-seed: Editor.cb-plan-seed;
-                tune-profile(json,opening,closing,intro,imin,imax,vmin,vmax,maxv,maxi,cooldown,seed) => {
-                    Editor.cb-tune-profile(json,opening,closing,intro,imin,imax,vmin,vmax,maxv,maxi,cooldown,seed);
+                plan-repeat-limit: Editor.cb-plan-repeat-limit; plan-seed: Editor.cb-plan-seed;
+                tune-profile(json,opening,closing,intro,imin,imax,vmin,vmax,maxv,maxi,repeat-limit,seed) => {
+                    Editor.cb-tune-profile(json,opening,closing,intro,imin,imax,vmin,vmax,maxv,maxi,repeat-limit,seed);
                 }
                 equalize-keywords(json,video) => { Editor.cb-equalize-keywords(json,video); }
                 select-all-keywords(json,video) => { Editor.cb-select-all-keywords(json,video); }
