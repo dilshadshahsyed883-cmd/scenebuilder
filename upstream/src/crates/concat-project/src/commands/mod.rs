@@ -1381,6 +1381,8 @@ impl Command {
                 || value.intensity.is_some_and(|v|!v.is_finite())
                 || bad(value.params.values().copied()),
             Command::FrameClip { at, .. } => bad([*at]),
+            Command::SetClipMask { entrance_start_at, entrance_end_at, .. } =>
+                bad(entrance_start_at.iter().chain(entrance_end_at.iter()).copied()),
             Command::SetTimelineBackground {
                 background: Background::Blur { amount },
                 ..
@@ -1481,7 +1483,8 @@ fn is_visual_property_edit(command: &Command) -> bool {
         | Command::ApplyGeneratedMotion { .. }
         | Command::ClearGeneratedMotion { .. }
         | Command::SetClipTransform { .. }
-        | Command::FrameClip { .. } => true,
+        | Command::FrameClip { .. }
+        | Command::SetClipMask { .. } => true,
         _ => false,
     }
 }
@@ -1652,7 +1655,8 @@ fn apply_inner(project: &mut Project, mint: &mut IdMint, command: Command) -> Re
         | Command::ClearEffectKeys { .. }
         | Command::SetClipSpeedCurve { .. }
         | Command::SetClipTransform { .. }
-        | Command::FrameClip { .. }) => properties::apply(project, mint, command),
+        | Command::FrameClip { .. }
+        | Command::SetClipMask { .. }) => properties::apply(project, mint, command),
         command @ (Command::DetachAudio { .. } | Command::ExtractAudio { .. } | Command::ReattachAudio { .. } | Command::ApplyMusicDucking { .. } | Command::ApplySpeechDucking { .. } | Command::ClearMusicDucking { .. }) => {
             audio::apply(project, mint, command)
         }
