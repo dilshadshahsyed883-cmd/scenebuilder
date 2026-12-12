@@ -1455,7 +1455,7 @@ pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
                 "decodedBitDepth":meta["decodedBitDepth"],"colorSpace":meta["colorSpace"],
                 "hasSrgbChunk":meta["hasSrgbChunk"],"hasIccProfile":meta["hasIccProfile"],
                 "hasGammaChunk":meta["hasGammaChunk"],"hasChromaticitiesChunk":meta["hasChromaticitiesChunk"],
-                "byteSize":meta["byteSize"],"mediaKind":"image",
+                "byteSize":meta["byteSize"],"mediaKind":"image","integrityStatus":"verified","thumbnailStatus":"generated-on-demand",
                 "license":asset.license,"source":asset.origin,"origin":asset.origin,"tags":asset.tags,
                 "availability":"bundled","availableLocally":true,"localAvailability":"bundled",
                 "livePreviewCompatibility":"supported","gpuExportCompatibility":"not-verified",
@@ -1468,6 +1468,27 @@ pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
         Ok(rows)=>Ok(rows.clone()),
         Err(error)=>Err(ApiError::failed(error.clone())),
     }
+}
+
+fn unavailable_shared_overlay_asset_row(
+    id:&str,path:&std::path::Path,media_kind:&str,status:&str,reason:&str,byte_size:Option<u64>,local_available:bool
+)->Value{
+    let is_video=media_kind=="video";
+    let availability=if local_available{"shared-library"}else{"missing"};
+    json!({
+        "id":id,"name":overlay_display_name(path,id),
+        "category":format!("Unavailable — {status}"),"family":"overlay-asset",
+        "mediaKind":media_kind,"animated":is_video,"integrityStatus":status,
+        "thumbnailStatus":"unavailable","thumbnailError":reason,"thumbnailSource":"unavailable",
+        "thumbnailCache":"content-addressed-v2","byteSize":byte_size,
+        "license":"Not recorded","source":if local_available{"User-supplied shared asset"}else{"Missing shared asset"},
+        "origin":if local_available{"User-supplied shared asset"}else{"Missing shared asset"},
+        "tags":["custom","user-supplied","unavailable",status],
+        "availability":availability,"availableLocally":local_available,"localAvailability":availability,
+        "livePreviewCompatibility":"unsupported","gpuExportCompatibility":"not-verified",
+        "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add",
+        "layerKind":if is_video{"video"}else{"image"}
+    })
 }
 
 /// Discover shared custom PNGs as well as the embedded catalogue.
@@ -1513,9 +1534,26 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
         custom.insert(id,path);
     }
     for (id,path) in custom{
-        let bytes=match overlay_png_bytes(&path){Ok(bytes)=>bytes,Err(_)=>continue};
-        if overlay_hash(&bytes)!=id{continue;}
-        let meta=match overlay_png_metadata(&bytes){Ok(meta)=>meta,Err(_)=>continue};
+        let byte_size=std::fs::metadata(&path).ok().map(|meta|meta.len());
+        let bytes=match overlay_png_bytes(&path){
+            Ok(bytes)=>bytes,
+            Err(error)=>{
+                rows.push(unavailable_shared_overlay_asset_row(&id,&path,"image","unreadable",&error.message,byte_size,true));
+                continue;
+            }
+        };
+        if overlay_hash(&bytes)!=id{
+            rows.push(unavailable_shared_overlay_asset_row(&id,&path,"image","hash-mismatch",
+                "Stored bytes do not match the content-addressed asset ID.",byte_size,true));
+            continue;
+        }
+        let meta=match overlay_png_metadata(&bytes){
+            Ok(meta)=>meta,
+            Err(error)=>{
+                rows.push(unavailable_shared_overlay_asset_row(&id,&path,"image","decode-failed",&error.message,byte_size,true));
+                continue;
+            }
+        };
         rows.push(json!({
             "id":id,"name":overlay_display_name(&path,&id),"category":"Custom","family":"overlay-asset",
             "width":meta["width"],"height":meta["height"],"aspectRatio":meta["aspectRatio"],
@@ -1525,7 +1563,7 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
             "decodedBitDepth":meta["decodedBitDepth"],"colorSpace":meta["colorSpace"],
             "hasSrgbChunk":meta["hasSrgbChunk"],"hasIccProfile":meta["hasIccProfile"],
             "hasGammaChunk":meta["hasGammaChunk"],"hasChromaticitiesChunk":meta["hasChromaticitiesChunk"],
-            "byteSize":meta["byteSize"],"mediaKind":"image",
+            "byteSize":meta["byteSize"],"mediaKind":"image","integrityStatus":"verified","thumbnailStatus":"generated-on-demand",
             "license":"Not recorded","source":"User-supplied shared asset","origin":"User-supplied shared asset",
             "tags":["custom","user-supplied"],
             "availability":"shared-library","availableLocally":true,"localAvailability":"shared-library",
@@ -1551,10 +1589,34 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
     }
     for (id,path) in videos{
         let ext=id.rsplit_once('-').map(|(_,ext)|ext).ok_or_else(||invalid("Invalid portable video asset ID"))?;
-        if !video_asset_id_from_path(&path,ext).is_ok_and(|actual|actual==id){continue;}
-        let Some(path_text)=path.to_str() else{continue;};
-        let Ok(summary)=concat_host::media::probe(path_text) else{continue;};
-        let Some(video)=summary.video.as_ref() else{continue;};
+        let byte_size=std::fs::metadata(&path).ok().map(|meta|meta.len());
+        let actual=match video_asset_id_from_path(&path,ext){
+            Ok(actual)=>actual,
+            Err(error)=>{
+                rows.push(unavailable_shared_overlay_asset_row(&id,&path,"video","unreadable",&error.message,byte_size,true));
+                continue;
+            }
+        };
+        if actual!=id{
+            rows.push(unavailable_shared_overlay_asset_row(&id,&path,"video","hash-mismatch",
+                "Stored bytes do not match the content-addressed asset ID.",byte_size,true));
+            continue;
+        }
+        let Some(path_text)=path.to_str() else{
+            rows.push(unavailable_shared_overlay_asset_row(&id,&path,"video","unavailable","Asset path is not valid UTF-8.",byte_size,true));
+            continue;
+        };
+        let summary=match concat_host::media::probe(path_text){
+            Ok(summary)=>summary,
+            Err(error)=>{
+                rows.push(unavailable_shared_overlay_asset_row(&id,&path,"video","decode-failed",&error,byte_size,true));
+                continue;
+            }
+        };
+        let Some(video)=summary.video.as_ref() else{
+            rows.push(unavailable_shared_overlay_asset_row(&id,&path,"video","unsupported","Asset has no decodable video stream.",byte_size,true));
+            continue;
+        };
         let duration=summary.duration.filter(|seconds|seconds.is_finite()&&*seconds>0.0);
         let estimated_frame_count=duration.and_then(|seconds|{
             let estimate=seconds*video.frame_rate;
@@ -1566,13 +1628,14 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
         let frame_count_source=if video.frame_count.is_some(){"container"}else if estimated_frame_count.is_some(){"estimated"}else{"unavailable"};
         rows.push(json!({
             "id":id,"name":overlay_display_name(&path,&id),"category":"Animated Video","family":"overlay-asset",
-            "mediaKind":"video","animated":true,"width":video.width,"height":video.height,
+            "mediaKind":"video","animated":true,"integrityStatus":"verified","thumbnailStatus":"generated-on-demand",
+            "width":video.width,"height":video.height,
             "aspectRatio":format!("{}:{}",video.width/divisor,video.height/divisor),
             "aspectRatioValue":video.width as f64/video.height as f64,
             "durationSeconds":duration,"frameRate":video.frame_rate,"frameRateFraction":video.frame_rate_fraction,
             "frameCount":video.frame_count,"estimatedFrameCount":estimated_frame_count,"frameCountSource":frame_count_source,
             "codec":video.codec,"colorSpace":format!("{:?}",video.color_space),"colorRange":video.color_range,
-            "hasAudio":summary.audio.is_some(),"byteSize":match std::fs::metadata(&path){Ok(meta)=>meta.len(),Err(_)=>continue},
+            "hasAudio":summary.audio.is_some(),"byteSize":byte_size.unwrap_or_default(),
             "license":"Not recorded","source":"User-supplied shared asset","origin":"User-supplied shared asset",
             "tags":["custom","user-supplied","animated","video",ext],
             "availability":"shared-library","availableLocally":true,"localAvailability":"shared-library",

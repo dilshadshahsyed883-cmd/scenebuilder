@@ -5940,7 +5940,8 @@ impl Studio {
                 let Some(name)=id.strip_prefix("custom:") else{return;};
                 if !self.prefs.overlay_presets.get(name).and_then(|recipe|recipe["layers"].as_array()).is_some_and(|layers|layers.iter().any(|layer|layer["kind"]=="text")){return;}
             }else{
-                if !(section==kind||section==3&&favourite){return;}
+                let section_kind=if kind==7{if id.starts_with("video:"){6}else{1}}else{kind};
+                if !(section==section_kind||section==3&&favourite){return;}
                 if id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true){return;}
             }
             if let Some(collection)=collection{
@@ -5953,9 +5954,9 @@ impl Studio {
             let tag_search=searchable_tags.join(" ");
             if !q.is_empty()&&![&id,&name,&category,&tag_search].iter().any(|s|s.to_lowercase().contains(&q)){return;}
             rows.push(CatalogueEntryData{id:id.as_str().into(),name:name.into(),category:category.into(),group:kind,
-                description:if kind==1{"Transparent PNG asset".into()}else if kind==6{"Animated video asset — prepare with overlay_asset_prepare".into()}else{"Editable native composition".into()},
+                description:if kind==7{"Asset unavailable: integrity check failed or the source file is missing. Re-import it or remove the collection entry.".into()}else if kind==1{"Transparent PNG asset".into()}else if kind==6{"Animated video asset — prepare with overlay_asset_prepare".into()}else{"Editable native composition".into()},
                 tags:searchable_tags.join(", ").into(),user_tags:user_tags.join(", ").into(),
-                art:preview(&id),favourite});
+                art:if kind==7{slint::Image::default()}else{preview(&id)},favourite});
         };
         let catalogue=concat_api::native_production::overlay_catalogue(false);
         if let Some(items)=catalogue.as_array(){
@@ -5969,11 +5970,34 @@ impl Studio {
         let assets=concat_api::native_production::shared_overlay_asset_catalogue(&self.host.dirs.config)
             .or_else(|_|concat_api::native_production::overlay_asset_catalogue());
         if let Ok(assets)=assets{
-            for asset in assets.as_array().into_iter().flatten(){
+            let mut asset_rows=assets.as_array().cloned().unwrap_or_default();
+            if let Some(collection)=collection{
+                if let Some(members)=self.prefs.overlay_asset_collections.get(collection){
+                    for member in members{
+                        let (raw_id,media_kind)=if let Some(id)=member.strip_prefix("png:"){(id,"image")}
+                            else if let Some(id)=member.strip_prefix("video:"){(id,"video")}
+                            else{continue;};
+                        if asset_rows.iter().any(|asset|asset["id"].as_str()==Some(raw_id)&&asset["mediaKind"]==media_kind){continue;}
+                        let is_video=media_kind=="video";
+                        asset_rows.push(serde_json::json!({
+                            "id":raw_id,"name":if is_video{"Missing animated asset"}else{"Missing PNG asset"},
+                            "category":"Unavailable — missing","mediaKind":media_kind,"animated":is_video,
+                            "integrityStatus":"missing","thumbnailStatus":"unavailable",
+                            "thumbnailError":"Asset file is missing from the shared library.",
+                            "availableLocally":false,"localAvailability":"missing","availability":"missing",
+                            "source":"Missing shared asset","license":"Not recorded",
+                            "livePreviewCompatibility":"unsupported","gpuExportCompatibility":"not-verified",
+                            "tags":["missing","unavailable"]
+                        }));
+                    }
+                }
+            }
+            for asset in &asset_rows{
                 if let (Some(id),Some(name),Some(category))=(asset["id"].as_str(),asset["name"].as_str(),asset["category"].as_str()){
                     let animated=asset["mediaKind"]=="video";
                     let library_id=if animated{format!("video:{id}")}else{format!("png:{id}")};
-                    let kind=if animated{6}else{1};
+                    let invalid=asset["integrityStatus"].as_str().is_some_and(|status|status!="verified");
+                    let kind=if invalid{7}else if animated{6}else{1};
                     let tags=asset["tags"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
                     push(library_id,name.to_owned(),category.to_owned(),kind,tags);
                 }
