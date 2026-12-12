@@ -154,11 +154,11 @@ export global Editor {
     in-out property <string> cb-plan-video-max;
     in-out property <string> cb-plan-max-videos;
     in-out property <string> cb-plan-max-images;
-    in-out property <string> cb-plan-cooldown;
+    in-out property <string> cb-plan-repeat-limit;
     in-out property <string> cb-plan-seed;
     callback cb-tune-profile(json:string, opening:float, closing:float, intro:float,
         image-min:string, image-max:string, video-min:string, video-max:string,
-        max-videos:string, max-images:string, cooldown:string, seed:string);
+        max-videos:string, max-images:string, repeat-limit:string, seed:string);
     callback cb-equalize-keywords(json:string, video:bool);
     callback cb-select-all-keywords(json:string, video:bool);
     callback cb-keyword-changed(json: string, video: bool, keyword: string, selected: bool, weight: int);
