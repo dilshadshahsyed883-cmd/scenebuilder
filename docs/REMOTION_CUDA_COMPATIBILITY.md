@@ -153,16 +153,13 @@ timing, overlay or motion-blur APIs are implemented.
 
 ### Explicit gaps to close before claiming parity
 
-1. **General timing curves:** the native transition model has deterministic half-open
-   frame spans, but does not yet expose a general per-transition linear/spring timing
-   contract across all native presentations.
-2. **Transition-wide temporal blur:** the existing motion-blur-slide transition and
+1. **Transition-wide temporal blur:** the existing motion-blur-slide transition and
    clip-level animation blur are not equivalent to shutter-angle/sample-based temporal
    blur on every transition presentation.
-3. **Cut-relative overlays:** procedural overlays support explicit timing and scope, but
+2. **Cut-relative overlays:** procedural overlays support explicit timing and scope, but
    a first-class “center this overlay on this cut, then apply a frame offset” authoring
    operation is not yet documented as a native timeline contract.
-4. **Presentation coverage audit:** compare each Remotion presentation against the
+3. **Presentation coverage audit:** compare each Remotion presentation against the
    existing native transition IDs before adding anything. Similar names or visual
    resemblance are not proof of equivalent behavior. Prioritize genuinely missing
    presentations such as ripple-style distortion only after confirming there is no
@@ -170,17 +167,15 @@ timing, overlay or motion-blur APIs are implemented.
 
 ### Implementation order
 
-1. Add a versioned, bounded timing field to the shared project contract. Preserve current
-   defaults and exact start/end frame behavior.
-2. Add optional transition motion blur with bounded shutter angle and sample count.
+1. Add optional transition motion blur with bounded shutter angle and sample count.
    Keep it disabled by default, cap the render cost, and implement it on CUDA rather
    than falling back to CPU or rendering through Remotion.
-3. Add a cut-relative overlay placement helper that preserves the underlying clip
+2. Add a cut-relative overlay placement helper that preserves the underlying clip
    durations and validates the overlay against the adjacent scene boundaries.
-4. Audit the remaining Remotion presentations against the native catalogue and add
+3. Audit the remaining Remotion presentations against the native catalogue and add
    only unique effects, with desktop metadata, WGSL probes, CUDA kernels, preflight
    validation and SFX mappings where appropriate.
-5. Compare desktop preview and a real NVIDIA CUDA export for frame timing, endpoints,
+4. Compare desktop preview and a real NVIDIA CUDA export for frame timing, endpoints,
    alpha edges, motion continuity, SFX placement and render cost.
 
 ### Reference material
