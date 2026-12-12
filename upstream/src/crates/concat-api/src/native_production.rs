@@ -1533,7 +1533,9 @@ struct MotionPair {
 
 fn slot_preset(index: i32) -> Option<MotionKind> {
     // The three camera moves are whole-shot Combo gestures, never IN/OUT slots.
-    if (59..=61).contains(&index) { return None; }
+    if (59..=61).contains(&index) {
+        return None;
+    }
     if let Some(n) = canvas_preset_index(index) {
         CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)
     } else {
@@ -10883,7 +10885,7 @@ mod tests {
         );
     }
     #[test]
-    fn image_camera_moves_are_not_accepted_as_in_or_out_slots(){
+    fn image_camera_moves_are_not_accepted_as_in_or_out_slots() {
         for index in 59..=61 {
             assert!(slot_preset(index).is_none());
         }
