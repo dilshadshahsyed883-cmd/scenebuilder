@@ -40,12 +40,19 @@ timers, random values or browser playback state.
 
 Remotion's transition motion blur samples nearby points in time and blends the
 resulting images. Its transition API exposes shutterAngle and samples, with
-documented defaults of 180 degrees and 16 samples. More samples improve smoothness but
-increase rendering work.
+documented defaults of 180 degrees and 16 samples.
 
-This is materially different from a single spatial blur or a directional
-motion-blur-slide effect. A native implementation must sample the transition's
-time-dependent presentation and remain on the CUDA path.
+The hybrid CUDA worker now implements opt-in temporal accumulation through the
+transition's generic `params`: `shutter_angle` (0–360 degrees, default 0/off) and
+`shutter_samples` (2–16, default 8). It uses deterministic symmetric subframe samples,
+linear reconstruction from neighboring integer-frame renders and alpha-aware CUDA
+accumulation. A scope needs at most three unique timeline-frame surfaces per affected
+output frame. The complete owning scope is exposed; simultaneous transitions share the
+strongest active shutter setting. Exact transition endpoints are left unblurred.
+
+This is distinct from a spatial blur or directional motion-blur-slide. Source and
+regression-test changes are committed, but tests/builds have not been run; real NVIDIA
+execution and desktop preview/export visual parity remain unverified.
 
 ### Transition sound
 
@@ -99,7 +106,7 @@ The native transition engine uses half-open frame spans and explicit SFX mapping
 | Priority | Gap | Required behavior |
 | --- | --- | --- |
 | 1 | Shared timing contract | **Implemented:** six bounded curves, deterministic frame-index evaluation, linear default and exact endpoints across desktop preview/export and Python CUDA |
-| 2 | Transition motion blur | Pending: optional shutter-angle/sample-based temporal sampling on CUDA, disabled by default and bounded for performance |
+| 2 | Transition motion blur | Hybrid CUDA source implementation committed; bounded opt-in shutter controls and regression tests authored. Test execution, real NVIDIA acceptance and desktop preview/export parity remain pending. |
 | 3 | Cut-relative overlays | Pending: center on a selected cut, support an integer-frame offset and preserve both scene durations |
 | 4 | Presentation audit | **Audit complete:** 21 reference presentations classified; `concat.ripple` implemented as the first verified missing effect; four no-direct-mapping entries remain |
 | 5 | Visual acceptance | Pending: compare desktop preview with real NVIDIA CUDA exports, including alpha, timing, SFX and render cost |
