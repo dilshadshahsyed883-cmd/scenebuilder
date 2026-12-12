@@ -29,3 +29,11 @@ input = [0.2, 0.4, 0.6, 1.0]
 to = [0.7, 0.3, 0.1, 1.0]
 progress = 0.5
 expect = [0.45, 0.35, 0.35, 1.0]
+
+[[probe]]
+name = "maximum controls preserve the blend on uniform sources"
+at = "max"
+input = [0.2, 0.4, 0.6, 1.0]
+to = [0.7, 0.3, 0.1, 1.0]
+progress = 0.5
+expect = [0.45, 0.35, 0.35, 1.0]
