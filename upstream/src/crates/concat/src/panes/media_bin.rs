@@ -233,7 +233,8 @@ impl MediaBin {
                                 empty_folder: (!media_folder_existed).then_some(media_folder),
                                 keep: AtomicBool::new(false),
                             }));
-                            let summary = if created {
+                            let source_path = PathBuf::from(&source.path);
+                            let summary = if created || destination != source_path {
                                 let destination = destination.to_str()
                                     .ok_or_else(|| "project media path is not valid Unicode".to_owned())?;
                                 media::probe(destination)?
