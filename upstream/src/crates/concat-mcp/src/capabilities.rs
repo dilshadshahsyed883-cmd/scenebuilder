@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::tools::Action;
 
@@ -141,7 +141,11 @@ macro_rules! policy {
 }
 
 fn gpu_verification_status(compatibility: &str) -> &'static str {
-    if compatibility.starts_with("not_applicable") { "not_applicable" } else { "not_verified" }
+    if compatibility.starts_with("not_applicable") {
+        "not_applicable"
+    } else {
+        "not_verified"
+    }
 }
 
 fn batch_limits() -> Value {
@@ -155,322 +159,414 @@ fn batch_limits() -> Value {
 fn policy(name: &str) -> Option<Policy> {
     Some(match name {
         "preset_catalogue" => policy!(
-            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            NO_TARGETS,
             "Read-only catalogue query. A selected family/collection identifies library rows, not timeline clip targets.",
             "catalogue_metadata_only",
             "not_applicable_until_asset_or_preset_is_applied",
             "per_family_and_entry_profile"
         ),
         "gpu_zip_prepare" => policy!(
-            HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
+            HEADLESS_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Creates a local project package and runs offline GPU worker preflight; this is not a video render.",
             "offline_package_preflight_only",
             "offline_gpu_package_not_render",
             "local_preflight_profile_only_not_render_verification"
         ),
         "gpu_zip_status" | "gpu_zip_cancel" => policy!(
-            HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
+            HEADLESS_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Reads or cancels the offline GPU package/preflight job; it does not inspect or execute a render.",
             "job_state_only",
             "not_applicable",
             "not_applicable_job_control"
         ),
         "narration_sections" => policy!(
-            LIVE_HEADLESS, NO_BATCH, AUDIO_TEXT,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            AUDIO_TEXT,
             "Scans explicit project narration sources and may create native text captions; supporting media, intro and music are excluded.",
             "preview_frame_after_caption_generation",
             "native_project_export_pipeline_after_caption_generation",
             "native_caption_renderer_path_not_verified"
         ),
         "narration_transcribe" => policy!(
-            LIVE_HEADLESS, NO_BATCH, AUDIO_TEXT,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            AUDIO_TEXT,
             "One exact sourceClipId; applyCaptions controls native text creation and confirmUpload authorizes any missing-source cloud upload.",
             "preview_frame_only_when_captions_are_applied",
             "local_transcript_json_and_native_project_export_when_captions_are_applied",
             "native_caption_renderer_path_not_verified"
         ),
         "narration_status" | "narration_cancel" => policy!(
-            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            NO_TARGETS,
             "Current narration job state only; no clip target is edited.",
             "not_applicable",
             "not_applicable",
             "not_applicable"
         ),
         "narration_read" | "narration_normalization_preview" => policy!(
-            LIVE_HEADLESS, NO_BATCH, &["audio"],
+            LIVE_HEADLESS,
+            NO_BATCH,
+            &["audio"],
             "One exact narration sourceClipId and its validated local transcript; normalization preview is in-memory only.",
             "transcript_data_only_no_video_preview",
             "not_applicable",
             "not_applicable"
         ),
         "narration_import" => policy!(
-            LIVE_HEADLESS, NO_BATCH, AUDIO_TEXT,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            AUDIO_TEXT,
             "One exact narration sourceClipId; optional applyCaptions creates editable text captions. Original JSON is not rewritten.",
             "preview_frame_after_caption_import_when_applied",
             "native_project_export_pipeline_when_captions_are_applied",
             "native_caption_renderer_path_not_verified"
         ),
         "narration_export" => policy!(
-            LIVE_HEADLESS, NO_BATCH, &["audio"],
+            LIVE_HEADLESS,
+            NO_BATCH,
+            &["audio"],
             "Exports the validated transcript for the exact narration source to a new local JSON file.",
             "not_applicable",
             "local_narration_json_export_only",
             "not_applicable"
         ),
         "project_summary" => policy!(
-            PROJECT_READ, NO_BATCH, PROJECT_COMPOUND,
+            PROJECT_READ,
+            NO_BATCH,
+            PROJECT_COMPOUND,
             "Project overview and paged compound-group metadata; does not change GUI selection.",
             "structural_inspection_only",
             "not_applicable",
             "not_applicable"
         ),
         "clips_select" => policy!(
-            PROJECT_READ, NO_BATCH, ALL_CLIP_TYPES,
+            PROJECT_READ,
+            NO_BATCH,
+            ALL_CLIP_TYPES,
             "Explicit kind, track, time or compound scope. selectedOnly is Live-only; audio, shape, layer and overlay filters are inspection scopes, not picture bulk targets.",
             "structural_inspection_only",
             "not_applicable",
             "not_applicable"
         ),
         "editing_capabilities" => policy!(
-            PROJECT_READ, NO_BATCH, NO_TARGETS,
+            PROJECT_READ,
+            NO_BATCH,
+            NO_TARGETS,
             "Reports the registered tool contract for the connected backend mode.",
             "contract_metadata_only",
             "not_applicable",
             "not_applicable"
         ),
         "editor_readiness" => policy!(
-            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            NO_TARGETS,
             "Live reports GUI-thread readiness; Headless reports that GUI readiness is unsupported.",
             "gui_state_snapshot_only",
             "not_applicable",
             "not_applicable"
         ),
         "editing_quality" => policy!(
-            PROJECT_READ, NO_BATCH, ALL_CLIP_TYPES,
+            PROJECT_READ,
+            NO_BATCH,
+            ALL_CLIP_TYPES,
             "Project-wide structural timeline findings across picture, audio, text, shape and compound data; no perceptual or GPU analysis.",
             "structural_inspection_only",
             "not_applicable",
             "not_applicable"
         ),
         "text_placement_plan" => policy!(
-            PROJECT_READ, NO_BATCH, TEXT_VISUAL,
+            PROJECT_READ,
+            NO_BATCH,
+            TEXT_VISUAL,
             "Requires caller-supplied normalized text bounds and protected frame regions; it does not detect faces or render frames.",
             "requires_caller_supplied_preview_samples",
             "not_applicable",
             "not_applicable"
         ),
         "narration_sync_plan" => policy!(
-            LIVE_HEADLESS, NO_BATCH, AUDIO_VISUAL,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            AUDIO_VISUAL,
             "Read-only plan from verified narration audio cues and explicit image/video/SFX scopes.",
             "plan_only_use_preview_frame_after_apply",
             "not_applicable",
             "not_applicable_plan_only"
         ),
         "recipe_plan" => policy!(
-            LIVE_HEADLESS, NO_BATCH, ALL_CLIP_TYPES,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            ALL_CLIP_TYPES,
             "Compiles explicit operations into a revision-bound batch; does not execute the recipe.",
             "plan_only_use_preview_frame_after_apply",
             "not_applicable",
             "per_operation_profile_not_verified"
         ),
         "timeline_validate" => policy!(
-            PROJECT_READ, NO_BATCH, ALL_CLIP_TYPES,
+            PROJECT_READ,
+            NO_BATCH,
+            ALL_CLIP_TYPES,
             "Project-wide structural validation of picture, audio, text, shape and compound timeline data.",
             "structural_inspection_only",
             "not_applicable",
             "not_applicable"
         ),
         "batch_edit" => policy!(
-            LIVE_HEADLESS, NO_BATCH, ALL_CLIP_TYPES,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            ALL_CLIP_TYPES,
             "Explicit scoped operations only. Per-operation target types, settings, units and compound rules are reported in batchOperationCapabilities.",
             "preview_frame_or_preview_frames_after_commit",
             "native_project_export_pipeline_operation_dependent",
             "operation_and_preset_specific_not_verified"
         ),
         "smart_template_library" => policy!(
-            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            NO_TARGETS,
             "Persistent template library; style_apply changes compatible project settings, not selected clip IDs. Mutations require the declared revision and confirmation.",
             "preview_frame_after_style_apply_only",
             "native_project_export_pipeline_after_style_apply",
             "renderer_feature_dependent_not_verified"
         ),
         "caption_preset_library" => policy!(
-            LIVE_HEADLESS, NO_BATCH, &["text"],
+            LIVE_HEADLESS,
+            NO_BATCH,
+            &["text"],
             "Explicit authored caption clip IDs or sourceClipId; generated captions and locked/hidden targets are protected.",
             "preview_frame_after_apply",
             "native_project_export_pipeline",
             "caption_preset_profile_not_verified"
         ),
         "overlay_preset_library" => policy!(
-            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            NO_TARGETS,
             "Shared overlay preset/tag/collection library operations only; the tool does not edit the timeline or apply an overlay.",
             "not_applicable_library_only",
             "not_applicable_library_only",
             "not_applicable_until_a_saved_overlay_is_applied"
         ),
         "overlay_gradient_edit" => policy!(
-            LIVE_HEADLESS, NO_BATCH, IMAGE,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            IMAGE,
             "One exact editable overlay image clip; preserves timing, grouping, transforms and animation.",
             "preview_frame_after_apply",
             "native_project_export_pipeline",
             "not_applicable"
         ),
         "overlay_asset_prepare" => policy!(
-            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            NO_TARGETS,
             "Prepares a local project/shared-library asset; it does not insert the asset into the timeline.",
             "asset_preview_after_media_import",
             "not_applicable_until_imported_into_a_project",
             "per_asset_export_profile_not_verified"
         ),
         "sfx_library" => policy!(
-            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            LIVE_HEADLESS,
+            NO_BATCH,
+            NO_TARGETS,
             "Prepares a local SFX library asset or changes its favourite flag; timeline placement is a separate batch_edit operation.",
             "local_audio_asset_inspection_only",
             "local_audio_asset_only_not_project_render",
             "not_applicable"
         ),
         "bulk_animation" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            LIVE_ONLY,
+            LIVE_HEADLESS,
+            IMAGE_VIDEO,
             "Standalone Live calls accept explicit original image/video clip IDs or a target filter. Compound child scope is supported only inside batch_edit.operations.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_renderer_profile_dependent",
             "animation_preset_profile_not_verified"
         ),
         "bulk_transition" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            LIVE_ONLY,
+            LIVE_HEADLESS,
+            IMAGE_VIDEO,
             "Standalone Live calls accept explicit original incoming image/video clip IDs or a target filter. Compound child scope is supported only inside batch_edit.operations; parent-boundary transitions require native_commands.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_renderer_profile_dependent",
             "transition_preset_profile_not_verified"
         ),
         "bulk_effects" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            LIVE_ONLY,
+            LIVE_HEADLESS,
+            IMAGE_VIDEO,
             "Standalone Live calls accept explicit original image/video clip IDs or a target filter. Compound child scope is supported only inside batch_edit.operations; authored effect keys and unsupported parameters remain protected.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_renderer_profile_dependent",
             "effect_preset_profile_not_verified"
         ),
         "bulk_adjustment" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            LIVE_ONLY,
+            LIVE_HEADLESS,
+            IMAGE_VIDEO,
             "Standalone Live calls accept explicit original image/video clip IDs or a target filter. Compound child scope is supported only inside batch_edit.operations and is refused for mode=canvas.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_renderer_feature_dependent",
             "renderer_feature_profile_not_verified"
         ),
         "bulk_canvas" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            LIVE_ONLY,
+            LIVE_HEADLESS,
+            IMAGE_VIDEO,
             "Standalone Live and batch calls accept image/video targets only; compound child scope is unsupported. Adaptive Canvas and authored-conflict restrictions still apply.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_canvas_profile_dependent",
             "canvas_preset_profile_not_verified"
         ),
         "caption_configure" => policy!(
-            LIVE_HEADLESS, NO_BATCH, &["text"],
+            LIVE_HEADLESS,
+            NO_BATCH,
+            &["text"],
             "Explicit caption IDs/configuration; Headless requires the current expectedRevision; no GPU render is started.",
             "preview_frame_after_configuration",
             "gpu_caption_configuration_only_no_export_started",
             "cuda_caption_worker_profile_not_verified"
         ),
         "project_home_list" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Read-only Home project-card inventory and configured creation location.",
             "not_applicable",
             "not_applicable",
             "not_applicable"
         ),
         "project_home_open" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Opens one exact Home project card after user approval; refuses while another project is open.",
             "not_applicable",
             "opens_existing_project_no_render",
             "not_applicable"
         ),
         "project_home_create" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Creates and opens a new project in the configured Home folder; never overwrites.",
             "not_applicable",
             "creates_native_project_no_render",
             "not_applicable"
         ),
         "c_builder_headless_inspect" => policy!(
-            HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
+            HEADLESS_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Read-only inspection of authorized shared folders, source media, transcripts and project instructions.",
             "inventory_and_plan_inputs_only",
             "not_applicable",
             "not_applicable"
         ),
         "c_builder_headless_generate" => policy!(
-            HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
+            HEADLESS_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Creates a generated native project from the inspected folder inputs and journals source archival; this is not a video render.",
             "native_project_plan_preview_not_rendered_frame",
             "generated_project_not_video_render",
             "not_applicable"
         ),
         "c_builder_status" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Reads the active Live C Builder Home job state.",
             "job_state_only",
             "not_applicable",
             "not_applicable"
         ),
         "c_builder_plan" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Builds a native shot plan from the current C Builder Home inputs without executing it.",
             "native_shot_plan_only",
             "not_applicable",
             "not_applicable"
         ),
         "c_builder_preview" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Previews or rerolls a native shot plan; this is not a rendered video frame.",
             "native_shot_plan_preview_not_rendered_frame",
             "not_applicable",
             "not_applicable"
         ),
         "c_builder_execute" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Executes the approved C Builder plan and creates a generated native project.",
             "native_project_created_no_rendered_preview",
             "generated_project_not_video_render",
             "not_applicable"
         ),
         "c_builder_cancel" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Cancels the active C Builder Home job.",
             "job_state_only",
             "not_applicable",
             "not_applicable"
         ),
         "c_builder_retry_used" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Retries the approved source-file archival transaction.",
             "file_operation_status_only",
             "not_applicable",
             "not_applicable"
         ),
         "c_builder_open_generated" => policy!(
-            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            LIVE_ONLY,
+            NO_BATCH,
+            NO_TARGETS,
             "Opens the last generated project after explicit user approval.",
             "not_applicable",
             "opens_generated_project_no_render",
             "not_applicable"
         ),
         "compositing_inspect" => policy!(
-            PROJECT_READ, NO_BATCH, VISUAL_TYPES,
+            PROJECT_READ,
+            NO_BATCH,
+            VISUAL_TYPES,
             "One selected visual clip at one timeline instant or bounded range; pixel verification still requires preview_frame.",
             "analysis_only_preview_frame_required_for_pixels",
             "not_applicable",
             "preview_renderer_path_not_certified"
         ),
         "framing_plan" => policy!(
-            PROJECT_READ, NO_BATCH, IMAGE_VIDEO,
+            PROJECT_READ,
+            NO_BATCH,
+            IMAGE_VIDEO,
             "Pure geometry calculation from source/canvas dimensions and explicit fit/fill parameters.",
             "calculation_only",
             "not_applicable",
             "not_applicable"
         ),
         "mask_geometry" => policy!(
-            PROJECT_READ, NO_BATCH, IMAGE_VIDEO,
+            PROJECT_READ,
+            NO_BATCH,
+            IMAGE_VIDEO,
             "Pure geometry calculation from decoded source/canvas dimensions and the composed transform.",
             "calculation_only",
             "not_applicable",
@@ -479,7 +575,6 @@ fn policy(name: &str) -> Option<Policy> {
         _ => return None,
     })
 }
-
 
 #[derive(Clone, Copy)]
 struct BatchOperationPolicy {
@@ -508,84 +603,253 @@ macro_rules! operation_policy {
 
 fn operation_policy(action: &str) -> Option<BatchOperationPolicy> {
     Some(match action {
-        "native_commands" => operation_policy!(true, ALL_CLIP_TYPES,
+        "native_commands" => operation_policy!(
+            true,
+            ALL_CLIP_TYPES,
             "Explicit command clip/media/track IDs or shared kind/track/time/selection target filters. Parent operations use groupId; child-scoped commands require compoundGroupId.",
-            "timeline_readback_and_preview_frame_after_visual_changes", "native_project_export_pipeline",
+            "timeline_readback_and_preview_frame_after_visual_changes",
+            "native_project_export_pipeline",
             "command_and_renderer_path_specific_not_verified",
-            &["Only native command schema operations are accepted.", "Target filters guard every explicit clip target and use the same kind/track/time/selection rules as text operations.", "Parent operations must be one command and cannot use compoundGroupId.", "Commands requiring child isolation need compoundGroupId.", "Destination tracks must be visible and unlocked.", "Persistent audio extraction is not supported in batch_edit."]),
-        "visual_pacing" => operation_policy!(true, AUDIO_VISUAL,
+            &[
+                "Only native command schema operations are accepted.",
+                "Target filters guard every explicit clip target and use the same kind/track/time/selection rules as text operations.",
+                "Parent operations must be one command and cannot use compoundGroupId.",
+                "Commands requiring child isolation need compoundGroupId.",
+                "Destination tracks must be visible and unlocked.",
+                "Persistent audio extraction is not supported in batch_edit."
+            ]
+        ),
+        "visual_pacing" => operation_policy!(
+            true,
+            AUDIO_VISUAL,
             "One narration sourceClipId and trackId plus explicit image/video span clipIds.",
-            "preview_frame_after_timing_changes", "native_project_export_pipeline", "not_applicable_timing_operation",
-            &["Narration source cannot also be a visual span.", "Duplicate visual spans are rejected.", "Track and duration validation occurs before mutation."]),
-        "text_add" => operation_policy!(false, &["text"],
+            "preview_frame_after_timing_changes",
+            "native_project_export_pipeline",
+            "not_applicable_timing_operation",
+            &[
+                "Narration source cannot also be a visual span.",
+                "Duplicate visual spans are rejected.",
+                "Track and duration validation occurs before mutation."
+            ]
+        ),
+        "text_add" => operation_policy!(
+            false,
+            &["text"],
             "Creates one authored Text clip on an explicit visible unlocked destination track at the requested start/duration.",
-            "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
-            &["Destination track must be visible and unlocked.", "Requested time span must be free.", "Generated captions and baked footage text are not authored Text targets."]),
-        "text_edit" => operation_policy!(true, &["text"],
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "native_text_renderer_path_not_verified",
+            &[
+                "Destination track must be visible and unlocked.",
+                "Requested time span must be free.",
+                "Generated captions and baked footage text are not authored Text targets."
+            ]
+        ),
+        "text_edit" => operation_policy!(
+            true,
+            &["text"],
             "Edits authored Text clips by explicit IDs or the shared target filter; compound children require compoundGroupId.",
-            "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
-            &["Targets must be independent authored Text clips.", "Target tracks must be visible and unlocked.", "Generated captions are protected.", "Manual key and timing protections apply."]),
-        "text_remove" => operation_policy!(true, &["text"],
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "native_text_renderer_path_not_verified",
+            &[
+                "Targets must be independent authored Text clips.",
+                "Target tracks must be visible and unlocked.",
+                "Generated captions are protected.",
+                "Manual key and timing protections apply."
+            ]
+        ),
+        "text_remove" => operation_policy!(
+            true,
+            &["text"],
             "Removes authored Text clips by explicit IDs or the shared target filter; compound children require compoundGroupId.",
-            "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
-            &["Targets must be independent authored Text clips.", "Target tracks must be visible and unlocked.", "Generated captions are protected."]),
-        "text_group" => operation_policy!(true, &["text"],
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "native_text_renderer_path_not_verified",
+            &[
+                "Targets must be independent authored Text clips.",
+                "Target tracks must be visible and unlocked.",
+                "Generated captions are protected."
+            ]
+        ),
+        "text_group" => operation_policy!(
+            true,
+            &["text"],
             "Groups or ungroups top-level authored Text clips by explicit IDs or the shared target filter; compound children are refused.",
-            "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
-            &["All member IDs must be valid authored Text clips.", "Locked or hidden members are refused."]),
-        "overlay_add" => operation_policy!(false, OVERLAY_TYPES,
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "native_text_renderer_path_not_verified",
+            &[
+                "All member IDs must be valid authored Text clips.",
+                "Locked or hidden members are refused."
+            ]
+        ),
+        "overlay_add" => operation_policy!(
+            false,
+            OVERLAY_TYPES,
             "Creates an explicit overlay composition at start/duration from a native preset or authored layers; media IDs must already be imported.",
-            "preview_frame_after_apply", "native_project_export_pipeline", "overlay_layer_renderer_path_not_verified",
-            &["Use one native presetId or explicit layers.", "Prepare and import media before referencing mediaId.", "Composition remains editable; no flattening."]),
-        "overlay_group" => operation_policy!(true, OVERLAY_TYPES,
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "overlay_layer_renderer_path_not_verified",
+            &[
+                "Use one native presetId or explicit layers.",
+                "Prepare and import media before referencing mediaId.",
+                "Composition remains editable; no flattening."
+            ]
+        ),
+        "overlay_group" => operation_policy!(
+            true,
+            OVERLAY_TYPES,
             "Edits an exact native overlay group and its explicit members; members may be authored text, shape, image/video or the native blur layer.",
-            "preview_frame_after_apply", "native_project_export_pipeline", "overlay_layer_renderer_path_not_verified",
-            &["Only native overlay members on visible unlocked tracks are accepted.", "Group transforms refuse authored spatial keys.", "Collapsed groups require parent transforms."]),
-        "clip_group" => operation_policy!(true, ALL_CLIP_TYPES,
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "overlay_layer_renderer_path_not_verified",
+            &[
+                "Only native overlay members on visible unlocked tracks are accepted.",
+                "Group transforms refuse authored spatial keys.",
+                "Collapsed groups require parent transforms."
+            ]
+        ),
+        "clip_group" => operation_policy!(
+            true,
+            ALL_CLIP_TYPES,
             "Groups, ungroups, collapses or expands explicit native clip IDs or a compound group.",
-            "timeline_readback_and_preview_frame_for_visual_members", "native_project_export_pipeline", "not_applicable_structural_operation",
-            &["Every clip ID must exist and be unique.", "Group membership and compound hierarchy are validated before mutation."]),
-        "adjustment_layer_add" => operation_policy!(false, NO_TARGETS,
+            "timeline_readback_and_preview_frame_for_visual_members",
+            "native_project_export_pipeline",
+            "not_applicable_structural_operation",
+            &[
+                "Every clip ID must exist and be unique.",
+                "Group membership and compound hierarchy are validated before mutation."
+            ]
+        ),
+        "adjustment_layer_add" => operation_policy!(
+            false,
+            NO_TARGETS,
             "Creates an adjustment layer on an explicit destination track/time; no existing clip is targeted.",
-            "preview_frame_after_apply", "native_project_export_pipeline", "adjustment_layer_renderer_path_not_verified",
-            &["Destination track must be visible and unlocked.", "Layer duration and position must be valid for the active timeline."]),
-        "sfx_add" => operation_policy!(false, &["audio"],
+            "preview_frame_after_apply",
+            "native_project_export_pipeline",
+            "adjustment_layer_renderer_path_not_verified",
+            &[
+                "Destination track must be visible and unlocked.",
+                "Layer duration and position must be valid for the active timeline."
+            ]
+        ),
+        "sfx_add" => operation_policy!(
+            false,
+            &["audio"],
             "Creates one audio clip from an imported mediaId on an explicit audio track at the requested start/gain.",
-            "timeline_readback_only_audio_playback_preview_not_exposed_by_batch_edit", "native_project_export_pipeline", "not_applicable_audio_timing_operation",
-            &["mediaId must identify an imported audio asset.", "trackId must identify a visible unlocked audio track.", "start is timeline seconds; volume is linear gain."]),
-        "bulk_audio" => operation_policy!(true, AUDIO_ONLY,
+            "timeline_readback_only_audio_playback_preview_not_exposed_by_batch_edit",
+            "native_project_export_pipeline",
+            "not_applicable_audio_timing_operation",
+            &[
+                "mediaId must identify an imported audio asset.",
+                "trackId must identify a visible unlocked audio track.",
+                "start is timeline seconds; volume is linear gain."
+            ]
+        ),
+        "bulk_audio" => operation_policy!(
+            true,
+            AUDIO_ONLY,
             "Explicit audio clip IDs or the shared audio target filter; optional compoundGroupId scopes child edits in the connected Live editor.",
-            "timeline_readback_after_apply_audio_playback_preview_not_exposed_by_batch_edit", "native_project_export_pipeline", "not_applicable_native_audio_operation",
-            &["Live only; Headless does not advertise or execute this operation.", "Gain edits preserve existing volume keys and unrelated audio fields.", "Volume keys use normalized clip progress; fade lengths use seconds.", "Targets must be audio clips on visible unlocked tracks."]),
-        "bulk_color" => operation_policy!(true, VISUAL_COMPOUND,
+            "timeline_readback_after_apply_audio_playback_preview_not_exposed_by_batch_edit",
+            "native_project_export_pipeline",
+            "not_applicable_native_audio_operation",
+            &[
+                "Live only; Headless does not advertise or execute this operation.",
+                "Gain edits preserve existing volume keys and unrelated audio fields.",
+                "Volume keys use normalized clip progress; fade lengths use seconds.",
+                "Targets must be audio clips on visible unlocked tracks."
+            ]
+        ),
+        "bulk_color" => operation_policy!(
+            true,
+            VISUAL_COMPOUND,
             "Explicit original image/video clip IDs or target filter; compoundGroupId enables isolated child-scope edits.",
-            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "native_adjustment_gpu_profile_not_verified",
-            &["Only original image/video clips on visible unlocked tracks are eligible.", "Authored adjustment parameter keys are protected.", "Compound child scope is supported."]),
-        "bulk_adjustment" => operation_policy!(true, VISUAL_COMPOUND,
+            "preview_frame_after_apply",
+            "native_project_export_pipeline_renderer_profile_dependent",
+            "native_adjustment_gpu_profile_not_verified",
+            &[
+                "Only original image/video clips on visible unlocked tracks are eligible.",
+                "Authored adjustment parameter keys are protected.",
+                "Compound child scope is supported."
+            ]
+        ),
+        "bulk_adjustment" => operation_policy!(
+            true,
+            VISUAL_COMPOUND,
             "Explicit original image/video clip IDs or target filter; compoundGroupId works except for mode=canvas.",
-            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "renderer_feature_profile_not_verified",
-            &["Only original image/video clips on visible unlocked tracks are eligible.", "Missing media or zero source dimensions are refused for fit/fill.", "compoundGroupId is refused for mode=canvas.", "Fill must not expose blank canvas."]),
-        "bulk_canvas" => operation_policy!(true, IMAGE_VIDEO,
+            "preview_frame_after_apply",
+            "native_project_export_pipeline_renderer_profile_dependent",
+            "renderer_feature_profile_not_verified",
+            &[
+                "Only original image/video clips on visible unlocked tracks are eligible.",
+                "Missing media or zero source dimensions are refused for fit/fill.",
+                "compoundGroupId is refused for mode=canvas.",
+                "Fill must not expose blank canvas."
+            ]
+        ),
+        "bulk_canvas" => operation_policy!(
+            true,
+            IMAGE_VIDEO,
             "Explicit original image/video clip IDs or target filter; compound child scope is unsupported.",
-            "preview_frame_after_apply", "native_project_export_pipeline_canvas_profile_dependent", "canvas_preset_profile_not_verified",
-            &["Only original image/video clips on visible unlocked tracks are eligible.", "compoundGroupId is not accepted.", "Adaptive Canvas requires authorized original source pixels.", "Authored Canvas conflicts are protected."]),
-        "bulk_animation" => operation_policy!(true, VISUAL_COMPOUND,
+            "preview_frame_after_apply",
+            "native_project_export_pipeline_canvas_profile_dependent",
+            "canvas_preset_profile_not_verified",
+            &[
+                "Only original image/video clips on visible unlocked tracks are eligible.",
+                "compoundGroupId is not accepted.",
+                "Adaptive Canvas requires authorized original source pixels.",
+                "Authored Canvas conflicts are protected."
+            ]
+        ),
+        "bulk_animation" => operation_policy!(
+            true,
+            VISUAL_COMPOUND,
             "Explicit original image/video clip IDs or target filter; compoundGroupId enables isolated child-scope edits.",
-            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "animation_preset_profile_not_verified",
-            &["Only original image/video clips on visible unlocked tracks are eligible.", "Manual animation keys are protected.", "Compound child scope is supported."]),
-        "bulk_transition" => operation_policy!(true, VISUAL_COMPOUND,
+            "preview_frame_after_apply",
+            "native_project_export_pipeline_renderer_profile_dependent",
+            "animation_preset_profile_not_verified",
+            &[
+                "Only original image/video clips on visible unlocked tracks are eligible.",
+                "Manual animation keys are protected.",
+                "Compound child scope is supported."
+            ]
+        ),
+        "bulk_transition" => operation_policy!(
+            true,
+            VISUAL_COMPOUND,
             "Explicit original incoming image/video clip IDs or target filter; compoundGroupId enables isolated child-scope transitions.",
-            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "transition_preset_profile_not_verified",
-            &["Only eligible original incoming picture clips are accepted.", "Native cut adjacency and frame-alignment rules apply.", "Compound parent-boundary transitions use native_commands parent operations."]),
-        "bulk_effects" => operation_policy!(true, VISUAL_COMPOUND,
+            "preview_frame_after_apply",
+            "native_project_export_pipeline_renderer_profile_dependent",
+            "transition_preset_profile_not_verified",
+            &[
+                "Only eligible original incoming picture clips are accepted.",
+                "Native cut adjacency and frame-alignment rules apply.",
+                "Compound parent-boundary transitions use native_commands parent operations."
+            ]
+        ),
+        "bulk_effects" => operation_policy!(
+            true,
+            VISUAL_COMPOUND,
             "Explicit original image/video clip IDs or target filter; compoundGroupId enables isolated child-scope effects.",
-            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "effect_preset_profile_not_verified",
-            &["Only original image/video clips on visible unlocked tracks are eligible.", "Only catalogue-supported effect/particle IDs and scalar settings are accepted.", "Authored effect chains and parameter keys are protected."]),
+            "preview_frame_after_apply",
+            "native_project_export_pipeline_renderer_profile_dependent",
+            "effect_preset_profile_not_verified",
+            &[
+                "Only original image/video clips on visible unlocked tracks are eligible.",
+                "Only catalogue-supported effect/particle IDs and scalar settings are accepted.",
+                "Authored effect chains and parameter keys are protected."
+            ]
+        ),
         _ => return None,
     })
 }
 
-fn expand_local_refs(node: &Value, definitions: Option<&Map<String, Value>>, active: &mut HashSet<String>) -> Value {
+fn expand_local_refs(
+    node: &Value,
+    definitions: Option<&Map<String, Value>>,
+    active: &mut HashSet<String>,
+) -> Value {
     if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
         if let Some(name) = reference.strip_prefix("#/$defs/") {
             if !active.contains(name) {
@@ -600,18 +864,29 @@ fn expand_local_refs(node: &Value, definitions: Option<&Map<String, Value>>, act
         return node.clone();
     }
     match node {
-        Value::Object(fields) => Value::Object(fields.iter()
-            .map(|(key, value)| (key.clone(), expand_local_refs(value, definitions, active)))
-            .collect()),
-        Value::Array(items) => Value::Array(items.iter()
-            .map(|value| expand_local_refs(value, definitions, active))
-            .collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), expand_local_refs(value, definitions, active)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|value| expand_local_refs(value, definitions, active))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
 
 fn collect_batch_operation_capabilities(schema: &Value) -> Value {
-    fn walk(node: &Value, definitions: Option<&Map<String, Value>>, visited: &mut HashSet<String>, output: &mut Map<String, Value>) {
+    fn walk(
+        node: &Value,
+        definitions: Option<&Map<String, Value>>,
+        visited: &mut HashSet<String>,
+        output: &mut Map<String, Value>,
+    ) {
         if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
             if let Some(name) = reference.strip_prefix("#/$defs/") {
                 if visited.insert(name.to_owned()) {
@@ -622,22 +897,35 @@ fn collect_batch_operation_capabilities(schema: &Value) -> Value {
             }
             return;
         }
-        if let Some(action) = node.pointer("/properties/action/const").and_then(Value::as_str) {
-            let policy = operation_policy(action)
-                .unwrap_or_else(|| panic!("batch action {action} has no operation capability policy"));
+        if let Some(action) = node
+            .pointer("/properties/action/const")
+            .and_then(Value::as_str)
+        {
+            let policy = operation_policy(action).unwrap_or_else(|| {
+                panic!("batch action {action} has no operation capability policy")
+            });
             let expanded = expand_local_refs(node, definitions, &mut HashSet::new());
-            let required: Vec<&str> = expanded["required"].as_array()
-                .into_iter().flatten().filter_map(Value::as_str).collect();
-            let parameters: Vec<Value> = expanded["properties"].as_object()
-                .into_iter().flat_map(|properties| properties.iter())
+            let required: Vec<&str> = expanded["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let parameters: Vec<Value> = expanded["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|properties| properties.iter())
                 .map(|(name, rule)| {
                     let mut parameter = compact_rule(rule, 0);
                     parameter["name"] = json!(name);
                     parameter["required"] = json!(required.contains(&name.as_str()));
                     parameter
-                }).collect();
+                })
+                .collect();
             let mode = &expanded["properties"]["mode"];
-            let accepted_modes = mode.get("enum").cloned()
+            let accepted_modes = mode
+                .get("enum")
+                .cloned()
                 .or_else(|| mode.get("const").map(|value| json!([value])))
                 .unwrap_or_else(|| json!([]));
             let gpu_verification = if policy.gpu_compatibility.starts_with("not_applicable") {
@@ -717,13 +1005,29 @@ impl Entry {
 
     fn project_access(&self) -> &'static str {
         match self.name {
-            "smart_template_library" | "caption_preset_library" | "narration_transcribe" | "narration_import" => "mode_dependent",
-            "overlay_preset_library" | "overlay_asset_prepare" | "sfx_library" | "gpu_zip_prepare" | "narration_export" => "read_only",
-            "gpu_zip_cancel" | "narration_cancel" | "project_home_list" | "c_builder_status" |
-            "c_builder_headless_inspect" | "c_builder_plan" | "c_builder_preview" |
-            "c_builder_cancel" | "c_builder_retry_used" => "not_required",
-            "project_home_open" | "project_home_create" | "c_builder_headless_generate" |
-            "c_builder_execute" | "c_builder_open_generated" => "project_lifecycle",
+            "smart_template_library"
+            | "caption_preset_library"
+            | "narration_transcribe"
+            | "narration_import" => "mode_dependent",
+            "overlay_preset_library"
+            | "overlay_asset_prepare"
+            | "sfx_library"
+            | "gpu_zip_prepare"
+            | "narration_export" => "read_only",
+            "gpu_zip_cancel"
+            | "narration_cancel"
+            | "project_home_list"
+            | "c_builder_status"
+            | "c_builder_headless_inspect"
+            | "c_builder_plan"
+            | "c_builder_preview"
+            | "c_builder_cancel"
+            | "c_builder_retry_used" => "not_required",
+            "project_home_open"
+            | "project_home_create"
+            | "c_builder_headless_generate"
+            | "c_builder_execute"
+            | "c_builder_open_generated" => "project_lifecycle",
             _ if self.read_only => "read_only",
             _ => "write",
         }
@@ -731,7 +1035,8 @@ impl Entry {
 
     fn track_restrictions(&self) -> Value {
         match self.name {
-            "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_adjustment" | "bulk_canvas" => json!({
+            "bulk_animation" | "bulk_transition" | "bulk_effects" | "bulk_adjustment"
+            | "bulk_canvas" => json!({
                 "visibleTracksRequired": true,
                 "unlockedTracksRequired": true,
                 "eligibleTargets": "Original image/video clips; generated Canvas companions are excluded."
@@ -760,7 +1065,9 @@ impl Entry {
                 "scope": "per_operation",
                 "details": "See batchOperationCapabilities.executionConstraints."
             }),
-            _ if self.read_only || self.policy.target_types.is_empty() => json!({ "status": "not_applicable" }),
+            _ if self.read_only || self.policy.target_types.is_empty() => {
+                json!({ "status": "not_applicable" })
+            }
             _ => json!({ "status": "operation_specific" }),
         }
     }
@@ -798,22 +1105,35 @@ impl Entry {
             "confirmationFields": confirmation_fields
         });
         let (revision_scope, revision_source) = match self.name {
-            "c_builder_headless_generate" => ("shared_folder_inventory", "c_builder_headless_inspect.revision"),
-            "c_builder_plan" | "c_builder_preview" | "c_builder_execute" |
-            "c_builder_cancel" | "c_builder_retry_used" | "c_builder_open_generated" =>
-                ("c_builder_home_state", "c_builder_status.builderRevision"),
-            _ if status("expectedRevision") != "not_present" =>
-                ("project_content", "project_summary.revision"),
+            "c_builder_headless_generate" => (
+                "shared_folder_inventory",
+                "c_builder_headless_inspect.revision",
+            ),
+            "c_builder_plan"
+            | "c_builder_preview"
+            | "c_builder_execute"
+            | "c_builder_cancel"
+            | "c_builder_retry_used"
+            | "c_builder_open_generated" => {
+                ("c_builder_home_state", "c_builder_status.builderRevision")
+            }
+            _ if status("expectedRevision") != "not_present" => {
+                ("project_content", "project_summary.revision")
+            }
             _ => ("not_applicable", "not_applicable"),
         };
         result["expectedRevisionScope"] = json!(revision_scope);
         result["expectedRevisionSource"] = json!(revision_source);
-        result["expectedCandidateRevisionScope"] = json!(
-            if self.name == "batch_edit" { "staged_project_candidate" } else { "not_applicable" }
-        );
-        result["expectedCandidateRevisionSource"] = json!(
-            if self.name == "batch_edit" { "batchReport.candidateRevision from a successful dry-run" } else { "not_applicable" }
-        );
+        result["expectedCandidateRevisionScope"] = json!(if self.name == "batch_edit" {
+            "staged_project_candidate"
+        } else {
+            "not_applicable"
+        });
+        result["expectedCandidateRevisionSource"] = json!(if self.name == "batch_edit" {
+            "batchReport.candidateRevision from a successful dry-run"
+        } else {
+            "not_applicable"
+        });
         if self.name == "batch_edit" {
             result["conditions"] = json!({
                 "expectedRevision": {
@@ -851,11 +1171,25 @@ impl Entry {
         }
     }
 
-    fn batch_target_contract(&self) -> (&'static [&'static str], &'static str, &'static [&'static str]) {
+    fn batch_target_contract(
+        &self,
+    ) -> (
+        &'static [&'static str],
+        &'static str,
+        &'static [&'static str],
+    ) {
         if let Some(policy) = operation_policy(self.name) {
-            (policy.target_types, policy.target_scope, policy.execution_constraints)
+            (
+                policy.target_types,
+                policy.target_scope,
+                policy.execution_constraints,
+            )
         } else if self.name == "batch_edit" {
-            (ALL_CLIP_TYPES, "Per-operation target scope; see batchOperationCapabilities.", NO_BATCH)
+            (
+                ALL_CLIP_TYPES,
+                "Per-operation target scope; see batchOperationCapabilities.",
+                NO_BATCH,
+            )
         } else {
             (NO_TARGETS, "not_supported", NO_BATCH)
         }
@@ -889,7 +1223,8 @@ impl Entry {
     fn report(&self, mode: &str) -> Value {
         let revision = self.revision_requirements();
         let parameters = self.parameter_contract();
-        let (batch_target_types, batch_target_scope, batch_execution_constraints) = self.batch_target_contract();
+        let (batch_target_types, batch_target_scope, batch_execution_constraints) =
+            self.batch_target_contract();
         let gpu_verification = gpu_verification_status(self.policy.gpu_compatibility);
         json!({
             "name": self.name,
@@ -940,7 +1275,8 @@ impl Entry {
     }
 
     fn schema_extension(&self, mode: &str) -> Value {
-        let (batch_target_types, batch_target_scope, batch_execution_constraints) = self.batch_target_contract();
+        let (batch_target_types, batch_target_scope, batch_execution_constraints) =
+            self.batch_target_contract();
         json!({
             "registryVersion": 1,
             "directModes": self.policy.direct_modes,
@@ -1024,14 +1360,23 @@ fn compact_rule(rule: &Value, depth: usize) -> Value {
         if let Some(additional) = rule.get("additionalProperties") {
             result.insert(
                 "additionalProperties".to_owned(),
-                if additional.is_object() { compact_rule(additional, depth + 1) } else { additional.clone() },
+                if additional.is_object() {
+                    compact_rule(additional, depth + 1)
+                } else {
+                    additional.clone()
+                },
             );
         }
         for key in ["oneOf", "anyOf", "allOf"] {
             if let Some(choices) = rule.get(key).and_then(Value::as_array) {
                 result.insert(
                     key.to_owned(),
-                    Value::Array(choices.iter().map(|child| compact_rule(child, depth + 1)).collect()),
+                    Value::Array(
+                        choices
+                            .iter()
+                            .map(|child| compact_rule(child, depth + 1))
+                            .collect(),
+                    ),
                 );
             }
         }
@@ -1056,10 +1401,17 @@ fn collect_batch_operation_modes(schema: &Value) -> Value {
             }
             return;
         }
-        if let Some(action) = node.pointer("/properties/action/const").and_then(Value::as_str) {
-            let accepted = node.pointer("/properties/mode/enum")
+        if let Some(action) = node
+            .pointer("/properties/action/const")
+            .and_then(Value::as_str)
+        {
+            let accepted = node
+                .pointer("/properties/mode/enum")
                 .cloned()
-                .or_else(|| node.pointer("/properties/mode/const").map(|value| json!([value])))
+                .or_else(|| {
+                    node.pointer("/properties/mode/const")
+                        .map(|value| json!([value]))
+                })
                 .unwrap_or_else(|| json!([]));
             modes.insert(action.to_owned(), accepted);
         }
@@ -1121,7 +1473,10 @@ impl Registry {
             if let Action::Production(name) = tool.action {
                 let capability = policy(name)
                     .unwrap_or_else(|| panic!("production tool {name} has no capability policy"));
-                assert!(names.insert(name), "duplicate production capability for {name}");
+                assert!(
+                    names.insert(name),
+                    "duplicate production capability for {name}"
+                );
                 entries.push(Entry {
                     name,
                     title: tool.title,
@@ -1141,7 +1496,8 @@ impl Registry {
     }
 
     pub fn summary(&self, mode: &str) -> Value {
-        let available: Vec<&str> = self.entries
+        let available: Vec<&str> = self
+            .entries
             .iter()
             .filter(|entry| entry.supported_directly(mode))
             .map(|entry| entry.name)
@@ -1171,7 +1527,12 @@ impl Registry {
         let mut result = self.summary(mode).as_object().cloned().unwrap_or_default();
         result.insert(
             "tools".to_owned(),
-            json!(self.entries.iter().map(|entry| entry.report(mode)).collect::<Vec<_>>()),
+            json!(
+                self.entries
+                    .iter()
+                    .map(|entry| entry.report(mode))
+                    .collect::<Vec<_>>()
+            ),
         );
         Value::Object(result)
     }
@@ -1196,7 +1557,9 @@ pub fn is_read_only(name: &str) -> bool {
 
 pub fn mode_refusal(name: &str, mode: &str) -> Option<String> {
     let Some(entry) = registry().entry(name) else {
-        return Some(format!("Production tool {name} has no registered capability; refusing an unclassified execution path."));
+        return Some(format!(
+            "Production tool {name} has no registered capability; refusing an unclassified execution path."
+        ));
     };
     if entry.supported_directly(mode) {
         return None;
@@ -1208,12 +1571,13 @@ pub fn mode_refusal(name: &str, mode: &str) -> Option<String> {
     }
     let supported = entry.policy.direct_modes.join(", ");
     let detail = match (name, mode) {
-        ("preset_catalogue", "window") =>
-            "Window mode does not expose the native preset catalogue; use Live or Headless MCP.",
-        ("editor_readiness", "window") =>
-            "Window mode cannot access the GUI-thread readiness snapshot; use explicit Live MCP.",
-        ("recipe_plan", "window") =>
-            "Recipe planning requires Live or Headless MCP.",
+        ("preset_catalogue", "window") => {
+            "Window mode does not expose the native preset catalogue; use Live or Headless MCP."
+        }
+        ("editor_readiness", "window") => {
+            "Window mode cannot access the GUI-thread readiness snapshot; use explicit Live MCP."
+        }
+        ("recipe_plan", "window") => "Recipe planning requires Live or Headless MCP.",
         _ => "The connected backend does not expose this execution path.",
     };
     Some(format!(
@@ -1233,7 +1597,9 @@ pub fn direct_target_refusal(name: &str, kind: &str) -> Option<String> {
     let supported_types = entry.policy.target_types;
     let supported = match kind {
         "both" => supported_types.contains(&"image") && supported_types.contains(&"video"),
-        "any" => ALL_CLIP_TYPES.iter().all(|target| supported_types.contains(target)),
+        "any" => ALL_CLIP_TYPES
+            .iter()
+            .all(|target| supported_types.contains(target)),
         other => supported_types.contains(&other),
     };
     if supported {
@@ -1260,7 +1626,9 @@ pub fn batch_target_refusal(action: &str, kind: &str) -> Option<String> {
     };
     let supported = match kind {
         "both" => policy.target_types.contains(&"image") && policy.target_types.contains(&"video"),
-        "any" => ALL_CLIP_TYPES.iter().all(|target| policy.target_types.contains(target)),
+        "any" => ALL_CLIP_TYPES
+            .iter()
+            .all(|target| policy.target_types.contains(target)),
         other => policy.target_types.contains(&other),
     };
     if supported {
@@ -1280,11 +1648,19 @@ pub fn batch_target_refusal(action: &str, kind: &str) -> Option<String> {
 pub fn supports_batch_action(action: &str, mode: &str) -> bool {
     BATCH_ACTIONS.contains(&action)
         && operation_policy(action).is_some()
-        && if LIVE_ONLY_BATCH_ACTIONS.contains(&action) { LIVE_ONLY.contains(&mode) } else { LIVE_HEADLESS.contains(&mode) }
+        && if LIVE_ONLY_BATCH_ACTIONS.contains(&action) {
+            LIVE_ONLY.contains(&mode)
+        } else {
+            LIVE_HEADLESS.contains(&mode)
+        }
 }
 
 pub fn supported_batch_actions(mode: &str) -> Vec<&'static str> {
-    BATCH_ACTIONS.iter().copied().filter(|action| supports_batch_action(action, mode)).collect()
+    BATCH_ACTIONS
+        .iter()
+        .copied()
+        .filter(|action| supports_batch_action(action, mode))
+        .collect()
 }
 
 pub fn supports_catalogue_family(mode: &str, family: &str) -> bool {
@@ -1293,7 +1669,10 @@ pub fn supports_catalogue_family(mode: &str, family: &str) -> bool {
 
 pub fn catalogue_families_for_mode(mode: &str) -> Vec<&'static str> {
     if LIVE_HEADLESS.contains(&mode) {
-        CatalogueFamily::ALL.iter().map(|family| family.as_str()).collect()
+        CatalogueFamily::ALL
+            .iter()
+            .map(|family| family.as_str())
+            .collect()
     } else {
         Vec::new()
     }
@@ -1302,27 +1681,42 @@ pub fn catalogue_families_for_mode(mode: &str) -> Vec<&'static str> {
 pub fn catalogue_family_report(mode: &str, family: &str) -> Value {
     let (preview, export, gpu) = match family {
         "animation" | "canvas" | "transition" | "effect" | "particle" | "adjustment" => (
-            "catalogue_metadata_only", "native_project_export_pipeline_after_apply", "per_entry_gpu_profile_not_verified"
+            "catalogue_metadata_only",
+            "native_project_export_pipeline_after_apply",
+            "per_entry_gpu_profile_not_verified",
         ),
         "caption" => (
-            "catalogue_metadata_only", "native_caption_or_gpu_caption_export_path_after_apply", "per_entry_caption_profile_not_verified"
+            "catalogue_metadata_only",
+            "native_caption_or_gpu_caption_export_path_after_apply",
+            "per_entry_caption_profile_not_verified",
         ),
         "overlay" => (
-            "catalogue_metadata_only", "native_project_export_pipeline_after_overlay_add", "overlay_layer_renderer_path_not_verified"
+            "catalogue_metadata_only",
+            "native_project_export_pipeline_after_overlay_add",
+            "overlay_layer_renderer_path_not_verified",
         ),
         "overlay-asset" => (
-            "asset_metadata_only_preview_after_prepare_and_import", "asset_only_until_imported_into_a_project", "per_asset_export_profile_not_verified"
+            "asset_metadata_only_preview_after_prepare_and_import",
+            "asset_only_until_imported_into_a_project",
+            "per_asset_export_profile_not_verified",
         ),
-        "typography" | "font" | "text-position" | "text-motion" | "text-highlight" | "text-hierarchy" | "text-decoration" | "text-backdrop" => (
-            "catalogue_metadata_only_preview_after_text_add", "native_project_export_pipeline_after_text_add", "native_text_renderer_path_not_verified"
+        "typography" | "font" | "text-position" | "text-motion" | "text-highlight"
+        | "text-hierarchy" | "text-decoration" | "text-backdrop" => (
+            "catalogue_metadata_only_preview_after_text_add",
+            "native_project_export_pipeline_after_text_add",
+            "native_text_renderer_path_not_verified",
         ),
         "sfx" => (
-            "local_audio_asset_inspection_only", "local_audio_asset_only_not_project_render", "not_applicable"
+            "local_audio_asset_inspection_only",
+            "local_audio_asset_only_not_project_render",
+            "not_applicable",
         ),
         "editing-template" | "project-style" => (
-            "template_metadata_only_preview_after_apply", "native_project_export_pipeline_after_apply", "renderer_feature_dependent_not_verified"
+            "template_metadata_only_preview_after_apply",
+            "native_project_export_pipeline_after_apply",
+            "renderer_feature_dependent_not_verified",
         ),
-        _ => ("unsupported_family", "not_applicable", "not_applicable")
+        _ => ("unsupported_family", "not_applicable", "not_applicable"),
     };
     let supported = supports_catalogue_family(mode, family);
     let gpu_verification = gpu_verification_status(gpu);
@@ -1382,7 +1776,10 @@ mod tests {
         let mut seen = HashSet::new();
         for tool in crate::tools::catalogue() {
             if let Action::Production(name) = tool.action {
-                assert!(policy(name).is_some(), "missing capability policy for {name}");
+                assert!(
+                    policy(name).is_some(),
+                    "missing capability policy for {name}"
+                );
                 assert!(seen.insert(name), "duplicate production tool {name}");
             }
         }
@@ -1391,10 +1788,25 @@ mod tests {
 
     #[test]
     fn headless_bulk_actions_are_batch_only_when_not_directly_supported() {
-        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment", "bulk_canvas"] {
-            assert!(!registry().entry(action).unwrap().supported_directly("headless"));
+        for action in [
+            "bulk_animation",
+            "bulk_transition",
+            "bulk_effects",
+            "bulk_adjustment",
+            "bulk_canvas",
+        ] {
+            assert!(
+                !registry()
+                    .entry(action)
+                    .unwrap()
+                    .supported_directly("headless")
+            );
             assert!(supports_batch_action(action, "headless"));
-            assert!(mode_refusal(action, "headless").unwrap().contains("batch_edit.operations"));
+            assert!(
+                mode_refusal(action, "headless")
+                    .unwrap()
+                    .contains("batch_edit.operations")
+            );
         }
     }
 
@@ -1406,23 +1818,46 @@ mod tests {
         assert!(!supported_batch_actions("headless").contains(&"bulk_audio"));
         let live = registry().entry("batch_edit").unwrap().report("live");
         let headless = registry().entry("batch_edit").unwrap().report("headless");
-        assert!(live["batchOperationCapabilities"].get("bulk_audio").is_some());
-        assert!(headless["batchOperationCapabilities"].get("bulk_audio").is_none());
+        assert!(
+            live["batchOperationCapabilities"]
+                .get("bulk_audio")
+                .is_some()
+        );
+        assert!(
+            headless["batchOperationCapabilities"]
+                .get("bulk_audio")
+                .is_none()
+        );
     }
 
     #[test]
     fn batch_schema_action_allowlist_matches_runtime_registry() {
         let schema = crate::production::schema("batch_edit");
         let report = collect_batch_operation_modes(&schema);
-        let found: HashSet<&str> = report.as_object().unwrap().keys().map(String::as_str).collect();
+        let found: HashSet<&str> = report
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         let expected: HashSet<&str> = BATCH_ACTIONS.iter().copied().collect();
         assert_eq!(found, expected);
     }
 
     #[test]
     fn window_mode_does_not_advertise_unavailable_native_inspection_paths() {
-        assert!(!registry().entry("preset_catalogue").unwrap().supported_directly("window"));
-        assert!(!registry().entry("editor_readiness").unwrap().supported_directly("window"));
+        assert!(
+            !registry()
+                .entry("preset_catalogue")
+                .unwrap()
+                .supported_directly("window")
+        );
+        assert!(
+            !registry()
+                .entry("editor_readiness")
+                .unwrap()
+                .supported_directly("window")
+        );
         assert!(mode_refusal("preset_catalogue", "window").is_some());
         assert!(mode_refusal("editor_readiness", "window").is_some());
     }
@@ -1432,7 +1867,11 @@ mod tests {
         let report = registry().report("live");
         for tool in report["tools"].as_array().into_iter().flatten() {
             assert_eq!(tool["gpuVerified"], false);
-            if !tool["gpuCompatibility"].as_str().unwrap_or("").starts_with("not_applicable") {
+            if !tool["gpuCompatibility"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("not_applicable")
+            {
                 assert_eq!(tool["gpuVerification"], "not_verified");
             }
         }
@@ -1441,9 +1880,17 @@ mod tests {
     #[test]
     fn batch_schema_modes_and_parameter_units_are_exposed_from_the_schema() {
         let transition = registry().entry("bulk_transition").unwrap().report("live");
-        assert!(transition["acceptedModes"].as_array().is_some_and(|modes| modes.contains(&json!("apply"))));
-        let intensity = transition["parameters"].as_array().into_iter().flatten()
-            .find(|parameter| parameter["name"] == "intensity").unwrap();
+        assert!(
+            transition["acceptedModes"]
+                .as_array()
+                .is_some_and(|modes| modes.contains(&json!("apply")))
+        );
+        let intensity = transition["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|parameter| parameter["name"] == "intensity")
+            .unwrap();
         assert_eq!(intensity["minimum"], 0);
         assert_eq!(intensity["maximum"], 1);
     }
@@ -1451,8 +1898,12 @@ mod tests {
     #[test]
     fn every_batch_action_has_a_target_and_execution_policy() {
         for action in BATCH_ACTIONS {
-            let policy = operation_policy(action).unwrap_or_else(|| panic!("missing batch policy for {action}"));
-            assert!(policy.target_types.iter().all(|kind| matches!(*kind, "image" | "video" | "text" | "audio" | "shape" | "compound")));
+            let policy = operation_policy(action)
+                .unwrap_or_else(|| panic!("missing batch policy for {action}"));
+            assert!(policy.target_types.iter().all(|kind| matches!(
+                *kind,
+                "image" | "video" | "text" | "audio" | "shape" | "compound"
+            )));
         }
     }
 
@@ -1460,64 +1911,156 @@ mod tests {
     fn batch_operation_capabilities_match_the_exposed_schema_and_runtime_allowlist() {
         let schema = crate::production::schema("batch_edit");
         let capabilities = collect_batch_operation_capabilities(&schema);
-        let found: HashSet<&str> = capabilities.as_object().unwrap().keys().map(String::as_str).collect();
+        let found: HashSet<&str> = capabilities
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         let expected: HashSet<&str> = BATCH_ACTIONS.iter().copied().collect();
         assert_eq!(found, expected);
-        assert!(capabilities["bulk_adjustment"]["executionConstraints"].as_array().unwrap()
-            .iter().any(|constraint| constraint.as_str().is_some_and(|text| text.contains("mode=canvas"))));
-        assert_eq!(capabilities["bulk_canvas"]["targetTypes"], json!(["image", "video"]));
+        assert!(
+            capabilities["bulk_adjustment"]["executionConstraints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|constraint| constraint
+                    .as_str()
+                    .is_some_and(|text| text.contains("mode=canvas")))
+        );
+        assert_eq!(
+            capabilities["bulk_canvas"]["targetTypes"],
+            json!(["image", "video"])
+        );
         assert_eq!(capabilities["sfx_add"]["targetTypes"], json!(["audio"]));
     }
 
     #[test]
     fn target_type_reporting_uses_only_supported_clip_kinds() {
-        let valid: HashSet<&str> = ["image", "video", "text", "audio", "shape", "compound"].into_iter().collect();
+        let valid: HashSet<&str> = ["image", "video", "text", "audio", "shape", "compound"]
+            .into_iter()
+            .collect();
         for entry in &registry().entries {
-            assert!(entry.policy.target_types.iter().all(|kind| valid.contains(kind)),
-                "{} reports a non-clip target type", entry.name);
+            assert!(
+                entry
+                    .policy
+                    .target_types
+                    .iter()
+                    .all(|kind| valid.contains(kind)),
+                "{} reports a non-clip target type",
+                entry.name
+            );
         }
     }
 
     #[test]
     fn batch_edit_is_not_advertised_in_window_mode() {
-        assert!(!registry().entry("batch_edit").unwrap().supported_directly("window"));
+        assert!(
+            !registry()
+                .entry("batch_edit")
+                .unwrap()
+                .supported_directly("window")
+        );
         assert!(mode_refusal("batch_edit", "window").is_some());
     }
 
     #[test]
     fn revision_conditions_distinguish_project_and_builder_revision_sources() {
-        let requirements = registry().entry("batch_edit").unwrap().revision_requirements();
-        assert!(requirements["conditions"]["expectedRevision"]["headless"].as_str().unwrap().contains("every"));
-        assert!(requirements["conditions"]["expectedCandidateRevision"]["headless"].as_str().unwrap().contains("every commit"));
+        let requirements = registry()
+            .entry("batch_edit")
+            .unwrap()
+            .revision_requirements();
+        assert!(
+            requirements["conditions"]["expectedRevision"]["headless"]
+                .as_str()
+                .unwrap()
+                .contains("every")
+        );
+        assert!(
+            requirements["conditions"]["expectedCandidateRevision"]["headless"]
+                .as_str()
+                .unwrap()
+                .contains("every commit")
+        );
         assert_eq!(requirements["expectedRevisionScope"], "project_content");
-        assert_eq!(requirements["expectedRevisionSource"], "project_summary.revision");
-        assert_eq!(requirements["expectedCandidateRevisionScope"], "staged_project_candidate");
+        assert_eq!(
+            requirements["expectedRevisionSource"],
+            "project_summary.revision"
+        );
+        assert_eq!(
+            requirements["expectedCandidateRevisionScope"],
+            "staged_project_candidate"
+        );
 
-        let caption = registry().entry("caption_configure").unwrap().revision_requirements();
-        assert!(caption["conditions"]["expectedRevision"]["headless"].as_str().unwrap().contains("Required"));
+        let caption = registry()
+            .entry("caption_configure")
+            .unwrap()
+            .revision_requirements();
+        assert!(
+            caption["conditions"]["expectedRevision"]["headless"]
+                .as_str()
+                .unwrap()
+                .contains("Required")
+        );
 
-        let home = registry().entry("c_builder_execute").unwrap().revision_requirements();
+        let home = registry()
+            .entry("c_builder_execute")
+            .unwrap()
+            .revision_requirements();
         assert_eq!(home["expectedRevisionScope"], "c_builder_home_state");
-        assert_eq!(home["expectedRevisionSource"], "c_builder_status.builderRevision");
+        assert_eq!(
+            home["expectedRevisionSource"],
+            "c_builder_status.builderRevision"
+        );
 
-        let shared = registry().entry("c_builder_headless_generate").unwrap().revision_requirements();
+        let shared = registry()
+            .entry("c_builder_headless_generate")
+            .unwrap()
+            .revision_requirements();
         assert_eq!(shared["expectedRevisionScope"], "shared_folder_inventory");
-        assert_eq!(shared["expectedRevisionSource"], "c_builder_headless_inspect.revision");
+        assert_eq!(
+            shared["expectedRevisionSource"],
+            "c_builder_headless_inspect.revision"
+        );
     }
 
     #[test]
     fn permissions_distinguish_project_writes_from_local_library_and_lifecycle_actions() {
-        assert_eq!(registry().entry("bulk_effects").unwrap().report("live")["permissionRequirements"]["projectAccess"], "write");
-        assert_eq!(registry().entry("overlay_preset_library").unwrap().report("live")["permissionRequirements"]["projectAccess"], "read_only");
-        assert_eq!(registry().entry("sfx_library").unwrap().report("headless")["permissionRequirements"]["projectAccess"], "read_only");
-        assert_eq!(registry().entry("c_builder_execute").unwrap().report("live")["permissionRequirements"]["projectAccess"], "project_lifecycle");
+        assert_eq!(
+            registry().entry("bulk_effects").unwrap().report("live")["permissionRequirements"]["projectAccess"],
+            "write"
+        );
+        assert_eq!(
+            registry()
+                .entry("overlay_preset_library")
+                .unwrap()
+                .report("live")["permissionRequirements"]["projectAccess"],
+            "read_only"
+        );
+        assert_eq!(
+            registry().entry("sfx_library").unwrap().report("headless")["permissionRequirements"]["projectAccess"],
+            "read_only"
+        );
+        assert_eq!(
+            registry()
+                .entry("c_builder_execute")
+                .unwrap()
+                .report("live")["permissionRequirements"]["projectAccess"],
+            "project_lifecycle"
+        );
     }
 
     #[test]
     fn track_lock_and_visibility_requirements_are_explicit() {
         let bulk = registry().entry("bulk_animation").unwrap().report("live");
-        assert_eq!(bulk["permissionRequirements"]["targetTrackVisibility"], "required_when_timeline_targets_are_mutated");
-        assert_eq!(bulk["permissionRequirements"]["targetTrackLock"], "unlocked_tracks_required_when_timeline_targets_are_mutated");
+        assert_eq!(
+            bulk["permissionRequirements"]["targetTrackVisibility"],
+            "required_when_timeline_targets_are_mutated"
+        );
+        assert_eq!(
+            bulk["permissionRequirements"]["targetTrackLock"],
+            "unlocked_tracks_required_when_timeline_targets_are_mutated"
+        );
         assert_eq!(bulk["trackRestrictions"]["visibleTracksRequired"], true);
         assert_eq!(bulk["trackRestrictions"]["unlockedTracksRequired"], true);
 
@@ -1527,7 +2070,10 @@ mod tests {
 
     #[test]
     fn catalogue_family_enum_is_the_single_complete_family_registry() {
-        let enum_names: Vec<&str> = CatalogueFamily::ALL.iter().map(|family| family.as_str()).collect();
+        let enum_names: Vec<&str> = CatalogueFamily::ALL
+            .iter()
+            .map(|family| family.as_str())
+            .collect();
         assert_eq!(enum_names.as_slice(), CATALOGUE_FAMILIES);
         for family in CatalogueFamily::ALL {
             assert_eq!(CatalogueFamily::parse(family.as_str()), Some(*family));
@@ -1541,34 +2087,63 @@ mod tests {
                 let report = catalogue_family_report(mode, family);
                 assert_eq!(report["supported"], true, "missing {mode} family {family}");
                 assert_eq!(report["supportedModes"], json!(LIVE_HEADLESS));
-                for field in ["previewSupport", "exportSupport", "gpuCompatibility", "gpuVerification"] {
-                    assert!(report[field].as_str().is_some_and(|value| !value.is_empty()),
-                        "missing {field} for {mode} family {family}");
+                for field in [
+                    "previewSupport",
+                    "exportSupport",
+                    "gpuCompatibility",
+                    "gpuVerification",
+                ] {
+                    assert!(
+                        report[field]
+                            .as_str()
+                            .is_some_and(|value| !value.is_empty()),
+                        "missing {field} for {mode} family {family}"
+                    );
                 }
                 assert_eq!(report["gpuVerified"], false);
                 assert_eq!(
                     report["gpuVerification"],
-                    json!(gpu_verification_status(report["gpuCompatibility"].as_str().unwrap()))
+                    json!(gpu_verification_status(
+                        report["gpuCompatibility"].as_str().unwrap()
+                    ))
                 );
             }
         }
         assert!(catalogue_families_for_mode("window").is_empty());
-        assert_eq!(catalogue_family_report("window", "animation")["supported"], false);
+        assert_eq!(
+            catalogue_family_report("window", "animation")["supported"],
+            false
+        );
     }
 
     #[test]
     fn standalone_bulk_targets_are_separate_from_batch_compound_targets() {
-        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment", "bulk_canvas"] {
+        for action in [
+            "bulk_animation",
+            "bulk_transition",
+            "bulk_effects",
+            "bulk_adjustment",
+            "bulk_canvas",
+        ] {
             let entry = registry().entry(action).unwrap();
             let schema = crate::production::schema(action);
-            let direct_kinds = schema.pointer("/properties/target/properties/kind/enum")
-                .and_then(Value::as_array).expect("standalone target-kind enum");
-            assert_eq!(direct_kinds, &vec![json!("image"), json!("video"), json!("both")],
-                "{action} standalone schema changed");
-            assert!(schema["properties"].get("compoundGroupId").is_none(),
-                "{action} standalone schema must not accept compoundGroupId");
-            assert_eq!(entry.policy.target_types, IMAGE_VIDEO,
-                "{action} direct capability must match its standalone schema");
+            let direct_kinds = schema
+                .pointer("/properties/target/properties/kind/enum")
+                .and_then(Value::as_array)
+                .expect("standalone target-kind enum");
+            assert_eq!(
+                direct_kinds,
+                &vec![json!("image"), json!("video"), json!("both")],
+                "{action} standalone schema changed"
+            );
+            assert!(
+                schema["properties"].get("compoundGroupId").is_none(),
+                "{action} standalone schema must not accept compoundGroupId"
+            );
+            assert_eq!(
+                entry.policy.target_types, IMAGE_VIDEO,
+                "{action} direct capability must match its standalone schema"
+            );
 
             let report = entry.report("live");
             assert_eq!(report["targetTypes"], json!(["image", "video"]));
@@ -1576,38 +2151,78 @@ mod tests {
             let batch = operation_policy(action).unwrap();
             assert_eq!(report["batchTargetTypes"], json!(batch.target_types));
             assert_eq!(report["batchTargetScope"], json!(batch.target_scope));
-            assert_eq!(report["batchExecutionConstraints"], json!(batch.execution_constraints));
+            assert_eq!(
+                report["batchExecutionConstraints"],
+                json!(batch.execution_constraints)
+            );
             assert_eq!(report["batchModes"], json!(LIVE_HEADLESS));
             assert_eq!(entry.report("headless")["supported"], false);
-            assert!(mode_refusal(action, "headless").unwrap().contains("batch_edit.operations"));
+            assert!(
+                mode_refusal(action, "headless")
+                    .unwrap()
+                    .contains("batch_edit.operations")
+            );
         }
 
-        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment"] {
-            assert!(operation_policy(action).unwrap().target_types.contains(&"compound"));
+        for action in [
+            "bulk_animation",
+            "bulk_transition",
+            "bulk_effects",
+            "bulk_adjustment",
+        ] {
+            assert!(
+                operation_policy(action)
+                    .unwrap()
+                    .target_types
+                    .contains(&"compound")
+            );
         }
-        assert!(!operation_policy("bulk_canvas").unwrap().target_types.contains(&"compound"));
+        assert!(
+            !operation_policy("bulk_canvas")
+                .unwrap()
+                .target_types
+                .contains(&"compound")
+        );
     }
 
     #[test]
     fn batch_preset_settings_and_modes_are_exposed_from_the_actual_schema() {
         let schema = crate::production::schema("batch_edit");
         let capabilities = collect_batch_operation_capabilities(&schema);
-        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_color", "bulk_adjustment", "bulk_canvas"] {
+        for action in [
+            "bulk_animation",
+            "bulk_transition",
+            "bulk_effects",
+            "bulk_color",
+            "bulk_adjustment",
+            "bulk_canvas",
+        ] {
             let operation = &capabilities[action];
-            assert!(operation["acceptedModes"].as_array().is_some(),
-                "missing accepted modes for {action}");
-            let settings = operation["parameters"].as_array().into_iter().flatten()
+            assert!(
+                operation["acceptedModes"].as_array().is_some(),
+                "missing accepted modes for {action}"
+            );
+            let settings = operation["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
                 .find(|parameter| parameter["name"] == "settings")
                 .unwrap_or_else(|| panic!("missing settings metadata for {action}"));
-            assert!(settings["unit"].as_str().is_some_and(|unit| !unit.is_empty()),
-                "missing settings units for {action}");
+            assert!(
+                settings["unit"]
+                    .as_str()
+                    .is_some_and(|unit| !unit.is_empty()),
+                "missing settings units for {action}"
+            );
         }
     }
 
-
     #[test]
     fn library_only_overlay_presets_do_not_claim_a_gpu_render_verification_path() {
-        let report = registry().entry("overlay_preset_library").unwrap().report("live");
+        let report = registry()
+            .entry("overlay_preset_library")
+            .unwrap()
+            .report("live");
         assert_eq!(report["gpuVerification"], "not_applicable");
         assert_eq!(report["previewSupport"], "not_applicable_library_only");
         assert_eq!(report["exportSupport"], "not_applicable_library_only");
@@ -1627,26 +2242,52 @@ mod tests {
 
     #[test]
     fn window_mode_read_only_planning_is_reported_separately_from_mutation() {
-        assert!(registry().entry("text_placement_plan").unwrap().supported_directly("window"));
-        assert!(!registry().entry("batch_edit").unwrap().supported_directly("window"));
+        assert!(
+            registry()
+                .entry("text_placement_plan")
+                .unwrap()
+                .supported_directly("window")
+        );
+        assert!(
+            !registry()
+                .entry("batch_edit")
+                .unwrap()
+                .supported_directly("window")
+        );
     }
-
 
     #[test]
     fn batch_limits_match_the_runtime_constants() {
         let limits = registry().entry("batch_edit").unwrap().report("live")["batchLimits"].clone();
-        assert_eq!(limits["maxOperations"], crate::production::MAX_BATCH_OPERATIONS);
-        assert_eq!(limits["maxNativeCommandsPerGroup"], crate::production::MAX_NATIVE_COMMANDS);
-        assert_eq!(limits["maxNativeWorkUnitsPerBatch"], crate::production::MAX_BATCH_NATIVE_COMMANDS);
+        assert_eq!(
+            limits["maxOperations"],
+            crate::production::MAX_BATCH_OPERATIONS
+        );
+        assert_eq!(
+            limits["maxNativeCommandsPerGroup"],
+            crate::production::MAX_NATIVE_COMMANDS
+        );
+        assert_eq!(
+            limits["maxNativeWorkUnitsPerBatch"],
+            crate::production::MAX_BATCH_NATIVE_COMMANDS
+        );
     }
-
 
     #[test]
     fn direct_and_batch_target_validation_use_their_own_capability_scopes() {
-        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment"] {
+        for action in [
+            "bulk_animation",
+            "bulk_transition",
+            "bulk_effects",
+            "bulk_adjustment",
+        ] {
             assert_eq!(direct_target_refusal(action, "image"), None);
             assert_eq!(direct_target_refusal(action, "both"), None);
-            assert!(direct_target_refusal(action, "compound").unwrap().contains("Supported direct target types: image, video"));
+            assert!(
+                direct_target_refusal(action, "compound")
+                    .unwrap()
+                    .contains("Supported direct target types: image, video")
+            );
             assert_eq!(batch_target_refusal(action, "compound"), None);
         }
         assert!(direct_target_refusal("bulk_canvas", "compound").is_some());
@@ -1657,11 +2298,14 @@ mod tests {
     #[test]
     fn batch_target_filters_use_the_same_target_policy_as_reporting() {
         assert_eq!(batch_target_refusal("bulk_canvas", "both"), None);
-        assert!(batch_target_refusal("bulk_canvas", "text").unwrap().contains("image, video"));
+        assert!(
+            batch_target_refusal("bulk_canvas", "text")
+                .unwrap()
+                .contains("image, video")
+        );
         assert_eq!(batch_target_refusal("sfx_add", "audio"), None);
         assert!(batch_target_refusal("sfx_add", "video").is_some());
         assert_eq!(batch_target_refusal("clip_group", "any"), None);
         assert!(batch_target_refusal("adjustment_layer_add", "image").is_some());
     }
-
 }

@@ -2141,8 +2141,16 @@ mod tests {
 
         assert!(has_live_audio(live_capability));
         assert!(!has_live_audio(headless_capability));
-        assert!(live_capability["batchOperationCapabilities"].get("bulk_audio").is_some());
-        assert!(headless_capability["batchOperationCapabilities"].get("bulk_audio").is_none());
+        assert!(
+            live_capability["batchOperationCapabilities"]
+                .get("bulk_audio")
+                .is_some()
+        );
+        assert!(
+            headless_capability["batchOperationCapabilities"]
+                .get("bulk_audio")
+                .is_none()
+        );
     }
 
     #[test]
