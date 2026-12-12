@@ -24,6 +24,8 @@ export global OverlayControls {
     in property <[CatalogueEntryData]> entries;
     in-out property <int> section: 0;
     in-out property <string> query;
+    in-out property <string> selected-library-id;
+    in-out property <string> tag-draft;
     callback refresh();
     callback place-selected-png(float);
     callback choose-custom(string);

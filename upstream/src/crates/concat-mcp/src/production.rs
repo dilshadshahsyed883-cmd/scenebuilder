@@ -467,12 +467,13 @@ pub fn schema(name:&str)->Value{
             required.extend(["mode","confirm","expectedRevision"]);
         },
         "overlay_preset_library"=>{
-            props["mode"]=json!({"enum":["save","update","rename","delete","favorite"]});
+            props["mode"]=json!({"enum":["save","update","rename","delete","favorite","tags"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["name"]=json!({"type":"string","minLength":1,"maxLength":80});
             props["groupId"]=json!({"type":"string","minLength":1,"maxLength":128,"description":"Native group ID, or an exact standalone authored text clip ID when typography is true."});
             props["typography"]=json!({"type":"boolean","description":"Save or update authored Typography through the shared portable recipe engine."});
             props["favorite"]=json!({"type":"boolean"});
+            props["tags"]=json!({"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":32}});
             props["confirm"]=json!({"const":true});
             required.extend(["mode","confirm","expectedRevision"]);
         },

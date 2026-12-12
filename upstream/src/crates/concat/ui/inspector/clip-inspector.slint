@@ -69,6 +69,10 @@ export struct CatalogueEntryData {
     category: string,
     group: int,
     description: string,
+    /// Searchable curated + user-authored tags, comma separated for the card browser.
+    tags: string,
+    /// Only user-authored tags; used to seed the editable tag field.
+    user_tags: string,
     /// The card's still: an author's own, else the one drawn by the
     /// package's shader. Empty while that is still being drawn, and for a
     /// sound.

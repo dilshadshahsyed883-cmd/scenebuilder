@@ -1442,6 +1442,8 @@ fn shelves(
             group: group as i32,
             description: description.into(),
             favourite: starred,
+            tags: String::new().into(),
+            user_tags: String::new().into(),
             art,
         });
     }
@@ -5182,7 +5184,7 @@ impl Studio {
                     else if field=="content"{format!("Layer {} · Text",index+1)}
                     else{format!("Layer {} · {} · {field}",index+1,layer["name"].as_str().unwrap_or(kind))};
                 rows.push(CatalogueEntryData{id:format!("{index}:{field}").into(),name:label.into(),
-                    category:field.into(),group:index as i32,description:value.into(),art:slint::Image::default(),favourite:false});
+                    category:field.into(),group:index as i32,description:value.into(),tags:String::new().into(),user_tags:String::new().into(),art:slint::Image::default(),favourite:false});
             }
         }
         let duration=recipe["duration"].as_f64().filter(|d|d.is_finite()&&*d>=0.034&&*d<=14400.0).ok_or("Invalid saved template duration")?;
@@ -5212,7 +5214,7 @@ impl Studio {
             }else{Vec::new()};
             for (field,value) in fields{
                 rows.push(CatalogueEntryData{id:clip.id.as_str().into(),name:format!("Layer {} · {field}",index+1).into(),
-                    category:field.into(),group:index as i32,description:value.into(),art:slint::Image::default(),favourite:false});
+                    category:field.into(),group:index as i32,description:value.into(),tags:String::new().into(),user_tags:String::new().into(),art:slint::Image::default(),favourite:false});
             }
         }
         Some((group,rows))
@@ -5726,6 +5728,14 @@ impl Studio {
         Ok(pixels)
     }
 
+    pub(crate) fn reload_overlay_library(&mut self){
+        if let Ok(lib)=concat_mcp::production::overlay_library::load(&self.host.dirs.config){
+            self.prefs.overlay_presets=lib.templates;
+            self.prefs.overlay_favourites=lib.favourites;
+            self.prefs.overlay_asset_tags=lib.asset_tags;
+        }
+    }
+
     fn overlay_cards(&self,section:i32,query:&str)->Vec<CatalogueEntryData>{
         // The UI cache is indexed by stable ID and complete recipe; changing
         // a recipe invalidates the old image even when its name is unchanged.
@@ -5801,7 +5811,7 @@ impl Studio {
             slint::Image::default()
         };
         let q=query.trim().to_lowercase();let mut rows=Vec::new();
-        let mut push=|id:String,name:String,category:String,kind:i32|{
+        let mut push=|id:String,name:String,category:String,kind:i32,tags:Vec<String>|{
             let favourite=self.prefs.overlay_favourites.iter().any(|s|s==&id);
             if matches!(section,4|5){
                 if kind!=2 || section==5&&!favourite{return;}
@@ -5811,16 +5821,23 @@ impl Studio {
                 if !(section==kind||section==3&&favourite){return;}
                 if id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true){return;}
             }
-            if !q.is_empty()&&![&id,&name,&category].iter().any(|s|s.to_lowercase().contains(&q)){return;}
+            let user_tags=self.prefs.overlay_asset_tags.get(&id).cloned().unwrap_or_default();
+            let mut searchable_tags=tags;
+            let mut seen=searchable_tags.iter().map(|tag|tag.to_lowercase()).collect::<std::collections::BTreeSet<_>>();
+            for tag in &user_tags{if seen.insert(tag.to_lowercase()){searchable_tags.push(tag.clone());}}
+            let tag_search=searchable_tags.join(" ");
+            if !q.is_empty()&&![&id,&name,&category,&tag_search].iter().any(|s|s.to_lowercase().contains(&q)){return;}
             rows.push(CatalogueEntryData{id:id.as_str().into(),name:name.into(),category:category.into(),group:kind,
                 description:if kind==1{"Transparent PNG asset".into()}else{"Editable native composition".into()},
+                tags:searchable_tags.join(", ").into(),user_tags:user_tags.join(", ").into(),
                 art:preview(&id),favourite});
         };
         let catalogue=concat_api::native_production::overlay_catalogue(false);
         if let Some(items)=catalogue.as_array(){
             for item in items{
                 if let (Some(id),Some(name),Some(category))=(item["id"].as_str(),item["name"].as_str(),item["category"].as_str()){
-                    push(id.into(),name.into(),category.into(),0);
+                    let tags=item["tags"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+                    push(id.into(),name.into(),category.into(),0,tags);
                 }
             }
         }
@@ -5829,11 +5846,16 @@ impl Studio {
         if let Ok(assets)=assets{
             for asset in assets.as_array().into_iter().flatten(){
                 if let (Some(id),Some(name),Some(category))=(asset["id"].as_str(),asset["name"].as_str(),asset["category"].as_str()){
-                    push(format!("png:{id}"),name.to_owned(),category.to_owned(),1);
+                    let tags=asset["tags"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+                    push(format!("png:{id}"),name.to_owned(),category.to_owned(),1,tags);
                 }
             }
         }
-        for name in self.prefs.overlay_presets.keys(){push(format!("custom:{name}"),name.clone(),"Custom".into(),2);}
+        for (name,recipe) in &self.prefs.overlay_presets{
+            let tags=if recipe["typographyOnly"]==true{vec!["custom".into(),"typography".into(),"text".into()]}
+                else{vec!["custom".into(),"editable".into(),"composition".into()]};
+            push(format!("custom:{name}"),name.clone(),"Custom".into(),2,tags);
+        }
         rows
     }
 
@@ -5887,10 +5909,16 @@ impl Studio {
                     Some(recipe)
                 }
             }else{None};
-            let spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            let mut spec=serde_json::json!({"mode":mode,"id":id,"name":name,"confirm":true});
+            if mode=="tags"{
+                let tags=name.split(',').map(str::trim).filter(|tag|!tag.is_empty()).collect::<Vec<_>>();
+                spec["tags"]=serde_json::json!(tags);
+            }
             let edited=concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe).map_err(|e|e.message)?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
-            self.prefs.overlay_presets=lib.templates;self.prefs.overlay_favourites=lib.favourites;
+            self.prefs.overlay_presets=lib.templates;
+            self.prefs.overlay_favourites=lib.favourites;
+            self.prefs.overlay_asset_tags=lib.asset_tags;
             Ok(edited["id"].as_str().unwrap_or("").to_owned())
         })();
         match result{Ok(id)=>{self.notify(if typography{"Typography library updated"}else{"Overlay library updated"},false);Some(id)},Err(error)=>{self.notify(&error,true);None}}
@@ -12029,7 +12057,7 @@ impl Studio {
         overlays.set_favourites(ModelRc::new(VecModel::from(self.prefs.overlay_favourites.iter().filter(|id|!id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true)).map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
         let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str());
         let current=overlays.get_entries();
-        if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.art!=c.art)){
+        if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.tags!=c.tags||old.user_tags!=c.user_tags||old.art!=c.art)){
             overlays.set_entries(ModelRc::new(VecModel::from(cards)));
         }
         self.publish_animation_timing(app);
@@ -13974,6 +14002,8 @@ impl Studio {
                     group: 0,
                     description: (*description).into(),
                     favourite: starred.iter().any(|held| held.as_str() == *id),
+                    tags: String::new().into(),
+                    user_tags: String::new().into(),
                     art: package_art(package, &self.look_art, &self.card_paths),
                 })
             }).collect::<Vec<_>>();

@@ -1050,8 +1050,20 @@ pub fn overlay_catalogue(settings: bool) -> Value {
         ("minimal-quote", "Minimal Quote"), ("news-headline", "News Headline"),
         ("shape-highlight", "Marker Highlight"), ("shape-circle", "Circle Highlight"), ("shape-arrow", "Pointer Arrow"), ("shape-line", "Underline"), ("shape-callout", "Callout")];
     json!(defs.iter().map(|(id,name)| {
+        let tags: &[&str] = match *id {
+            "newspaper" => &["editorial","quote","news","paper"],
+            "lower-third" => &["broadcast","name","title"],
+            "minimal-quote" => &["editorial","quote","text"],
+            "news-headline" => &["news","headline","title"],
+            "shape-highlight" => &["highlight","shape","annotation"],
+            "shape-circle" => &["highlight","shape","callout"],
+            "shape-arrow" => &["pointer","shape","annotation"],
+            "shape-line" => &["underline","shape","annotation"],
+            "shape-callout" => &["callout","shape","label"],
+            _ => &[],
+        };
         let mut row=json!({"id":id,"name":name,"family":"overlay","category":if id.starts_with("shape-") {"Shapes"} else {"Editorial"},
-            "tool":"batch_edit","action":"overlay_add","editable":true});
+            "tags":tags,"tool":"batch_edit","action":"overlay_add","editable":true});
         if settings { row["layers"] = serde_json::Value::Array(overlay_preset_layers(id).unwrap_or_default()); }
         row
     }).collect::<Vec<_>>())
@@ -1441,7 +1453,7 @@ pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
                 "hasTransparency":meta["hasTransparency"],"colorType":meta["colorType"],
                 "decodedColorType":meta["decodedColorType"],"bitDepth":meta["bitDepth"],
                 "decodedBitDepth":meta["decodedBitDepth"],"byteSize":meta["byteSize"],
-                "license":asset.license,"source":asset.origin,"origin":asset.origin,
+                "license":asset.license,"source":asset.origin,"origin":asset.origin,"tags":asset.tags,
                 "availability":"bundled","livePreviewCompatibility":"supported",
                 "gpuExportCompatibility":"not-verified","thumbnailSource":"original-png",
                 "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
@@ -1486,6 +1498,7 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
             "decodedColorType":meta["decodedColorType"],"bitDepth":meta["bitDepth"],
             "decodedBitDepth":meta["decodedBitDepth"],"byteSize":meta["byteSize"],
             "license":"Not recorded","source":"User-supplied shared asset","origin":"User-supplied shared asset",
+            "tags":["custom","user-supplied"],
             "availability":"shared-library","livePreviewCompatibility":"supported",
             "gpuExportCompatibility":"not-verified","thumbnailSource":"original-png",
             "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
@@ -1917,7 +1930,8 @@ pub fn prepare_overlay_asset(config:&std::path::Path,project:&std::path::Path,sp
 
 pub fn custom_overlay_catalogue(recipes:&Value,settings:bool)->Vec<Value>{
     recipes.as_object().into_iter().flatten().map(|(name,recipe)|{
-        let mut row=json!({"id":format!("custom:{name}"),"name":name,"family":"overlay","category":"Custom",
+        let tags=if recipe["typographyOnly"]==true {json!(["custom","typography","text"])} else {json!(["custom","editable","composition"])};
+        let mut row=json!({"id":format!("custom:{name}"),"name":name,"family":"overlay","category":"Custom","tags":tags,
             "tool":"batch_edit","action":"overlay_add","editable":true,"duration":recipe["duration"],"typographyOnly":recipe["typographyOnly"]==true});
         if settings{
             row["layers"]=recipe["layers"].clone();
