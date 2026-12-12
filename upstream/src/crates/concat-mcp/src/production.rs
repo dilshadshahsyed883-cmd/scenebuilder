@@ -1104,7 +1104,6 @@ pub(crate) fn framing_plan(args:&Value)->Result<Value,ApiError>{
     let mut min_y=f32::INFINITY;
     let mut max_x=f32::NEG_INFINITY;
     let mut max_y=f32::NEG_INFINITY;
-    let mut corners_inside=true;
     for (x,y) in frame_corners {
         let dx=x-centre_x;
         let dy=y-centre_y;
@@ -1114,7 +1113,6 @@ pub(crate) fn framing_plan(args:&Value)->Result<Value,ApiError>{
         let v=local_y/fitted_height+0.5;
         let source_x=left+u*cropped_width;
         let source_y=top+v*cropped_height;
-        corners_inside &= u>=0.0&&u<=1.0&&v>=0.0&&v<=1.0;
         min_x=min_x.min(source_x);
         min_y=min_y.min(source_y);
         max_x=max_x.max(source_x);
@@ -1129,6 +1127,8 @@ pub(crate) fn framing_plan(args:&Value)->Result<Value,ApiError>{
     let visible_bottom=max_y.max(top).min(crop_bottom);
     let focal_offset_supported=offset_x.abs()<=concat_project::model::ranges::MAX_OFFSET
         &&offset_y.abs()<=concat_project::model::ranges::MAX_OFFSET;
+    let covers_canvas=concat_project::model::framing_covers_canvas(
+        picture,frame,scale,rotation,(offset_x,offset_y));
     Ok(json!({
         "framing":if framing==concat_project::model::Framing::Fit {"fit"} else {"fill"},
         "source":{"width":source_width,"height":source_height},
@@ -1146,7 +1146,11 @@ pub(crate) fn framing_plan(args:&Value)->Result<Value,ApiError>{
         "visibleSourceBoundsPx":{"left":visible_left,"top":visible_top,"right":visible_right,"bottom":visible_bottom,
             "width":(visible_right-visible_left).max(0.0),"height":(visible_bottom-visible_top).max(0.0),
             "isAxisAlignedEnvelope":true},
-        "coversCanvas":corners_inside,
+        "coversCanvas":covers_canvas,
+        "fillCoverage":{"supported":framing!=concat_project::model::Framing::Fill||covers_canvas,
+            "recovery":if framing==concat_project::model::Framing::Fill&&!covers_canvas {
+                json!("The scale limit or selected focal point would expose blank canvas; choose a nearer focal point or revise the crop/rotation.")
+            } else {Value::Null}},
         "note":"The visible bounds are the axis-aligned envelope of the exact four-corner source quadrilateral. Fit intentionally leaves uncovered canvas where aspect ratios differ. This plan does not inspect media files, mutate a clip, or render a preview."
     }))
 }
