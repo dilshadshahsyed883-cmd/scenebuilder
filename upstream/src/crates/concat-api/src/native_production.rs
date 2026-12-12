@@ -3910,7 +3910,7 @@ pub trait NativeEditor {
                         if slot.kind!=media.kind{return Err(refused("Replacement must retain the media slot kind"));}
                         let references=self.project().timelines.iter().flat_map(|timeline|timeline.clips.iter())
                             .filter(|clip|clip.media_id==slot.id).collect::<Vec<_>>();
-                        if references.len()!=1||references[0].id!=c.id{
+                        if references.len()!=1||references[0].id.as_str()!=c.id.as_str(){
                             return Err(refused("This media slot is shared outside the selected composition"));
                         }
                         if media.kind==model::MediaKind::Video&&media.duration.is_none_or(|seconds|!seconds.is_finite()||seconds+1e-6<c.duration*c.speed.abs()){
@@ -4351,6 +4351,19 @@ mod tests{
         let saved=overlay_snapshot(editor.project(),&group_id,root.path()).unwrap();
         assert!(saved["layers"].as_array().unwrap().iter().any(|layer|layer["slot"]["label"]=="Story Image"));
         assert!(saved["layers"].as_array().unwrap().iter().any(|layer|layer["slot"]["label"]=="Story Video"));
+
+        editor.session.save(None).expect("saves unfilled project-relative slots");
+        drop(editor);
+        let mut reopened=concat_host::Session::open_info(&info).expect("reopens unfilled slots");
+        let editable=reopened.project().active().tracks.iter().map(|track|track.id.clone()).collect();
+        let mut editor=SavedEditor{session:&mut reopened,editable};
+        assert!(editor.project().media_by_id(&image_slot_id).unwrap().placeholder);
+        assert!(editor.project().media_by_id(&video_slot_id).unwrap().placeholder);
+        let document=editor.session.document();
+        for slot_id in [&image_slot_id,&video_slot_id]{
+            let row=document["media"].as_array().unwrap().iter().find(|item|item["id"]==*slot_id).unwrap();
+            assert!(row["path"].as_str().unwrap().starts_with("template-slots/"));
+        }
 
         let image_path=root.path().join("replacement.png");
         let video_path=root.path().join("replacement.mp4");
