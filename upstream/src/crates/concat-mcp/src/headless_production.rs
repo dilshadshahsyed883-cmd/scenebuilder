@@ -56,12 +56,20 @@ impl State{
                 }
             }
             if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"&&family!="project-style"&&family!="overlay-asset"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            let mut collections=Vec::new();
             if matches!(family,"overlay"|"overlay-asset"){
                 let lib=production::overlay_library::load(&api.dirs().config)?;
                 if let Some(rows)=entries.as_array_mut(){
                     production::overlay_library::decorate_catalogue(rows,&lib,
                         if family=="overlay-asset"{"png:"}else{""});
                 }
+                collections=production::overlay_library::collection_catalogue(&lib);
+                if let Some(selected)=args["collection"].as_str(){
+                    let rows=entries.as_array_mut().ok_or_else(||invalid("Missing overlay catalogue"))?;
+                    production::overlay_library::filter_collection(rows,&lib,family,selected)?;
+                }
+            }else if args.get("collection").is_some(){
+                return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));
             }
             if family=="animation" && args["includeSettings"]==true{
                 if let Some(rows)=entries.as_array_mut(){
@@ -77,7 +85,7 @@ impl State{
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
             let page:Vec<_>=rows.iter().skip(offset).take(limit).cloned().collect();let next=offset.saturating_add(page.len());
-            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"revision":production::revision(&view["project"]),"capability":crate::capabilities::catalogue_family_report("headless",family)}));
+            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"collections":collections,"revision":production::revision(&view["project"]),"capability":crate::capabilities::catalogue_family_report("headless",family)}));
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;

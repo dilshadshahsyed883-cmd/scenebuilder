@@ -3473,6 +3473,62 @@ export component MediaPane inherits Rectangle {
                         SearchField { text <=> OverlayControls.tag-draft; placeholder: "Comma-separated tags"; edited(value) => { OverlayControls.tag-draft = value; } }
                         Button { label: "Save Tags"; clicked => { OverlayControls.library-edit("tags",OverlayControls.selected-library-id,OverlayControls.tag-draft); } }
                     }
+                    if !root.typography-shelf: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Reusable collections"; color: Theme.fg; }
+                        SearchField { text <=> OverlayControls.collection-name-draft; placeholder: "Collection name"; }
+                        Button {
+                            label: "Create Collection";
+                            enabled: OverlayControls.collection-name-draft != "";
+                            clicked => { OverlayControls.library-edit("collection_create","",OverlayControls.collection-name-draft); }
+                        }
+                        for collection in OverlayControls.collection-names: HorizontalLayout {
+                            spacing: 4px;
+                            Text { text: collection; color: OverlayControls.selected-collection == collection ? Theme.accent : Theme.fg; vertical-alignment: center; }
+                            Button {
+                                label: OverlayControls.selected-collection == collection ? "Selected" : "Select";
+                                clicked => {
+                                    OverlayControls.selected-collection = collection;
+                                    OverlayControls.collection-filter-enabled = false;
+                                    OverlayControls.refresh();
+                                }
+                            }
+                            Button {
+                                label: "View";
+                                clicked => {
+                                    OverlayControls.selected-collection = collection;
+                                    OverlayControls.collection-filter-enabled = true;
+                                    OverlayControls.refresh();
+                                }
+                            }
+                            Button {
+                                label: "Rename";
+                                enabled: OverlayControls.selected-collection == collection && OverlayControls.collection-name-draft != "";
+                                clicked => { OverlayControls.library-edit("collection_rename","collection:" + collection,OverlayControls.collection-name-draft); }
+                            }
+                            Button { label: "Delete"; clicked => { OverlayControls.library-edit("collection_delete","collection:" + collection,""); } }
+                        }
+                        if OverlayControls.selected-collection != "": HorizontalLayout {
+                            spacing: 4px;
+                            Button {
+                                label: "Show All";
+                                clicked => {
+                                    OverlayControls.collection-filter-enabled = false;
+                                    OverlayControls.refresh();
+                                }
+                            }
+                            Button {
+                                label: "Add Selected";
+                                enabled: OverlayControls.selected-library-id != "";
+                                clicked => { OverlayControls.library-edit("collection_add","collection:" + OverlayControls.selected-collection,OverlayControls.selected-library-id); }
+                            }
+                            Button {
+                                label: "Remove Selected";
+                                enabled: OverlayControls.selected-library-id != "";
+                                clicked => { OverlayControls.library-edit("collection_remove","collection:" + OverlayControls.selected-collection,OverlayControls.selected-library-id); }
+                            }
+                        }
+                    }
                     if root.overlay-section == 2: VerticalLayout {
                         spacing: 6px;
                         Text { text: root.typography-shelf ? "Saved editable typography presets" : "Saved editable overlay presets"; color: Theme.fg; }

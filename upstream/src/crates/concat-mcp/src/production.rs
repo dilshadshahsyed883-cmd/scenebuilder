@@ -444,7 +444,7 @@ pub fn schema(name:&str)->Value{
     let mut props=json!({"path":{"type":"string"}});
     let mut required=vec!["path"];
     match name{
-        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":crate::capabilities::CATALOGUE_FAMILIES});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
+        "preset_catalogue"=>{props["family"]=json!({"type":"string","enum":crate::capabilities::CATALOGUE_FAMILIES});required.push("family");props["query"]=json!({"type":"string","maxLength":128});props["collection"]=json!({"type":"string","minLength":1,"maxLength":80,"description":"Optional saved collection name or collection:<name>; overlay and overlay-asset families only."});props["offset"]=json!({"type":"integer","minimum":0});props["limit"]=json!({"type":"integer","minimum":1,"maximum":100});props["includeSettings"]=json!({"type":"boolean"});}
         "smart_template_library"=>{
             props["mode"]=json!({"type":"string","enum":["save","update","rename","delete","favorite","style_save","style_apply","style_update","style_rename","style_delete","style_favorite"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
@@ -467,13 +467,14 @@ pub fn schema(name:&str)->Value{
             required.extend(["mode","confirm","expectedRevision"]);
         },
         "overlay_preset_library"=>{
-            props["mode"]=json!({"enum":["save","update","rename","delete","favorite","tags"]});
+            props["mode"]=json!({"enum":["save","update","rename","delete","favorite","tags","collection_create","collection_add","collection_remove","collection_rename","collection_delete"]});
             props["id"]=json!({"type":"string","minLength":1,"maxLength":128});
             props["name"]=json!({"type":"string","minLength":1,"maxLength":80});
             props["groupId"]=json!({"type":"string","minLength":1,"maxLength":128,"description":"Native group ID, or an exact standalone authored text clip ID when typography is true."});
             props["typography"]=json!({"type":"boolean","description":"Save or update authored Typography through the shared portable recipe engine."});
             props["favorite"]=json!({"type":"boolean"});
             props["tags"]=json!({"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":32}});
+            props["assetId"]=json!({"type":"string","minLength":1,"maxLength":128,"description":"Stable asset ID to add to or remove from a collection, e.g. png:torn-paper."});
             props["confirm"]=json!({"const":true});
             required.extend(["mode","confirm","expectedRevision"]);
         },

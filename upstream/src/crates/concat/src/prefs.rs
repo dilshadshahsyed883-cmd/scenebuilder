@@ -95,6 +95,9 @@ pub struct Preferences {
     /// Shared overlay-library metadata; persisted by overlay-library-v1.json, not settings.json.
     #[serde(skip)]
     pub overlay_asset_tags: BTreeMap<String,Vec<String>>,
+    /// Reusable shared asset collections, loaded from overlay-library-v1.json.
+    #[serde(skip)]
+    pub overlay_asset_collections: BTreeMap<String,Vec<String>>,
     pub smart_templates: BTreeMap<String,serde_json::Value>,
     pub smart_template_favourites: Vec<String>,
     /// Optional defaults for NEW transition applications only; existing cuts
@@ -312,6 +315,7 @@ impl Preferences {
             prefs.overlay_presets=lib.templates;
             prefs.overlay_favourites=lib.favourites;
             prefs.overlay_asset_tags=lib.asset_tags;
+            prefs.overlay_asset_collections=lib.collections;
         }
         prefs
     }

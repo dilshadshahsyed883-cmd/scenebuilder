@@ -5733,10 +5733,11 @@ impl Studio {
             self.prefs.overlay_presets=lib.templates;
             self.prefs.overlay_favourites=lib.favourites;
             self.prefs.overlay_asset_tags=lib.asset_tags;
+            self.prefs.overlay_asset_collections=lib.collections;
         }
     }
 
-    fn overlay_cards(&self,section:i32,query:&str)->Vec<CatalogueEntryData>{
+    fn overlay_cards(&self,section:i32,query:&str,collection:Option<&str>)->Vec<CatalogueEntryData>{
         // The UI cache is indexed by stable ID and complete recipe; changing
         // a recipe invalidates the old image even when its name is unchanged.
         // One native frame at a time, on the existing background worker pool.
@@ -5820,6 +5821,9 @@ impl Studio {
             }else{
                 if !(section==kind||section==3&&favourite){return;}
                 if id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true){return;}
+            }
+            if let Some(collection)=collection{
+                if !self.prefs.overlay_asset_collections.get(collection).is_some_and(|members|members.iter().any(|member|member==&id)){return;}
             }
             let user_tags=self.prefs.overlay_asset_tags.get(&id).cloned().unwrap_or_default();
             let mut searchable_tags=tags;
@@ -5914,11 +5918,13 @@ impl Studio {
                 let tags=name.split(',').map(str::trim).filter(|tag|!tag.is_empty()).collect::<Vec<_>>();
                 spec["tags"]=serde_json::json!(tags);
             }
+            if matches!(mode,"collection_add"|"collection_remove"){spec["assetId"]=serde_json::json!(name);}
             let edited=concat_mcp::production::overlay_library::edit(&self.host.dirs.config,&spec,recipe).map_err(|e|e.message)?;
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config).map_err(|e|e.message)?;
             self.prefs.overlay_presets=lib.templates;
             self.prefs.overlay_favourites=lib.favourites;
             self.prefs.overlay_asset_tags=lib.asset_tags;
+            self.prefs.overlay_asset_collections=lib.collections;
             Ok(edited["id"].as_str().unwrap_or("").to_owned())
         })();
         match result{Ok(id)=>{self.notify(if typography{"Typography library updated"}else{"Overlay library updated"},false);Some(id)},Err(error)=>{self.notify(&error,true);None}}
@@ -12055,7 +12061,15 @@ impl Studio {
                 && matches!(c.kind, model::ClipKind::Image | model::ClipKind::Video | model::ClipKind::Text | model::ClipKind::Shape)));
         overlays.set_custom_names(ModelRc::new(VecModel::from(self.prefs.overlay_presets.iter().filter(|(_,recipe)|recipe["typographyOnly"]!=true).map(|(name,_)|SharedString::from(name.as_str())).collect::<Vec<_>>())));
         overlays.set_favourites(ModelRc::new(VecModel::from(self.prefs.overlay_favourites.iter().filter(|id|!id.strip_prefix("custom:").and_then(|name|self.prefs.overlay_presets.get(name)).is_some_and(|recipe|recipe["typographyOnly"]==true)).map(|s|SharedString::from(s.as_str())).collect::<Vec<_>>())));
-        let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str());
+        overlays.set_collection_names(ModelRc::new(VecModel::from(self.prefs.overlay_asset_collections.keys().map(|name|SharedString::from(name.as_str())).collect::<Vec<_>>())));
+        let selected_collection=overlays.get_selected_collection();
+        if !selected_collection.as_str().is_empty()&&!self.prefs.overlay_asset_collections.contains_key(selected_collection.as_str()){
+            overlays.set_selected_collection("".into());
+            overlays.set_collection_filter_enabled(false);
+        }
+        let selected_collection=overlays.get_selected_collection();
+        let collection_filter=if overlays.get_collection_filter_enabled()&&!selected_collection.as_str().is_empty(){Some(selected_collection.to_string())}else{None};
+        let cards=self.overlay_cards(overlays.get_section(),overlays.get_query().as_str(),collection_filter.as_deref());
         let current=overlays.get_entries();
         if current.row_count()!=cards.len()||cards.iter().enumerate().any(|(i,c)|current.row_data(i).is_none_or(|old|old.id!=c.id||old.name!=c.name||old.favourite!=c.favourite||old.tags!=c.tags||old.user_tags!=c.user_tags||old.art!=c.art)){
             overlays.set_entries(ModelRc::new(VecModel::from(cards)));
