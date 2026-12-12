@@ -1045,10 +1045,65 @@ fn timed_animation_keys(base:&Clip,preset:MotionKind,frame:f64,seconds:f64,
 
 // An overlay is ordinary native shape and text clips, not a new renderer.
 // All additions run in the caller's existing exclusive production checkpoint.
+fn overlay_document_rect(name:&str,width:f64,height:f64,x:f64,y:f64,fill:&str)->Value{
+    json!({"kind":"shape","name":name,"shape":"square","width":width,"height":height,"fill":fill,
+        "offsetX":x,"offsetY":y,"cornerRadius":0.018})
+}
+fn overlay_document_text(content:&str,size:f64,color:&str,x:f64,y:f64,max_width:f64)->Value{
+    json!({"kind":"text","content":content,"fontSize":size,"color":color,"offsetX":x,"offsetY":y,
+        "fontWeight":700.0,"maxWidth":max_width,"align":"center","shadow":false})
+}
+fn comparison_overlay_layers(columns:usize,aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let square=(0.82..=1.25).contains(&aspect);
+    let (centres,panel_w,panel_h,label_size,metric_size,detail_size,inner_w,accent_y,label_y,metric_y,detail_y)=
+        if portrait&&columns==2{
+            (vec![(0.0,-0.16),(0.0,0.22)],0.84,0.31,0.026,0.067,0.022,0.78,0.105,0.070,-0.005,0.085)
+        }else if portrait{
+            (vec![(0.0,-0.25),(0.0,0.0),(0.0,0.25)],0.84,0.205,0.021,0.052,0.018,0.78,0.072,0.050,0.0,0.052)
+        }else if square&&columns==2{
+            (vec![(-0.23,0.03),(0.23,0.03)],0.44,0.70,0.031,0.084,0.024,0.40,0.24,0.16,0.0,0.18)
+        }else if square{
+            (vec![(-0.32,0.03),(0.0,0.03),(0.32,0.03)],0.29,0.72,0.025,0.068,0.020,0.26,0.25,0.17,0.0,0.18)
+        }else if columns==2{
+            (vec![(-0.23,0.03),(0.23,0.03)],0.44,0.62,0.032,0.088,0.025,0.40,0.22,0.15,0.0,0.17)
+        }else{
+            (vec![(-0.32,0.03),(0.0,0.03),(0.32,0.03)],0.29,0.60,0.026,0.070,0.021,0.26,0.21,0.14,0.0,0.16)
+        };
+    let title=if columns==2{"HEAD-TO-HEAD"}else{"THREE-WAY COMPARISON"};
+    let title_y=if portrait{-0.43}else{-0.40};
+    let mut layers=vec![overlay_document_text(title,0.036,"#f5f2e9",0.0,title_y,0.92)];
+    let labels=["OPTION A","OPTION B","OPTION C"];
+    let values=["68%","42%","31%"];
+    for (index,(x,y)) in centres.iter().enumerate(){
+        layers.push(overlay_document_rect(&format!("Comparison panel {}",index+1),panel_w,panel_h,*x,*y,"#171d27ee"));
+        layers.push(overlay_document_rect(&format!("Comparison accent {}",index+1),panel_w*0.78,0.008,*x,*y-accent_y,"#d8b56d"));
+        layers.push(overlay_document_text(labels[index],label_size,"#d8b56d",*x,*y-label_y,inner_w));
+        layers.push(overlay_document_text(values[index],metric_size,"#f5f2e9",*x,*y+metric_y,inner_w));
+        layers.push(overlay_document_text("Replace with key result",detail_size,"#b7c0cd",*x,*y+detail_y,inner_w));
+    }
+    layers
+}
+fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
+    layers.iter().enumerate().filter_map(|(index,layer)|{
+        let fields:Vec<&str>=match layer["kind"].as_str()?{
+            "text"=>vec!["content","textStyle","motionStyle"],
+            "shape"=>vec!["fill","stroke","motionStyle"],
+            "image"|"video"=>vec!["mediaId"],
+            "blur"=>vec!["blurRadius"],
+            _=>return None,
+        };
+        Some(json!({"layerIndex":index,"kind":layer["kind"],
+            "name":layer.get("name").or_else(||layer.get("content")),"fields":fields}))
+    }).collect()
+}
+
 pub fn overlay_catalogue(settings: bool) -> Value {
     let defs = [("newspaper", "Newspaper Quote"), ("lower-third", "Lower Third"),
         ("minimal-quote", "Minimal Quote"), ("news-headline", "News Headline"),
-        ("shape-highlight", "Marker Highlight"), ("shape-circle", "Circle Highlight"), ("shape-arrow", "Pointer Arrow"), ("shape-line", "Underline"), ("shape-callout", "Callout")];
+        ("shape-highlight", "Marker Highlight"), ("shape-circle", "Circle Highlight"), ("shape-arrow", "Pointer Arrow"),
+        ("shape-line", "Underline"), ("shape-callout", "Callout"),
+        ("comparison-two", "Two-Column Comparison"), ("comparison-three", "Three-Column Comparison")];
     json!(defs.iter().map(|(id,name)| {
         let tags: &[&str] = match *id {
             "newspaper" => &["editorial","quote","news","paper"],
@@ -1060,16 +1115,35 @@ pub fn overlay_catalogue(settings: bool) -> Value {
             "shape-arrow" => &["pointer","shape","annotation"],
             "shape-line" => &["underline","shape","annotation"],
             "shape-callout" => &["callout","shape","label"],
+            "comparison-two" => &["comparison","two-column","side-by-side","editorial"],
+            "comparison-three" => &["comparison","three-column","side-by-side","editorial"],
             _ => &[],
         };
-        let mut row=json!({"id":id,"name":name,"family":"overlay","category":if id.starts_with("shape-") {"Shapes"} else {"Editorial"},
+        let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else{"Editorial"};
+        let mut row=json!({"id":id,"name":name,"family":"overlay","category":category,
             "tags":tags,"tool":"batch_edit","action":"overlay_add","editable":true});
-        if settings { row["layers"] = serde_json::Value::Array(overlay_preset_layers(id).unwrap_or_default()); }
+        if id.starts_with("comparison-"){
+            row["responsive"]=json!(true);
+            row["responsiveLayouts"]=json!(["landscape","square","portrait"]);
+        }
+        if settings {
+            let layers=overlay_preset_layers(id).unwrap_or_default();
+            row["templateParameters"]=json!(overlay_template_parameters(&layers));
+            row["layers"]=json!(layers);
+        }
         row
     }).collect::<Vec<_>>())
 }
 
-fn overlay_preset_layers(id: &str) -> Option<Vec<Value>> {
+fn overlay_preset_layers(id:&str)->Option<Vec<Value>>{
+    overlay_preset_layers_for_aspect(id,16.0/9.0)
+}
+fn overlay_preset_layers_for_aspect(id:&str,aspect:f64)->Option<Vec<Value>>{
+    match id{
+        "comparison-two"=>return Some(comparison_overlay_layers(2,aspect)),
+        "comparison-three"=>return Some(comparison_overlay_layers(3,aspect)),
+        _=>{}
+    }
     let rect=|name:&str,w:f64,h:f64,fill:&str,y:f64|json!({"kind":"shape","name":name,
         "shape":"square","width":w,"height":h,"fill":fill,"offsetY":y});
     let text=|content:&str,size:f64,color:&str,y:f64|json!({"kind":"text","content":content,
@@ -3033,7 +3107,15 @@ pub trait NativeEditor {
             return Err(invalid("Overlay hold too short for native key resolution"));
         }
         let mut layers=match (op["presetId"].as_str(),op["layers"].as_array()){
-            (Some(id),None)=>overlay_preset_layers(id).ok_or_else(||invalid("Unknown overlay preset"))?,
+            (Some(id),None)=>{
+                let video=&self.timeline().video;
+                let aspect=if video.width>0&&video.height>0{
+                    f64::from(video.width)/f64::from(video.height)
+                }else if id.starts_with("comparison-"){
+                    return Err(invalid("Responsive comparison templates require valid project dimensions"));
+                }else{16.0/9.0};
+                overlay_preset_layers_for_aspect(id,aspect).ok_or_else(||invalid("Unknown overlay preset"))?
+            },
             (None,Some(layers)) if (1..=24).contains(&layers.len())=>layers.clone(),
             _=>return Err(invalid("Supply exactly one preset or a custom layer list")),
         };
@@ -3753,6 +3835,32 @@ impl NativeEditor for SavedEditor<'_>{
 }
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn comparison_templates_are_native_editable_and_aspect_responsive(){
+        use super::*;
+        let catalogue=overlay_catalogue(true);
+        for (id,expected_panels) in [("comparison-two",2usize),("comparison-three",3usize)]{
+            let row=catalogue.as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
+            assert_eq!(row["editable"],true);
+            assert_eq!(row["responsive"],true);
+            assert_eq!(row["responsiveLayouts"],json!(["landscape","square","portrait"]));
+            assert!(row["templateParameters"].as_array().is_some_and(|rows|!rows.is_empty()));
+            for aspect in [16.0/9.0,1.0,9.0/16.0]{
+                let layers=overlay_preset_layers_for_aspect(id,aspect).unwrap();
+                assert!(layers.len()<=24);
+                assert!(layers.iter().any(|layer|layer["kind"]=="text"));
+                assert_eq!(layers.iter().filter(|layer|layer["kind"]=="shape"&&
+                    layer["name"].as_str().is_some_and(|name|name.starts_with("Comparison panel "))).count(),expected_panels);
+            }
+            let landscape=overlay_preset_layers_for_aspect(id,16.0/9.0).unwrap();
+            let portrait=overlay_preset_layers_for_aspect(id,9.0/16.0).unwrap();
+            let landscape_panels=landscape.iter().filter(|layer|layer["name"].as_str().is_some_and(|name|name.starts_with("Comparison panel "))).collect::<Vec<_>>();
+            let portrait_panels=portrait.iter().filter(|layer|layer["name"].as_str().is_some_and(|name|name.starts_with("Comparison panel "))).collect::<Vec<_>>();
+            assert!(landscape_panels.iter().all(|panel|panel["width"].as_f64().unwrap()<0.5&&panel["height"].as_f64().unwrap()>0.5));
+            assert!(portrait_panels.iter().all(|panel|panel["width"].as_f64().unwrap()>0.8&&panel["height"].as_f64().unwrap()<0.4));
+        }
+    }
+
     #[test]
     fn every_registered_png_decodes_and_materializes_through_the_native_asset_path() {
         use super::*;
