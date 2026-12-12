@@ -29,9 +29,13 @@ impl State{
         let mut view=api.production_snapshot(path)?;
         view["headless"]=json!(true);
         if action=="preset_catalogue"{
-            let family=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
-            if !crate::capabilities::supports_catalogue_family("headless",family){return Err(invalid("Unsupported Headless preset family"));}
-            let mut entries=if family=="project-style"{json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?)}else if family=="editing-template"{json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?)}else if family=="overlay-asset"{
+            let family_name=args["family"].as_str().ok_or_else(||invalid("Missing family"))?;
+            let family=crate::capabilities::CatalogueFamily::parse(family_name)
+                .ok_or_else(||invalid("Unsupported Headless preset family"))?;
+            let mut entries=match family {
+                crate::capabilities::CatalogueFamily::ProjectStyle => json!(concat_host::templates::styles::catalogue(&api.dirs().config,args["includeSettings"]==true).map_err(ApiError::failed)?),
+                crate::capabilities::CatalogueFamily::EditingTemplate => json!(production::smart_templates::catalogue(&api.dirs().config,args["includeSettings"]==true)?),
+                crate::capabilities::CatalogueFamily::OverlayAsset => {
                 let mut rows=native_production::project_overlay_asset_catalogue(&api.dirs().config,std::path::Path::new(path))?;
                 let lib=production::overlay_library::load(&api.dirs().config)?;
                 if let Some(items)=rows.as_array_mut(){
@@ -41,39 +45,61 @@ impl State{
                     }
                 }
                 rows
-            }else if family=="overlay"{native_production::overlay_catalogue(args["includeSettings"]==true)}else if family=="sfx"{json!(concat_api::sfx::catalogue(&api.dirs().config)?)}else if family=="caption"{
-                {let settings=args["includeSettings"]==true;let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));json!(rows)}
-            }else{native_production::saved_catalogue(family,args["includeSettings"]==true)?};
+                },
+                crate::capabilities::CatalogueFamily::Overlay => native_production::overlay_catalogue(args["includeSettings"]==true),
+                crate::capabilities::CatalogueFamily::Sfx => json!(concat_api::sfx::catalogue(&api.dirs().config)?),
+                crate::capabilities::CatalogueFamily::Caption => {
+                    let settings=args["includeSettings"]==true;
+                    let mut rows=concat_api::caption_presets::builtin_caption_catalogue(settings)?;
+                    rows.extend(concat_api::caption_presets::list(&api.dirs().config)?.iter().map(|p|p.catalogue(settings)));
+                    json!(rows)
+                },
+                crate::capabilities::CatalogueFamily::Animation |
+                crate::capabilities::CatalogueFamily::Canvas |
+                crate::capabilities::CatalogueFamily::Transition |
+                crate::capabilities::CatalogueFamily::Effect |
+                crate::capabilities::CatalogueFamily::Particle |
+                crate::capabilities::CatalogueFamily::Adjustment |
+                crate::capabilities::CatalogueFamily::Typography |
+                crate::capabilities::CatalogueFamily::Font |
+                crate::capabilities::CatalogueFamily::TextPosition |
+                crate::capabilities::CatalogueFamily::TextMotion |
+                crate::capabilities::CatalogueFamily::TextHighlight |
+                crate::capabilities::CatalogueFamily::TextHierarchy |
+                crate::capabilities::CatalogueFamily::TextDecoration |
+                crate::capabilities::CatalogueFamily::TextBackdrop =>
+                    native_production::saved_catalogue(family.as_str(),args["includeSettings"]==true)?,
+            };
             let mut prefs=favorite_preferences(api);
-            if family=="overlay"||family=="overlay-asset"{
+            if matches!(family,crate::capabilities::CatalogueFamily::Overlay|crate::capabilities::CatalogueFamily::OverlayAsset){
                 let lib=production::overlay_library::load(&api.dirs().config)?;
                 prefs["overlayFavourites"]=json!(lib.favourites);
-                if family=="overlay"{
+                if family==crate::capabilities::CatalogueFamily::Overlay{
                     if let Some(rows)=entries.as_array_mut(){
                         let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;
                         rows.extend(native_production::custom_overlay_catalogue(&custom,args["includeSettings"]==true));
                     }
                 }
             }
-            if let Some(rows)=entries.as_array_mut().filter(|_|family!="sfx"&&family!="editing-template"&&family!="project-style"&&family!="overlay-asset"){for row in rows{let key=match args["family"].as_str(){Some("animation")=>"physicsMotionFavourites",Some("canvas")=>"canvasPresetFavourites",Some("overlay")=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
+            if let Some(rows)=entries.as_array_mut().filter(|_|!matches!(family,crate::capabilities::CatalogueFamily::Sfx|crate::capabilities::CatalogueFamily::EditingTemplate|crate::capabilities::CatalogueFamily::ProjectStyle|crate::capabilities::CatalogueFamily::OverlayAsset)){for row in rows{let key=match family{crate::capabilities::CatalogueFamily::Animation=>"physicsMotionFavourites",crate::capabilities::CatalogueFamily::Canvas=>"canvasPresetFavourites",crate::capabilities::CatalogueFamily::Overlay=>"overlayFavourites",_=>"favourites"};let starred=prefs[key].as_array().is_some_and(|ids|ids.contains(&row["id"]));row["favorite"]=json!(starred);}}
             let mut collections=Vec::new();
-            if args.get("availability").is_some()&&family!="overlay-asset"{return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
-            if matches!(family,"overlay"|"overlay-asset"){
+            if args.get("availability").is_some()&&family!=crate::capabilities::CatalogueFamily::OverlayAsset{return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
+            if matches!(family,crate::capabilities::CatalogueFamily::Overlay|crate::capabilities::CatalogueFamily::OverlayAsset){
                 let lib=production::overlay_library::load(&api.dirs().config)?;
                 if let Some(rows)=entries.as_array_mut(){
                     production::overlay_library::decorate_catalogue(rows,&lib,
-                        if family=="overlay-asset"{"png:"}else{""});
+                        if family==crate::capabilities::CatalogueFamily::OverlayAsset{"png:"}else{""});
                 }
                 collections=production::overlay_library::collection_catalogue(&lib);
                 if let Some(selected)=args["collection"].as_str(){
                     let rows=entries.as_array_mut().ok_or_else(||invalid("Missing overlay catalogue"))?;
-                    production::overlay_library::filter_collection(rows,&lib,family,selected)?;
+                    production::overlay_library::filter_collection(rows,&lib,family.as_str(),selected)?;
                 }
                 if let Some(selected)=args["availability"].as_str(){let rows=entries.as_array_mut().ok_or_else(||invalid("Missing overlay catalogue"))?;production::overlay_library::filter_availability(rows,selected)?;}
             }else if args.get("collection").is_some(){
                 return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));
             }
-            if family=="animation" && args["includeSettings"]==true{
+            if family==crate::capabilities::CatalogueFamily::Animation && args["includeSettings"]==true{
                 if let Some(rows)=entries.as_array_mut(){
                     for row in rows.iter_mut(){
                         if row.get("smartMotion").is_some(){
@@ -87,7 +113,7 @@ impl State{
             let rows:Vec<_>=entries.as_array().into_iter().flatten().filter(|e|e.to_string().to_lowercase().contains(&query)).cloned().collect();
             let offset=args["offset"].as_u64().unwrap_or(0) as usize;let limit=args["limit"].as_u64().unwrap_or(50) as usize;
             let page:Vec<_>=rows.iter().skip(offset).take(limit).cloned().collect();let next=offset.saturating_add(page.len());
-            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"collections":collections,"revision":production::revision(&view["project"]),"capability":crate::capabilities::catalogue_family_report("headless",family)}));
+            return Ok(json!({"family":args["family"],"entries":page,"total":rows.len(),"offset":offset,"nextOffset":(next<rows.len()).then_some(next),"collections":collections,"revision":production::revision(&view["project"]),"capability":crate::capabilities::catalogue_family_report("headless",family.as_str())}));
         }
         if args["selectedOnly"]==true{return Err(refused("Headless has no GUI selection; specify clip IDs or track/time scope"));}
         let mut out=production::inspect(action,&view,args)?;
