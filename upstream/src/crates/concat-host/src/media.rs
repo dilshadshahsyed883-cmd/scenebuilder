@@ -453,10 +453,12 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let result = reuse_existing()?;
-                    pending.created_folder = None;
+                    let path = reuse_existing()?;
                     drop(pending);
-                    Ok(result)
+                    Ok(ProjectMediaCopy {
+                        path,
+                        created_file: false,
+                    })
                 }
                 Err(error) => Err(format!(
                     "could not commit project media (hard-link unavailable: {link_error}; copy fallback failed: {error})"
