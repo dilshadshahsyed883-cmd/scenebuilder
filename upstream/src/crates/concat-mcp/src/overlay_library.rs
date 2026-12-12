@@ -344,6 +344,14 @@ pub fn resolve_operations(config:&Path,ops:&[Value])->Result<Vec<Value>,ApiError
 }
 
 
+
+pub fn filter_availability(rows:&mut Vec<Value>,selected:&str)->Result<(),ApiError>{
+    if !matches!(selected,"bundled"|"shared-library"|"project-local"|"missing"){return Err(invalid("Unknown overlay asset availability filter"));}
+    rows.retain(|row|{
+        if selected=="missing"{return row["availability"]=="missing"||row["integrityStatus"]=="missing";}
+        row["availableIn"].as_array().is_some_and(|values|values.iter().any(|value|value.as_str()==Some(selected)))||row["availability"]==selected
+    });Ok(())
+}
 /// Validate user-authored tags without changing their readable spelling.
 fn validated_tags(value:&Value)->Result<Vec<String>,ApiError>{
     let rows=value.as_array().filter(|rows|rows.len()<=32).ok_or_else(||invalid("Tags must be an array of at most 32 strings"))?;
@@ -409,7 +417,7 @@ pub fn filter_collection(rows:&mut Vec<Value>,lib:&Library,family:&str,selected:
                 "animated":is_video,"integrityStatus":"missing","thumbnailStatus":"unavailable",
                 "thumbnailError":"Asset file is missing from the shared library.","thumbnailSource":"unavailable",
                 "license":"Not recorded","source":"Missing shared asset","origin":"Missing shared asset",
-                "availability":"missing","availableLocally":false,"localAvailability":"missing",
+                "availability":"missing","availableIn":[],"availableLocally":false,"localAvailability":"missing","projectLocalAvailable":false,
                 "livePreviewCompatibility":"unsupported","gpuExportCompatibility":"not-verified",
                 "tags":["missing","unavailable"],"layerKind":if is_video{"video"}else{"image"}
             }));
@@ -417,15 +425,10 @@ pub fn filter_collection(rows:&mut Vec<Value>,lib:&Library,family:&str,selected:
     }
     Ok(())
 }
-fn asset_known(config:&Path,lib:&Library,id:&str)->Result<bool,ApiError>{
+fn asset_known(_config:&Path,lib:&Library,id:&str)->Result<bool,ApiError>{
     if id.len()>128||id.is_empty(){return Ok(false);}
-    if let Some(asset)=id.strip_prefix("png:"){
-        let rows=concat_api::native_production::shared_overlay_asset_catalogue(config)?;
-        return Ok(rows.as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(asset)&&row["mediaKind"]=="image"&&row["integrityStatus"]=="verified")));
-    }
-    if let Some(asset)=id.strip_prefix("video:"){
-        return Ok(concat_api::native_production::shared_portable_overlay_video_path(config,asset).is_ok());
-    }
+    if let Some(asset)=id.strip_prefix("png:"){return Ok(concat_project::overlay_assets::valid_asset_id(asset));}
+    if let Some(asset)=id.strip_prefix("video:"){return Ok(concat_api::native_production::valid_portable_overlay_video_id(asset));}
     if let Some(name)=id.strip_prefix("custom:"){return Ok(lib.templates.contains_key(name));}
     Ok(concat_api::native_production::overlay_catalogue(false).as_array()
         .is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(id))))
@@ -527,3 +530,30 @@ mod missing_collection_asset_tests {
         assert_eq!(rows[0]["availableLocally"],false);
     }
 }
+
+
+#[cfg(test)]
+mod availability_tests{
+    use super::*;
+    #[test]
+    fn availability_filter_supports_multi_location_and_missing_rows(){
+        let mut rows=vec![json!({"id":"a","availability":"bundled","availableIn":["bundled","project-local"]}),
+            json!({"id":"b","availability":"shared-library","availableIn":["shared-library"]}),
+            json!({"id":"c","availability":"project-local","availableIn":["project-local"]}),
+            json!({"id":"d","availability":"missing","availableIn":[],"integrityStatus":"missing"})];
+        filter_availability(&mut rows,"project-local").unwrap();
+        assert_eq!(rows.iter().map(|row|row["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["a","c"]);
+        let mut rows=vec![json!({"id":"a","availability":"bundled","availableIn":["bundled"]}),
+            json!({"id":"d","availability":"missing","availableIn":[],"integrityStatus":"missing"})];
+        filter_availability(&mut rows,"missing").unwrap();assert_eq!(rows.len(),1);assert_eq!(rows[0]["id"],"d");
+        assert!(filter_availability(&mut rows,"invalid").is_err());
+    }
+    #[test]
+    fn project_local_stable_asset_ids_can_be_saved_in_collections(){
+        let dir=tempfile::tempdir().unwrap();
+        edit(dir.path(),&json!({"mode":"collection_create","name":"Project Assets","confirm":true}),None).unwrap();
+        edit(dir.path(),&json!({"mode":"collection_add","id":"collection:Project Assets","assetId":"png:torn-paper","confirm":true}),None).unwrap();
+        assert_eq!(load(dir.path()).unwrap().collections["Project Assets"],vec!["png:torn-paper"]);
+    }
+}
+
