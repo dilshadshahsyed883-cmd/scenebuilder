@@ -109,10 +109,14 @@ impl MediaProvenance {
             return Err("Media provenance requires a 64-character SHA-256 digest".into());
         }
         if let Some(supplied) = &self.supplied {
-            if supplied.source_uri.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 4096) {
+            if supplied.source_uri.as_ref().is_some_and(|value| {
+                value.trim().is_empty() || value.len() > 4096
+            }) {
                 return Err("Supplied media source URI is empty or too long".into());
             }
-            if supplied.capture_time.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 128) {
+            if supplied.capture_time.as_ref().is_some_and(|value| {
+                value.trim().is_empty() || value.len() > 128
+            }) {
                 return Err("Supplied media capture time is empty or too long".into());
             }
             if supplied.source_uri.is_none() && supplied.capture_time.is_none() {
