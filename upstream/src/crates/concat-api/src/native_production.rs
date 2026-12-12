@@ -1137,6 +1137,72 @@ fn statistics_overlay_layers(aspect:f64)->Vec<Value>{
     layers
 }
 
+fn story_panel_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let square=(0.82..=1.25).contains(&aspect);
+    let (centres,panel_w,panel_h,number_size,title_size,detail_size,number_y,title_y,detail_y,detail_w)=if portrait{
+        (vec![(0.0,-0.25),(0.0,0.0),(0.0,0.25)],0.84,0.205,0.044,0.026,0.018,-0.055,-0.005,0.060,0.74)
+    }else if square{
+        (vec![(-0.32,0.03),(0.0,0.03),(0.32,0.03)],0.29,0.72,0.072,0.028,0.020,-0.17,-0.015,0.17,0.25)
+    }else{
+        (vec![(-0.32,0.03),(0.0,0.03),(0.32,0.03)],0.29,0.60,0.068,0.027,0.019,-0.15,-0.005,0.15,0.25)
+    };
+    let mut layers=vec![overlay_document_text("STORY IN THREE ACTS",0.036,"#f5f2e9",0.0,if portrait{-0.43}else{-0.40},0.92)];
+    let numbers=["01","02","03"];
+    let headings=["THE SETUP","TURNING POINT","THE RESULT"];
+    for (index,(x,y)) in centres.iter().enumerate(){
+        layers.push(overlay_document_rect(&format!("Story panel {}",index+1),panel_w,panel_h,*x,*y,"#171d27ee"));
+        if portrait{
+            layers.push(overlay_document_rect(&format!("Story accent {}",index+1),0.008,panel_h*0.74,-0.38,*y,"#d8b56d"));
+        }else{
+            layers.push(overlay_document_rect(&format!("Story accent {}",index+1),0.008,panel_h*0.76,*x-panel_w*0.39,*y,"#d8b56d"));
+        }
+        layers.push(overlay_document_text(numbers[index],number_size,"#d8b56d",*x,*y+number_y,detail_w));
+        layers.push(overlay_document_text(headings[index],title_size,"#f5f2e9",*x,*y+title_y,detail_w));
+        layers.push(overlay_document_text("Replace with key event",detail_size,"#b7c0cd",*x,*y+detail_y,detail_w));
+    }
+    layers
+}
+fn article_card_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let square=(0.82..=1.25).contains(&aspect);
+    let (width,height,category_y,headline_y,body_y,rule_y,source_y,headline_size,body_size)=if portrait{
+        (0.86,0.72,-0.255,-0.125,0.075,0.235,0.295,0.047,0.026)
+    }else if square{
+        (0.80,0.72,-0.255,-0.125,0.075,0.235,0.295,0.048,0.027)
+    }else{
+        (0.70,0.68,-0.235,-0.105,0.075,0.225,0.285,0.046,0.026)
+    };
+    vec![
+        overlay_document_rect("Article paper",width,height,0.0,0.0,"#eee8d9"),
+        overlay_document_rect("Article top rule",width*0.86,0.009,0.0,-height*0.40,"#c69c52"),
+        overlay_document_text("ARCHIVE / NEWS",0.025,"#7d6a4a",0.0,category_y,width*0.82),
+        overlay_document_text("THE STORY BEHIND THE MOMENT",headline_size,"#181818",0.0,headline_y,width*0.82),
+        overlay_document_text("Replace with a verified article excerpt.",body_size,"#393832",0.0,body_y,width*0.82),
+        overlay_document_rect("Article divider",width*0.82,0.003,0.0,rule_y,"#c8bda8"),
+        overlay_document_text("PUBLICATION • DATE",0.023,"#7d6a4a",0.0,source_y,width*0.82),
+    ]
+}
+fn quote_card_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let square=(0.82..=1.25).contains(&aspect);
+    let (width,height,quote_y,quote_size,attribution_y,source_y)=if portrait{
+        (0.88,0.60,-0.015,0.052,0.205,0.285)
+    }else if square{
+        (0.84,0.64,-0.015,0.054,0.22,0.30)
+    }else{
+        (0.80,0.58,-0.005,0.052,0.20,0.27)
+    };
+    vec![
+        overlay_document_rect("Quote card",width,height,0.0,0.02,"#111923f2"),
+        overlay_document_text("“",0.15,"#d8b56d",-width*0.37,-height*0.29,0.20),
+        overlay_document_text("Replace with a verified quotation.",quote_size,"#f5f2e9",0.0,quote_y,width*0.82),
+        overlay_document_rect("Quote divider",width*0.72,0.005,0.0,height*0.23,"#d8b56d"),
+        overlay_document_text("SPEAKER NAME",0.028,"#d8b56d",0.0,attribution_y,width*0.78),
+        overlay_document_text("SOURCE / DATE",0.021,"#aeb8c7",0.0,source_y,width*0.78),
+    ]
+}
+
 fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
     layers.iter().enumerate().filter_map(|(index,layer)|{
         let fields:Vec<&str>=match layer["kind"].as_str()?{
@@ -1157,7 +1223,8 @@ pub fn overlay_catalogue(settings: bool) -> Value {
         ("shape-highlight", "Marker Highlight"), ("shape-circle", "Circle Highlight"), ("shape-arrow", "Pointer Arrow"),
         ("shape-line", "Underline"), ("shape-callout", "Callout"),
         ("comparison-two", "Two-Column Comparison"), ("comparison-three", "Three-Column Comparison"),
-        ("scoreboard", "Scoreboard"), ("statistics-board", "Statistics Board")];
+        ("scoreboard", "Scoreboard"), ("statistics-board", "Statistics Board"),
+        ("story-panels", "Numbered Story Panels"), ("article-card", "Article Card"), ("quote-card", "Editorial Quote Card")];
     json!(defs.iter().map(|(id,name)| {
         let tags: &[&str] = match *id {
             "newspaper" => &["editorial","quote","news","paper"],
@@ -1173,12 +1240,15 @@ pub fn overlay_catalogue(settings: bool) -> Value {
             "comparison-three" => &["comparison","three-column","side-by-side","editorial"],
             "scoreboard" => &["sports","scoreboard","match","result"],
             "statistics-board" => &["statistics","sports","metrics","data"],
+            "story-panels" => &["story","numbered","sequence","narrative","three-panel"],
+            "article-card" => &["article","editorial","publication","source"],
+            "quote-card" => &["quote","editorial","attribution","source"],
             _ => &[],
         };
-        let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else if id=="scoreboard"||id=="statistics-board"{"Sports & Statistics"}else{"Editorial"};
+        let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else if id=="scoreboard"||id=="statistics-board"{"Sports & Statistics"}else if id=="story-panels"{"Storytelling"}else{"Editorial"};
         let mut row=json!({"id":id,"name":name,"family":"overlay","category":category,
             "tags":tags,"tool":"batch_edit","action":"overlay_add","editable":true});
-        if id.starts_with("comparison-")||id=="scoreboard"||id=="statistics-board"{
+        if id.starts_with("comparison-")||id=="scoreboard"||id=="statistics-board"||id=="story-panels"||id=="article-card"||id=="quote-card"{
             row["responsive"]=json!(true);
             row["responsiveLayouts"]=json!(["landscape","square","portrait"]);
         }
@@ -1200,6 +1270,9 @@ fn overlay_preset_layers_for_aspect(id:&str,aspect:f64)->Option<Vec<Value>>{
         "comparison-three"=>return Some(comparison_overlay_layers(3,aspect)),
         "scoreboard"=>return Some(scoreboard_overlay_layers(aspect)),
         "statistics-board"=>return Some(statistics_overlay_layers(aspect)),
+        "story-panels"=>return Some(story_panel_overlay_layers(aspect)),
+        "article-card"=>return Some(article_card_overlay_layers(aspect)),
+        "quote-card"=>return Some(quote_card_overlay_layers(aspect)),
         _=>{}
     }
     let rect=|name:&str,w:f64,h:f64,fill:&str,y:f64|json!({"kind":"shape","name":name,
@@ -3942,6 +4015,34 @@ mod tests{
         let landscape=overlay_preset_layers_for_aspect("scoreboard",16.0/9.0).unwrap();
         assert!(portrait.iter().any(|layer|layer["content"]=="HOME TEAM"&&layer["offsetX"]==0.0));
         assert!(landscape.iter().any(|layer|layer["content"]=="HOME TEAM"&&layer["offsetX"]==-0.25));
+    }
+
+    #[test]
+    fn story_and_editorial_templates_are_editable_and_responsive(){
+        use super::*;
+        let catalogue=overlay_catalogue(true);
+        for id in ["story-panels","article-card","quote-card"]{
+            let row=catalogue.as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
+            assert_eq!(row["editable"],true);
+            assert_eq!(row["responsive"],true);
+            assert_eq!(row["responsiveLayouts"],json!(["landscape","square","portrait"]));
+            for aspect in [16.0/9.0,1.0,9.0/16.0]{
+                let layers=overlay_preset_layers_for_aspect(id,aspect).unwrap();
+                assert!((1..=24).contains(&layers.len()));
+                assert!(layers.iter().any(|layer|layer["kind"]=="shape"));
+                assert!(layers.iter().any(|layer|layer["kind"]=="text"));
+                assert!(overlay_template_parameters(&layers).iter().any(|parameter|
+                    parameter["fields"].as_array().is_some_and(|fields|fields.iter().any(|field|field=="content"||field=="textStyle"))));
+            }
+        }
+        let landscape=overlay_preset_layers_for_aspect("story-panels",16.0/9.0).unwrap();
+        let portrait=overlay_preset_layers_for_aspect("story-panels",9.0/16.0).unwrap();
+        let landscape_panels=landscape.iter().filter(|layer|layer["name"].as_str().is_some_and(|name|name.starts_with("Story panel "))).collect::<Vec<_>>();
+        let portrait_panels=portrait.iter().filter(|layer|layer["name"].as_str().is_some_and(|name|name.starts_with("Story panel "))).collect::<Vec<_>>();
+        assert_eq!(landscape_panels.len(),3);
+        assert_eq!(portrait_panels.len(),3);
+        assert!(landscape_panels.iter().all(|panel|panel["width"].as_f64().unwrap()<0.5));
+        assert!(portrait_panels.iter().all(|panel|panel["width"].as_f64().unwrap()>0.8));
     }
 
     #[test]
