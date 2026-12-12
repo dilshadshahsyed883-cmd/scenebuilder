@@ -298,36 +298,36 @@ fn policy(name: &str) -> Option<Policy> {
             "not_applicable"
         ),
         "bulk_animation" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
-            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; picture targets and compound scopes remain explicit.",
+            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            "Standalone Live calls accept explicit original image/video clip IDs or a target filter. Compound child scope is supported only inside batch_edit.operations.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_renderer_profile_dependent",
             "animation_preset_profile_not_verified"
         ),
         "bulk_transition" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
-            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; incoming-cut and parent-boundary rules apply.",
+            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            "Standalone Live calls accept explicit original incoming image/video clip IDs or a target filter. Compound child scope is supported only inside batch_edit.operations; parent-boundary transitions require native_commands.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_renderer_profile_dependent",
             "transition_preset_profile_not_verified"
         ),
         "bulk_effects" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
-            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; authored effect keys and unsupported parameters remain protected.",
+            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            "Standalone Live calls accept explicit original image/video clip IDs or a target filter. Compound child scope is supported only inside batch_edit.operations; authored effect keys and unsupported parameters remain protected.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_renderer_profile_dependent",
             "effect_preset_profile_not_verified"
         ),
         "bulk_adjustment" => policy!(
-            LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
-            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; fit/fill and media-dimension guards apply.",
+            LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
+            "Standalone Live calls accept explicit original image/video clip IDs or a target filter. Compound child scope is supported only inside batch_edit.operations and is refused for mode=canvas.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_renderer_feature_dependent",
             "renderer_feature_profile_not_verified"
         ),
         "bulk_canvas" => policy!(
             LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
-            "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; adaptive Canvas and authored-conflict restrictions still apply.",
+            "Standalone Live and batch calls accept image/video targets only; compound child scope is unsupported. Adaptive Canvas and authored-conflict restrictions still apply.",
             "preview_frame_after_apply",
             "native_project_export_pipeline_canvas_profile_dependent",
             "canvas_preset_profile_not_verified"
@@ -748,6 +748,16 @@ impl Entry {
         }
     }
 
+    fn batch_target_contract(&self) -> (&'static [&'static str], &'static str, &'static [&'static str]) {
+        if let Some(policy) = operation_policy(self.name) {
+            (policy.target_types, policy.target_scope, policy.execution_constraints)
+        } else if self.name == "batch_edit" {
+            (ALL_CLIP_TYPES, "Per-operation target scope; see batchOperationCapabilities.", NO_BATCH)
+        } else {
+            (NO_TARGETS, "not_supported", NO_BATCH)
+        }
+    }
+
     fn parameter_contract(&self) -> Value {
         let required: Vec<&str> = self.schema["required"]
             .as_array()
@@ -776,6 +786,7 @@ impl Entry {
     fn report(&self, mode: &str) -> Value {
         let revision = self.revision_requirements();
         let parameters = self.parameter_contract();
+        let (batch_target_types, batch_target_scope, batch_execution_constraints) = self.batch_target_contract();
         let gpu_verification = gpu_verification_status(self.policy.gpu_compatibility);
         json!({
             "name": self.name,
@@ -784,8 +795,12 @@ impl Entry {
             "directModes": self.policy.direct_modes,
             "batchModes": self.policy.batch_modes,
             "targetTypes": self.policy.target_types,
+            "directTargetTypes": self.policy.target_types,
             "targetScope": self.policy.target_scope,
             "executionConstraints": [self.policy.target_scope],
+            "batchTargetTypes": batch_target_types,
+            "batchTargetScope": batch_target_scope,
+            "batchExecutionConstraints": batch_execution_constraints,
             "readOnly": self.read_only,
             "destructive": self.destructive,
             "idempotent": self.idempotent,
@@ -820,13 +835,18 @@ impl Entry {
     }
 
     fn schema_extension(&self) -> Value {
+        let (batch_target_types, batch_target_scope, batch_execution_constraints) = self.batch_target_contract();
         json!({
             "registryVersion": 1,
             "directModes": self.policy.direct_modes,
             "batchModes": self.policy.batch_modes,
             "targetTypes": self.policy.target_types,
+            "directTargetTypes": self.policy.target_types,
             "targetScope": self.policy.target_scope,
             "executionConstraints": [self.policy.target_scope],
+            "batchTargetTypes": batch_target_types,
+            "batchTargetScope": batch_target_scope,
+            "batchExecutionConstraints": batch_execution_constraints,
             "readOnly": self.read_only,
             "destructive": self.destructive,
             "revisionRequirements": self.revision_requirements(),
@@ -1310,14 +1330,72 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_family_contracts_are_defined_for_every_advertised_family() {
-        for family in CATALOGUE_FAMILIES {
-            let report = catalogue_family_report("live", family);
-            assert_eq!(report["supported"], true, "missing Live family {family}");
-            assert_ne!(report["previewSupport"], "unsupported_family");
-            assert_eq!(report["gpuVerified"], false);
-            let headless = catalogue_family_report("headless", family);
-            assert_eq!(headless["supported"], true, "missing Headless family {family}");
+    fn catalogue_family_contracts_are_complete_for_every_advertised_family_and_mode() {
+        for mode in ["live", "headless"] {
+            for family in CATALOGUE_FAMILIES {
+                let report = catalogue_family_report(mode, family);
+                assert_eq!(report["supported"], true, "missing {mode} family {family}");
+                assert_eq!(report["supportedModes"], json!(LIVE_HEADLESS));
+                for field in ["previewSupport", "exportSupport", "gpuCompatibility", "gpuVerification"] {
+                    assert!(report[field].as_str().is_some_and(|value| !value.is_empty()),
+                        "missing {field} for {mode} family {family}");
+                }
+                assert_eq!(report["gpuVerified"], false);
+                assert_eq!(
+                    report["gpuVerification"],
+                    json!(gpu_verification_status(report["gpuCompatibility"].as_str().unwrap()))
+                );
+            }
+        }
+        assert!(catalogue_families_for_mode("window").is_empty());
+        assert_eq!(catalogue_family_report("window", "animation")["supported"], false);
+    }
+
+    #[test]
+    fn standalone_bulk_targets_are_separate_from_batch_compound_targets() {
+        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment", "bulk_canvas"] {
+            let entry = registry().entry(action).unwrap();
+            let schema = crate::production::schema(action);
+            let direct_kinds = schema.pointer("/properties/target/properties/kind/enum")
+                .and_then(Value::as_array).expect("standalone target-kind enum");
+            assert_eq!(direct_kinds, &vec![json!("image"), json!("video"), json!("both")],
+                "{action} standalone schema changed");
+            assert!(schema["properties"].get("compoundGroupId").is_none(),
+                "{action} standalone schema must not accept compoundGroupId");
+            assert_eq!(entry.policy.target_types, IMAGE_VIDEO,
+                "{action} direct capability must match its standalone schema");
+
+            let report = entry.report("live");
+            assert_eq!(report["targetTypes"], json!(["image", "video"]));
+            assert_eq!(report["directTargetTypes"], json!(["image", "video"]));
+            let batch = operation_policy(action).unwrap();
+            assert_eq!(report["batchTargetTypes"], json!(batch.target_types));
+            assert_eq!(report["batchTargetScope"], json!(batch.target_scope));
+            assert_eq!(report["batchExecutionConstraints"], json!(batch.execution_constraints));
+            assert_eq!(report["batchModes"], json!(LIVE_HEADLESS));
+            assert_eq!(entry.report("headless")["supported"], false);
+            assert!(mode_refusal(action, "headless").unwrap().contains("batch_edit.operations"));
+        }
+
+        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment"] {
+            assert!(operation_policy(action).unwrap().target_types.contains(&"compound"));
+        }
+        assert!(!operation_policy("bulk_canvas").unwrap().target_types.contains(&"compound"));
+    }
+
+    #[test]
+    fn batch_preset_settings_and_modes_are_exposed_from_the_actual_schema() {
+        let schema = crate::production::schema("batch_edit");
+        let capabilities = collect_batch_operation_capabilities(&schema);
+        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_color", "bulk_adjustment", "bulk_canvas"] {
+            let operation = &capabilities[action];
+            assert!(operation["acceptedModes"].as_array().is_some(),
+                "missing accepted modes for {action}");
+            let settings = operation["parameters"].as_array().into_iter().flatten()
+                .find(|parameter| parameter["name"] == "settings")
+                .unwrap_or_else(|| panic!("missing settings metadata for {action}"));
+            assert!(settings["unit"].as_str().is_some_and(|unit| !unit.is_empty()),
+                "missing settings units for {action}");
         }
     }
 
