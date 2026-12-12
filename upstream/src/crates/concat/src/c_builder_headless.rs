@@ -136,6 +136,8 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
         return Err("supportingClipsVersion must be 1".into());
     }
     let folder=folder.ok_or("Supporting clips folder for this project was not found")?;
+    let archive_root=crate::c_builder_used::supporting_archive_root(folder);
+    let archived=crate::c_builder_used::archived_sources(&archive_root)?;
     let segments=supporting_segments(value)?;
     if segments.is_empty(){return Err("Transcript contains no timestamped segments".into());}
     let mut ends=Vec::with_capacity(segments.len());
@@ -169,6 +171,7 @@ fn validate_supporting_json(value:&Value,duration:f64,folder:Option<&Path>,asset
             ||path.components().any(|c|!matches!(c,std::path::Component::Normal(_))){
             return Err(format!("Supporting clip {i} has an unsafe mediaFilename"));
         }
+        if crate::c_builder_used::archived_source_matches(&archived,&folder.join(name)){continue;}
         let matches:Vec<_>=assets.iter().filter(|a|{
             Path::new(&a.path).strip_prefix(folder).ok()
                 .is_some_and(|p|p.to_string_lossy().replace('\\',"/").eq_ignore_ascii_case(name))
@@ -206,6 +209,8 @@ fn supporting_placements(value:&Value,duration:f64,folder:Option<&Path>,assets:&
     let Some(rows)=value.get("supportingClips").and_then(Value::as_array) else{return Ok(Vec::new())};
     if rows.is_empty(){return Ok(Vec::new());}
     let folder=folder.ok_or("Supporting folder missing")?;
+    let archive_root=crate::c_builder_used::supporting_archive_root(folder);
+    let archived=crate::c_builder_used::archived_sources(&archive_root)?;
     let segments=supporting_segments(value)?;
     let mut ends=Vec::with_capacity(segments.len());
     let mut words=Vec::<(f64,usize)>::new();
@@ -223,6 +228,7 @@ fn supporting_placements(value:&Value,duration:f64,folder:Option<&Path>,assets:&
     let mut out=Vec::with_capacity(rows.len());
     for row in rows{
         let name=row["mediaFilename"].as_str().ok_or("mediaFilename missing")?;
+        if crate::c_builder_used::archived_source_matches(&archived,&folder.join(name)){continue;}
         let asset=assets.iter().find(|a|Path::new(&a.path).strip_prefix(folder).ok()
             .is_some_and(|p|p.to_string_lossy().replace('\\',"/").eq_ignore_ascii_case(name)))
             .ok_or("Supporting asset missing")?.clone();
@@ -741,12 +747,19 @@ impl Snapshot {
                 file.write_all(&serde_json::to_vec_pretty(&p).map_err(err)?)
                     .and_then(|_|file.sync_all()).map_err(err)
             })?;
-        let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|p.starts_with(&self.media)).collect::<BTreeSet<_>>().into_iter().collect();
-        let intro:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path)).filter(|p|self.intro.as_ref().is_some_and(|r|p.starts_with(r))).collect::<BTreeSet<_>>().into_iter().collect();
-        let expected=normal.len()+intro.len();
+        let supporting_sources=assembly.as_ref().map(|plan|plan.placements.iter()
+            .map(|placement|PathBuf::from(&placement.asset.path)).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let supporting_set=supporting_sources.iter().cloned().collect::<BTreeSet<_>>();
+        let normal:Vec<PathBuf>=shots.iter().map(|s|PathBuf::from(&s.asset.path))
+            .filter(|p|p.starts_with(&self.media)&&!supporting_set.contains(p))
+            .collect::<BTreeSet<_>>().into_iter().collect();
+        let supporting_job=if supporting_sources.is_empty(){None}else{
+            let folder=self.supporting.as_ref().ok_or("Supporting clips folder is missing after assembly")?;
+            Some((crate::c_builder_used::supporting_archive_root(folder),supporting_sources))
+        };
+        let expected=normal.len()+supporting_job.as_ref().map_or(0,|(_,sources)|sources.len());
         let archive_cache=Scratch::create()?;
-        let intro_job=self.intro.as_ref().filter(|_|!intro.is_empty())
-            .map(|root|(root.clone(),intro.clone(),archive_cache.0.join("intro-cache.json")));
         // Explicit MCP profile submissions are user corrections. Learn them
         // only after the native project has been written successfully.
         let learning_rules_error=if explicit_profile && explicit_selection {
@@ -764,9 +777,9 @@ impl Snapshot {
                 ).err()
             } else {None}
         } else {None};
-        let finish=crate::c_builder_used::finish_all_libraries(
+        let finish=crate::c_builder_used::finish_all_libraries_with_supporting(
             &self.media,&project,&normal,&archive_cache.0.join("normal-cache.json"),
-            intro_job.as_ref(),&std::sync::atomic::AtomicBool::new(false));
+            supporting_job.as_ref(),None,&std::sync::atomic::AtomicBool::new(false));
         let archive_error=finish.result.as_ref().err().cloned();
         let moved=finish.result.as_ref().map_or(0,|report|report.entries.len()+report.already_archived);
         let archived=archive_error.is_none()&&moved==expected;
