@@ -1452,10 +1452,14 @@ pub fn overlay_asset_catalogue()->Result<Value,ApiError>{
                 "aspectRatioValue":meta["aspectRatioValue"],"hasAlphaChannel":meta["hasAlphaChannel"],
                 "hasTransparency":meta["hasTransparency"],"colorType":meta["colorType"],
                 "decodedColorType":meta["decodedColorType"],"bitDepth":meta["bitDepth"],
-                "decodedBitDepth":meta["decodedBitDepth"],"byteSize":meta["byteSize"],
+                "decodedBitDepth":meta["decodedBitDepth"],"colorSpace":meta["colorSpace"],
+                "hasSrgbChunk":meta["hasSrgbChunk"],"hasIccProfile":meta["hasIccProfile"],
+                "hasGammaChunk":meta["hasGammaChunk"],"hasChromaticitiesChunk":meta["hasChromaticitiesChunk"],
+                "byteSize":meta["byteSize"],"mediaKind":"image",
                 "license":asset.license,"source":asset.origin,"origin":asset.origin,"tags":asset.tags,
-                "availability":"bundled","livePreviewCompatibility":"supported",
-                "gpuExportCompatibility":"not-verified","thumbnailSource":"original-png",
+                "availability":"bundled","availableLocally":true,"localAvailability":"bundled",
+                "livePreviewCompatibility":"supported","gpuExportCompatibility":"not-verified",
+                "thumbnailSource":"source-png",
                 "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
             }));
         }
@@ -1496,11 +1500,15 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
             "aspectRatioValue":meta["aspectRatioValue"],"hasAlphaChannel":meta["hasAlphaChannel"],
             "hasTransparency":meta["hasTransparency"],"colorType":meta["colorType"],
             "decodedColorType":meta["decodedColorType"],"bitDepth":meta["bitDepth"],
-            "decodedBitDepth":meta["decodedBitDepth"],"byteSize":meta["byteSize"],
+            "decodedBitDepth":meta["decodedBitDepth"],"colorSpace":meta["colorSpace"],
+            "hasSrgbChunk":meta["hasSrgbChunk"],"hasIccProfile":meta["hasIccProfile"],
+            "hasGammaChunk":meta["hasGammaChunk"],"hasChromaticitiesChunk":meta["hasChromaticitiesChunk"],
+            "byteSize":meta["byteSize"],"mediaKind":"image",
             "license":"Not recorded","source":"User-supplied shared asset","origin":"User-supplied shared asset",
             "tags":["custom","user-supplied"],
-            "availability":"shared-library","livePreviewCompatibility":"supported",
-            "gpuExportCompatibility":"not-verified","thumbnailSource":"original-png",
+            "availability":"shared-library","availableLocally":true,"localAvailability":"shared-library",
+            "livePreviewCompatibility":"supported","gpuExportCompatibility":"not-verified",
+            "thumbnailSource":"source-png",
             "prepareTool":"overlay_asset_prepare","placementAction":"overlay_add","layerKind":"image"
         }));
     }
@@ -1531,6 +1539,12 @@ pub fn overlay_png_metadata(bytes:&[u8])->Result<Value,ApiError>{
     let (width,height)=(reader.info().width,reader.info().height);
     let source_color_type=format!("{:?}",reader.info().color_type);
     let source_bit_depth=format!("{:?}",reader.info().bit_depth);
+    let has_srgb_chunk=reader.info().srgb.is_some();
+    let has_icc_profile=reader.info().icc_profile.is_some();
+    let has_gamma_chunk=reader.info().gamma.is_some();
+    let has_chromaticities_chunk=reader.info().chromaticities.is_some();
+    let color_space=if has_srgb_chunk{"sRGB"}else if has_icc_profile{"ICC profile"}
+        else if has_gamma_chunk||has_chromaticities_chunk{"Calibrated"}else{"Unspecified"};
     if width==0||height==0||width>4096||height>4096||reader.info().animation_control.is_some(){
         return Err(invalid("Use a still PNG no larger than 4096 × 4096"));
     }
@@ -1546,7 +1560,7 @@ pub fn overlay_png_metadata(bytes:&[u8])->Result<Value,ApiError>{
         "Grayscale"=>(1,None),
         other=>return Err(invalid(&format!("Unsupported decoded PNG color type: {other}"))),
     };
-    let pixels=&buf[..size];
+    let pixels=&buf[..frame.buffer_size()];
     let has_transparency=alpha_index.is_some_and(|index|
         pixels.chunks_exact(channels).any(|pixel|pixel[index]<u8::MAX));
     let mut divisor_left=width;
@@ -1564,6 +1578,8 @@ pub fn overlay_png_metadata(bytes:&[u8])->Result<Value,ApiError>{
         "hasAlphaChannel":alpha_index.is_some(),"hasTransparency":has_transparency,
         "colorType":source_color_type,"decodedColorType":decoded_color_type,
         "bitDepth":source_bit_depth,"decodedBitDepth":format!("{:?}",frame.bit_depth),
+        "colorSpace":color_space,"hasSrgbChunk":has_srgb_chunk,"hasIccProfile":has_icc_profile,
+        "hasGammaChunk":has_gamma_chunk,"hasChromaticitiesChunk":has_chromaticities_chunk,
         "byteSize":bytes.len()
     }))
 }
@@ -3596,6 +3612,41 @@ mod tests{
             assert_eq!(row["prepareTool"], "overlay_asset_prepare");
             assert_eq!(row["placementAction"], "overlay_add");
         }
+    }
+
+    #[test]
+    fn png_metadata_reports_decoded_alpha_aspect_and_colour_profile_flags(){
+        use super::*;
+        fn encode(color:png::ColorType,width:u32,height:u32,data:&[u8])->Vec<u8>{
+            let mut bytes=Vec::new();
+            {
+                let mut encoder=png::Encoder::new(&mut bytes,width,height);
+                encoder.set_color(color);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer=encoder.write_header().unwrap();
+                writer.write_image_data(data).unwrap();
+            }
+            bytes
+        }
+        let transparent=encode(png::ColorType::Rgba,2,1,&[255,0,0,0,0,255,0,255]);
+        let meta=overlay_png_metadata(&transparent).unwrap();
+        assert_eq!(meta["width"],2);
+        assert_eq!(meta["height"],1);
+        assert_eq!(meta["aspectRatio"],"2:1");
+        assert_eq!(meta["aspectRatioValue"],2.0);
+        assert_eq!(meta["hasAlphaChannel"],true);
+        assert_eq!(meta["hasTransparency"],true);
+        assert_eq!(meta["colorType"],"Rgba");
+        assert_eq!(meta["bitDepth"],"Eight");
+        assert_eq!(meta["hasSrgbChunk"],false);
+        let opaque=encode(png::ColorType::Rgba,1,1,&[20,40,60,255]);
+        let meta=overlay_png_metadata(&opaque).unwrap();
+        assert_eq!(meta["hasAlphaChannel"],true);
+        assert_eq!(meta["hasTransparency"],false);
+        let rgb=encode(png::ColorType::Rgb,1,1,&[20,40,60]);
+        let meta=overlay_png_metadata(&rgb).unwrap();
+        assert_eq!(meta["hasAlphaChannel"],false);
+        assert_eq!(meta["hasTransparency"],false);
     }
 
     #[test]
