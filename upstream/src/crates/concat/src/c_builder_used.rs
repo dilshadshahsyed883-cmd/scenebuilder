@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Transactional project-wise used-media moves with recovery.
+//! Transactional library-local used-media moves with recovery.
 #![allow(missing_docs, dead_code)]
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -98,13 +98,35 @@ fn secure_parent(root:&Path,parent:&Path)->Result<(),String>{
         match fs::symlink_metadata(&at){Ok(m) if m.is_dir()&&!m.file_type().is_symlink()=>{},Ok(_)=>return Err(format!("Unsafe used-media directory: {}",at.display())),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>fs::create_dir(&at).map_err(error)?,Err(e)=>return Err(error(e))}
     }Ok(())
 }
-fn destination(root:&Path,project:&Path,source:&Path,reserved:&mut HashSet<PathBuf>)->Result<PathBuf,String>{
+fn archive_folder_for_source(root:&Path,source:&Path)->Result<(PathBuf,PathBuf),String>{
     let rel=source.strip_prefix(root).map_err(|_|"Used source is outside its imported library".to_owned())?;
-    if rel.components().any(|p|!matches!(p,Component::Normal(_))) || rel.components().any(|p|p.as_os_str().to_string_lossy().eq_ignore_ascii_case("used")){return Err("Source is already in a used area".into());}
-    let name=project.file_name().ok_or("Project must have a directory name")?;
-    let base=root.join("used").join(name).join(rel);let stem=base.file_stem().unwrap_or_default().to_string_lossy();let ext=base.extension().map(|s|format!(".{}",s.to_string_lossy())).unwrap_or_default();
-    for n in 1u32..100000 {let candidate=if n==1{base.clone()}else{base.with_file_name(format!("{stem} ({n}){ext}"))};
-        if !candidate.exists() && !candidate.is_symlink() && reserved.insert(candidate.clone()){return Ok(candidate);}}
+    let mut components=rel.components();
+    if let Some(Component::Normal(first))=components.next(){
+        let name=first.to_string_lossy();
+        if name.eq_ignore_ascii_case("Clips")||name.eq_ignore_ascii_case("Supporting clips"){
+            let folder=root.join(first);
+            let metadata=fs::symlink_metadata(&folder).map_err(error)?;
+            if metadata.file_type().is_symlink()||!metadata.is_dir(){return Err(format!("Unsafe media library folder: {}",folder.display()));}
+            let relative=source.strip_prefix(&folder).map_err(error)?.to_path_buf();
+            if relative.as_os_str().is_empty(){return Err("Used source must be a file inside its media library".into());}
+            return Ok((folder,relative));
+        }
+    }
+    Ok((root.to_path_buf(),rel.to_path_buf()))
+}
+fn destination(root:&Path,_project:&Path,source:&Path,reserved:&mut HashSet<PathBuf>)->Result<PathBuf,String>{
+    let (archive_root,rel)=archive_folder_for_source(root,source)?;
+    if rel.components().any(|p|!matches!(p,Component::Normal(_)))
+        || rel.components().any(|p|p.as_os_str().to_string_lossy().eq_ignore_ascii_case("used")){
+        return Err("Source is already in a used area".into());
+    }
+    let base=archive_root.join("used").join(rel);
+    let stem=base.file_stem().unwrap_or_default().to_string_lossy();
+    let ext=base.extension().map(|s|format!(".{}",s.to_string_lossy())).unwrap_or_default();
+    for n in 1u32..100000 {
+        let candidate=if n==1{base.clone()}else{base.with_file_name(format!("{stem} ({n}){ext}"))};
+        if !candidate.exists()&&!candidate.is_symlink()&&reserved.insert(candidate.clone()){return Ok(candidate);}
+    }
     Err("Too many filename collisions in used media".into())
 }
 fn rewrite(value:&mut serde_json::Value,map:&BTreeMap<String,String>){match value{serde_json::Value::String(s)=>{if let Some(next)=map.get(s){*s=next.clone();}},serde_json::Value::Array(v)=>for item in v {rewrite(item,map)},serde_json::Value::Object(v)=>for item in v.values_mut(){rewrite(item,map)},_=>{}}}
@@ -115,8 +137,18 @@ fn verify_document(bytes:&[u8])->Result<concat_project::Project,String>{
     Ok(project)
 }
 fn validate_entry_paths(root:&Path,e:&Entry)->Result<(),String>{
-    if !e.original.starts_with(root) || !e.relocated.starts_with(root.join("used")) || e.original.components().any(|c|matches!(c,Component::ParentDir)) || e.relocated.components().any(|c|matches!(c,Component::ParentDir)) {
+    if !e.original.starts_with(root)
+        || e.original.components().any(|c|matches!(c,Component::ParentDir))
+        || e.relocated.components().any(|c|matches!(c,Component::ParentDir))
+        || e.original.strip_prefix(root).map_err(error)?.components()
+            .any(|c|c.as_os_str().to_string_lossy().eq_ignore_ascii_case("used")) {
         return Err("Unsafe used-media recovery path; files preserved".into());
+    }
+    let (archive_root,_)=archive_folder_for_source(root,&e.original)?;
+    let legacy=root.join("used");
+    let nested=archive_root.join("used");
+    if !e.relocated.starts_with(&legacy)&&!e.relocated.starts_with(&nested){
+        return Err("Unsafe used-media destination; files preserved".into());
     }
     let parent=e.original.parent().ok_or("No original parent")?;
     if parent.canonicalize().map_err(error)?!=parent {return Err("Unsafe original parent; files preserved".into());}
@@ -176,6 +208,70 @@ pub fn excluded_paths(library:&Path)->Result<HashSet<PathBuf>,String>{
     if j.pending.is_some(){let _lease=lock(&root)?;j=journal(&root)?;recover_locked(&root,&mut j)?;}
     Ok(j.committed.iter().filter(|(path,e)|stamp(path).is_ok_and(|s|s==(e.size,e.modified_ns))).map(|(p,_)|p.clone()).collect())
 }
+#[cfg(windows)]
+fn same_path(a:&Path,b:&Path)->bool{
+    let normalize=|path:&Path|path.to_string_lossy().replace('/',"\\").trim_start_matches(r"\\?\\").trim_end_matches('\\').to_lowercase();
+    normalize(a)==normalize(b)
+}
+#[cfg(not(windows))]
+fn same_path(a:&Path,b:&Path)->bool{a==b}
+
+/// A project package archives supporting media at the shared Supporting clips/used level.
+/// For per-story shared folders, keep the story directory below that archive root.
+pub fn supporting_archive_root(folder:&Path)->PathBuf{
+    folder.parent().filter(|parent|parent.file_name().is_some_and(|name|name.to_string_lossy().eq_ignore_ascii_case("Supporting clips")))
+        .unwrap_or(folder).to_path_buf()
+}
+
+fn read_journal_for_inventory(root:&Path)->Result<Journal,String>{
+    let path=root.join(JOURNAL);
+    if !path.exists()&&!backup(&path).exists()&&!pending_file(&path).exists(){
+        return Ok(Journal{version:1,..Default::default()});
+    }
+    let mut state=if path.is_file()&&!path.is_symlink()&&!backup(&path).exists()&&!pending_file(&path).exists(){
+        serde_json::from_slice::<Journal>(&fs::read(&path).map_err(error)?).map_err(error)?
+    }else{
+        let _lease=lock(root)?;let mut state=journal(root)?;recover_locked(root,&mut state)?;state
+    };
+    if state.version!=1{return Err("Unsupported used-media inventory version".into());}
+    if state.pending.is_some(){
+        let _lease=lock(root)?;state=journal(root)?;recover_locked(root,&mut state)?;
+    }
+    Ok(state)
+}
+
+/// Committed source-to-archive mappings for a media library. Missing or changed archive files are errors.
+pub fn archived_sources(library:&Path)->Result<Vec<(PathBuf,PathBuf)>,String>{
+    let root=library.canonicalize().map_err(error)?;
+    let state=read_journal_for_inventory(&root)?;
+    let mut archived=Vec::new();
+    for (original,entry) in state.committed{
+        if fs::symlink_metadata(&original).is_ok(){continue;}
+        if !original.starts_with(&root){return Err("Unsafe archived source path in used-media journal".into());}
+        let (archive_root,_)=archive_folder_for_source(&root,&original)?;
+        if !entry.relocated.starts_with(root.join("used"))&&!entry.relocated.starts_with(archive_root.join("used")){
+            return Err("Unsafe archived destination in used-media journal".into());
+        }
+        let metadata=fs::symlink_metadata(&entry.relocated).map_err(|e|format!("Archived media is missing: {}: {e}",entry.relocated.display()))?;
+        if !metadata.is_file()||metadata.file_type().is_symlink(){return Err(format!("Archived media is not a regular file: {}",entry.relocated.display()));}
+        if hash(&entry.relocated,&AtomicBool::new(false))?!=entry.sha256{
+            return Err(format!("Archived media changed after relocation: {}",entry.relocated.display()));
+        }
+        archived.push((original,entry.relocated));
+    }
+    Ok(archived)
+}
+
+pub fn archived_source_matches(archived:&[(PathBuf,PathBuf)],source:&Path)->bool{
+    archived.iter().any(|(original,_)|same_path(original,source))
+}
+
+pub fn archived_path(library:&Path,source:&Path)->Result<Option<PathBuf>,String>{
+    if fs::symlink_metadata(source).is_ok(){return Ok(None);}
+    let archived=archived_sources(library)?;
+    Ok(archived.into_iter().find(|(original,_)|same_path(original,source)).map(|(_,relocated)|relocated))
+}
+
 pub fn relocate_used(library:&Path,project:&Path,consumed:&[PathBuf])->Result<RelocationReport,String>{relocate_with_cancel(library,project,consumed,&AtomicBool::new(false))}
 pub fn relocate_with_cancel(library:&Path,project:&Path,consumed:&[PathBuf],cancel:&AtomicBool)->Result<RelocationReport,String>{relocate_inner(library,project,consumed,cancel,None)}
 fn relocate_inner(library:&Path,project:&Path,consumed:&[PathBuf],cancel:&AtomicBool,fail_after:Option<usize>)->Result<RelocationReport,String>{
@@ -271,7 +367,7 @@ mod tests {
         let report=relocate_used(&f.root,&f.project,&consumed).unwrap();assert_eq!(report.entries.len(),13);assert_eq!(report.compatibility_links,0);
         let new=verify_document(&fs::read(f.project.join("concat.json")).unwrap()).unwrap();
         let old=concat_project::doc::from_document(&serde_json::from_slice(&old).unwrap()).unwrap();assert_eq!(new.active().clips,old.active().clips);
-        for e in &report.entries {assert!(e.relocated.starts_with(f.root.join("used/generated/Match/Éala")));assert!(!e.original.exists());assert!(e.relocated.is_file());}
+        for e in &report.entries {assert!(e.relocated.starts_with(f.root.join("used/Match/Éala")));assert!(!e.original.exists());assert!(e.relocated.is_file());}
         assert!(new.media.iter().filter(|m|m.kind!=MediaKind::Audio).all(|m|Path::new(&m.path).starts_with(f.root.join("used"))));
         assert_eq!(new.media.iter().find(|m|m.kind==MediaKind::Audio).unwrap().path,f.audio.to_string_lossy());
         let excluded=excluded_paths(&f.root).unwrap();assert_eq!(excluded.len(),0);assert!(!excluded.contains(&unused));assert!(!excluded.contains(&f.audio));
@@ -303,34 +399,80 @@ mod tests {
         assert!(f.audio.exists());
     }
     #[test]
-    fn supporting_project_library_is_never_archived_while_normal_and_intro_are() {
+    fn supporting_media_moves_into_its_own_used_folder_while_intro_stays_untouched() {
         let f=fixture(3);
-        let normal=f.root.join("normal");let intro=f.root.join("intro");let supporting=f.root.join("supporting");
-        fs::create_dir(&normal).unwrap();fs::create_dir(&intro).unwrap();fs::create_dir(&supporting).unwrap();
-        let np=normal.join("shot.jpg");let ip=intro.join("shot.mp4");let sp=supporting.join("support.jpg");
-        fs::rename(&f.paths[0],&np).unwrap();fs::rename(&f.paths[1],&ip).unwrap();fs::rename(&f.paths[2],&sp).unwrap();
+        let normal=f.root.join("Clips");let supporting=f.root.join("Supporting clips");let intro=f.root.join("intro");
+        fs::create_dir(&normal).unwrap();fs::create_dir(&supporting).unwrap();fs::create_dir(&intro).unwrap();
+        let np=normal.join("shot.jpg");let sp=supporting.join("support.jpg");let ip=intro.join("intro.mp4");
+        fs::rename(&f.paths[0],&np).unwrap();fs::rename(&f.paths[1],&sp).unwrap();fs::rename(&f.paths[2],&ip).unwrap();
         let manifest=f.project.join("concat.json");
         let mut doc:serde_json::Value=serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
         let map=BTreeMap::from([
             (f.paths[0].to_string_lossy().into_owned(),np.to_string_lossy().into_owned()),
-            (f.paths[1].to_string_lossy().into_owned(),ip.to_string_lossy().into_owned()),
-            (f.paths[2].to_string_lossy().into_owned(),sp.to_string_lossy().into_owned()),
+            (f.paths[1].to_string_lossy().into_owned(),sp.to_string_lossy().into_owned()),
+            (f.paths[2].to_string_lossy().into_owned(),ip.to_string_lossy().into_owned()),
         ]);
         rewrite(&mut doc,&map);fs::write(&manifest,serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
         let normal_cache=f.root.join("normal-cache.json");
-        let intro_job=(intro.clone(),vec![ip.clone()],f.root.join("intro-cache.json"));
-        // Holding the supporting-library lock proves generation no longer opens
-        // or archives this project-specific folder.
-        let _supporting_lease=lock(&supporting).unwrap();
-        let result=finish_all_libraries(&normal,&f.project,&[np.clone()],&normal_cache,Some(&intro_job),&AtomicBool::new(false)).result.unwrap();
+        let supporting_job=(supporting.clone(),vec![sp.clone()]);
+        let result=finish_all_libraries_with_supporting(&f.root,&f.project,&[np.clone()],&normal_cache,
+            Some(&supporting_job),None,&AtomicBool::new(false)).result.unwrap();
         assert_eq!(result.entries.len(),2);
-        assert!(!np.exists());assert!(!ip.exists());assert!(sp.is_file());
-        assert!(!supporting.join("used").exists());
+        assert!(!np.exists());assert!(!sp.exists());assert!(ip.is_file());
+        assert!(!f.root.join("used").exists());
         let reopened=verify_document(&fs::read(&manifest).unwrap()).unwrap();
         assert!(reopened.media.iter().any(|m|Path::new(&m.path).starts_with(normal.join("used"))));
-        assert!(reopened.media.iter().any(|m|Path::new(&m.path).starts_with(intro.join("used"))));
-        assert_eq!(reopened.media.iter().find(|m|m.id=="m2").unwrap().path,sp.to_string_lossy());
+        assert!(reopened.media.iter().any(|m|Path::new(&m.path).starts_with(supporting.join("used"))));
+        assert_eq!(reopened.media.iter().find(|m|m.id=="m2").unwrap().path,ip.to_string_lossy());
+        assert_eq!(archived_path(&supporting,&sp).unwrap(),Some(supporting.join("used/support.jpg")));
         assert!(f.audio.exists());
+    }
+    #[test]
+    fn clips_subfolder_archives_under_clips_not_at_project_root() {
+        let f=fixture(1);
+        let clips=f.root.join("Clips");let source=clips.join("Match/Éala/shot 0.mp4");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();fs::rename(&f.paths[0],&source).unwrap();
+        let manifest=f.project.join("concat.json");
+        let mut doc:serde_json::Value=serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        rewrite(&mut doc,&BTreeMap::from([(f.paths[0].to_string_lossy().into_owned(),source.to_string_lossy().into_owned())]));
+        fs::write(&manifest,serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        let report=relocate_used(&f.root,&f.project,&[source.clone()]).unwrap();
+        assert_eq!(report.entries[0].relocated,clips.join("used/Match/Éala/shot 0.mp4"));
+        assert!(!f.root.join("used").exists());
+    }
+    #[test]
+    fn supporting_archive_root_keeps_per_story_folders_under_shared_used() {
+        let root=Path::new("/library/Supporting clips");
+        assert_eq!(supporting_archive_root(&root.join("Story")),root);
+        assert_eq!(supporting_archive_root(root),root);
+    }
+    #[test]
+    fn retry_after_supporting_archive_failure_does_not_reconsume_main_media() {
+        let f=fixture(2);
+        let normal=f.root.join("Clips");let supporting=f.root.join("Supporting clips");
+        fs::create_dir(&normal).unwrap();fs::create_dir(&supporting).unwrap();
+        let np=normal.join("shot.jpg");let sp=supporting.join("support.mp4");
+        fs::rename(&f.paths[0],&np).unwrap();fs::rename(&f.paths[1],&sp).unwrap();
+        let manifest=f.project.join("concat.json");
+        let mut doc:serde_json::Value=serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        rewrite(&mut doc,&BTreeMap::from([
+            (f.paths[0].to_string_lossy().into_owned(),np.to_string_lossy().into_owned()),
+            (f.paths[1].to_string_lossy().into_owned(),sp.to_string_lossy().into_owned()),
+        ]));
+        fs::write(&manifest,serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        let support_job=(supporting.clone(),vec![sp.clone()]);
+        let lease=lock(&supporting).unwrap();
+        let first=finish_all_libraries_with_supporting(&normal,&f.project,&[np.clone()],&f.root.join("cache.json"),
+            Some(&support_job),None,&AtomicBool::new(false));
+        assert!(first.result.is_err());assert!(!np.exists());assert!(sp.is_file());
+        assert!(verify_document(&fs::read(&manifest).unwrap()).is_ok());
+        drop(lease);
+        let second=finish_all_libraries_with_supporting(&normal,&f.project,&[np.clone()],&f.root.join("cache.json"),
+            Some(&support_job),None,&AtomicBool::new(false)).result.unwrap();
+        assert_eq!(second.already_archived,1);assert_eq!(second.entries.len(),1);
+        assert!(!sp.exists());assert!(supporting.join("used/support.mp4").is_file());
+        let reopened=verify_document(&fs::read(&manifest).unwrap()).unwrap();
+        assert!(reopened.media.iter().any(|m|Path::new(&m.path)==supporting.join("used/support.mp4")));
     }
     #[test]
     fn failed_link_sequence_rolls_back_and_preserves_project_and_originals(){
@@ -343,7 +485,7 @@ mod tests {
     }
     #[test]
     fn collisions_never_overwrite_and_cancel_never_archives(){
-        let f=fixture(1);let dest=f.root.join("used/generated/Match/Éala/shot 0.mp4");fs::create_dir_all(dest.parent().unwrap()).unwrap();fs::write(&dest,b"existing user file").unwrap();
+        let f=fixture(1);let dest=f.root.join("used/Match/Éala/shot 0.mp4");fs::create_dir_all(dest.parent().unwrap()).unwrap();fs::write(&dest,b"existing user file").unwrap();
         assert!(relocate_with_cancel(&f.root,&f.project,&f.paths,&AtomicBool::new(true)).is_err());assert!(excluded_paths(&f.root).unwrap().is_empty());
         let report=relocate_used(&f.root,&f.project,&f.paths).unwrap();assert!(report.entries[0].relocated.to_string_lossy().contains("(2)"));assert_eq!(fs::read(&dest).unwrap(),b"existing user file");
     }
@@ -356,7 +498,7 @@ mod tests {
     #[test]
     fn interrupted_committed_manifest_recovers_forward_without_duplicate_files(){
         let f=fixture(1);let manifest=f.project.join("concat.json");let before=fs::read(&manifest).unwrap();
-        let destination=f.root.join("used/generated/Match/Éala/shot 0.mp4");secure_parent(&f.root,destination.parent().unwrap()).unwrap();move_file(&f.paths[0],&destination).unwrap();
+        let destination=f.root.join("used/Match/Éala/shot 0.mp4");secure_parent(&f.root,destination.parent().unwrap()).unwrap();move_file(&f.paths[0],&destination).unwrap();
         let (size,modified_ns)=stamp(&destination).unwrap();let entry=Entry{original:f.paths[0].clone(),relocated:destination.clone(),size,modified_ns,sha256:hash(&destination,&AtomicBool::new(false)).unwrap(),project:f.project.clone()};
         let mut value:serde_json::Value=serde_json::from_slice(&before).unwrap();rewrite(&mut value,&BTreeMap::from([(entry.original.to_string_lossy().into_owned(),entry.relocated.to_string_lossy().into_owned())]));let after=serde_json::to_vec_pretty(&value).unwrap();
         let j=Journal{version:1,pending:Some(Pending{project:f.project.clone(),before_sha:hash_bytes(&before),after_sha:hash_bytes(&after),entries:vec![entry],moved:true}),..Default::default()};save(&f.root,&j).unwrap();replace(&manifest,&after).unwrap();
@@ -437,16 +579,26 @@ pub fn finish_libraries(library:&Path,project:&Path,consumed:&[PathBuf],cache:&P
     finish_all_libraries(library,project,consumed,cache,intro,cancel)
 }
 
-/// Complete archival and inventory refresh for normal and intro libraries.
-/// Supporting clips are already project-specific, so they are never moved,
-/// marked used, or rewritten by this workflow.
+/// Complete archival and inventory refresh for the main, supporting and optional legacy intro libraries.
 pub fn finish_all_libraries(library:&Path,project:&Path,consumed:&[PathBuf],cache:&Path,
+    intro:Option<&(PathBuf,Vec<PathBuf>,PathBuf)>,cancel:&AtomicBool)->Finish {
+    finish_all_libraries_with_supporting(library,project,consumed,cache,None,intro,cancel)
+}
+
+/// Archive supporting media in its own library after the main transaction succeeds.
+pub fn finish_all_libraries_with_supporting(library:&Path,project:&Path,consumed:&[PathBuf],cache:&Path,
+    supporting:Option<&(PathBuf,Vec<PathBuf>)>,
     intro:Option<&(PathBuf,Vec<PathBuf>,PathBuf)>,cancel:&AtomicBool)->Finish {
     let mut normal=if consumed.is_empty(){
         Finish{result:Ok(RelocationReport::default()),refresh:None,cache_warning:None,intro_refresh:None}
     }else{finish(library,project,consumed,cache,cancel)};
     if normal.result.is_err(){return normal;}
-    if let Some((root,sources,cache))=intro.filter(|(_,s,_)|!s.is_empty()){
+    if let Some((root,sources))=supporting.filter(|(_,sources)|!sources.is_empty()){
+        let other=Finish{result:relocate_with_cancel(root,project,sources,cancel),refresh:None,cache_warning:None,intro_refresh:None};
+        merge_library_finish(&mut normal,other,"Supporting");
+    }
+    if normal.result.is_err(){return normal;}
+    if let Some((root,sources,cache))=intro.filter(|(_,sources,_)|!sources.is_empty()){
         let other=finish_kind(root,project,sources,cache,cancel,true);
         merge_library_finish(&mut normal,other,"Intro");
     }
