@@ -210,13 +210,14 @@ impl Studio {
             None => false,
             Some(v) => v.as_bool().ok_or_else(|| invalid("includeSettings must be boolean"))?,
         };
-        let family = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
-        if !concat_mcp::capabilities::supports_catalogue_family("live",family) { return Err(invalid("Unsupported Live preset family")); }
+        let family_name = args["family"].as_str().ok_or_else(|| invalid("Missing preset family"))?;
+        let family = concat_mcp::capabilities::CatalogueFamily::parse(family_name)
+            .ok_or_else(|| invalid("Unsupported Live preset family"))?;
         let mut entries = Vec::new();
         match family {
-            "editing-template" => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
-            "project-style" => {entries=concat_host::templates::styles::catalogue(&self.host.dirs.config,settings).map_err(ApiError::failed)?;},
-            "overlay-asset" => {
+            concat_mcp::capabilities::CatalogueFamily::EditingTemplate => {entries=concat_mcp::production::smart_templates::catalogue(&self.host.dirs.config,settings)?;},
+            concat_mcp::capabilities::CatalogueFamily::ProjectStyle => {entries=concat_host::templates::styles::catalogue(&self.host.dirs.config,settings).map_err(ApiError::failed)?;},
+            concat_mcp::capabilities::CatalogueFamily::OverlayAsset => {
                 let project_path=std::path::PathBuf::from(self.session.as_ref().map(|session|session.path()).ok_or_else(||refused("Project closed"))?);
                 entries=concat_api::native_production::project_overlay_asset_catalogue(&self.host.dirs.config,&project_path)?.as_array().cloned().ok_or_else(||invalid("Missing PNG catalogue"))?;
                 let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
@@ -225,21 +226,21 @@ impl Studio {
                     row["favorite"]=json!(favorite_id.as_ref().is_some_and(|id|lib.favourites.iter().any(|saved|saved==id)));
                 }
             },
-            "overlay" => {
+            concat_mcp::capabilities::CatalogueFamily::Overlay => {
                 entries=concat_api::native_production::overlay_catalogue(settings).as_array().cloned().ok_or_else(||invalid("Missing overlay catalogue"))?;
                 let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
                 let custom=serde_json::to_value(&lib.templates).map_err(|e|ApiError::failed(e.to_string()))?;
                 entries.extend(concat_api::native_production::custom_overlay_catalogue(&custom,settings));
                 for row in &mut entries{row["favorite"]=json!(row["id"].as_str().is_some_and(|id|lib.favourites.iter().any(|s|s==id)));}
             },
-            "sfx" => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
-            "typography"|"font"|"text-position"|"text-motion"|"text-highlight"|"text-hierarchy"|"text-decoration"|"text-backdrop" => {
-                entries=concat_api::typography::catalogue(family,settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
+            concat_mcp::capabilities::CatalogueFamily::Sfx => {entries=concat_api::sfx::catalogue(&self.host.dirs.config)?;},
+            concat_mcp::capabilities::CatalogueFamily::Typography | concat_mcp::capabilities::CatalogueFamily::Font | concat_mcp::capabilities::CatalogueFamily::TextPosition | concat_mcp::capabilities::CatalogueFamily::TextMotion | concat_mcp::capabilities::CatalogueFamily::TextHighlight | concat_mcp::capabilities::CatalogueFamily::TextHierarchy | concat_mcp::capabilities::CatalogueFamily::TextDecoration | concat_mcp::capabilities::CatalogueFamily::TextBackdrop => {
+                entries=concat_api::typography::catalogue(family.as_str(),settings)?.as_array().cloned().ok_or_else(||invalid("Missing typography catalogue"))?;
             },
-            "adjustment" => {
+            concat_mcp::capabilities::CatalogueFamily::Adjustment => {
                 entries=live_text_color::adjustment_catalogue()?.as_array().cloned().ok_or_else(||invalid("Missing adjustment catalogue"))?;
             },
-            "animation" => {
+            concat_mcp::capabilities::CatalogueFamily::Animation => {
                 entries=concat_api::native_production::saved_catalogue("animation",settings)?.as_array().cloned().ok_or_else(||invalid("Missing animation catalogue"))?;
                 for entry in &mut entries{
                     if let Some(id)=entry["id"].as_str(){
@@ -248,7 +249,7 @@ impl Studio {
                     entry["favorite"]=json!(entry["id"].as_str().is_some_and(|id|self.prefs.physics_motion_favourites.iter().any(|f|f==id)));
                 }
             },
-            "canvas" => {
+            concat_mcp::capabilities::CatalogueFamily::Canvas => {
                 use concat_project::canvas_preset::{Config, ACTIVE_PRESETS};
                 for number in ACTIVE_PRESETS {
                     let Some(config) = Config::editor_default(number) else { continue };
@@ -274,14 +275,14 @@ impl Studio {
                     entries.push(entry);
                 }
             },
-            "transition" | "effect" | "particle" => {
-                let transition = family=="transition";
+            concat_mcp::capabilities::CatalogueFamily::Transition | concat_mcp::capabilities::CatalogueFamily::Effect | concat_mcp::capabilities::CatalogueFamily::Particle => {
+                let transition = family == concat_mcp::capabilities::CatalogueFamily::Transition;
                 let kind = if transition {PackageKind::Transition} else {PackageKind::Effect};
-                for package in Catalogue::builtin().packages().filter(|p|p.kind()==kind || (family=="effect" && concat_effects::cinematic_luts::contains(p.id()))) {
+                for package in Catalogue::builtin().packages().filter(|p|p.kind()==kind || (family == concat_mcp::capabilities::CatalogueFamily::Effect && concat_effects::cinematic_luts::contains(p.id()))) {
                     let id = package.id();
                     let particle = super::particle_bulk::particle_preset_index(id).is_some();
-                    if family=="particle" && !particle {continue;}
-                    if family=="effect" && particle {continue;}
+                    if family == concat_mcp::capabilities::CatalogueFamily::Particle && !particle {continue;}
+                    if family == concat_mcp::capabilities::CatalogueFamily::Effect && particle {continue;}
                     if !gpu_catalogue_has(if transition {"transitions"} else {"video_effects"},id) {continue;}
                     let random = !transition && !particle && super::bulk_presets::gpu_effect_preset(id).is_some();
                     let explicit = transition || Studio::effect_package(id).is_some() || concat_effects::cinematic_luts::contains(id);
@@ -303,30 +304,30 @@ impl Studio {
                     entries.push(entry);
                 }
             },
-            "caption" => {
+            concat_mcp::capabilities::CatalogueFamily::Caption => {
                 for preset in self.text_presets.iter().filter(|p|p.id.starts_with("cuda-caption.")) {
                     entries.push(json!({"id":&preset.id,"name":&preset.name,"tool":"caption_configure",
                         "mode":"apply","customSettingsSupported":false}));
                 }
                 entries.extend(concat_api::caption_presets::list(&self.host.dirs.config)?.iter().map(|p|p.catalogue(settings)));
             },
-            _ => return Err(invalid("Unknown preset family")),
         }
-        if args.get("availability").is_some()&&family!="overlay-asset"{return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
+        }
+        if args.get("availability").is_some() && family != concat_mcp::capabilities::CatalogueFamily::OverlayAsset {return Err(invalid("Availability filtering applies only to overlay-asset catalogues"));}
         let mut collections=Vec::new();
-        if matches!(family,"overlay"|"overlay-asset"){
+        if matches!(family, concat_mcp::capabilities::CatalogueFamily::Overlay | concat_mcp::capabilities::CatalogueFamily::OverlayAsset) {
             let lib=concat_mcp::production::overlay_library::load(&self.host.dirs.config)?;
             concat_mcp::production::overlay_library::decorate_catalogue(&mut entries,&lib,
-                if family=="overlay-asset"{"png:"}else{""});
+                if family == concat_mcp::capabilities::CatalogueFamily::OverlayAsset {"png:"} else {""});
             collections=concat_mcp::production::overlay_library::collection_catalogue(&lib);
-            if let Some(selected)=args["collection"].as_str(){concat_mcp::production::overlay_library::filter_collection(&mut entries,&lib,family,selected)?;}
+            if let Some(selected)=args["collection"].as_str(){concat_mcp::production::overlay_library::filter_collection(&mut entries,&lib,family.as_str(),selected)?;}
             if let Some(selected)=args["availability"].as_str(){concat_mcp::production::overlay_library::filter_availability(&mut entries,selected)?;}
         }else if args.get("collection").is_some(){
             return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));
         }
         // Match Headless MCP: text-family favourites use the shared persisted
         // favourite IDs, including custom caption presets. Read only.
-        if matches!(family, "caption" | "typography" | "font" | "text-position" | "text-motion" | "text-highlight" | "text-hierarchy" | "text-decoration" | "text-backdrop") {
+        if matches!(family, concat_mcp::capabilities::CatalogueFamily::Caption | concat_mcp::capabilities::CatalogueFamily::Typography | concat_mcp::capabilities::CatalogueFamily::Font | concat_mcp::capabilities::CatalogueFamily::TextPosition | concat_mcp::capabilities::CatalogueFamily::TextMotion | concat_mcp::capabilities::CatalogueFamily::TextHighlight | concat_mcp::capabilities::CatalogueFamily::TextHierarchy | concat_mcp::capabilities::CatalogueFamily::TextDecoration | concat_mcp::capabilities::CatalogueFamily::TextBackdrop) {
             for row in &mut entries {
                 let starred = row["id"].as_str().is_some_and(|id| self.prefs.favourites.iter().any(|saved| saved == id));
                 row["favorite"] = json!(starred);
@@ -334,7 +335,7 @@ impl Studio {
         }
         let mut page = catalogue_page(entries,args)?;
         page["collections"]=json!(collections);
-        page["capability"] = concat_mcp::capabilities::catalogue_family_report("live",family);
+        page["capability"] = concat_mcp::capabilities::catalogue_family_report("live",family.as_str());
         page["gpuBulkFormatReady"] = json!(self.timeline().video == model::VideoSettings::default());
         page["note"] = json!("Native catalogue discovery only. Individual target eligibility and authored protections still apply. Parameter metadata does not imply MCP override support.");
         Ok(Reply::Document(page))
