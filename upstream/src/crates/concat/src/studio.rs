@@ -5716,10 +5716,9 @@ impl Studio {
             let path=concat_api::native_production::shared_portable_overlay_video_path(&dirs.config,asset)
                 .map_err(|e|e.message)?;
             let path_text=path.to_str().ok_or("Invalid animated asset path")?;
-            let summary=concat_host::media::probe(path_text)?;
-            let duration=summary.duration.filter(|d|d.is_finite()&&*d>0.0).unwrap_or(0.0);
-            let sample_time=if duration>0.05{(duration*0.5).min(duration-0.025)}else{0.0};
-            let frame=concat_host::media::still_at(path_text,sample_time,320)?;
+            // The resolver already verifies a decodable video stream. Use
+            // its first real frame; this avoids a second full media probe.
+            let frame=concat_host::media::still_at(path_text,0.0,320)?;
             let rgba=image::RgbaImage::from_raw(frame.width(),frame.height(),frame.pixels().to_vec())
                 .ok_or("Invalid decoded video thumbnail frame")?;
             (image::DynamicImage::ImageRgba8(rgba),key)

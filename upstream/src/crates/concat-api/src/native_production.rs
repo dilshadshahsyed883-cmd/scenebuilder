@@ -1483,7 +1483,7 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
         let Some(id)=filename.strip_suffix(".png") else{continue;};
         if !id.starts_with("custom-")||!concat_project::overlay_assets::valid_asset_id(id){continue;}
         let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
-        if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe shared overlay PNG"));}
+        if !meta.is_file()||meta.file_type().is_symlink(){continue;}
         let id=id.to_owned();
         if let Some(existing)=custom.get(&id){
             if existing.file_name().and_then(|s|s.to_str())==Some(filename){continue;}
@@ -1491,9 +1491,9 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
         custom.insert(id,path);
     }
     for (id,path) in custom{
-        let bytes=overlay_png_bytes(&path)?;
-        if overlay_hash(&bytes)!=id{return Err(refused("Shared overlay content hash mismatch"));}
-        let meta=overlay_png_metadata(&bytes)?;
+        let bytes=match overlay_png_bytes(&path){Ok(bytes)=>bytes,Err(_)=>continue};
+        if overlay_hash(&bytes)!=id{continue;}
+        let meta=match overlay_png_metadata(&bytes){Ok(meta)=>meta,Err(_)=>continue};
         rows.push(json!({
             "id":id,"name":overlay_display_name(&path,&id),"category":"Custom","family":"overlay-asset",
             "width":meta["width"],"height":meta["height"],"aspectRatio":meta["aspectRatio"],
@@ -1523,15 +1523,16 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
         let Some((id,_ext))=filename.rsplit_once('.') else{continue;};
         if !id.starts_with("video-")||video_asset_filename(id).ok().as_deref()!=Some(filename){continue;}
         let meta=std::fs::symlink_metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?;
-        if !meta.is_file()||meta.file_type().is_symlink(){return Err(refused("Unsafe shared overlay video"));}
-        if videos.insert(id.to_owned(),path).is_some(){return Err(refused("Duplicate portable video asset IDs"));}
+        if !meta.is_file()||meta.file_type().is_symlink(){continue;}
+        if videos.contains_key(id){continue;}
+        videos.insert(id.to_owned(),path);
     }
     for (id,path) in videos{
         let ext=id.rsplit_once('-').map(|(_,ext)|ext).ok_or_else(||invalid("Invalid portable video asset ID"))?;
-        if video_asset_id_from_path(&path,ext)?!=id{return Err(refused("Shared overlay video content hash mismatch"));}
-        let path_text=path.to_str().ok_or_else(||invalid("Invalid shared overlay video path"))?;
-        let summary=concat_host::media::probe(path_text).map_err(ApiError::failed)?;
-        let video=summary.video.as_ref().ok_or_else(||refused("Portable overlay asset has no video stream"))?;
+        if !video_asset_id_from_path(&path,ext).is_ok_and(|actual|actual==id){continue;}
+        let Some(path_text)=path.to_str() else{continue;};
+        let Ok(summary)=concat_host::media::probe(path_text) else{continue;};
+        let Some(video)=summary.video.as_ref() else{continue;};
         let duration=summary.duration.filter(|seconds|seconds.is_finite()&&*seconds>0.0);
         let estimated_frame_count=duration.and_then(|seconds|{
             let estimate=seconds*video.frame_rate;
@@ -1549,7 +1550,7 @@ pub fn shared_overlay_asset_catalogue(config:&std::path::Path)->Result<Value,Api
             "durationSeconds":duration,"frameRate":video.frame_rate,"frameRateFraction":video.frame_rate_fraction,
             "frameCount":video.frame_count,"estimatedFrameCount":estimated_frame_count,"frameCountSource":frame_count_source,
             "codec":video.codec,"colorSpace":format!("{:?}",video.color_space),"colorRange":video.color_range,
-            "hasAudio":summary.audio.is_some(),"byteSize":std::fs::metadata(&path).map_err(|e|ApiError::failed(e.to_string()))?.len(),
+            "hasAudio":summary.audio.is_some(),"byteSize":match std::fs::metadata(&path){Ok(meta)=>meta.len(),Err(_)=>continue},
             "license":"Not recorded","source":"User-supplied shared asset","origin":"User-supplied shared asset",
             "tags":["custom","user-supplied","animated","video",ext],
             "availability":"shared-library","availableLocally":true,"localAvailability":"shared-library",
@@ -1834,6 +1835,9 @@ pub fn shared_portable_overlay_video_path(config:&std::path::Path,id:&str)->Resu
     if path.canonicalize().map_err(|e|ApiError::failed(e.to_string()))?!=path{return Err(refused("Unsafe shared overlay video path"));}
     let ext=id.rsplit_once('-').map(|(_,ext)|ext).ok_or_else(||invalid("Invalid portable video asset ID"))?;
     if video_asset_id_from_path(&path,ext)?!=id{return Err(refused("Shared overlay video content hash mismatch"));}
+    let path_text=path.to_str().ok_or_else(||invalid("Invalid shared overlay video path"))?;
+    let summary=concat_host::media::probe(path_text).map_err(ApiError::failed)?;
+    if summary.video.is_none(){return Err(refused("Shared overlay asset has no decodable video stream"));}
     Ok(path)
 }
 fn video_asset_folder(root:&std::path::Path,create:bool)->Result<std::path::PathBuf,ApiError>{
