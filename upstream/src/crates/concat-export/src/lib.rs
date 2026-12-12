@@ -2770,6 +2770,8 @@ pub struct PreviewSources {
     transitions: Vec<TransitionSpan>,
     surface_ids: HashMap<ClipId,String>,
     frame_duration: Rational,
+    /// A temporally accumulated preview, prepared off the window's device.
+    temporal_frame: Option<Arc<Frame>>,
 }
 
 impl PreviewSources {
@@ -2786,9 +2788,10 @@ impl PreviewSources {
     /// [`PreviewSources::composite`]: a live transition is a two-input
     /// combine a plain `FramePlan` has no way to describe.
     pub fn needs_cpu(&self) -> bool {
-        !self.compound_paths.is_empty()||self.treatments.iter().any(|t|!t.compound_path.is_empty()&&t.covers(self.plan.time))||self.transitions
-            .iter()
-            .any(|span| span.covers(self.plan.time))
+        self.temporal_frame.is_some()
+            || !self.compound_paths.is_empty()
+            || self.treatments.iter().any(|t|!t.compound_path.is_empty()&&t.covers(self.plan.time))
+            || self.transitions.iter().any(|span| span.covers(self.plan.time))
     }
 
     /// The instant, in seconds.
@@ -2807,6 +2810,9 @@ impl PreviewSources {
     /// Draw the actual preview, reporting unsupported compound combinations
     /// instead of silently exporting flat children.
     pub fn try_composite(&self,compositor:&mut dyn Compositor)->Result<Frame,String>{
+        if let Some(frame) = &self.temporal_frame {
+            return Ok((**frame).clone());
+        }
         let (root,scoped)=partition_compound_transitions(&self.plan,&self.compound_paths,&self.surface_ids,&self.transitions)?;
         let plan=resolve_compound_plan(compositor,&self.plan,&self.compound_paths,&self.surface_ids,&self.treatments,&scoped,self.plan.time,self.frame_duration)?;
         let final_treatments=root_treatments_after_boundaries(&self.treatments,&scoped);
@@ -2830,6 +2836,9 @@ impl PreviewSources {
         &self,
         gpu: &mut concat_render::WgpuCompositor,
     ) -> Option<concat_render::wgpu::Texture> {
+        if self.temporal_frame.is_some() {
+            return None;
+        }
         let time = self.plan.time;
         if !self.compound_paths.is_empty()
             || self.treatments.iter().any(|t|!t.compound_path.is_empty()&&t.covers(time))
@@ -2891,13 +2900,167 @@ fn frame_request(
 }
 
 /// [`preview_sources`] for one instant of a plan already built. With
-/// `proxy`, a file with a stand-in is read from it.
-pub fn preview_sources_of(
+/// `proxy`, a file with a stand-in is read from it. This inner form never
+/// samples neighboring times, which prevents temporal-preview recursion.
+fn preview_sources_of_single(
     pool: &concat_media::ReaderPool,
     plan: &PreviewPlan,
     seconds: f64,
     proxy: bool,
 ) -> Result<PreviewSources, String> {
+    let mut sources = preview_sources_of_single(pool, plan, seconds, proxy)?;
+    let Some((shutter_angle, shutter_samples)) =
+        active_temporal_shutter(&sources.transitions, sources.plan.time)?
+    else {
+        return Ok(sources);
+    };
+    let frame_count = plan.built.timeline.frame_count();
+    if frame_count <= 0 {
+        return Ok(sources);
+    }
+    let frame_index = plan.rate.frames_in(sources.plan.time);
+    let weights = temporal_sample_weights(
+        frame_index, shutter_angle, shutter_samples, frame_count)?;
+    if weights.len() <= 1 {
+        return Ok(sources);
+    }
+
+    // The monitor's decode worker owns a separate headless WGPU compositor.
+    // Prepare the shuttered frame there so the window thread only uploads one
+    // finished image to its own device; never submit to the window's queue here.
+    match headless(|gpu| -> Result<Frame, String> {
+        let mut rendered = Vec::with_capacity(weights.len());
+        for (sample_frame, weight) in weights {
+            let sample = if sample_frame == frame_index {
+                sources.try_composite(gpu)?
+            } else {
+                let sample_time =
+                    plan.rate.frame_duration() * Rational::from_int(sample_frame);
+                preview_sources_of_single(pool, plan, sample_time.as_f64(), proxy)?
+                    .try_composite(gpu)?
+            };
+            rendered.push((sample, weight));
+        }
+        blend_temporal_frames(gpu, rendered, sources.plan.time)
+    }) {
+        Ok(Ok(frame)) => sources.temporal_frame = Some(Arc::new(frame)),
+        Ok(Err(error)) | Err(error) => {
+            // A preview must remain drawable if a temporal sample cannot be
+            // composed. The CUDA export path reports its own render failures.
+            log::warn!("Temporal transition preview unavailable: {error}");
+        }
+    }
+    Ok(sources)
+}
+
+fn active_temporal_shutter(
+    transitions: &[TransitionSpan],
+    time: Rational,
+) -> Result<Option<(f64, usize)>, String> {
+    let mut active = Vec::new();
+    for span in transitions.iter().filter(|span| span.covers(time)) {
+        let angle = span.params.get("shutter_angle").copied().unwrap_or(0.0);
+        let samples = span.params.get("shutter_samples").copied().unwrap_or(16.0);
+        if !angle.is_finite() || !(0.0..=360.0).contains(&angle) {
+            return Err("transition shutter_angle must be finite and within 0..360 degrees".into());
+        }
+        if !samples.is_finite()
+            || samples.fract() != 0.0
+            || !(2.0..=16.0).contains(&samples)
+        {
+            return Err("transition shutter_samples must be an integer within 2..16".into());
+        }
+        if angle > 0.0 && (0.0..1.0).contains(&span.progress(time)) {
+            active.push((angle, samples as usize));
+        }
+    }
+    Ok(active.into_iter().max_by(|left, right| {
+        left.0.total_cmp(&right.0).then(left.1.cmp(&right.1))
+    }))
+}
+
+fn temporal_sample_weights(
+    frame_index: i64,
+    shutter_angle: f64,
+    shutter_samples: usize,
+    frame_count: i64,
+) -> Result<Vec<(i64, f64)>, String> {
+    if frame_count < 1 || !(0..frame_count).contains(&frame_index) {
+        return Err("temporal shutter frame is outside a nonempty timeline".into());
+    }
+    if !shutter_angle.is_finite() || !(0.0..=360.0).contains(&shutter_angle) {
+        return Err("transition shutter_angle must be finite and within 0..360 degrees".into());
+    }
+    if !(2..=16).contains(&shutter_samples) {
+        return Err("transition shutter_samples must be an integer within 2..16".into());
+    }
+    if shutter_angle == 0.0 {
+        return Ok(vec![(frame_index, 1.0)]);
+    }
+
+    let exposure_frames = shutter_angle / 360.0;
+    let mut weights = BTreeMap::<i64, f64>::new();
+    let half = shutter_samples / 2;
+    let mut positions = Vec::with_capacity(shutter_samples);
+    for sample in 0..half {
+        let jitter = (((sample + 1) as f64 * 0.6180339887498949) % 1.0 - 0.5) * 0.7;
+        let left = (sample as f64 + 0.5 + jitter) / shutter_samples as f64;
+        positions.push(left);
+        positions.push(1.0 - left);
+    }
+    if shutter_samples % 2 == 1 {
+        positions.push(0.5);
+    }
+    for position_u in positions {
+        let position = frame_index as f64 + (position_u - 0.5) * exposure_frames;
+        let lower = position.floor() as i64;
+        let fraction = position - lower as f64;
+        for (sample_frame, weight) in [(lower, 1.0 - fraction), (lower + 1, fraction)] {
+            let sample_frame = sample_frame.clamp(0, frame_count - 1);
+            if weight > 0.0 {
+                *weights.entry(sample_frame).or_insert(0.0) += weight / shutter_samples as f64;
+            }
+        }
+    }
+    let total: f64 = weights.values().sum();
+    Ok(weights.into_iter().map(|(frame, weight)| (frame, weight / total)).collect())
+}
+
+fn blend_temporal_frames(
+    compositor: &mut dyn Compositor,
+    samples: Vec<(Frame, f64)>,
+    time: Rational,
+) -> Result<Frame, String> {
+    let mut samples = samples.into_iter().filter(|(_, weight)| *weight > 0.0);
+    let Some((mut accumulated, mut accumulated_weight)) = samples.next() else {
+        return Err("temporal shutter produced no weighted frames".into());
+    };
+    for (frame, weight) in samples {
+        let total = accumulated_weight + weight;
+        let progress = weight / total;
+        let pass = Catalogue::builtin()
+            .transition_pass("concat.cross-dissolve", &BTreeMap::new(), progress)
+            .ok_or_else(|| "the temporal cross-dissolve shader is unavailable".to_owned())?;
+        accumulated = compositor
+            .combine(
+                accumulated.width(),
+                accumulated.height(),
+                time.as_f64() as f32,
+                &accumulated,
+                &frame,
+                &pass,
+            )
+            .ok_or_else(|| "the preview compositor could not blend temporal samples".to_owned())?;
+        accumulated_weight = total;
+    }
+    Ok(accumulated)
+}
+
+/// The pool's request for one planned layer: the source frame at the
+/// level that covers the output, so the cached picture is the file's and
+/// no knob invalidates it. `proxy` reads the file's stand-in where it has
+/// one: for a picture that is moving, never for the paused monitor.
+fn frame_request(
     let rate = plan.rate;
     let BuiltTimeline {
         timeline,
@@ -3010,6 +3173,7 @@ pub fn preview_sources_of(
         transitions: transitions.clone(),
         surface_ids: surface_ids.clone(),
         frame_duration: plan.rate.frame_duration(),
+        temporal_frame: None,
     })
 }
 
