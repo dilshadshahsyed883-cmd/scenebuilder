@@ -148,6 +148,14 @@ fn clip_of(clip: &Value) -> Value {
             out.insert(name.into(), Value::Array(ids));
         }
     }
+    let blend=clip["blend"].as_str().filter(|value|!value.is_empty()).unwrap_or("normal");
+    out.insert("blendMode".into(),json!(blend));
+    if let Some(mask)=clip.get("mask").filter(|value|!value.is_null()) {
+        out.insert("mask".into(),mask.clone());
+    }
+    if let Some(crop)=clip.get("crop").filter(|value|!value.is_null()) {
+        out.insert("crop".into(),crop.clone());
+    }
     if let Some(transition) = clip.get("transitionIn").filter(|value| !value.is_null()) {
         out.insert("transitionIn".into(), transition.clone());
     }
