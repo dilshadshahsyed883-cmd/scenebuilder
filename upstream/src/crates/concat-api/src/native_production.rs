@@ -1315,8 +1315,13 @@ fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
             "blur"=>vec!["blurRadius"],
             _=>return None,
         };
-        Some(json!({"layerIndex":index,"kind":layer["kind"],
-            "name":layer.get("name").or_else(||layer.get("content")),"fields":fields}))
+        let mut row=json!({"layerIndex":index,"kind":layer["kind"],"fields":fields});
+        if let Some(name)=layer.get("slot").and_then(|slot|slot.get("label"))
+            .or_else(||layer.get("name")).or_else(||layer.get("content")){
+            row["name"]=name.clone();
+        }
+        if let Some(slot)=layer.get("slot"){row["slot"]=slot.clone();}
+        Some(row)
     }).collect()
 }
 
@@ -1361,8 +1366,14 @@ pub fn overlay_catalogue(settings: bool) -> Value {
             row["backgroundOptions"]=json!(["original","blurred"]);
             row["backgroundBlurRadiusRange"]=json!([1.0,50.0]);
         }
+        let layers=overlay_preset_layers(id).unwrap_or_default();
+        let media_slots=layers.iter().enumerate().filter_map(|(index,layer)|{
+            let slot=layer.get("slot")?;
+            Some(json!({"layerIndex":index,"kind":layer["kind"],"slot":slot,"fields":["mediaId"]}))
+        }).collect::<Vec<_>>();
+        row["mediaSlots"]=json!(media_slots);
+        row["mediaSlotCount"]=json!(media_slots.len());
         if settings {
-            let layers=overlay_preset_layers(id).unwrap_or_default();
             row["templateParameters"]=json!(overlay_template_parameters(&layers));
             row["layers"]=json!(layers);
         }
@@ -1490,11 +1501,15 @@ pub fn overlay_operation_schema()->Value{
         "keys":{"type":"object","maxProperties":128,"additionalProperties":{"type":"array","maxItems":128,"items":param_key}}},
         "required":["id"],"additionalProperties":false}});
     media_common["keys"]["items"]["properties"]["property"]["enum"]=json!(["scale","offsetX","offsetY","rotation","opacity","maskX","maskY","maskWidth","maskHeight","maskRotation","maskRoundness","maskFeather","maskExpansion","maskOpacity"]);
+    let slot=json!({"type":"object","properties":{
+        "id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},
+        "label":{"type":"string","minLength":1,"maxLength":128}},
+        "required":["id","label"],"additionalProperties":false});
     let mut image=media_common.clone();
     image["kind"]=json!({"const":"image"});image["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});
-    image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    image["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});image["slot"]=slot.clone();
     image["gradient"]=overlay_gradient_schema();
-    let mut video=media_common;video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});video["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});
+    let mut video=media_common;video["kind"]=json!({"const":"video"});video["mediaId"]=json!({"type":"string","minLength":1,"maxLength":128});video["assetId"]=json!({"type":"string","minLength":1,"maxLength":128});video["slot"]=slot;
     let blur=json!({"kind":{"const":"blur"},"radius":num(1.0,50.0),"opacity":num(0.0,1.0),"keys":common["keys"].clone(),
         "startFraction":num(0.0,1.0),"endFraction":num(0.0,1.0)});
     let mut title=common;
@@ -1528,8 +1543,8 @@ pub fn overlay_operation_schema()->Value{
         "layers":{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":[
             {"type":"object","properties":shape,"required":["kind","name","shape","width","height","fill"],"additionalProperties":false},
             {"type":"object","properties":title,"required":["kind","content"],"additionalProperties":false},
-            {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
-            {"type":"object","properties":video,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]}],"additionalProperties":false},
+            {"type":"object","properties":image,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]},{"required":["slot"]}],"additionalProperties":false},
+            {"type":"object","properties":video,"required":["kind"],"oneOf":[{"required":["mediaId"]},{"required":["assetId"]},{"required":["slot"]}],"additionalProperties":false},
             {"type":"object","properties":blur,"required":["kind","radius"],"additionalProperties":false}]}},
         "compoundHierarchy":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"layers":{"type":"array","minItems":2,"maxItems":24,"items":{"type":"integer","minimum":0,"maximum":23}},"collapsed":{"type":"boolean"},"style":{"type":"object"}},"required":["layers","collapsed"],"additionalProperties":false}},
         "parentStyle":{"type":"object","properties":{"scale":{"type":"number"},"offsetX":{"type":"number"},"offsetY":{"type":"number"},"rotation":{"type":"number"},"stretchX":{"type":"number"},"stretchY":{"type":"number"},"opacity":{"type":"number"},"keys":{"type":"array","maxItems":2048,"items":{"type":"object"}},"effects":{"type":"array","maxItems":128,"items":{"type":"object"}},"mask":{"type":"object"},"motion":{"type":"object"}},"additionalProperties":false},
@@ -3263,6 +3278,34 @@ pub trait NativeEditor {
         }
         self.apply_result(Command::AddTrack { bottom: false }).map_err(ApiError::failed)?
             .created_id.ok_or_else(|| refused("Overlay track was not created"))
+    }
+
+    /// Create a project-relative, file-free media placeholder. Filling it later
+    /// uses the existing FillSlot command, retaining the clip's native timing,
+    /// transform and compound membership.
+    fn native_overlay_slot_media(&mut self,layer:&Value,kind:model::MediaKind,start:f64,duration:f64,index:usize)->Result<String,ApiError>{
+        let slot=layer.get("slot").filter(|value|value.is_object()).ok_or_else(||invalid("Missing media slot metadata"))?;
+        if slot.as_object().is_none_or(|fields|fields.len()!=2||fields.keys().any(|key|!matches!(key.as_str(),"id"|"label"))){
+            return Err(invalid("Media slot accepts only id and label"));
+        }
+        let slot_id=slot["id"].as_str().filter(|value|!value.is_empty()&&value.len()<=128
+            &&value.bytes().all(|byte|byte.is_ascii_alphanumeric()||matches!(byte,b'-'|b'_')))
+            .ok_or_else(||invalid("Media slot ID must use letters, numbers, hyphens or underscores"))?;
+        let label=slot["label"].as_str().map(str::trim).filter(|value|!value.is_empty()&&value.chars().count()<=128)
+            .ok_or_else(||invalid("Media slot label is required"))?;
+        let timeline_id=self.timeline().id.clone();
+        let media_count=self.project().media.len();
+        let path=format!("template-slots/{timeline_id}/{:016x}-{media_count}-{index}-{slot_id}.slot",start.to_bits());
+        let item=concat_project::commands::NewMedia{
+            path,name:label.to_owned(),duration:(kind==model::MediaKind::Video).then_some(duration),kind,
+            width:None,height:None,frame_rate:None,frame_rate_fraction:None,video_codec:None,
+            audio_codec:None,has_audio:false,audio_tracks:Vec::new(),origin:None,color_space:Default::default(),
+        };
+        let media_id=self.apply_result(Command::AddMedia{item}).map_err(ApiError::failed)?
+            .created_id.ok_or_else(||refused("Media slot was not created"))?;
+        self.apply_result(Command::SetMediaPlaceholder{media_id:media_id.clone(),placeholder:true})
+            .map_err(ApiError::failed)?;
+        Ok(media_id)
     }
 
     /// Import immutable portable media into the caller's active transaction.
