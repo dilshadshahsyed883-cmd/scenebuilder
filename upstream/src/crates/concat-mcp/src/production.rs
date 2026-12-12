@@ -269,6 +269,7 @@ pub fn schema(name:&str)->Value{
                 "time":{"type":"number","minimum":0,"description":"One timeline instant; mutually exclusive with startTime/endTime."},
                 "startTime":{"type":"number","minimum":0,"description":"Start of a bounded inspection range within the selected clip."},
                 "endTime":{"type":"number","minimum":0,"description":"End of a bounded inspection range within the selected clip."},
+                "maxLayers":{"type":"integer","minimum":1,"maximum":128,"default":32,"description":"Maximum visible layers returned for a time or range query; only applies when underlyingLayers is requested."},
                 "fields":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,
                     "items":{"type":"string","enum":["opacity","blend","alpha","mask","crop","transitions","underlyingLayers","isolationPlan"]},
                     "description":"Optional output sections; omitted returns all compact sections."}
@@ -1114,6 +1115,11 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     }).transpose()?;
     let wants=|field:&str|requested_fields.as_ref()
         .map_or(true,|fields|fields.iter().any(|value|value.as_str()==field));
+    let max_layers=match args.get("maxLayers"){
+        None=>32,
+        Some(value)=>value.as_u64().filter(|count|(1..=128).contains(count))
+            .ok_or_else(||invalid("maxLayers must be an integer from 1 to 128"))? as usize,
+    };
 
     let alpha_status=|clip:&concat_project::model::Clip|->Value{
         if clip.media_id.is_empty(){
@@ -1177,6 +1183,10 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     // The render plan's contract is bottom-most first. Track order is the
     // timeline's stored order; clips on one track are ordered by start.
     stack.sort_by(|left,right|left.0.cmp(&right.0).then_with(||left.1.total_cmp(&right.1)));
+    if wants("underlyingLayers")&&stack.len()>max_layers{
+        return Err(invalid(&format!("{} visible layers overlap this query, exceeding maxLayers={max_layers}; narrow the time range, raise maxLayers up to 128, or omit underlyingLayers",stack.len())));
+    }
+    let layer_count=stack.len();
     let mut stack_values:Vec<Value>=stack.iter().map(|(_,_,value)|value.clone()).collect();
     let target_position=stack.iter().position(|(_,_,value)|value["clipId"].as_str()==Some(clip_id));
     let target_visible=target_position.is_some();
@@ -1247,6 +1257,8 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         result["upperVisibleLayers"]=json!(above);
         result["sameTrackOverlaps"]=json!(same_track_overlaps);
         result["stackConfidence"]=json!(stack_confidence);
+        result["layerCount"]=json!(layer_count);
+        result["maxLayers"]=json!(max_layers);
         result["underlyingVisibleLayerCount"]=json!(underlying_count);
         result["multipleVisibleContributors"]=json!(multiple_visible_contributors);
     }
