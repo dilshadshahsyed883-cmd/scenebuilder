@@ -260,6 +260,27 @@ fn animation_settings_schema()->Value {
 }
 
 pub fn schema(name:&str)->Value{
+    if name=="mask_geometry" {
+        return json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "sourceWidth":{"type":"integer","minimum":1,"maximum":32768,"description":"Decoded source width in pixels before crop."},
+                "sourceHeight":{"type":"integer","minimum":1,"maximum":32768,"description":"Decoded source height in pixels before crop."},
+                "canvasWidth":{"type":"integer","minimum":16,"maximum":8192,"description":"Timeline output width in pixels."},
+                "canvasHeight":{"type":"integer","minimum":16,"maximum":8192,"description":"Timeline output height in pixels."},
+                "cropLeft":{"type":"number","minimum":0,"maximum":0.9,"default":0},
+                "cropTop":{"type":"number","minimum":0,"maximum":0.9,"default":0},
+                "cropRight":{"type":"number","minimum":0,"maximum":0.9,"default":0},
+                "cropBottom":{"type":"number","minimum":0,"maximum":0.9,"default":0},
+                "effectiveScaleX":{"type":"number","minimum":0.005,"maximum":640,"default":1,"description":"Fully composed placement scale on X, including stretch and parent transform where applicable."},
+                "effectiveScaleY":{"type":"number","minimum":0.005,"maximum":640,"default":1,"description":"Fully composed placement scale on Y, including stretch and parent transform where applicable."},
+                "clipRotationDegrees":{"type":"number","minimum":-360000,"maximum":360000,"default":0,"description":"Fully composed clockwise clip placement rotation, not the mask's own rotation."},
+                "canvasOffsetXPx":{"type":"number","minimum":-1000000,"maximum":1000000,"default":0,"description":"Desired mask-centre offset from the transformed picture centre, in output canvas pixels; positive right."},
+                "canvasOffsetYPx":{"type":"number","minimum":-1000000,"maximum":1000000,"default":0,"description":"Desired mask-centre offset from the transformed picture centre, in output canvas pixels; positive down."}
+            },
+            "required":["sourceWidth","sourceHeight","canvasWidth","canvasHeight"]
+        });
+    }
     if name=="editor_readiness" {
         return json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096}},
             "required":["path"],"additionalProperties":false});
@@ -990,6 +1011,101 @@ fn quality_report(view: &Value) -> Result<Value, ApiError> {
     Ok(out)
 }
 
+
+/// Convert a desired canvas-pixel mask centre into the picture-relative
+/// coordinates consumed by ClipMask. This mirrors Geometry::of and the
+/// compositor's inverse clip transform; it does not render or mutate clips.
+pub(crate) fn mask_geometry(args:&Value)->Result<Value,ApiError>{
+    let invalid=|message:&str|ApiError::invalid(format!("mask_geometry: {message}"));
+    let dimension=|key:&str,minimum:u64,maximum:u64|->Result<u32,ApiError>{
+        args.get(key).and_then(Value::as_u64)
+            .filter(|value|(*value>=minimum)&&(*value<=maximum))
+            .map(|value|value as u32)
+            .ok_or_else(||invalid(&format!("{key} must be an integer from {minimum} to {maximum}")))
+    };
+    let number=|key:&str,default:f64,minimum:f64,maximum:f64|->Result<f64,ApiError>{
+        let value=match args.get(key){None=>default,Some(value)=>value.as_f64()
+            .ok_or_else(||invalid(&format!("{key} must be a number")))?};
+        if !value.is_finite()||value<minimum||value>maximum{
+            return Err(invalid(&format!("{key} must be finite and between {minimum} and {maximum}")));
+        }
+        Ok(value)
+    };
+    let source_width=f64::from(dimension("sourceWidth",1,32768)?);
+    let source_height=f64::from(dimension("sourceHeight",1,32768)?);
+    let canvas_width=f64::from(dimension("canvasWidth",16,8192)?);
+    let canvas_height=f64::from(dimension("canvasHeight",16,8192)?);
+    let crop_left=number("cropLeft",0.0,0.0,0.9)?;
+    let crop_top=number("cropTop",0.0,0.0,0.9)?;
+    let crop_right=number("cropRight",0.0,0.0,0.9)?;
+    let crop_bottom=number("cropBottom",0.0,0.0,0.9)?;
+    let scale_x=number("effectiveScaleX",1.0,0.005,640.0)?;
+    let scale_y=number("effectiveScaleY",1.0,0.005,640.0)?;
+    let rotation=number("clipRotationDegrees",0.0,-360000.0,360000.0)?;
+    let canvas_offset_x=number("canvasOffsetXPx",0.0,-1000000.0,1000000.0)?;
+    let canvas_offset_y=number("canvasOffsetYPx",0.0,-1000000.0,1000000.0)?;
+
+    // Keep this in step with concat_render::plan::Crop::rect: each edge is
+    // clamped independently, while the remaining rectangle is at least 10%.
+    let crop_x=(crop_left*source_width).min(source_width-1.0).max(0.0);
+    let crop_y=(crop_top*source_height).min(source_height-1.0).max(0.0);
+    let cropped_width=((1.0-crop_left-crop_right).max(0.1)*source_width)
+        .max(1.0).min(source_width-crop_x);
+    let cropped_height=((1.0-crop_top-crop_bottom).max(0.1)*source_height)
+        .max(1.0).min(source_height-crop_y);
+
+    // Geometry::of contains the cropped picture in the output canvas, then
+    // rounds the fitted dimensions to whole pixels before applying scale.
+    let fit=(canvas_width/cropped_width).min(canvas_height/cropped_height);
+    let fitted_width=(cropped_width*fit).round().max(1.0);
+    let fitted_height=(cropped_height*fit).round().max(1.0);
+    let radians=rotation.to_radians();
+    let (sin,cos)=radians.sin_cos();
+
+    // The renderer rotates in y-down canvas coordinates. Invert that turn
+    // and the per-axis scale to recover the mask's pre-placement offset.
+    let picture_offset_x=(canvas_offset_x*cos+canvas_offset_y*sin)/scale_x;
+    let picture_offset_y=(-canvas_offset_x*sin+canvas_offset_y*cos)/scale_y;
+    let mask_x=picture_offset_x/fitted_width;
+    let mask_y=picture_offset_y/fitted_height;
+    let within_range=mask_x.abs()<=2.0&&mask_y.abs()<=2.0;
+
+    Ok(json!({
+        "coordinateSpace":"effective picture after crop and flips, before clip placement",
+        "source":{"width":source_width,"height":source_height,"aspectRatio":source_width/source_height},
+        "crop":{"left":crop_left,"top":crop_top,"right":crop_right,"bottom":crop_bottom,
+            "effectiveWidth":cropped_width,"effectiveHeight":cropped_height,
+            "originX":crop_x,"originY":crop_y},
+        "canvas":{"width":canvas_width,"height":canvas_height},
+        "fittedPicture":{"width":fitted_width,"height":fitted_height},
+        "clipTransform":{"effectiveScaleX":scale_x,"effectiveScaleY":scale_y,"rotationDegrees":rotation},
+        "requestedCanvasOffsetPx":{"x":canvas_offset_x,"y":canvas_offset_y},
+        "maskCentre":{"x":mask_x,"y":mask_y,"withinNativeRange":within_range,
+            "nativeRange":{"x":[-2.0,2.0],"y":[-2.0,2.0]},
+            "status":if within_range {"supported"} else {"out_of_range"},
+            "recovery":if within_range {Value::Null} else {json!("Reduce the requested canvas offset or revise the effective clip scale/rotation. Values are not silently clamped.")}},
+        "units":{
+            "x":"fraction of effective picture width; positive right",
+            "y":"fraction of effective picture height; positive down",
+            "width":"fraction of effective picture shorter side",
+            "height":"fraction of effective picture shorter side",
+            "rotation":"clockwise degrees in picture space",
+            "feather":"0..1; one fades across half the picture shorter side",
+            "expansion":"-1..1 in picture shorter-side units",
+            "opacity":"0 bypasses the shape mask; 1 applies it at full strength"
+        },
+        "fullReveal":{
+            "maskOpacity":0.0,
+            "keyframe":{"tool":"keyframe_set","property":"maskOpacity","at":1.0,"value":0.0},
+            "preservesExistingMask":true,
+            "preservesClipOpacity":true,
+            "preservesSourceAlpha":true,
+            "reason":"The compositor's mask coverage is 1 - maskOpacity * (1 - shapeCoverage); zero therefore reveals every picture pixel regardless of portrait, landscape, panoramic or transparent-source aspect ratio. This changes neither clip opacity nor PNG alpha."
+        },
+        "rendering":"Calculation only; no composited preview or export verification is performed."
+    }))
+}
+
 /// Read-only production inspection. Live callers run this on the GUI host,
 /// returning only the compact result across the automation socket.
 pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError> {
@@ -1017,7 +1133,7 @@ pub fn inspect(name: &str, view: &Value, args: &Value) -> Result<Value, ApiError
             concat_api::typography::placement(args)?
         },
         "recipe_plan" => plan_recipe(view,args)?,
-        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","readiness":"editor_readiness","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","groupDiscovery":{"tool":"project_summary","offset":"groupOffset","limit":"groupLimit","next":"nextGroupOffset"},"compoundParentEditing":{"tool":"batch_edit","action":"native_commands","op":"setCompoundStyle","presetOps":["applyCompoundMotion","applyCompoundEffect"],"geometryOp":"setCompoundGeometry","geometry":"{start,duration} in seconds; null resets to child bounds","transitionOp":"setParentTransition","transitionFields":["scopeId","outgoingId","incomingId","transition"],"target":"groupId or parent boundary surfaces","style":"Complete CompoundStyle object; null disables, empty object resets to identity","keyframeTime":"normalized parent progress 0..1"},"clipDiscovery":{"tool":"clips_select","compoundScope":"compoundGroupId","kinds":["image","video","both","text","audio","shape","layer","overlay","any"]},"timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"musicDucking":{"tool":"edit_apply","command":{"op":"applyMusicDucking","musicClipIds":["MUSIC_CLIP_ID"],"narrationClipIds":["NARRATION_CLIP_ID"],"duckGain":0.25,"attackSeconds":0.25,"releaseSeconds":0.5},"speechCommand":{"op":"applySpeechDucking","musicClipIds":["MUSIC_CLIP_ID"],"narrationClipIds":["NARRATION_CLIP_ID"],"duckGain":0.25,"attackSeconds":0.25,"releaseSeconds":0.5,"thresholdDb":-38,"minimumSpeechSeconds":0.12},"mode":"clip timing or decoded RMS narration activity","speechBatchSupported":false,"speechAnalysis":"host worker in GUI/live, snapshot-checked commit; headless analyzes on its request thread","output":"editable volume keys","existingVolumeKeys":"manual keys refused; intact owned keys replaceable","clearCommand":{"op":"clearMusicDucking","musicClipIds":["MUSIC_CLIP_ID"]},"dynamic":"refreshes intact owned keys on movement and supported trim/split/merge/retime; fully copied selections remap ownership; music-only copies retain independent baked keys"},"audioExtraction":{"tool":"edit_apply","command":{"op":"extractAudio","clipId":"<video clip id>"},"compoundCommand":{"op":"editCompoundChildren","groupId":"GROUP_ID","lockedTracks":[],"command":{"op":"extractAudio","clipId":"CHILD_ID"}},"independent":true,"physicalAsset":true,"batchSupported":false},"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"textFontSize":{"normalizedUnit":"cap height as a fraction of active frame height","absoluteInput":"style.fontSizePx accepted by text_add and text_edit; mutually exclusive with style.fontSize","resolvedPixelFields":["resolvedFontSizePx","resolvedFontSizesPx"],"minimumGuard":"batch_edit.minimumFontSizePx; checks authored Text clips and excludes text baked into footage"},"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","editableSceneTemplates":{"discover":{"tool":"preset_catalogue","family":"overlay","includeSettings":true,"parameters":"templateParameters"},"save":{"tool":"overlay_preset_library","mode":"save","source":"groupId","typography":"true for authored text or text composition; groupId may name a standalone text clip"},"apply":{"tool":"batch_edit","action":"overlay_add","presetId":"custom:<name>","overrides":"templateOverrides","asTemplate":true,"linkTemplate":"Optional true; persistent master identity and override-safe initial paint baseline","overrideFields":["layerIndex","field","value"],"media":"same-kind imported mediaId","background":"replace existing background image/video or shape fill by layer index"},"updateInstance":{"tool":"batch_edit","action":"overlay_group","mode":"parameters","groupId":"exact compound group ID or standalone authored text ID for style/link fields","parameters":[{"clipId":"CHILD_ID","field":"content","value":"New text"}],"fields":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle","typographyLink","typographySync"],"typographyLink":"JSON id and slot; null detaches. Native snapshot records last style.","typographySync":"JSON id, slot and style; preserves individually changed fields.","textStyle":"JSON string containing style-only fields; preserves text content and timing","motionStyle":"JSON string with scale, offsetX, offsetY, rotation, opacity and optional normalized keys; text and shapes only, refuses existing motion","media":"imported PNG or video; slot duration retained; gradient layers require overlay_gradient_edit","background":"existing shape paint, text background, media layer or static blur radius; no flattening","scope":"explicit member IDs; native isolated compound editing"},"preserves":"saved recipe, native keys and hierarchy","verification":"source contract only; deployed GPU compatibility separate"},"overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":{"action":"bulk_animation","modes":["unified","unified_random","unified_favorites","unified_remove"],"settings":{"phase":"in|out|combo"},"timing":"automatic","minimumRelativeScale":1.0,"comboMaximumSeconds":7.0},"smartMotion":{"action":"bulk_animation","modes":["smart_apply","smart_random","smart_favorites"],"catalogue":"animation rows with family canvas-motion","relativeScale":"At least 1.0, automatically bounded by native geometry and transform limits","backgroundAndMask":"preserved","legacyStyledMotion":"refused until explicitly cleared","gpuVerified":false},"gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
+        "editing_capabilities" => json!({"contractVersion":1,"discover":"preset_catalogue","inspect":"project_summary","select":"clips_select","validate":"timeline_validate","plan":"recipe_plan","quality":"editing_quality","execute":"batch_edit","readiness":"editor_readiness","undo":"edit_undo","redo":"edit_redo","customMotion":"native_commands","groupDiscovery":{"tool":"project_summary","offset":"groupOffset","limit":"groupLimit","next":"nextGroupOffset"},"compoundParentEditing":{"tool":"batch_edit","action":"native_commands","op":"setCompoundStyle","presetOps":["applyCompoundMotion","applyCompoundEffect"],"geometryOp":"setCompoundGeometry","geometry":"{start,duration} in seconds; null resets to child bounds","transitionOp":"setParentTransition","transitionFields":["scopeId","outgoingId","incomingId","transition"],"target":"groupId or parent boundary surfaces","style":"Complete CompoundStyle object; null disables, empty object resets to identity","keyframeTime":"normalized parent progress 0..1"},"clipDiscovery":{"tool":"clips_select","compoundScope":"compoundGroupId","kinds":["image","video","both","text","audio","shape","layer","overlay","any"]},"timelineCommands":["moveClips","trimClip","clip_group","adjustment_layer_add"],"musicDucking":{"tool":"edit_apply","command":{"op":"applyMusicDucking","musicClipIds":["MUSIC_CLIP_ID"],"narrationClipIds":["NARRATION_CLIP_ID"],"duckGain":0.25,"attackSeconds":0.25,"releaseSeconds":0.5},"speechCommand":{"op":"applySpeechDucking","musicClipIds":["MUSIC_CLIP_ID"],"narrationClipIds":["NARRATION_CLIP_ID"],"duckGain":0.25,"attackSeconds":0.25,"releaseSeconds":0.5,"thresholdDb":-38,"minimumSpeechSeconds":0.12},"mode":"clip timing or decoded RMS narration activity","speechBatchSupported":false,"speechAnalysis":"host worker in GUI/live, snapshot-checked commit; headless analyzes on its request thread","output":"editable volume keys","existingVolumeKeys":"manual keys refused; intact owned keys replaceable","clearCommand":{"op":"clearMusicDucking","musicClipIds":["MUSIC_CLIP_ID"]},"dynamic":"refreshes intact owned keys on movement and supported trim/split/merge/retime; fully copied selections remap ownership; music-only copies retain independent baked keys"},"audioExtraction":{"tool":"edit_apply","command":{"op":"extractAudio","clipId":"<video clip id>"},"compoundCommand":{"op":"editCompoundChildren","groupId":"GROUP_ID","lockedTracks":[],"command":{"op":"extractAudio","clipId":"CHILD_ID"}},"independent":true,"physicalAsset":true,"batchSupported":false},"visualPacing":"visual_pacing","maxBatchOperations":MAX_BATCH_OPERATIONS,"maxNativeCommandsPerGroup":MAX_NATIVE_COMMANDS,"textOperations":["text_add","text_edit","text_remove","text_group"],"textFontSize":{"normalizedUnit":"cap height as a fraction of active frame height","absoluteInput":"style.fontSizePx accepted by text_add and text_edit; mutually exclusive with style.fontSize","resolvedPixelFields":["resolvedFontSizePx","resolvedFontSizesPx"],"minimumGuard":"batch_edit.minimumFontSizePx; checks authored Text clips and excludes text baked into footage"},"maskGeometry":{"tool":"mask_geometry","coordinateSpace":"effective picture after crop and flips, before clip placement","conversion":"canvas-pixel offset relative to the transformed picture centre to mask x/y","fullReveal":"keyframe_set maskOpacity=0; preserves existing mask geometry and source alpha","rendering":"calculation only; preview_frames or preview_frame is required for composited inspection"},"overlayOperations":["overlay_add","overlay_group"],"overlayCatalogueFamily":"overlay","overlayAssetCatalogueFamily":"overlay-asset","overlayAssetPrepare":"overlay_asset_prepare","overlayPresetLibrary":"overlay_preset_library","editableSceneTemplates":{"discover":{"tool":"preset_catalogue","family":"overlay","includeSettings":true,"parameters":"templateParameters"},"save":{"tool":"overlay_preset_library","mode":"save","source":"groupId","typography":"true for authored text or text composition; groupId may name a standalone text clip"},"apply":{"tool":"batch_edit","action":"overlay_add","presetId":"custom:<name>","overrides":"templateOverrides","asTemplate":true,"linkTemplate":"Optional true; persistent master identity and override-safe initial paint baseline","overrideFields":["layerIndex","field","value"],"media":"same-kind imported mediaId","background":"replace existing background image/video or shape fill by layer index"},"updateInstance":{"tool":"batch_edit","action":"overlay_group","mode":"parameters","groupId":"exact compound group ID or standalone authored text ID for style/link fields","parameters":[{"clipId":"CHILD_ID","field":"content","value":"New text"}],"fields":["content","color","background","strokeColor","fill","stroke","mediaId","blurRadius","textStyle","motionStyle","typographyLink","typographySync"],"typographyLink":"JSON id and slot; null detaches. Native snapshot records last style.","typographySync":"JSON id, slot and style; preserves individually changed fields.","textStyle":"JSON string containing style-only fields; preserves text content and timing","motionStyle":"JSON string with scale, offsetX, offsetY, rotation, opacity and optional normalized keys; text and shapes only, refuses existing motion","media":"imported PNG or video; slot duration retained; gradient layers require overlay_gradient_edit","background":"existing shape paint, text background, media layer or static blur radius; no flattening","scope":"explicit member IDs; native isolated compound editing"},"preserves":"saved recipe, native keys and hierarchy","verification":"source contract only; deployed GPU compatibility separate"},"overlayGradientEdit":"overlay_gradient_edit","textPlacementPlan":"text_placement_plan","compositedPreview":"preview_frame","captionPresetLibrary":"caption_preset_library","typographyFamilies":["typography","font","text-position","text-motion","text-highlight","text-hierarchy","text-decoration","text-backdrop"],"typographyUsage":"Discover with includeSettings:true; copy native style, transform and keys into text_add/text_edit; keep content and timing unless intentionally changing them.","colorOperation":"bulk_color","sfxOperation":"sfx_add","sfxLibrary":"sfx_library","narrationSyncPlan":"narration_sync_plan","animationSlots":{"action":"bulk_animation","modes":["unified","unified_random","unified_favorites","unified_remove"],"settings":{"phase":"in|out|combo"},"timing":"automatic","minimumRelativeScale":1.0,"comboMaximumSeconds":7.0},"smartMotion":{"action":"bulk_animation","modes":["smart_apply","smart_random","smart_favorites"],"catalogue":"animation rows with family canvas-motion","relativeScale":"At least 1.0, automatically bounded by native geometry and transform limits","backgroundAndMask":"preserved","legacyStyledMotion":"refused until explicitly cleared","gpuVerified":false},"gpuPreflightMode":"requireGpuPreflight","gpuVerified":false,"note":"Native tool contracts; call catalogue for IDs and confirm deployed GPU worker separately."}),
         _ => return Err(ApiError::invalid("Unknown production inspection")),
     };
     // Discovery metadata only: the existing native schemas and execution paths remain authoritative.
@@ -1099,6 +1215,11 @@ pub fn compact_edit(view:&Value)->Result<Value,ApiError>{
 }
 
 pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError>{
+    if name=="mask_geometry" {
+        let contract=schema(name);
+        crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;
+        return mask_geometry(&args);
+    }
     let request=build_request(name,args.clone())?;
     if name=="editor_readiness" && matches!(backend.describe()["mode"].as_str(),Some("live"|"window")) {
         if let Request::ProjectGet{path}=request {
@@ -1533,3 +1654,54 @@ mod tests{
 }
 
 
+
+#[cfg(test)]
+mod mask_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn full_reveal_is_aspect_independent_for_portrait_landscape_and_wide_sources() {
+        for (source_width,source_height) in [(1080,1920),(1920,1080),(4096,1024)] {
+            let result=mask_geometry(&json!({
+                "sourceWidth":source_width,"sourceHeight":source_height,
+                "canvasWidth":1920,"canvasHeight":1080
+            })).expect("valid mask geometry");
+            assert_eq!(result["fullReveal"]["maskOpacity"],0.0);
+            assert_eq!(result["fullReveal"]["preservesExistingMask"],true);
+            assert_eq!(result["fullReveal"]["preservesSourceAlpha"],true);
+            assert_eq!(result["maskCentre"]["withinNativeRange"],true);
+        }
+    }
+
+    #[test]
+    fn canvas_offsets_are_inverse_rotated_and_scaled_into_picture_space() {
+        let result=mask_geometry(&json!({
+            "sourceWidth":1920,"sourceHeight":1080,
+            "canvasWidth":1920,"canvasHeight":1080,
+            "effectiveScaleX":2.0,"effectiveScaleY":1.0,
+            "clipRotationDegrees":90.0,
+            "canvasOffsetXPx":100.0,"canvasOffsetYPx":0.0
+        })).expect("valid rotated geometry");
+        assert!(result["maskCentre"]["x"].as_f64().unwrap().abs()<0.000001);
+        assert!(result["maskCentre"]["y"].as_f64().unwrap()<0.0);
+    }
+
+    #[test]
+    fn crop_geometry_matches_the_renderer_minimum_crop_and_reports_unrepresentable_offsets() {
+        let result=mask_geometry(&json!({
+            "sourceWidth":4000,"sourceHeight":1000,
+            "canvasWidth":1920,"canvasHeight":1080,
+            "cropLeft":0.2,"cropRight":0.2,
+            "canvasOffsetXPx":1000000.0
+        })).expect("valid geometry with out-of-range result");
+        assert_eq!(result["crop"]["effectiveWidth"],2400.0);
+        assert_eq!(result["maskCentre"]["status"],"out_of_range");
+        assert_eq!(result["maskCentre"]["withinNativeRange"],false);
+    }
+
+    #[test]
+    fn rejects_invalid_dimensions_and_transform_scales() {
+        assert!(mask_geometry(&json!({"sourceWidth":0,"sourceHeight":1080,"canvasWidth":1920,"canvasHeight":1080})).is_err());
+        assert!(mask_geometry(&json!({"sourceWidth":1920,"sourceHeight":1080,"canvasWidth":1920,"canvasHeight":1080,"effectiveScaleX":0.0})).is_err());
+    }
+}
