@@ -1037,6 +1037,115 @@ fn quality_report(view: &Value) -> Result<Value, ApiError> {
 }
 
 
+/// Resolve source crop bounds and the source-space quadrilateral visible
+/// through a fit/fill frame. This is a calculation only; editor commands
+/// remain the authority for mutations and preview_frame verifies the render.
+pub(crate) fn framing_plan(args:&Value)->Result<Value,ApiError>{
+    let invalid=|message:&str|ApiError::invalid(format!("framing_plan: {message}"));
+    let dimension=|key:&str,minimum:u64,maximum:u64|->Result<u32,ApiError>{
+        args.get(key).and_then(Value::as_u64)
+            .filter(|value|(*value>=minimum)&&(*value<=maximum))
+            .map(|value|value as u32)
+            .ok_or_else(||invalid(&format!("{key} must be an integer from {minimum} to {maximum}")))
+    };
+    let number=|key:&str,default:f64,minimum:f64,maximum:f64|->Result<f64,ApiError>{
+        let value=match args.get(key){None=>default,Some(value)=>value.as_f64()
+            .ok_or_else(||invalid(&format!("{key} must be a number")))?};
+        if !value.is_finite()||value<minimum||value>maximum{
+            return Err(invalid(&format!("{key} must be finite and between {minimum} and {maximum}")));
+        }
+        Ok(value)
+    };
+    let source_width=dimension("sourceWidth",1,32768)?;
+    let source_height=dimension("sourceHeight",1,32768)?;
+    let canvas_width=dimension("canvasWidth",16,8192)?;
+    let canvas_height=dimension("canvasHeight",16,8192)?;
+    let crop=concat_project::model::Crop {
+        left:number("cropLeft",0.0,0.0,0.9)?,
+        top:number("cropTop",0.0,0.0,0.9)?,
+        right:number("cropRight",0.0,0.0,0.9)?,
+        bottom:number("cropBottom",0.0,0.0,0.9)?,
+    }.tidy();
+    let rotation=number("rotationDegrees",0.0,-360.0,360.0)?;
+    let focal=(number("focalX",0.5,0.0,1.0)?,number("focalY",0.5,0.0,1.0)?);
+    let framing=match args["framing"].as_str(){
+        Some("fit")=>concat_project::model::Framing::Fit,
+        Some("fill")=>concat_project::model::Framing::Fill,
+        _=>return Err(invalid("framing must be fit or fill")),
+    };
+    let sw=source_width as f32;
+    let sh=source_height as f32;
+    let left=(crop.left as f32*sw).min(sw-1.0).max(0.0);
+    let top=(crop.top as f32*sh).min(sh-1.0).max(0.0);
+    let cropped_width=(((1.0-crop.left as f32-crop.right as f32).max(0.1)*sw).max(1.0)).min(sw-left);
+    let cropped_height=(((1.0-crop.top as f32-crop.bottom as f32).max(0.1)*sh).max(1.0)).min(sh-top);
+    let picture=(f64::from(source_width)*(1.0-crop.left-crop.right),
+        f64::from(source_height)*(1.0-crop.top-crop.bottom));
+    let frame=(canvas_width,canvas_height);
+    let scale=concat_project::model::framing_scale(framing,picture,
+        (f64::from(canvas_width),f64::from(canvas_height)),rotation)
+        .ok_or_else(||invalid("source or output dimensions cannot be framed"))?;
+    let fit=(canvas_width as f32/cropped_width).min(canvas_height as f32/cropped_height);
+    let fitted_width=(cropped_width*fit).round().max(1.0);
+    let fitted_height=(cropped_height*fit).round().max(1.0);
+    let (offset_x,offset_y)=concat_project::model::framing_focal_offset(
+        picture,frame,scale,rotation,focal)
+        .ok_or_else(||invalid("focal offset cannot be resolved"))?;
+    let scale32=scale as f32;
+    let rotation32=(rotation as f32).to_radians();
+    let (sin,cos)=rotation32.sin_cos();
+    let fw=canvas_width as f32;
+    let fh=canvas_height as f32;
+    let centre_x=fw*0.5+(offset_x as f32)*fw;
+    let centre_y=fh*0.5+(offset_y as f32)*fh;
+    let frame_corners=[(0.0,0.0),(fw,0.0),(fw,fh),(0.0,fh)];
+    let mut quad=Vec::with_capacity(4);
+    let mut min_x=f32::INFINITY;
+    let mut min_y=f32::INFINITY;
+    let mut max_x=f32::NEG_INFINITY;
+    let mut max_y=f32::NEG_INFINITY;
+    let mut corners_inside=true;
+    for (x,y) in frame_corners {
+        let dx=x-centre_x;
+        let dy=y-centre_y;
+        let local_x=(dx*cos+dy*sin)/scale32;
+        let local_y=(-dx*sin+dy*cos)/scale32;
+        let u=local_x/fitted_width+0.5;
+        let v=local_y/fitted_height+0.5;
+        let source_x=left+u*cropped_width;
+        let source_y=top+v*cropped_height;
+        corners_inside &= u>=0.0&&u<=1.0&&v>=0.0&&v<=1.0;
+        min_x=min_x.min(source_x);
+        min_y=min_y.min(source_y);
+        max_x=max_x.max(source_x);
+        max_y=max_y.max(source_y);
+        quad.push(json!({"x":source_x,"y":source_y,"u":u,"v":v}));
+    }
+    let crop_right=left+cropped_width;
+    let crop_bottom=top+cropped_height;
+    let visible_left=min_x.max(left).min(crop_right);
+    let visible_top=min_y.max(top).min(crop_bottom);
+    let visible_right=max_x.max(left).min(crop_right);
+    let visible_bottom=max_y.max(top).min(crop_bottom);
+    Ok(json!({
+        "framing":if framing==concat_project::model::Framing::Fit {"fit"} else {"fill"},
+        "source":{"width":source_width,"height":source_height},
+        "canvas":{"width":canvas_width,"height":canvas_height},
+        "resolvedCropBoundsPx":{"left":left,"top":top,"right":crop_right,"bottom":crop_bottom,
+            "width":cropped_width,"height":cropped_height},
+        "containFit":{"width":fitted_width,"height":fitted_height},
+        "resolvedScale":scale,
+        "focalPoint":{"x":focal.0,"y":focal.1,"unit":"fraction of cropped picture"},
+        "resolvedOffset":{"x":offset_x,"y":offset_y,"unit":"fraction of canvas width/height"},
+        "visibleSourceQuadPx":quad,
+        "visibleSourceBoundsPx":{"left":visible_left,"top":visible_top,"right":visible_right,"bottom":visible_bottom,
+            "width":(visible_right-visible_left).max(0.0),"height":(visible_bottom-visible_top).max(0.0),
+            "isAxisAlignedEnvelope":true},
+        "coversCanvas":corners_inside,
+        "note":"The visible bounds are the axis-aligned envelope of the exact four-corner source quadrilateral. Fit intentionally leaves uncovered canvas where aspect ratios differ. This plan does not inspect media files, mutate a clip, or render a preview."
+    }))
+}
+
 /// Convert a desired canvas-pixel mask centre into the picture-relative
 /// coordinates consumed by ClipMask. This mirrors Geometry::of and the
 /// compositor's inverse clip transform; it does not render or mutate clips.
