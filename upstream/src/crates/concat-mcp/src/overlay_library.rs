@@ -388,7 +388,7 @@ pub fn collection_catalogue(lib:&Library)->Vec<Value>{
 pub fn filter_collection(rows:&mut Vec<Value>,lib:&Library,family:&str,selected:&str)->Result<(),ApiError>{
     if !matches!(family,"overlay"|"overlay-asset"){return Err(invalid("Collections apply only to overlay and overlay-asset catalogues"));}
     let key=selected.strip_prefix("collection:").unwrap_or(selected);let key=collection_name(key)?;
-    let members=lib.collections.get(key).ok_or_else(||invalid("Asset collection not found"))?;
+    let members=lib.collections.get(key).cloned().ok_or_else(||invalid("Asset collection not found"))?;
     rows.retain(|row|{
         let Some(raw_id)=row["id"].as_str() else{return false;};
         let id=if family=="overlay-asset"{
@@ -396,13 +396,32 @@ pub fn filter_collection(rows:&mut Vec<Value>,lib:&Library,family:&str,selected:
         }else{raw_id.to_owned()};
         members.iter().any(|member|member==&id)
     });
+    if family=="overlay-asset"{
+        for member in &members{
+            let (raw_id,media_kind)=if let Some(id)=member.strip_prefix("png:"){(id,"image")}
+                else if let Some(id)=member.strip_prefix("video:"){(id,"video")}
+                else{continue;};
+            if rows.iter().any(|row|row["id"].as_str()==Some(raw_id)&&row["mediaKind"]==media_kind){continue;}
+            let is_video=media_kind=="video";
+            rows.push(json!({
+                "id":raw_id,"name":if is_video{"Missing animated asset"}else{"Missing PNG asset"},
+                "category":"Unavailable — missing","family":"overlay-asset","mediaKind":media_kind,
+                "animated":is_video,"integrityStatus":"missing","thumbnailStatus":"unavailable",
+                "thumbnailError":"Asset file is missing from the shared library.","thumbnailSource":"unavailable",
+                "license":"Not recorded","source":"Missing shared asset","origin":"Missing shared asset",
+                "availability":"missing","availableLocally":false,"localAvailability":"missing",
+                "livePreviewCompatibility":"unsupported","gpuExportCompatibility":"not-verified",
+                "tags":["missing","unavailable"],"layerKind":if is_video{"video"}else{"image"}
+            }));
+        }
+    }
     Ok(())
 }
 fn asset_known(config:&Path,lib:&Library,id:&str)->Result<bool,ApiError>{
     if id.len()>128||id.is_empty(){return Ok(false);}
     if let Some(asset)=id.strip_prefix("png:"){
         let rows=concat_api::native_production::shared_overlay_asset_catalogue(config)?;
-        return Ok(rows.as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(asset)&&row["mediaKind"]=="image")));
+        return Ok(rows.as_array().is_some_and(|rows|rows.iter().any(|row|row["id"].as_str()==Some(asset)&&row["mediaKind"]=="image"&&row["integrityStatus"]=="verified")));
     }
     if let Some(asset)=id.strip_prefix("video:"){
         return Ok(concat_api::native_production::shared_portable_overlay_video_path(config,asset).is_ok());
@@ -483,5 +502,28 @@ mod collection_tests{
         assert!(edit(dir.path(),&json!({"mode":"collection_create","name":" ","confirm":true}),None).is_err());
         edit(dir.path(),&json!({"mode":"collection_create","name":"Editorial","confirm":true}),None).unwrap();
         assert!(edit(dir.path(),&json!({"mode":"collection_create","name":"editorial","confirm":true}),None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod missing_collection_asset_tests {
+    use super::*;
+
+    #[test]
+    fn collection_filter_keeps_missing_asset_members_visible() {
+        let dir=tempfile::tempdir().unwrap();
+        let mut lib=load(dir.path()).unwrap();
+        lib.collections.insert("Recovery Pack".into(),vec![
+            "png:custom-missing-png".into(),
+            "video:video-missing-video-webm".into(),
+        ]);
+        let mut rows=Vec::new();
+        filter_collection(&mut rows,&lib,"overlay-asset","Recovery Pack").unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["integrityStatus"],"missing");
+        assert_eq!(rows[0]["mediaKind"],"image");
+        assert_eq!(rows[1]["integrityStatus"],"missing");
+        assert_eq!(rows[1]["mediaKind"],"video");
+        assert_eq!(rows[0]["availableLocally"],false);
     }
 }

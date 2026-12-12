@@ -3458,8 +3458,8 @@ export component MediaPane inherits Rectangle {
                             LibraryFocus.selected-id = id;
                             if kind == 1 {
                                 root.add-shape("overlay-favorite-" + id,name);
-                            } else if kind == 6 {
-                                // Select/manage animated assets without treating them as PNGs or presets.
+                            } else if kind == 6 || kind == 7 {
+                                // Select/manage animated or unavailable assets without applying them as presets.
                                 OverlayControls.preset = "";
                                 OverlayControls.preset-label = name;
                                 OverlayControls.selected-custom = "";
