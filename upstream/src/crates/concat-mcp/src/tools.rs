@@ -2018,27 +2018,27 @@ mod tests {
             ),
             (
                 "bulk_animation",
-                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+                json!({"path":"/tmp/Cut","expectedRevision":"0000000000000000000000000000000000000000000000000000000000000000","clipIds":["c1"],"mode":"remove"}),
             ),
             (
                 "bulk_transition",
-                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+                json!({"path":"/tmp/Cut","expectedRevision":"0000000000000000000000000000000000000000000000000000000000000000","clipIds":["c1"],"mode":"remove"}),
             ),
             (
                 "bulk_effects",
-                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+                json!({"path":"/tmp/Cut","expectedRevision":"0000000000000000000000000000000000000000000000000000000000000000","clipIds":["c1"],"mode":"remove"}),
             ),
             (
                 "bulk_canvas",
-                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"remove"}),
+                json!({"path":"/tmp/Cut","expectedRevision":"0000000000000000000000000000000000000000000000000000000000000000","clipIds":["c1"],"mode":"remove"}),
             ),
             (
                 "bulk_adjustment",
-                json!({"path":"/tmp/Cut","clipIds":["c1"],"mode":"fill","focalX":0.32,"focalY":0.58,"at":0.5}),
+                json!({"path":"/tmp/Cut","expectedRevision":"0000000000000000000000000000000000000000000000000000000000000000","clipIds":["c1"],"mode":"fill","focalX":0.32,"focalY":0.58,"at":0.5}),
             ),
             (
                 "caption_configure",
-                json!({"path":"/tmp/Cut","presetId":"cuda-caption.classic-subtitle"}),
+                json!({"path":"/tmp/Cut","expectedRevision":"0000000000000000000000000000000000000000000000000000000000000000","presetId":"cuda-caption.classic-subtitle"}),
             ),
             ("project_home_list", json!({})),
             (
