@@ -121,12 +121,19 @@ fn policy(name: &str) -> Option<Policy> {
             "not_applicable_until_asset_or_preset_is_applied",
             "per_family_and_entry_profile"
         ),
-        "gpu_zip_prepare" | "gpu_zip_status" | "gpu_zip_cancel" => policy!(
+        "gpu_zip_prepare" => policy!(
             HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
-            "Project package and offline GPU-preflight state; this is not a render operation.",
+            "Creates a local project package and runs offline GPU worker preflight; this is not a video render.",
             "offline_package_preflight_only",
             "offline_gpu_package_not_render",
-            "preflight_only_not_render_verification"
+            "local_preflight_profile_only_not_render_verification"
+        ),
+        "gpu_zip_status" | "gpu_zip_cancel" => policy!(
+            HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
+            "Reads or cancels the offline GPU package/preflight job; it does not inspect or execute a render.",
+            "job_state_only",
+            "not_applicable",
+            "not_applicable_job_control"
         ),
         "narration_sections" => policy!(
             LIVE_HEADLESS, NO_BATCH, AUDIO_TEXT,
@@ -217,7 +224,7 @@ fn policy(name: &str) -> Option<Policy> {
             "Read-only plan from verified narration audio cues and explicit image/video/SFX scopes.",
             "plan_only_use_preview_frame_after_apply",
             "not_applicable",
-            "per_operation_profile_not_verified"
+            "not_applicable_plan_only"
         ),
         "recipe_plan" => policy!(
             LIVE_HEADLESS, NO_BATCH, ALL_CLIP_TYPES,
@@ -770,6 +777,7 @@ impl Entry {
             "batchModes": self.policy.batch_modes,
             "targetTypes": self.policy.target_types,
             "targetScope": self.policy.target_scope,
+            "executionConstraints": [self.policy.target_scope],
             "readOnly": self.read_only,
             "destructive": self.destructive,
             "idempotent": self.idempotent,
@@ -809,6 +817,7 @@ impl Entry {
             "batchModes": self.policy.batch_modes,
             "targetTypes": self.policy.target_types,
             "targetScope": self.policy.target_scope,
+            "executionConstraints": [self.policy.target_scope],
             "readOnly": self.read_only,
             "destructive": self.destructive,
             "revisionRequirements": self.revision_requirements(),
