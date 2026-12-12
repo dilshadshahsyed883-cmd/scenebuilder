@@ -12315,12 +12315,12 @@ impl Studio {
         app.global::<crate::ui::TransitionControls>().set_params(parameters
             .and_then(|params|serde_json::to_string_pretty(params).ok()).unwrap_or_else(||"{}".into()).into());
         let keys = app.global::<Keyframes>();
-        let physics_stars: Vec<bool> = (0..59).filter_map(bulk_presets::animation_favourite_id)
+        let physics_stars: Vec<bool> = (0..62).filter_map(bulk_presets::animation_favourite_id)
             .map(|preset| self.prefs.physics_motion_favourites.iter().any(|id| id == preset))
             .collect();
         keys.set_physics_favourites(slint::ModelRc::new(VecModel::from(physics_stars)));
         use concat_project::unified_motion::{self,Phase};
-        let compatible=|phase|slint::ModelRc::new(VecModel::from((0..59).map(|i|unified_motion::compatible(i,phase)).collect::<Vec<bool>>()));
+        let compatible=|phase|slint::ModelRc::new(VecModel::from((0..62).map(|i|unified_motion::compatible(i,phase)).collect::<Vec<bool>>()));
         keys.set_animation_in_compatible(compatible(Phase::In));
         keys.set_animation_out_compatible(compatible(Phase::Out));
         keys.set_animation_combo_compatible(compatible(Phase::Combo));

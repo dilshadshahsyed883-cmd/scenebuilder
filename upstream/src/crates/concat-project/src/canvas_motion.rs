@@ -43,6 +43,9 @@ pub enum CanvasMotionPreset {
     WaveSurf,
     MagneticDock,
     RailSwitch,
+    SlowPushIn,
+    GentlePan,
+    PullOut,
 }
 impl CanvasMotionPreset {
     pub const ALL: [Self; 35] = [
@@ -82,10 +85,15 @@ impl CanvasMotionPreset {
         Self::MagneticDock,
         Self::RailSwitch,
     ];
+    /// Camera moves exposed in the unified Animations tab, not the legacy Canvas shelf.
+    pub const ANIMATION_ONLY: [Self; 3] = [Self::SlowPushIn, Self::GentlePan, Self::PullOut];
+
     pub fn from_index(index: i32) -> Option<Self> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|i| Self::ALL.get(i).copied())
+        let index = usize::try_from(index).ok()?;
+        Self::ALL.get(index).copied().or_else(|| {
+            index.checked_sub(Self::ALL.len())
+                .and_then(|extra| Self::ANIMATION_ONLY.get(extra).copied())
+        })
     }
     pub const fn id(self) -> &'static str {
         match self {
@@ -124,6 +132,9 @@ impl CanvasMotionPreset {
             Self::WaveSurf => "canvas-motion.wave-surf",
             Self::MagneticDock => "canvas-motion.magnetic-dock",
             Self::RailSwitch => "canvas-motion.rail-switch",
+            Self::SlowPushIn => "canvas-motion.slow-push-in",
+            Self::GentlePan => "canvas-motion.gentle-pan",
+            Self::PullOut => "canvas-motion.pull-out",
         }
     }
     pub fn anchors(self, seed: u64) -> ([f64; 2], [f64; 2]) {
@@ -140,6 +151,7 @@ impl CanvasMotionPreset {
             Self::SlideBottom => ([0.0, 0.38], [0.0, 0.0]),
             Self::Diagonal => ([-0.32, -0.32], [0.04, 0.04]),
             Self::Documentary => ([-0.03, 0.0], [0.03, 0.0]),
+            Self::GentlePan => ([-0.015, 0.0], [0.015, 0.0]),
             Self::FocusJourney => ([-0.32, 0.0], [0.32, 0.0]),
             Self::SpringSettle => ([-0.18, 0.04], [0.0, 0.0]),
             // A boomerang must actually leave its launch point before

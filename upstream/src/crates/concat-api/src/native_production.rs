@@ -996,8 +996,8 @@ pub enum MotionKind {
     Canvas(CanvasMotionPreset),
 }
 
-/// Favorites retain the six original physics indexes, then three existing basics,
-/// then the Canvas Motion pack. IDs, rather than row numbers, are persisted.
+/// Favorites retain the original physics/basic indexes, then the Canvas Motion pack
+/// and its three animation-only camera moves. IDs, rather than row numbers, are persisted.
 pub fn animation_favourite_id(index: i32) -> Option<&'static str> {
     concat_project::unified_motion::preset_id(index)
 }
@@ -1005,7 +1005,7 @@ pub fn animation_favourite_id(index: i32) -> Option<&'static str> {
 pub fn canvas_preset_index(index: i32) -> Option<i32> {
     match index {
         9..=29 => Some(index - 9),
-        45..=58 => Some(index - 24),
+        45..=61 => Some(index - 24),
         _ => None,
     }
 }
@@ -1364,7 +1364,7 @@ pub fn saved_catalogue(family: &str, settings: bool) -> Result<Value, ApiError> 
         }
         "adjustment" => return adjustment_catalogue(),
         "animation" => {
-            for i in 0..=58 {
+            for i in 0..=61 {
                 use concat_project::unified_motion::{self, Phase};
                 if let Some(id) = unified_motion::preset_id(i) {
                     let phases = [Phase::In, Phase::Out, Phase::Combo]
@@ -1532,6 +1532,8 @@ struct MotionPair {
 }
 
 fn slot_preset(index: i32) -> Option<MotionKind> {
+    // The three camera moves are whole-shot Combo gestures, never IN/OUT slots.
+    if (59..=61).contains(&index) { return None; }
     if let Some(n) = canvas_preset_index(index) {
         CanvasMotionPreset::from_index(n).map(MotionKind::Canvas)
     } else {
@@ -2050,7 +2052,7 @@ pub fn compound_motion_style(
     }
     if matches!(mode, "preset" | "smart_preset") {
         let index = match (raw.get("presetId"), raw.get("presetIndex")) {
-            (Some(id), None) => (0..59)
+            (Some(id), None) => (0..62)
                 .find(|i| {
                     animation_favourite_id(*i).is_some_and(|legacy| {
                         id.as_str() == Some(legacy)
@@ -6341,7 +6343,7 @@ pub trait NativeEditor {
                         }
                     }
                 }
-                let pool: Vec<_> = (0..=58)
+                let pool: Vec<_> = (0..=61)
                     .filter(|i| unified_motion::compatible(*i, phase))
                     .filter(|i| !path_only || canvas_preset_index(*i).is_some())
                     .filter(|i| !basic_only || canvas_preset_index(*i).is_none())
@@ -10880,6 +10882,13 @@ mod tests {
             smart_motion_override(smart_motion_saved_controls(&prefs, 9), Some(&settings)).is_ok()
         );
     }
+    #[test]
+    fn image_camera_moves_are_not_accepted_as_in_or_out_slots(){
+        for index in 59..=61 {
+            assert!(slot_preset(index).is_none());
+        }
+    }
+
     #[test]
     fn explicit_seconds_and_slot_speed_preserve_native_frame_timing() {
         let frame = 1.0 / 30.0;

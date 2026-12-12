@@ -1954,10 +1954,11 @@ component AnimationFavoriteCards inherits Rectangle {
             : index == 26 || index == 44 || index == 48 || index == 49 ? 3
             : index == 34 || index == 46 || index == 52 || index == 57 ? 4
             : index == 24 || index == 28 || index == 29 || index == 35
-                || index == 51 || (index >= 53 && index <= 56) || index == 58 ? 5 : 0;
+                || index == 51 || (index >= 53 && index <= 56) || index == 58 ? 5
+            : index >= 59 && index <= 61 ? 6 : 0;
     }
     pure function eligible(index: int) -> bool {
-        return index >= 0 && index < 59
+        return index >= 0 && index < 62
             && (Keyframes.animation-phase == 1 ? Keyframes.animation-in-compatible[index]
                 : Keyframes.animation-phase == 2 ? Keyframes.animation-out-compatible[index]
                 : Keyframes.animation-combo-compatible[index])
@@ -2321,7 +2322,7 @@ export component MediaPane inherits Rectangle {
         ? ["All Categories", "Fade & Reveal", "Zoom & Pop", "Slide & Fly-in", "Spring & Bounce", "Orbit & Glide"]
         : Keyframes.animation-phase == 2
             ? ["All Categories", "Fade & Dissolve", "Zoom & Pull-away", "Slide & Fly-out", "Spin & Tumble", "Drop & Recoil"]
-            : ["All Categories", "Breathing & Floating", "Pendulum & Swing", "Boomerang & Return", "Orbit & Spiral", "Multi-point Paths"];
+            : ["All Categories", "Breathing & Floating", "Pendulum & Swing", "Boomerang & Return", "Orbit & Spiral", "Multi-point Paths", "Camera Moves"];
     changed animation-filter => { Keyframes.animation-favourites-browser = root.animation-filter == 1; }
     property <[AnimationCardData]> animation-basic-cards: [
         {index: 0, name: "Spring Zoom", art: @image-url("../assets/animation-card-0.svg")},
@@ -2384,7 +2385,10 @@ export component MediaPane inherits Rectangle {
         {index: 55, name: "Staircase Motion", art: @image-url("../assets/animation-card-40.svg")},
         {index: 56, name: "Wave Surf", art: @image-url("../assets/animation-card-41.svg")},
         {index: 57, name: "Magnetic Dock", art: @image-url("../assets/animation-card-42.svg")},
-        {index: 58, name: "Rail Switch", art: @image-url("../assets/animation-card-43.svg")}
+        {index: 58, name: "Rail Switch", art: @image-url("../assets/animation-card-43.svg")},
+        {index: 59, name: "Slow Push-in", art: @image-url("../assets/animation-card-15.svg")},
+        {index: 60, name: "Gentle Pan", art: @image-url("../assets/animation-card-24.svg")},
+        {index: 61, name: "Pull-out", art: @image-url("../assets/animation-card-17.svg")}
     ];
 
 
