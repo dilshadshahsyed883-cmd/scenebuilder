@@ -859,16 +859,23 @@ pub enum Command {
     /// [`crate::model::framing_scale`]; a turned picture is sized as turned).
     /// A scale or a position with keys gets a key at `at` rather than a new
     /// constant, the way every edit of a keyed property lands, so the rest
-    /// of the ride is left as it was. A no-op for a clip that is not a video
-    /// or a still, or whose media's size is unknown.
+    /// of the ride is left as it was. Missing media and invalid dimensions
+    /// are refused. Optional focal coordinates are fractions of the visible
+    /// post-crop picture; (0.5, 0.5) resets to the centred framing.
     FrameClip {
-        /// The clip to size. An unknown id is a no-op.
+        /// The clip to size.
         clip_id: String,
         /// Fit or fill.
         framing: Framing,
         /// Where in the clip, `0..=1`, a keyed property takes its key.
         #[serde(default)]
         at: f64,
+        /// Horizontal point of the cropped picture to align to frame centre, 0 left to 1 right.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focal_x: Option<f64>,
+        /// Vertical point of the cropped picture to align to frame centre, 0 top to 1 bottom.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focal_y: Option<f64>,
     },
     /// Pulls a video clip's sound out into its own audio clip on a free
     /// lane (minting one if none is free), muting the video and moving its
