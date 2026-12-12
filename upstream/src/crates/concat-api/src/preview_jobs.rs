@@ -105,6 +105,7 @@ struct FrameResult {
     png: Option<Arc<String>>,
     error: Option<String>,
     cached: bool,
+    elapsed_ms: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -122,6 +123,8 @@ struct JobMetrics {
     plan_cache_misses: usize,
     frames_rendered: usize,
     active_workers_peak: usize,
+    first_frame_ms: Option<u64>,
+    result_bytes_peak: usize,
 }
 
 struct Prepared {
@@ -166,6 +169,7 @@ struct CacheEntry {
 struct FrameCache {
     entries: HashMap<CacheKey, CacheEntry>,
     bytes: usize,
+    peak_bytes: usize,
 }
 
 struct WorkerLimiter {
@@ -272,6 +276,7 @@ impl FrameCache {
             }
         }
         self.bytes = self.bytes.saturating_add(bytes);
+        self.peak_bytes = self.peak_bytes.max(self.bytes);
         self.entries.insert(key, CacheEntry {
             png, width, height, bytes, used: Instant::now(),
         });
@@ -321,6 +326,7 @@ impl PreviewJobs {
             png: None,
             error: None,
             cached: false,
+            elapsed_ms: None,
         }).collect();
         self.launch(prepared, monitor.clone(), frames, selected, None)
     }
@@ -337,6 +343,11 @@ impl PreviewJobs {
         self.reap();
         let cell = self.lookup(session.path(), job)?;
         let current_revision = project_revision(session.project())?;
+        let (cache_bytes, cache_peak_bytes, cache_entries) = {
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            (cache.bytes, cache.peak_bytes, cache.entries.len())
+        };
+        let retained_jobs = self.inner.lock().unwrap_or_else(|e| e.into_inner()).jobs.len();
         let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.revision != current_revision {
             state.stale = true;
@@ -364,7 +375,8 @@ impl PreviewJobs {
                 "width":frame.width,
                 "height":frame.height,
                 "error":frame.error,
-                "cached":frame.cached
+                "cached":frame.cached,
+                "elapsedMs":frame.elapsed_ms
             });
             if include_frames && frame.index >= after_index {
                 if let Some(png) = &frame.png {
@@ -376,7 +388,7 @@ impl PreviewJobs {
         let successful: Vec<Value> = state.frames.iter().filter(|frame| frame.status == "succeeded" || frame.status == "reused")
             .map(|frame| json!({
                 "index":frame.index,"frameId":frame.frame_id,"time":frame.time,
-                "width":frame.width,"height":frame.height,"cached":frame.cached
+                "width":frame.width,"height":frame.height,"cached":frame.cached,"elapsedMs":frame.elapsed_ms
             })).collect();
         let retry_ids: Vec<String> = state.frames.iter().filter(|frame| frame.status == "failed")
             .map(|frame| frame.frame_id.clone()).collect();
@@ -401,6 +413,7 @@ impl PreviewJobs {
             "planCacheMisses":state.metrics.plan_cache_misses,
             "framesRendered":state.metrics.frames_rendered,
             "activeWorkersPeak":state.metrics.active_workers_peak,
+            "firstFrameMs":state.metrics.first_frame_ms,
             "concurrency":state.concurrency,
             "totalElapsedMs":elapsed
         });
@@ -436,7 +449,18 @@ impl PreviewJobs {
             "batchComplete":state.status != "running" && state.selected.iter().all(|index| state.frames[*index].status != "pending"),
             "complete":failed_count == 0 && pending_count == 0,
             "expiresAfterSeconds":JOB_TTL.as_secs(),
-            "metrics":metrics
+            "metrics":metrics,
+            "memory":{
+                "jobResultBytes":state.frames.iter().filter_map(|frame| frame.png.as_ref()).map(|png| png.len()).sum::<usize>(),
+                "jobResultBytesPeak":state.metrics.result_bytes_peak,
+                "maxJobResultBytes":JOB_MAX_BYTES,
+                "cacheBytes":cache_bytes,
+                "cacheBytesPeak":cache_peak_bytes,
+                "cacheEntries":cache_entries,
+                "maxCacheBytes":CACHE_MAX_BYTES,
+                "retainedJobs":retained_jobs,
+                "maxRetainedJobs":MAX_RETAINED_JOBS
+            }
         }))
     }
 
@@ -576,6 +600,7 @@ impl PreviewJobs {
             frames[*index].png = None;
             frames[*index].error = None;
             frames[*index].cached = false;
+            frames[*index].elapsed_ms = None;
         }
         self.launch(prepared, monitor.clone(), frames, selected, Some(job.to_owned()))
     }
@@ -874,6 +899,7 @@ fn run_job(
             let index = selected[position];
             let Some(_permit) = limiter.acquire(&cancel) else { break };
             if cancel.load(Ordering::Acquire) { break; }
+            let frame_started = Instant::now();
             let time = times[index];
             let key = CacheKey {
                 path: path.clone(),
@@ -898,7 +924,7 @@ fn run_job(
                 let (pixels, frame_metrics) = match rendered {
                     Ok(value) => value,
                     Err(error) => {
-                        record_failure(&cell, index, error);
+                        record_failure(&cell, index, error, frame_started.elapsed().as_millis() as u64);
                         continue;
                     }
                 };
@@ -906,7 +932,7 @@ fn run_job(
                 let picture = match super::picture_from_pixels(width, height, &pixels) {
                     Ok(picture) => picture,
                     Err(error) => {
-                        record_failure(&cell, index, error.message);
+                        record_failure(&cell, index, error.message, frame_started.elapsed().as_millis() as u64);
                         continue;
                     }
                 };
@@ -944,7 +970,11 @@ fn run_job(
                     png: None,
                     error: Some("response payload budget reached; retry this frame alone or reduce maxSide".to_owned()),
                     cached: from_cache,
+                    elapsed_ms: Some(frame_started.elapsed().as_millis() as u64),
                 };
+                if state.metrics.first_frame_ms.is_none() {
+                    state.metrics.first_frame_ms = Some(state.started_at.elapsed().as_millis() as u64);
+                }
                 continue;
             }
             {
@@ -957,10 +987,16 @@ fn run_job(
                     status: "succeeded".to_owned(),
                     width: Some(frame_width),
                     height: Some(frame_height),
-                    png: Some(png),
+                    png: Some(png.clone()),
                     error: None,
                     cached: from_cache,
+                    elapsed_ms: Some(frame_started.elapsed().as_millis() as u64),
                 };
+                let result_bytes = bytes.load(Ordering::Acquire);
+                state.metrics.result_bytes_peak = state.metrics.result_bytes_peak.max(result_bytes);
+                if state.metrics.first_frame_ms.is_none() {
+                    state.metrics.first_frame_ms = Some(state.started_at.elapsed().as_millis() as u64);
+                }
                 state.metrics.active_workers_peak = state.metrics.active_workers_peak.max(_permit.active);
             }
         }));
@@ -991,14 +1027,18 @@ fn reserve_bytes(total: &AtomicUsize, amount: usize) -> bool {
     }
 }
 
-fn record_failure(cell: &JobCell, index: usize, error: String) {
+fn record_failure(cell: &JobCell, index: usize, error: String, elapsed_ms: u64) {
     let mut state = cell.state.lock().unwrap_or_else(|e| e.into_inner());
     let frame_id = state.frame_ids[index].clone();
     let time = state.times[index];
     state.frames[index] = FrameResult {
         index, frame_id, time, status: "failed".to_owned(),
         width: None, height: None, png: None, error: Some(error), cached: false,
+        elapsed_ms: Some(elapsed_ms),
     };
+    if state.metrics.first_frame_ms.is_none() {
+        state.metrics.first_frame_ms = Some(state.started_at.elapsed().as_millis() as u64);
+    }
 }
 
 fn project_revision(project: &concat_project::Project) -> Result<String, ApiError> {
@@ -1071,9 +1111,11 @@ mod tests {
             time_bits: 0.0f64.to_bits(), width: 640, height: 360,
         };
         cache.insert(old.clone(), Arc::new("png".to_owned()), 640, 360);
+        assert_eq!(cache.peak_bytes, 3);
         cache.supersede("/project", "new");
         assert!(cache.get(&old).is_none());
         assert_eq!(cache.bytes, 0);
+        assert_eq!(cache.peak_bytes, 3);
     }
 
     #[test]

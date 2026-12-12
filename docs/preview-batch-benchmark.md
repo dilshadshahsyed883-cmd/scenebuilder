@@ -26,6 +26,11 @@ Record the job's metrics object and wall-clock duration for each run.
 | pngEncodeMs | PNG encoding |
 | cacheHits / cacheMisses | Final frame-cache reuse |
 | activeWorkersPeak / concurrency | Observed and requested worker bounds |
+| firstFrameMs | Time from job start to the first completed frame (cold first-frame latency) |
+| elapsedMs | Per-frame time, including cache lookup or rendering/encoding |
+| jobResultBytes / jobResultBytesPeak | Current and peak inline result memory for one job |
+| cacheBytes / cacheBytesPeak | Current and peak shared frame-cache memory |
+| retainedJobs / maxRetainedJobs | Retained job count and configured cap |
 | totalElapsedMs | End-to-end job duration |
 
 ## Results capture
