@@ -1,0 +1,47 @@
+format = 2
+
+[effect]
+id = "concat.ripple"
+name = "Ripple"
+kind = "transition"
+category = "Motion"
+order = 118
+description = "A travelling radial wave displaces the outgoing scene while the incoming scene is revealed."
+
+[[param]]
+key = "intensity"
+label = "Intensity"
+min = 0
+max = 100
+default = 70
+step = 1
+unit = "%"
+
+[[param]]
+key = "amplitude"
+label = "Wave Amplitude"
+min = 0
+max = 64
+default = 36
+step = 1
+unit = "px"
+
+[[param]]
+key = "frequency"
+label = "Wave Frequency"
+min = 1
+max = 12
+default = 6
+step = 0.5
+
+[[param]]
+key = "decay"
+label = "Wave Decay"
+min = 0.1
+max = 4
+default = 1.6
+step = 0.1
+
+[transition]
+entry = "effect.wgsl"
+fallback = "cross-fade"
