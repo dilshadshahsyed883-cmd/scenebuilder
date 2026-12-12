@@ -62,6 +62,8 @@ impl ImportedMedia {
 #[derive(Clone, Debug)]
 pub enum MediaMsg {
     FilterChanged(MediaFilter),
+    /// Search media names and recorded/supplied provenance.
+    SearchChanged(String),
     /// 0 added, 1 name, 2 kind.
     SortChanged(i32),
     /// A card clicked, by its row; additive keeps what was selected.
@@ -102,6 +104,8 @@ pub struct MediaBin {
     pub selected: HashSet<String>,
     anchor: Option<String>,
     pub filter: MediaFilter,
+    /// Case-insensitive search over names, paths and provenance fields.
+    pub query: String,
     /// 0 = Added, 1 = Name, 2 = Kind
     pub sort: usize,
     /// The cards' pictures by media id.
@@ -121,6 +125,7 @@ impl Default for MediaBin {
             selected: HashSet::new(),
             anchor: None,
             filter: MediaFilter::All,
+            query: String::new(),
             sort: 0,
             thumbs: HashMap::new(),
             waves: Default::default(),
@@ -134,6 +139,7 @@ impl MediaBin {
     pub fn update(&mut self, msg: MediaMsg, studio: &mut Studio) {
         match msg {
             MediaMsg::FilterChanged(filter) => self.filter = filter,
+            MediaMsg::SearchChanged(query) => self.query = query,
             MediaMsg::SortChanged(index) => self.sort = (index.max(0) as usize).min(2),
             MediaMsg::Select {
                 row,
@@ -376,6 +382,25 @@ impl MediaBin {
         }
     }
 
+    /// Match the visible text and provenance fields without changing the
+    /// media's project path or treating caller-supplied claims as verified.
+    fn matches_query(query: &str, item: &MediaItem) -> bool {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() { return true; }
+        let provenance = item.provenance.as_ref();
+        let supplied = provenance.and_then(|record| record.supplied.as_ref());
+        [
+            Some(item.id.as_str()),
+            Some(item.name.as_str()),
+            Some(item.path.as_str()),
+            provenance.map(|record| record.recorded.source_path.as_str()),
+            provenance.map(|record| record.recorded.original_filename.as_str()),
+            provenance.map(|record| record.recorded.content_sha256.as_str()),
+            supplied.and_then(|claims| claims.source_uri.as_deref()),
+            supplied.and_then(|claims| claims.capture_time.as_deref()),
+        ].into_iter().flatten().any(|value| value.to_lowercase().contains(&needle))
+    }
+
     /// A click: the one card, or toggled into what is held.
     fn select(&mut self, id: String, additive: bool) {
         self.anchor = Some(id.clone());
@@ -421,7 +446,7 @@ impl MediaBin {
         let mut visible: Vec<&MediaItem> = project
             .media
             .iter()
-            .filter(|item| Self::shows(self.filter, item))
+            .filter(|item| Self::shows(self.filter, item) && Self::matches_query(&self.query, item))
             .collect();
         match self.sort {
             // Added: the import order, as the document keeps it.
@@ -556,6 +581,38 @@ mod tests {
             });
         }
         project
+    }
+
+    #[test]
+    fn search_matches_import_names_and_supplied_or_recorded_provenance() {
+        let mut project = project();
+        let image = project.media.iter_mut().find(|item| item.id == "i1").unwrap();
+        image.provenance = Some(model::MediaProvenance {
+            supplied: Some(model::MediaProvenanceInput {
+                source_uri: Some("https://archive.example/stadium/final-frame".into()),
+                capture_time: Some("2026-12-12T04:00:00Z".into()),
+            }),
+            recorded: model::MediaProvenanceRecord {
+                source_path: "/imports/football/stadium-final.png".into(),
+                imported_at_unix_ms: 1_797_055_200_000,
+                original_filename: "stadium-final.png".into(),
+                content_sha256: "a".repeat(64),
+            },
+        });
+        let mut bin = MediaBin::default();
+        for query in [
+            "stadium-final.png",
+            "/imports/football",
+            "archive.example",
+            "2026-12-12T04:00",
+            &"a".repeat(64),
+        ] {
+            bin.query = query.to_owned();
+            let ids: Vec<&str> = bin.visible(&project).iter().map(|item| item.id.as_str()).collect();
+            assert_eq!(ids, ["i1"], "query should match provenance: {query}");
+        }
+        bin.query = "not-in-this-project".into();
+        assert!(bin.visible(&project).is_empty());
     }
 
     #[test]
