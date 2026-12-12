@@ -437,6 +437,221 @@ fn policy(name: &str) -> Option<Policy> {
     })
 }
 
+
+#[derive(Clone, Copy)]
+struct BatchOperationPolicy {
+    destructive: bool,
+    target_types: &'static [&'static str],
+    target_scope: &'static str,
+    preview_support: &'static str,
+    export_support: &'static str,
+    gpu_compatibility: &'static str,
+    execution_constraints: &'static [&'static str],
+}
+
+macro_rules! operation_policy {
+    ($destructive:expr, $targets:expr, $scope:expr, $preview:expr, $export:expr, $gpu:expr, $constraints:expr) => {
+        BatchOperationPolicy {
+            destructive: $destructive,
+            target_types: $targets,
+            target_scope: $scope,
+            preview_support: $preview,
+            export_support: $export,
+            gpu_compatibility: $gpu,
+            execution_constraints: $constraints,
+        }
+    };
+}
+
+fn operation_policy(action: &str) -> Option<BatchOperationPolicy> {
+    Some(match action {
+        "native_commands" => operation_policy!(true, ALL_CLIP_TYPES,
+            "Explicit command clip/media/track IDs or compound group IDs. Parent operations use groupId inside one native command; child-scoped commands use compoundGroupId.",
+            "timeline_readback_and_preview_frame_after_visual_changes", "native_project_export_pipeline",
+            "command_and_renderer_path_specific_not_verified",
+            &["Only native command schema operations are accepted.", "Parent operations must be one command and cannot use compoundGroupId.", "Commands requiring child isolation need compoundGroupId.", "Destination tracks must be visible and unlocked.", "Persistent audio extraction is not supported in batch_edit."]),
+        "visual_pacing" => operation_policy!(true, AUDIO_VISUAL,
+            "One narration sourceClipId and trackId plus explicit image/video span clipIds.",
+            "preview_frame_after_timing_changes", "native_project_export_pipeline", "not_applicable_timing_operation",
+            &["Narration source cannot also be a visual span.", "Duplicate visual spans are rejected.", "Track and duration validation occurs before mutation."]),
+        "text_add" => operation_policy!(false, &["text"],
+            "Creates one authored Text clip on an explicit visible unlocked destination track at the requested start/duration.",
+            "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
+            &["Destination track must be visible and unlocked.", "Requested time span must be free.", "Generated captions and baked footage text are not authored Text targets."]),
+        "text_edit" => operation_policy!(true, &["text"],
+            "Edits explicit independent authored Text clip IDs; timing/track relocation is restricted to one target.",
+            "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
+            &["Targets must be independent authored Text clips.", "Target tracks must be visible and unlocked.", "Generated captions are protected.", "Manual key and timing protections apply."]),
+        "text_remove" => operation_policy!(true, &["text"],
+            "Removes explicit independent authored Text clip IDs.",
+            "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
+            &["Targets must be independent authored Text clips.", "Target tracks must be visible and unlocked.", "Generated captions are protected."]),
+        "text_group" => operation_policy!(true, &["text"],
+            "Groups or ungroups explicit authored Text clip IDs.",
+            "preview_frame_after_apply", "native_project_export_pipeline", "native_text_renderer_path_not_verified",
+            &["All member IDs must be valid authored Text clips.", "Locked or hidden members are refused."]),
+        "overlay_add" => operation_policy!(false, OVERLAY_TYPES,
+            "Creates an explicit overlay composition at start/duration from a native preset or authored layers; media IDs must already be imported.",
+            "preview_frame_after_apply", "native_project_export_pipeline", "overlay_layer_renderer_path_not_verified",
+            &["Use one native presetId or explicit layers.", "Prepare and import media before referencing mediaId.", "Composition remains editable; no flattening."]),
+        "overlay_group" => operation_policy!(true, OVERLAY_TYPES,
+            "Edits an exact native overlay group and its explicit members; members may be authored text, shape, image/video or the native blur layer.",
+            "preview_frame_after_apply", "native_project_export_pipeline", "overlay_layer_renderer_path_not_verified",
+            &["Only native overlay members on visible unlocked tracks are accepted.", "Group transforms refuse authored spatial keys.", "Collapsed groups require parent transforms."]),
+        "clip_group" => operation_policy!(true, ALL_CLIP_TYPES,
+            "Groups, ungroups, collapses or expands explicit native clip IDs or a compound group.",
+            "timeline_readback_and_preview_frame_for_visual_members", "native_project_export_pipeline", "not_applicable_structural_operation",
+            &["Every clip ID must exist and be unique.", "Group membership and compound hierarchy are validated before mutation."]),
+        "adjustment_layer_add" => operation_policy!(false, NO_TARGETS,
+            "Creates an adjustment layer on an explicit destination track/time; no existing clip is targeted.",
+            "preview_frame_after_apply", "native_project_export_pipeline", "adjustment_layer_renderer_path_not_verified",
+            &["Destination track must be visible and unlocked.", "Layer duration and position must be valid for the active timeline."]),
+        "sfx_add" => operation_policy!(false, &["audio"],
+            "Creates one audio clip from an imported mediaId on an explicit audio track at the requested start/gain.",
+            "timeline_and_audio_asset_preview", "native_project_export_pipeline", "not_applicable_audio_timing_operation",
+            &["mediaId must identify an imported audio asset.", "trackId must identify a visible unlocked audio track.", "start is timeline seconds; volume is linear gain."]),
+        "bulk_color" => operation_policy!(true, VISUAL_COMPOUND,
+            "Explicit original image/video clip IDs or target filter; compoundGroupId enables isolated child-scope edits.",
+            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "native_adjustment_gpu_profile_not_verified",
+            &["Only original image/video clips on visible unlocked tracks are eligible.", "Authored adjustment parameter keys are protected.", "Compound child scope is supported."]),
+        "bulk_adjustment" => operation_policy!(true, VISUAL_COMPOUND,
+            "Explicit original image/video clip IDs or target filter; compoundGroupId works except for mode=canvas.",
+            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "renderer_feature_profile_not_verified",
+            &["Only original image/video clips on visible unlocked tracks are eligible.", "Missing media or zero source dimensions are refused for fit/fill.", "compoundGroupId is refused for mode=canvas.", "Fill must not expose blank canvas."]),
+        "bulk_canvas" => operation_policy!(true, IMAGE_VIDEO,
+            "Explicit original image/video clip IDs or target filter; compound child scope is unsupported.",
+            "preview_frame_after_apply", "native_project_export_pipeline_canvas_profile_dependent", "canvas_preset_profile_not_verified",
+            &["Only original image/video clips on visible unlocked tracks are eligible.", "compoundGroupId is not accepted.", "Adaptive Canvas requires authorized original source pixels.", "Authored Canvas conflicts are protected."]),
+        "bulk_animation" => operation_policy!(true, VISUAL_COMPOUND,
+            "Explicit original image/video clip IDs or target filter; compoundGroupId enables isolated child-scope edits.",
+            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "animation_preset_profile_not_verified",
+            &["Only original image/video clips on visible unlocked tracks are eligible.", "Manual animation keys are protected.", "Compound child scope is supported."]),
+        "bulk_transition" => operation_policy!(true, VISUAL_COMPOUND,
+            "Explicit original incoming image/video clip IDs or target filter; compoundGroupId enables isolated child-scope transitions.",
+            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "transition_preset_profile_not_verified",
+            &["Only eligible original incoming picture clips are accepted.", "Native cut adjacency and frame-alignment rules apply.", "Compound parent-boundary transitions use native_commands parent operations."]),
+        "bulk_effects" => operation_policy!(true, VISUAL_COMPOUND,
+            "Explicit original image/video clip IDs or target filter; compoundGroupId enables isolated child-scope effects.",
+            "preview_frame_after_apply", "native_project_export_pipeline_renderer_profile_dependent", "effect_preset_profile_not_verified",
+            &["Only original image/video clips on visible unlocked tracks are eligible.", "Only catalogue-supported effect/particle IDs and scalar settings are accepted.", "Authored effect chains and parameter keys are protected."]),
+        _ => return None,
+    })
+}
+
+fn expand_local_refs(node: &Value, definitions: Option<&Map<String, Value>>, active: &mut HashSet<String>) -> Value {
+    if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+        if let Some(name) = reference.strip_prefix("#/$defs/") {
+            if !active.contains(name) {
+                if let Some(definition) = definitions.and_then(|defs| defs.get(name)) {
+                    active.insert(name.to_owned());
+                    let expanded = expand_local_refs(definition, definitions, active);
+                    active.remove(name);
+                    return expanded;
+                }
+            }
+        }
+        return node.clone();
+    }
+    match node {
+        Value::Object(fields) => Value::Object(fields.iter()
+            .map(|(key, value)| (key.clone(), expand_local_refs(value, definitions, active)))
+            .collect()),
+        Value::Array(items) => Value::Array(items.iter()
+            .map(|value| expand_local_refs(value, definitions, active))
+            .collect()),
+        other => other.clone(),
+    }
+}
+
+fn collect_batch_operation_capabilities(schema: &Value) -> Value {
+    fn walk(node: &Value, definitions: Option<&Map<String, Value>>, visited: &mut HashSet<String>, output: &mut Map<String, Value>) {
+        if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+            if let Some(name) = reference.strip_prefix("#/$defs/") {
+                if visited.insert(name.to_owned()) {
+                    if let Some(definition) = definitions.and_then(|defs| defs.get(name)) {
+                        walk(definition, definitions, visited, output);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(action) = node.pointer("/properties/action/const").and_then(Value::as_str) {
+            let policy = operation_policy(action)
+                .unwrap_or_else(|| panic!("batch action {action} has no operation capability policy"));
+            let expanded = expand_local_refs(node, definitions, &mut HashSet::new());
+            let required: Vec<&str> = expanded["required"].as_array()
+                .into_iter().flatten().filter_map(Value::as_str).collect();
+            let parameters: Vec<Value> = expanded["properties"].as_object()
+                .into_iter().flat_map(|properties| properties.iter())
+                .map(|(name, rule)| {
+                    let mut parameter = compact_rule(rule, 0);
+                    parameter["name"] = json!(name);
+                    parameter["required"] = json!(required.contains(&name.as_str()));
+                    parameter
+                }).collect();
+            let mode = &expanded["properties"]["mode"];
+            let accepted_modes = mode.get("enum").cloned()
+                .or_else(|| mode.get("const").map(|value| json!([value])))
+                .unwrap_or_else(|| json!([]));
+            let gpu_verification = if policy.gpu_compatibility.starts_with("not_applicable") {
+                "not_applicable"
+            } else {
+                "not_verified"
+            };
+            output.insert(action.to_owned(), json!({
+                "action": action,
+                "supportedModes": LIVE_HEADLESS,
+                "targetTypes": policy.target_types,
+                "targetScope": policy.target_scope,
+                "readOnly": false,
+                "destructive": policy.destructive,
+                "revisionRequirements": {
+                    "expectedRevision": "inherited_from_batch",
+                    "expectedCandidateRevision": "inherited_from_batch",
+                    "headlessCommit": "requires_expectedRevision_and_successful_dryRun_candidate",
+                    "liveConditional": "stable_ids_minimum_font_guard_compound_scope_or_gpu_preflight_require_revisions"
+                },
+                "permissionRequirements": {
+                    "live": "Live MCP edit grant; target tracks must be visible and unlocked",
+                    "headless": "Project/config paths must be within authorized roots; target tracks must be visible and unlocked"
+                },
+                "acceptedModes": accepted_modes,
+                "required": required,
+                "parameters": parameters,
+                "previewSupport": policy.preview_support,
+                "exportSupport": policy.export_support,
+                "gpuCompatibility": policy.gpu_compatibility,
+                "gpuVerification": gpu_verification,
+                "gpuVerified": false,
+                "executionConstraints": policy.execution_constraints
+            }));
+        }
+        if let Some(fields) = node.as_object() {
+            for (key, value) in fields {
+                if key != "$defs" {
+                    walk(value, definitions, visited, output);
+                }
+            }
+        } else if let Some(items) = node.as_array() {
+            for value in items {
+                walk(value, definitions, visited, output);
+            }
+        }
+    }
+    let definitions = schema.get("$defs").and_then(Value::as_object);
+    let mut visited = HashSet::new();
+    let mut output = Map::new();
+    walk(schema, definitions, &mut visited, &mut output);
+    if let Some(definitions) = definitions {
+        for (name, definition) in definitions {
+            if visited.insert(name.clone()) {
+                walk(definition, Some(definitions), &mut visited, &mut output);
+            }
+        }
+    }
+    Value::Object(output)
+}
+
 #[derive(Clone)]
 struct Entry {
     name: &'static str,
@@ -480,11 +695,35 @@ impl Entry {
         .into_iter()
         .filter(|field| properties.is_some_and(|items| items.contains_key(*field)))
         .collect();
-        json!({
+        let mut result = json!({
             "expectedRevision": status("expectedRevision"),
             "expectedCandidateRevision": status("expectedCandidateRevision"),
             "confirmationFields": confirmation_fields
-        })
+        });
+        if self.name == "batch_edit" {
+            result["conditions"] = json!({
+                "expectedRevision": {
+                    "headless": "Required for every dry-run and commit.",
+                    "live": "Required when batchId or operationId is supplied, minimumFontSizePx is used, a compound parent/scoped commit is made, or GPU preflight gates a commit."
+                },
+                "expectedCandidateRevision": {
+                    "headless": "Required for every commit after a successful dry-run.",
+                    "live": "Required for compound parent/scoped commits and GPU-preflight-gated commits."
+                },
+                "dryRun": {
+                    "headless": "A successful dry-run is required before commit.",
+                    "live": "Optional for ordinary batches; required to obtain the candidate revision for compound parent/scoped or GPU-preflight-gated commits."
+                }
+            });
+        } else if self.name == "caption_configure" {
+            result["conditions"] = json!({
+                "expectedRevision": {
+                    "headless": "Required for every caption configuration mutation.",
+                    "live": "Optional; if supplied it must match the current project revision."
+                }
+            });
+        }
+        result
     }
 
     fn accepted_modes(&self) -> Value {
@@ -546,12 +785,19 @@ impl Entry {
             "permissionRequirements": {
                 "projectAccess": if self.read_only { "read_only" } else { "write" },
                 "liveEditGrantRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"live"),
+                "headlessAuthorizedRootsRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"headless"),
+                "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "visible_and_unlocked_required" } else { "not_applicable_or_operation_specific" },
                 "explicitConfirmationFields": revision["confirmationFields"]
             },
             "acceptedModes": self.accepted_modes(),
             "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
             "batchOperationModes": if self.name == "batch_edit" {
                 collect_batch_operation_modes(&self.schema)
+            } else {
+                json!({})
+            },
+            "batchOperationCapabilities": if self.name == "batch_edit" {
+                collect_batch_operation_capabilities(&self.schema)
             } else {
                 json!({})
             },
@@ -574,7 +820,19 @@ impl Entry {
             "readOnly": self.read_only,
             "destructive": self.destructive,
             "revisionRequirements": self.revision_requirements(),
+            "permissionRequirements": {
+                "projectAccess": if self.read_only { "read_only" } else { "write" },
+                "liveEditGrantRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"live"),
+                "headlessAuthorizedRootsRequiredForMutation": !self.read_only && self.policy.direct_modes.contains(&"headless"),
+                "targetTrackVisibility": if !self.read_only && !self.policy.target_types.is_empty() { "visible_and_unlocked_required" } else { "not_applicable_or_operation_specific" }
+            },
+            "parameters": self.parameter_contract()["parameters"],
             "batchActions": if self.name == "batch_edit" { BATCH_ACTIONS } else { NO_BATCH },
+            "batchOperationCapabilities": if self.name == "batch_edit" {
+                collect_batch_operation_capabilities(&self.schema)
+            } else {
+                json!({})
+            },
             "acceptedModes": self.accepted_modes(),
             "previewSupport": self.policy.preview_support,
             "exportSupport": self.policy.export_support,
@@ -614,7 +872,7 @@ fn compact_rule(rule: &Value, depth: usize) -> Value {
             result.insert(key.to_owned(), value.clone());
         }
     }
-    if depth < 2 {
+    if depth < 4 {
         if let Some(properties) = rule.get("properties").and_then(Value::as_object) {
             let nested = properties
                 .iter()
@@ -742,6 +1000,8 @@ impl Registry {
             "availableToolCount": available.len(),
             "availableTools": available,
             "batchActions": supported_batch_actions(mode),
+            "batchActionCount": supported_batch_actions(mode).len(),
+            "batchActionRegistryVersion": 1,
             "catalogueFamilies": catalogue_families_for_mode(mode),
             "gpu": {
                 "compatibility": "preset_and_renderer_feature_specific",
@@ -831,18 +1091,40 @@ pub fn catalogue_families_for_mode(mode: &str) -> Vec<&'static str> {
 }
 
 pub fn catalogue_family_report(mode: &str, family: &str) -> Value {
-    let profile_based = matches!(
-        family,
-        "animation" | "canvas" | "transition" | "effect" | "particle" | "caption" | "adjustment"
-    );
+    let (preview, export, gpu) = match family {
+        "animation" | "canvas" | "transition" | "effect" | "particle" | "adjustment" => (
+            "catalogue_metadata_only", "native_project_export_pipeline_after_apply", "per_entry_gpu_profile_not_verified"
+        ),
+        "caption" => (
+            "catalogue_metadata_only", "native_caption_or_gpu_caption_export_path_after_apply", "per_entry_caption_profile_not_verified"
+        ),
+        "overlay" => (
+            "catalogue_metadata_only", "native_project_export_pipeline_after_overlay_add", "overlay_layer_renderer_path_not_verified"
+        ),
+        "overlay-asset" => (
+            "asset_metadata_only_preview_after_prepare_and_import", "asset_only_until_imported_into_a_project", "per_asset_export_profile_not_verified"
+        ),
+        "typography" | "font" | "text-position" | "text-motion" | "text-highlight" | "text-hierarchy" | "text-decoration" | "text-backdrop" => (
+            "catalogue_metadata_only_preview_after_text_add", "native_project_export_pipeline_after_text_add", "native_text_renderer_path_not_verified"
+        ),
+        "sfx" => (
+            "local_audio_asset_inspection_only", "local_audio_asset_only_not_project_render", "not_applicable"
+        ),
+        "editing-template" | "project-style" => (
+            "template_metadata_only_preview_after_apply", "native_project_export_pipeline_after_apply", "renderer_feature_dependent_not_verified"
+        ),
+        _ => ("unsupported_family", "not_applicable", "not_applicable")
+    };
+    let supported = supports_catalogue_family(mode, family);
+    let gpu_verification = if gpu == "not_applicable" { "not_applicable" } else { "not_verified" };
     json!({
         "family": family,
-        "supported": supports_catalogue_family(mode, family),
-        "supportedModes": LIVE_HEADLESS,
-        "previewSupport": "catalogue_metadata_only",
-        "exportSupport": "not_applicable",
-        "gpuCompatibility": if profile_based { "per_entry_gpu_profile" } else { "not_applicable" },
-        "gpuVerification": if profile_based { "not_verified" } else { "not_applicable" },
+        "supported": supported,
+        "supportedModes": if supported { LIVE_HEADLESS } else { NO_BATCH },
+        "previewSupport": preview,
+        "exportSupport": export,
+        "gpuCompatibility": gpu,
+        "gpuVerification": gpu_verification,
         "gpuVerified": false
     })
 }
@@ -937,4 +1219,62 @@ mod tests {
         assert_eq!(intensity["minimum"], 0);
         assert_eq!(intensity["maximum"], 1);
     }
+
+    #[test]
+    fn every_batch_action_has_a_target_and_execution_policy() {
+        for action in BATCH_ACTIONS {
+            let policy = operation_policy(action).unwrap_or_else(|| panic!("missing batch policy for {action}"));
+            assert!(policy.target_types.iter().all(|kind| matches!(*kind, "image" | "video" | "text" | "audio" | "shape" | "compound")));
+        }
+    }
+
+    #[test]
+    fn batch_operation_capabilities_match_the_exposed_schema_and_runtime_allowlist() {
+        let schema = crate::production::schema("batch_edit");
+        let capabilities = collect_batch_operation_capabilities(&schema);
+        let found: HashSet<&str> = capabilities.as_object().unwrap().keys().map(String::as_str).collect();
+        let expected: HashSet<&str> = BATCH_ACTIONS.iter().copied().collect();
+        assert_eq!(found, expected);
+        assert!(capabilities["bulk_adjustment"]["executionConstraints"].as_array().unwrap()
+            .iter().any(|constraint| constraint.as_str().is_some_and(|text| text.contains("mode=canvas"))));
+        assert_eq!(capabilities["bulk_canvas"]["targetTypes"], json!(["image", "video"]));
+        assert_eq!(capabilities["sfx_add"]["targetTypes"], json!(["audio"]));
+    }
+
+    #[test]
+    fn target_type_reporting_uses_only_supported_clip_kinds() {
+        let valid: HashSet<&str> = ["image", "video", "text", "audio", "shape", "compound"].into_iter().collect();
+        for entry in &registry().entries {
+            assert!(entry.policy.target_types.iter().all(|kind| valid.contains(kind)),
+                "{} reports a non-clip target type", entry.name);
+        }
+    }
+
+    #[test]
+    fn batch_edit_is_not_advertised_in_window_mode() {
+        assert!(!registry().entry("batch_edit").unwrap().supported_directly("window"));
+        assert!(mode_refusal("batch_edit", "window").is_some());
+    }
+
+    #[test]
+    fn revision_conditions_distinguish_headless_and_live_batch_requirements() {
+        let requirements = registry().entry("batch_edit").unwrap().revision_requirements();
+        assert!(requirements["conditions"]["expectedRevision"]["headless"].as_str().unwrap().contains("every"));
+        assert!(requirements["conditions"]["expectedCandidateRevision"]["headless"].as_str().unwrap().contains("every commit"));
+        let caption = registry().entry("caption_configure").unwrap().revision_requirements();
+        assert!(caption["conditions"]["expectedRevision"]["headless"].as_str().unwrap().contains("Required"));
+    }
+
+    #[test]
+    fn catalogue_family_contracts_are_defined_for_every_advertised_family() {
+        for family in CATALOGUE_FAMILIES {
+            let report = catalogue_family_report("live", family);
+            assert_eq!(report["supported"], true, "missing Live family {family}");
+            assert_ne!(report["previewSupport"], "unsupported_family");
+            assert_eq!(report["gpuVerified"], false);
+            let headless = catalogue_family_report("headless", family);
+            assert_eq!(headless["supported"], true, "missing Headless family {family}");
+        }
+    }
+
 }
