@@ -71,23 +71,25 @@ pub const CATALOGUE_FAMILIES: &[&str] = &[
     "project-style",
 ];
 
-const PROJECT: &[&str] = &["project"];
-const PROJECT_COMPOUND: &[&str] = &["project", "compound"];
-const PRESET: &[&str] = &["preset", "asset"];
-const EDITOR: &[&str] = &["editor"];
-const CONTRACT: &[&str] = &["contract"];
-const ASSET: &[&str] = &["asset"];
+const NO_TARGETS: &[&str] = &[];
+const PROJECT: &[&str] = NO_TARGETS;
+const PROJECT_COMPOUND: &[&str] = &["compound"];
+const PRESET: &[&str] = NO_TARGETS;
+const EDITOR: &[&str] = NO_TARGETS;
+const CONTRACT: &[&str] = NO_TARGETS;
+const ASSET: &[&str] = NO_TARGETS;
 const IMAGE: &[&str] = &["image"];
 const IMAGE_VIDEO: &[&str] = &["image", "video"];
 const VISUAL_COMPOUND: &[&str] = &["image", "video", "compound"];
 const VISUAL_TYPES: &[&str] = &["image", "video", "text", "shape"];
 const AUDIO_TEXT: &[&str] = &["audio", "text"];
 const AUDIO_VIDEO: &[&str] = &["audio", "video"];
-const AUDIO_ASSET: &[&str] = &["audio", "asset"];
+const AUDIO_VISUAL: &[&str] = &["audio", "image", "video"];
+const AUDIO_ASSET: &[&str] = NO_TARGETS;
 const TEXT_VISUAL: &[&str] = &["text", "image", "video"];
 const OVERLAY_TYPES: &[&str] = &["image", "video", "text", "shape", "compound"];
 const ALL_CLIP_TYPES: &[&str] = &["image", "video", "text", "audio", "shape", "compound"];
-const PROJECT_MEDIA: &[&str] = &["project", "audio", "video"];
+const PROJECT_MEDIA: &[&str] = NO_TARGETS;
 
 #[derive(Clone, Copy)]
 struct Policy {
@@ -117,26 +119,59 @@ macro_rules! policy {
 fn policy(name: &str) -> Option<Policy> {
     Some(match name {
         "preset_catalogue" => policy!(
-            LIVE_HEADLESS, NO_BATCH, PRESET,
-            "Discover only the catalogue families listed in this contract; target eligibility remains operation-specific.",
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            "Read-only catalogue query. A selected family/collection identifies library rows, not timeline clip targets.",
             "catalogue_metadata_only",
-            "not_applicable",
-            "per_preset_gpu_profile"
+            "not_applicable_until_asset_or_preset_is_applied",
+            "per_family_and_entry_profile"
         ),
         "gpu_zip_prepare" | "gpu_zip_status" | "gpu_zip_cancel" => policy!(
-            HEADLESS_ONLY, NO_BATCH, PROJECT,
+            HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
             "Project package and offline GPU-preflight state; this is not a render operation.",
             "offline_package_preflight_only",
             "offline_gpu_package_not_render",
             "preflight_only_not_render_verification"
         ),
-        "narration_sections" | "narration_transcribe" | "narration_status"
-        | "narration_read" | "narration_normalization_preview" | "narration_import"
-        | "narration_export" | "narration_cancel" => policy!(
+        "narration_sections" => policy!(
             LIVE_HEADLESS, NO_BATCH, AUDIO_TEXT,
-            "Explicit narration source clip and its transcript/caption data; no implicit audio target selection.",
-            "transcript_or_job_state_only",
-            "local_narration_json_only",
+            "Scans explicit project narration sources and may create native text captions; supporting media, intro and music are excluded.",
+            "preview_frame_after_caption_generation",
+            "native_project_export_pipeline_after_caption_generation",
+            "native_caption_renderer_path_not_verified"
+        ),
+        "narration_transcribe" => policy!(
+            LIVE_HEADLESS, NO_BATCH, AUDIO_TEXT,
+            "One exact sourceClipId; applyCaptions controls native text creation and confirmUpload authorizes any missing-source cloud upload.",
+            "preview_frame_only_when_captions_are_applied",
+            "local_transcript_json_and_native_project_export_when_captions_are_applied",
+            "native_caption_renderer_path_not_verified"
+        ),
+        "narration_status" | "narration_cancel" => policy!(
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            "Current narration job state only; no clip target is edited.",
+            "not_applicable",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "narration_read" | "narration_normalization_preview" => policy!(
+            LIVE_HEADLESS, NO_BATCH, &["audio"],
+            "One exact narration sourceClipId and its validated local transcript; normalization preview is in-memory only.",
+            "transcript_data_only_no_video_preview",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "narration_import" => policy!(
+            LIVE_HEADLESS, NO_BATCH, AUDIO_TEXT,
+            "One exact narration sourceClipId; optional applyCaptions creates editable text captions. Original JSON is not rewritten.",
+            "preview_frame_after_caption_import_when_applied",
+            "native_project_export_pipeline_when_captions_are_applied",
+            "native_caption_renderer_path_not_verified"
+        ),
+        "narration_export" => policy!(
+            LIVE_HEADLESS, NO_BATCH, &["audio"],
+            "Exports the validated transcript for the exact narration source to a new local JSON file.",
+            "not_applicable",
+            "local_narration_json_export_only",
             "not_applicable"
         ),
         "project_summary" => policy!(
@@ -154,22 +189,22 @@ fn policy(name: &str) -> Option<Policy> {
             "not_applicable"
         ),
         "editing_capabilities" => policy!(
-            PROJECT_READ, NO_BATCH, CONTRACT,
+            PROJECT_READ, NO_BATCH, NO_TARGETS,
             "Reports the registered tool contract for the connected backend mode.",
             "contract_metadata_only",
             "not_applicable",
             "not_applicable"
         ),
         "editor_readiness" => policy!(
-            LIVE_HEADLESS, NO_BATCH, EDITOR,
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
             "Live reports GUI-thread readiness; Headless reports that GUI readiness is unsupported.",
             "gui_state_snapshot_only",
             "not_applicable",
             "not_applicable"
         ),
         "editing_quality" => policy!(
-            PROJECT_READ, NO_BATCH, PROJECT,
-            "Structural timeline findings only; no perceptual, face, audio-content or GPU analysis.",
+            PROJECT_READ, NO_BATCH, ALL_CLIP_TYPES,
+            "Project-wide structural timeline findings across picture, audio, text, shape and compound data; no perceptual or GPU analysis.",
             "structural_inspection_only",
             "not_applicable",
             "not_applicable"
@@ -182,8 +217,8 @@ fn policy(name: &str) -> Option<Policy> {
             "not_applicable"
         ),
         "narration_sync_plan" => policy!(
-            LIVE_HEADLESS, NO_BATCH, AUDIO_VIDEO,
-            "Read-only plan from verified narration cues and explicit visual/SFX scopes.",
+            LIVE_HEADLESS, NO_BATCH, AUDIO_VISUAL,
+            "Read-only plan from verified narration audio cues and explicit image/video/SFX scopes.",
             "plan_only_use_preview_frame_after_apply",
             "not_applicable",
             "per_operation_profile_not_verified"
@@ -196,25 +231,25 @@ fn policy(name: &str) -> Option<Policy> {
             "per_operation_profile_not_verified"
         ),
         "timeline_validate" => policy!(
-            PROJECT_READ, NO_BATCH, PROJECT,
-            "Structural validation of the selected project timeline.",
+            PROJECT_READ, NO_BATCH, ALL_CLIP_TYPES,
+            "Project-wide structural validation of picture, audio, text, shape and compound timeline data.",
             "structural_inspection_only",
             "not_applicable",
             "not_applicable"
         ),
         "batch_edit" => policy!(
             LIVE_HEADLESS, NO_BATCH, ALL_CLIP_TYPES,
-            "Explicit scoped operations only. Each operation has its own target-kind and compound-boundary rules.",
+            "Explicit scoped operations only. Per-operation target types, settings, units and compound rules are reported in batchOperationCapabilities.",
             "preview_frame_or_preview_frames_after_commit",
-            "native_project_export_pipeline",
+            "native_project_export_pipeline_operation_dependent",
             "operation_and_preset_specific_not_verified"
         ),
         "smart_template_library" => policy!(
-            LIVE_HEADLESS, NO_BATCH, PROJECT,
-            "Persistent template library; project edits require the declared revision and explicit confirmation.",
-            "template_metadata_only",
-            "not_applicable",
-            "not_applicable"
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            "Persistent template library; style_apply changes compatible project settings, not selected clip IDs. Mutations require the declared revision and confirmation.",
+            "preview_frame_after_style_apply_only",
+            "native_project_export_pipeline_after_style_apply",
+            "renderer_feature_dependent_not_verified"
         ),
         "caption_preset_library" => policy!(
             LIVE_HEADLESS, NO_BATCH, &["text"],
@@ -224,11 +259,11 @@ fn policy(name: &str) -> Option<Policy> {
             "caption_preset_profile_not_verified"
         ),
         "overlay_preset_library" => policy!(
-            LIVE_HEADLESS, NO_BATCH, OVERLAY_TYPES,
-            "Explicit native overlay group or authored text composition; does not flatten the composition.",
-            "preview_frame_after_apply",
-            "native_project_export_pipeline",
-            "overlay_renderer_path_not_certified"
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            "Shared overlay preset/tag/collection library operations only; the tool does not edit the timeline or apply an overlay.",
+            "not_applicable_library_only",
+            "not_applicable_library_only",
+            "not_applicable_until_a_saved_overlay_is_applied"
         ),
         "overlay_gradient_edit" => policy!(
             LIVE_HEADLESS, NO_BATCH, IMAGE,
@@ -238,81 +273,143 @@ fn policy(name: &str) -> Option<Policy> {
             "not_applicable"
         ),
         "overlay_asset_prepare" => policy!(
-            LIVE_HEADLESS, NO_BATCH, ASSET,
-            "Prepares a local project asset; it does not insert the asset into the timeline.",
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            "Prepares a local project/shared-library asset; it does not insert the asset into the timeline.",
             "asset_preview_after_media_import",
-            "not_applicable",
-            "not_applicable"
+            "not_applicable_until_imported_into_a_project",
+            "per_asset_export_profile_not_verified"
         ),
         "sfx_library" => policy!(
-            LIVE_HEADLESS, NO_BATCH, AUDIO_ASSET,
-            "Local SFX library asset/favourite operations; timeline placement is a separate batch_edit operation.",
-            "audio_asset_inspection_only",
-            "local_audio_asset_only",
+            LIVE_HEADLESS, NO_BATCH, NO_TARGETS,
+            "Prepares a local SFX library asset or changes its favourite flag; timeline placement is a separate batch_edit operation.",
+            "local_audio_asset_inspection_only",
+            "local_audio_asset_only_not_project_render",
             "not_applicable"
         ),
         "bulk_animation" => policy!(
             LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
             "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; picture targets and compound scopes remain explicit.",
             "preview_frame_after_apply",
-            "native_project_export_pipeline",
+            "native_project_export_pipeline_renderer_profile_dependent",
             "animation_preset_profile_not_verified"
         ),
         "bulk_transition" => policy!(
             LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
             "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; incoming-cut and parent-boundary rules apply.",
             "preview_frame_after_apply",
-            "native_project_export_pipeline",
+            "native_project_export_pipeline_renderer_profile_dependent",
             "transition_preset_profile_not_verified"
         ),
         "bulk_effects" => policy!(
             LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
             "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; authored effect keys and unsupported parameters remain protected.",
             "preview_frame_after_apply",
-            "native_project_export_pipeline",
+            "native_project_export_pipeline_renderer_profile_dependent",
             "effect_preset_profile_not_verified"
         ),
         "bulk_adjustment" => policy!(
             LIVE_ONLY, LIVE_HEADLESS, VISUAL_COMPOUND,
             "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; fit/fill and media-dimension guards apply.",
             "preview_frame_after_apply",
-            "native_project_export_pipeline",
+            "native_project_export_pipeline_renderer_feature_dependent",
             "renderer_feature_profile_not_verified"
         ),
         "bulk_canvas" => policy!(
             LIVE_ONLY, LIVE_HEADLESS, IMAGE_VIDEO,
             "Direct calls are Live-only. Headless supports this action only inside batch_edit.operations; adaptive Canvas and authored-conflict restrictions still apply.",
             "preview_frame_after_apply",
-            "native_project_export_pipeline",
+            "native_project_export_pipeline_canvas_profile_dependent",
             "canvas_preset_profile_not_verified"
         ),
         "caption_configure" => policy!(
             LIVE_HEADLESS, NO_BATCH, &["text"],
-            "Explicit caption IDs/configuration; Headless requires the current expectedRevision.",
-            "preview_frame_after_apply",
-            "native_project_export_pipeline",
-            "caption_preset_profile_not_verified"
+            "Explicit caption IDs/configuration; Headless requires the current expectedRevision; no GPU render is started.",
+            "preview_frame_after_configuration",
+            "gpu_caption_configuration_only_no_export_started",
+            "cuda_caption_worker_profile_not_verified"
         ),
-        "project_home_list" | "project_home_open" | "project_home_create" => policy!(
-            LIVE_ONLY, NO_BATCH, PROJECT,
-            "Live GUI Home workflow; project cards and configured creation location only.",
+        "project_home_list" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Read-only Home project-card inventory and configured creation location.",
             "not_applicable",
-            "project_creation_or_open_not_render",
+            "not_applicable",
             "not_applicable"
         ),
-        "c_builder_headless_inspect" | "c_builder_headless_generate" => policy!(
-            HEADLESS_ONLY, NO_BATCH, PROJECT_MEDIA,
-            "Shared-folder C Builder workflow in desktop Headless mode; generated project creation is not a video render.",
-            "native_plan_or_project_status_only",
-            "generated_project_not_render",
+        "project_home_open" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Opens one exact Home project card after user approval; refuses while another project is open.",
+            "not_applicable",
+            "opens_existing_project_no_render",
             "not_applicable"
         ),
-        "c_builder_status" | "c_builder_plan" | "c_builder_preview" | "c_builder_execute"
-        | "c_builder_cancel" | "c_builder_retry_used" | "c_builder_open_generated" => policy!(
-            LIVE_ONLY, NO_BATCH, PROJECT_MEDIA,
-            "Live C Builder Home workflow; requires the appropriate Home state and revision/confirmation for mutations.",
+        "project_home_create" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Creates and opens a new project in the configured Home folder; never overwrites.",
+            "not_applicable",
+            "creates_native_project_no_render",
+            "not_applicable"
+        ),
+        "c_builder_headless_inspect" => policy!(
+            HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
+            "Read-only inspection of authorized shared folders, source media, transcripts and project instructions.",
+            "inventory_and_plan_inputs_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "c_builder_headless_generate" => policy!(
+            HEADLESS_ONLY, NO_BATCH, NO_TARGETS,
+            "Creates a generated native project from the inspected folder inputs and journals source archival; this is not a video render.",
+            "native_project_plan_preview_not_rendered_frame",
+            "generated_project_not_video_render",
+            "not_applicable"
+        ),
+        "c_builder_status" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Reads the active Live C Builder Home job state.",
+            "job_state_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "c_builder_plan" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Builds a native shot plan from the current C Builder Home inputs without executing it.",
+            "native_shot_plan_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "c_builder_preview" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Previews or rerolls a native shot plan; this is not a rendered video frame.",
             "native_shot_plan_preview_not_rendered_frame",
-            "generated_project_not_render",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "c_builder_execute" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Executes the approved C Builder plan and creates a generated native project.",
+            "native_project_created_no_rendered_preview",
+            "generated_project_not_video_render",
+            "not_applicable"
+        ),
+        "c_builder_cancel" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Cancels the active C Builder Home job.",
+            "job_state_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "c_builder_retry_used" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Retries the approved source-file archival transaction.",
+            "file_operation_status_only",
+            "not_applicable",
+            "not_applicable"
+        ),
+        "c_builder_open_generated" => policy!(
+            LIVE_ONLY, NO_BATCH, NO_TARGETS,
+            "Opens the last generated project after explicit user approval.",
+            "not_applicable",
+            "opens_generated_project_no_render",
             "not_applicable"
         ),
         "compositing_inspect" => policy!(
