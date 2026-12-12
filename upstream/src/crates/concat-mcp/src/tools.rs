@@ -504,7 +504,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "compositing_inspect",
             title: "Inspect compositing stack",
-            description: "Read-only inspection of one selected visual clip at a timeline instant or bounded time range, with optional output-section selection: reports clip opacity after keyframes, blend mode, crop, mask, incoming transition, overlapping visible layers below and above it, and a reversible track-isolation plan. Alpha-channel availability is reported as unknown because the project model has no decoded alpha probe field; filenames and extensions are never used as proof. Use preview_frame for the actual composited pixels.",
+            description: "Read-only inspection of one selected visual clip at a timeline instant or bounded time range, with optional output-section selection: reports clip opacity after keyframes, blend mode, crop, mask, incoming transition, overlapping visible layers below and above it, and a revision-bound reversible track-isolation plan. Layer results are capped at 32 by default (up to 128 with maxLayers). Alpha-channel availability is reported as unknown because the project model has no decoded alpha probe field; filenames and extensions are never used as proof. Use preview_frame for the actual composited pixels.",
             read_only: true,
             destructive: false,
             idempotent: true,
