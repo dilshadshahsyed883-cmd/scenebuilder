@@ -797,26 +797,20 @@ pub fn schema(name:&str)->Value{
             for choice in &mut choices {
                 if let Some(fields) = choice["properties"].as_object_mut() {
                     fields.insert("operationId".into(),json!({"type":"string","minLength":1,"maxLength":128,
-                        "description":"Required stable per-operation idempotency key. Reuse the same ID and payload across retries/resume to skip an already committed operation; use a new ID for an intentional repeat."}));
-                }
-                if !choice["required"].is_array() { choice["required"] = json!([]); }
-                let required = choice["required"].as_array_mut().expect("operation required list");
-                if !required.iter().any(|value| value.as_str() == Some("operationId")) {
-                    required.push(json!("operationId"));
+                        "description":"Optional stable per-operation idempotency key. When omitted, a deterministic ID is generated from project path, expectedRevision, operation payload and position for safe retries of the same request. Supply an explicit ID to resume the same operation across batches/revisions; use a new ID for an intentional repeat."}));
                 }
             }
             props["batchId"]=json!({"type":"string","minLength":1,"maxLength":128,
-                "description":"Required stable caller-supplied batch idempotency key. Reuse the same ID and payload to replay the prior commit receipt; use a new ID for an intentional repeat. Receipts remain available while the Live editor process stays open."});
+                "description":"Optional stable caller-supplied batch idempotency key. When omitted, a deterministic ID is generated from project path, expectedRevision and batch payload. Reuse the same ID and payload to replay the prior commit receipt; use a new ID for an intentional repeat. Receipts remain available while the Live editor process stays open."});
             props["minimumFontSizePx"]=json!({"type":"number","minimum":6,"maximum":16384,"unit":"pixels",
                 "description":"Optional batch-wide guard for authored Text clips, resolved using active timeline height; baked footage text is excluded."});
             props["operations"]=json!({"type":"array","minItems":1,"maxItems":MAX_BATCH_OPERATIONS,"items":{"oneOf":choices}});
             props["requireAll"]=json!({"type":"boolean","description":"Require every resolved target to change."});
-            props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing. Every batch requires expectedRevision, batchId and an operationId on each operation. Headless commits require a successful dry-run and its candidate revision; Live parent/scoped and GPU-preflight commits also require candidate binding."});
+            props["dryRun"]=json!({"type":"boolean","description":"Stage and validate native operations, then restore the project and undo history without committing. Every batch requires expectedRevision; batchId and per-operation operationId are optional and are generated deterministically when omitted. Supply explicit operationId values when resuming operations across batches/revisions. Headless commits require a successful dry-run and its candidate revision; Live parent/scoped and GPU-preflight commits also require candidate binding."});
             props["includeCandidate"]=json!({"type":"boolean","description":"Dry-run only, explicitly return staged project manifest (up to 64 MiB; contains project data) for worker preflight."});
             props["requireGpuPreflight"]=json!({"type":"boolean","description":"Commit only after local pinned worker manifest validation. Requires both revisions."});
             props["expectedCandidateRevision"]=json!({"type":"string","description":"Headless commits require the candidate revision from a successful dry-run. Live compound parent/scoped and GPU-preflight-gated commits also require it."});
             required.push("operations");
-            required.push("batchId");
             required.push("expectedRevision");
         }
         "caption_configure"=>{props["presetId"]=json!({"type":"string"});required.push("presetId");
@@ -857,7 +851,7 @@ pub fn schema(name:&str)->Value{
     }
     if !read_only(name){
         let description = match name {
-            "batch_edit" => "Required for every Live and Headless dry-run and commit; rejects stale project state. Every batch also requires stable batchId and operationId values for idempotent retry/resume.",
+            "batch_edit" => "Required for every Live and Headless dry-run and commit; rejects stale project state. Optional batchId and operationId values are deterministic when omitted, enabling safe retries of the same revision-bound request; explicit operationId values support cross-batch resume.",
             "caption_configure" => "Required for every Headless caption configuration mutation; optional in Live, where a supplied value must match the current project revision.",
             _ => "Reject stale revision."
         };
@@ -2334,23 +2328,18 @@ mod tests{
         let check=|mut value: Value|{
             if let Some(fields)=value.as_object_mut(){
                 fields.entry("expectedRevision").or_insert(json!("fixture-revision"));
-                fields.entry("batchId").or_insert(json!("fixture-batch"));
-                if let Some(operations)=fields.get_mut("operations").and_then(Value::as_array_mut){
-                    for (index,operation) in operations.iter_mut().enumerate(){
-                        if let Some(operation_fields)=operation.as_object_mut(){
-                            operation_fields.entry("operationId").or_insert(json!(format!("operation-{}",index+1)));
-                        }
-                    }
-                }
             }
             check_raw(value)
         };
         let base_operation=json!({"action":"bulk_canvas","target":{"kind":"image"},"mode":"apply","presetNumber":1});
-        assert!(check_raw(json!({"path":"/p","expectedRevision":"r","batchId":"b","operations":[base_operation.clone()]})).is_err());
-        let mut operation_with_id=base_operation.clone();
-        operation_with_id["operationId"]=json!("op-1");
-        assert!(check_raw(json!({"path":"/p","expectedRevision":"r","operations":[operation_with_id.clone()]})).is_err());
-        assert!(check_raw(json!({"path":"/p","batchId":"b","operations":[operation_with_id]})).is_err());
+        assert!(check_raw(json!({"path":"/p","expectedRevision":"r","operations":[base_operation.clone()]})).is_ok());
+        assert!(check_raw(json!({"path":"/p","expectedRevision":"r","batchId":"","operations":[base_operation.clone()]})).is_err());
+        let mut operation_with_empty_id=base_operation.clone();
+        operation_with_empty_id["operationId"]=json!("");
+        assert!(check_raw(json!({"path":"/p","expectedRevision":"r","operations":[operation_with_empty_id]})).is_err());
+        let mut operation_with_wrong_type=base_operation.clone();
+        operation_with_wrong_type["operationId"]=json!(7);
+        assert!(check_raw(json!({"path":"/p","expectedRevision":"r","operations":[operation_with_wrong_type]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_canvas","target":{"kind":"image"},"mode":"apply","presetNumber":1,"settings":{"background":"color","backgroundColor":"#123456","pictureSize":90}}]})).is_ok());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_canvas","target":{"kind":"image"},"mode":"apply","presetNumber":1,"settings":{"adaptivePalette":["#000000","#ffffff"]}}]})).is_err());
         assert!(check(json!({"path":"/p","operations":[{"action":"bulk_adjustment","target":{"kind":"image"},"mode":"set","settings":{"scale":1.2}},{"action":"bulk_adjustment","target":{"kind":"video"},"mode":"fit"}]})).is_ok());
