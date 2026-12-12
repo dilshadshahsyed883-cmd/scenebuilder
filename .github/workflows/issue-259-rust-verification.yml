@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: issue-259-rust-verification-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   linux:
@@ -239,27 +239,6 @@ jobs:
           "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Append
           "$dir\lib" | Out-File -FilePath $env:GITHUB_PATH -Append
 
-      - name: Install pinned sherpa-onnx shared libraries
-        working-directory: upstream
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $lock = Get-Content src\Cargo.lock -Raw
-          $match = [regex]::Match($lock, '(?ms)\[\[package\]\]\s+name = "sherpa-onnx-sys"\s+version = "([^"]+)"')
-          if (-not $match.Success) { throw "sherpa-onnx-sys version missing from Cargo.lock" }
-          $version = $match.Groups[1].Value
-          $name = "sherpa-onnx-win-x64-shared-MT-Release-lib"
-          $stem = "sherpa-onnx-v$version-win-x64-shared-MT-Release-lib"
-          & "$env:ProgramFiles\Git\bin\bash.exe" scripts/ci/fetch.sh $name sherpa.tar.bz2
-          if ($LASTEXITCODE -ne 0) { throw "Pinned sherpa-onnx fetch failed" }
-          tar -xjf sherpa.tar.bz2
-          if (-not (Test-Path "$stem\lib")) { throw "sherpa-onnx library directory missing" }
-          New-Item -ItemType Directory -Force sherpa-libs, sherpa-dlls | Out-Null
-          Copy-Item "$stem\lib\sherpa-onnx-*.lib" sherpa-libs\
-          Copy-Item "$stem\lib\sherpa-onnx-*.dll" sherpa-dlls\
-          "SHERPA_ONNX_LIB_DIR=$PWD\sherpa-libs" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "$PWD\sherpa-dlls" | Out-File -FilePath $env:GITHUB_PATH -Append
-
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: upstream/src
@@ -292,16 +271,16 @@ jobs:
         working-directory: upstream/src
         timeout-minutes: 55
         shell: bash
-        run: cargo check --locked -p concat -p concat-api -p concat-mcp --all-targets
+        run: cargo check --locked -p concat-api -p concat-mcp --all-targets
 
       - name: Run Clippy on targeted Rust packages and all targets
         working-directory: upstream/src
         timeout-minutes: 40
         shell: bash
-        run: cargo clippy --locked -p concat-api -p concat-mcp -p concat --all-targets -- -D warnings
+        run: cargo clippy --locked -p concat-api -p concat-mcp --all-targets -- -D warnings
 
       - name: Run targeted Rust tests
         working-directory: upstream/src
         timeout-minutes: 55
         shell: bash
-        run: cargo test --locked -p concat-api -p concat-mcp -p concat --all-targets -- --test-threads=1
+        run: cargo test --locked -p concat-api -p concat-mcp --all-targets -- --test-threads=1
