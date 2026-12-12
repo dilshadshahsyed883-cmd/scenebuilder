@@ -2040,3 +2040,54 @@ mod framing_plan_tests {
             "canvasWidth":1080,"canvasHeight":1920,"framing":"fill"})).is_err());
     }
 }
+
+#[cfg(test)]
+mod compositing_inspect_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn inspection_reports_keyed_opacity_blend_and_underlying_visible_layers() {
+        let mut project=concat_project::model::Project::new();
+        let mut base=concat_project::model::Clip::blank(
+            "base","T1",concat_project::model::ClipKind::Video,"base layer",0.0,5.0);
+        base.media_id="missing-base-media".into();
+        base.opacity=0.4;
+        let mut overlay=concat_project::model::Clip::blank(
+            "overlay","T2",concat_project::model::ClipKind::Video,"overlay",0.0,5.0);
+        overlay.media_id="missing-overlay-media".into();
+        overlay.opacity=0.6;
+        overlay.blend="screen".into();
+        overlay.mask=Some(concat_project::model::ClipMask::of(
+            concat_project::model::MaskShape::Circle));
+        overlay.transition_in=Some(concat_project::model::Transition {
+            id:"cross-fade".into(),duration:1.0,intensity:None,params:Default::default()
+        });
+        project.active_mut().clips.push(Arc::new(base));
+        project.active_mut().clips.push(Arc::new(overlay));
+        let view=json!({"project":serde_json::to_value(&project).unwrap()});
+        let result=compositing_inspect(&view,&json!({"clipId":"overlay","time":2.5})).unwrap();
+
+        assert_eq!(result["targetVisible"],true);
+        assert_eq!(result["target"]["effectiveOpacityAtTime"],0.6);
+        assert_eq!(result["target"]["blendMode"],"screen");
+        assert_eq!(result["target"]["alphaAvailability"]["status"],"missing_media_reference");
+        assert_eq!(result["target"]["mask"]["shape"],"circle");
+        assert_eq!(result["transitionIn"]["id"],"cross-fade");
+        assert_eq!(result["underlyingVisibleLayers"][0]["clipId"],"base");
+        assert_eq!(result["underlyingVisibleLayers"][0]["effectiveOpacityAtTime"],0.4);
+        assert_eq!(result["multipleVisibleContributors"],true);
+        assert_eq!(result["isolationPlan"]["temporaryTrackVisibility"][1]["visible"],true);
+        assert_eq!(result["isolationPlan"]["restoreTrackVisibility"][0]["visible"],true);
+    }
+
+    #[test]
+    fn inspection_rejects_times_outside_the_selected_clip() {
+        let mut project=concat_project::model::Project::new();
+        let clip=concat_project::model::Clip::blank(
+            "c1","T1",concat_project::model::ClipKind::Video,"clip",0.0,2.0);
+        project.active_mut().clips.push(Arc::new(clip));
+        let view=json!({"project":serde_json::to_value(&project).unwrap()});
+        assert!(compositing_inspect(&view,&json!({"clipId":"c1","time":2.0})).is_err());
+    }
+}
