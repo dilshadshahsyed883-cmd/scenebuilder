@@ -1192,6 +1192,37 @@ mod tests {
     /// length as the file's duration; a JPEG is still a still. A GIF that
     /// runs for seconds is not.
     #[test]
+    fn media_summary_reports_file_size_and_omits_unavailable_size() {
+        let scratch = tempfile::tempdir().expect("temporary directory");
+        let source = scratch.path().join("sample.png");
+        let contents = b"exact media bytes";
+        std::fs::write(&source, contents).expect("writes sample");
+
+        let summary = MediaSummary::from(probed(
+            source.to_str().expect("UTF-8 path"),
+            None,
+        ));
+        assert_eq!(summary.byte_size, Some(contents.len() as u64));
+
+        let value = serde_json::to_value(&summary).expect("serializes media summary");
+        assert_eq!(value["byteSize"], contents.len() as u64);
+        assert!(value.get("byte_size").is_none(), "wire name is camelCase");
+
+        let missing = scratch.path().join("missing.png");
+        let summary = MediaSummary::from(probed(
+            missing.to_str().expect("UTF-8 path"),
+            None,
+        ));
+        assert_eq!(summary.byte_size, None);
+
+        let value = serde_json::to_value(&summary).expect("serializes missing size");
+        assert!(
+            value.get("byteSize").is_none(),
+            "unavailable size is omitted rather than fabricated"
+        );
+    }
+
+    #[test]
     fn a_picture_that_lasts_one_frame_is_a_still() {
         use concat_core::time::Rational;
         use concat_project::model::MediaKind;
