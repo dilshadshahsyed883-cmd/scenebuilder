@@ -1109,24 +1109,22 @@ fn mask(mut arguments: Value) -> Result<Request, ApiError> {
     if let Some(unknown) = fields.keys().next() {
         return Err(invalid(&format!("unknown field `{unknown}`")));
     }
-    let mut command=json!({"op":"setClipMask","clipId":clip,"mask":mask});
-    if let Some(value)=transition_behavior {command["transitionBehavior"]=value;}
-    if let Some(value)=entrance_start_at {command["entranceStartAt"]=value;}
-    if let Some(value)=entrance_end_at {command["entranceEndAt"]=value;}
+    let mut command_args=json!({"clipId":clip.clone(),"mask":mask.clone()});
+    if let Some(value)=transition_behavior.clone() {command_args["transitionBehavior"]=value;}
+    if let Some(value)=entrance_start_at {command_args["entranceStartAt"]=value;}
+    if let Some(value)=entrance_end_at {command_args["entranceEndAt"]=value;}
     if let Some(group) = compound {
         let group = group.as_str().filter(|id| !id.trim().is_empty())
             .ok_or_else(|| invalid("compoundGroupId must be a nonempty string"))?;
+        let mut command=command_args;
+        command["op"]=json!("setClipMask");
         edit("editCompoundChildren", json!({
             "path": path, "groupId": group, "lockedTracks": [],
             "command": command
         }))
     } else {
-        edit("setClipMask", json!({
-            "path":path,"clipId":clip,"mask":mask,
-            "transitionBehavior":transition_behavior,
-            "entranceStartAt":entrance_start_at,
-            "entranceEndAt":entrance_end_at
-        }))
+        command_args["path"]=path;
+        edit("setClipMask", command_args)
     }
 }
 
