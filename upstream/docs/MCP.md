@@ -66,7 +66,7 @@ Tools are named for what they do, and their argument schemas are generated from 
 | Reading | `timeline_read` (compact: lanes, clips in time order, media, ids), `project_get` (everything), `concat_version` |
 | Media | `media_probe`, `media_import` |
 
-For screenshot provenance, `media_import` accepts optional `provenance: { sourceUri, captureTime }`. These are caller-supplied claims and are preserved separately from importer-recorded facts. Imported stills expose `media.provenance.recorded` with the canonical original source path, original filename, import time (Unix milliseconds) and SHA-256 of the exact bytes. The source path is informational and is never used to resolve the project's media. Set `copyToProject: true` to keep the screenshot with the project after relocation; no source file is uploaded.
+For screenshot provenance, `media_import` accepts optional `provenance: { sourceUri, captureTime }`. These are caller-supplied claims and are preserved separately from importer-recorded facts. Imported stills expose `media.provenance.recorded` with the canonical original source path, original filename, import time (Unix milliseconds) and SHA-256 of the exact bytes. The source path is informational and is never used to resolve the project's media. Set `copyToProject: true` to keep the screenshot with the project after relocation; no source file is uploaded. The desktop Media Bin search also indexes the recorded and caller-supplied provenance fields.
 | Editing | `clip_add`, `clips_add_sequence`, `clip_trim`, `clips_split`, `clips_move`, `clips_remove`, `clip_update`, `clip_transform`, `clip_speed`, `clip_frame`, `track_add` |
 | Picture | `clip_mask`, `clip_stabilize`, `timeline_background` |
 | Titles and captions | `title_add`, `captions_add` |
