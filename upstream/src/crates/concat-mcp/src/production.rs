@@ -1871,7 +1871,7 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
         return Err(ApiError::new(ErrorCode::Refused,reason));
     }
     if let Some(kind)=args.pointer("/target/kind").and_then(Value::as_str) {
-        if let Some(reason)=crate::capabilities::batch_target_refusal(name,kind) {
+        if let Some(reason)=crate::capabilities::direct_target_refusal(name,kind) {
             return Err(ApiError::new(ErrorCode::Refused,reason));
         }
     }
