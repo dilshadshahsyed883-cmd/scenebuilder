@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Manual source-test planner. GitHub step results are the ledger, not run-level badges."""
 import argparse
+import ast
 from dataclasses import dataclass
 import json
 import os
@@ -70,15 +71,9 @@ planned_steps = {
 }
 GATES = [gate(k, PLANNED, "source-tests", "source-tests", v[0], v[1])
          for k, v in planned_steps.items()]
-for key, step in (
-    ("native_compile", "Check Concat application/library + Slint bindings (no EXE artifact)"),
-    ("native_mcp", "Run MCP production and transaction regressions (manual full native check)"),
-    ("native_builder", "Run native C Builder mixed-media and bulk editor regression tests"),
-    ("native_features", "Existing native feature libraries and MCP process integration"),
-    ("native_gui", "Existing editor feature and production regressions"),
-):
-    GATES.append(gate(key, NATIVE, "rust-and-slint-typecheck",
-        "Concat Rust + Slint library typecheck (no EXE)", step))
+for stage in ("compile", "mcp", "builder", "features", "gui"):
+    GATES.append(gate("native_" + stage, NATIVE, "native-test-matrix",
+        "Native verification", "Run isolated regression suite"))
 for key, step in (
     ("project", "Test project editing and persistence"),
     ("mcp", "Test live MCP opt-in and transport"),
@@ -209,7 +204,9 @@ def normalize_step(step):
 
 
 def signature(g, document, legacy=False):
-    job = document["jobs"][g.job_id]
+    job = document.get("jobs", {}).get(g.job_id)
+    if job is None:
+        return None
     steps = job["steps"]
     targets = list(g.steps)
     if legacy and g.key == "text":
@@ -229,7 +226,48 @@ def signature(g, document, legacy=False):
               (g.key == "worker" and s.get("name") in WORKER_PREREQS))]
     config = {k: job[k] for k in ("runs-on", "env", "container", "services",
               "defaults", "strategy") if k in job}
-    return (document.get("env"), document.get("defaults"), config, setup, selected)
+    result = (document.get("env"), document.get("defaults"), config, setup, selected)
+    if g.workflow == NATIVE:
+        cases = native_cases(g, document)
+        if not cases:
+            return None
+        result += (cases,)
+    return result
+
+
+def native_cases(g, document):
+    """Read literal matrix cases without executing workflow shell or Python."""
+    for step in document.get("jobs", {}).get("plan-native-tests", {}).get("steps", []):
+        command = step.get("run", "")
+        if "python3 - <<'PY'\n" not in command:
+            continue
+        source = command.split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "cases"
+                    for target in node.targets):
+                return [case for case in ast.literal_eval(node.value)
+                        if case["stage"] == g.key.removeprefix("native_")]
+    return []
+
+
+def native_evidence(g, document, jobs):
+    """A stage passes only when every case has successful execution evidence."""
+    expected = {"Native verification — " + case["name"]
+                for case in native_cases(g, document)}
+    matched = {name: job for job in jobs for name in expected
+               if job["name"] == name or job["name"].endswith(" / " + name)}
+    if not matched:
+        return []
+    active = any(job["status"] != "completed" for job in matched.values())
+    passed = set(matched) == expected and all(
+        job.get("conclusion") == "success" and all(
+            any(step["name"] == required and step.get("conclusion") == "success"
+                for step in job.get("steps", [])) for required in g.steps)
+        for job in matched.values())
+    return [{"name": g.job_name, "status": "in_progress" if active else "completed",
+             "steps": [{"name": step, "conclusion": "success" if passed else "failure"}
+                       for step in g.steps]}]
 
 
 class History:
@@ -309,7 +347,7 @@ class History:
             else:
                 continue
             jobs = self.get_jobs(run)
-            matching = [j for j in jobs if j["name"] == g.job_name or
+            matching = native_evidence(g, self.document(self.head, current_workflow), jobs) if g.workflow == NATIVE else [j for j in jobs if j["name"] == g.job_name or
                         (g.workflow == PLANNED and g.job_id == "source-tests"
                          and j["name"] == f"source-tests ({g.key})")]
             if not matching and run["status"] != "completed" and not jobs:

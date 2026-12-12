@@ -17,6 +17,34 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_native_matrix_requires_every_suite_and_successful_steps(self):
+        document = yaml.safe_load((ROOT / planner.WORKFLOWS / planner.NATIVE).read_text())
+        gate = next(g for g in planner.GATES if g.key == "native_mcp")
+        cases = planner.native_cases(gate, document)
+        self.assertGreater(len(cases), 1)
+        jobs = [{"name": "native / Native verification — " + case["name"],
+                 "status": "completed", "conclusion": "success",
+                 "steps": [{"name": gate.steps[0], "conclusion": "success"}]}
+                for case in cases]
+        self.assertEqual(planner.native_evidence(gate, document, jobs)[0]["steps"][0]["conclusion"], "success")
+        self.assertEqual(planner.native_evidence(gate, document, jobs[:-1])[0]["steps"][0]["conclusion"], "failure")
+        jobs[-1]["steps"][0]["conclusion"] = "skipped"
+        self.assertEqual(planner.native_evidence(gate, document, jobs)[0]["steps"][0]["conclusion"], "failure")
+        jobs[-1]["status"] = "in_progress"
+        self.assertEqual(planner.native_evidence(gate, document, jobs)[0]["status"], "in_progress")
+
+    def test_native_command_changes_invalidate_evidence_and_old_jobs_fail_closed(self):
+        import copy
+        document = yaml.safe_load((ROOT / planner.WORKFLOWS / planner.NATIVE).read_text())
+        gate = next(g for g in planner.GATES if g.key == "native_compile")
+        previous = planner.signature(gate, document)
+        changed = copy.deepcopy(document)
+        step = changed["jobs"]["plan-native-tests"]["steps"][0]
+        step["run"] = step["run"].replace("cargo check -p concat --lib", "cargo check -p concat --all-targets")
+        self.assertNotEqual(previous, planner.signature(gate, changed))
+        del changed["jobs"][gate.job_id]
+        self.assertIsNone(planner.signature(gate, changed))
+
     def test_gpu_suite_test_edits_invalidate_old_pass(self):
         for key in ("worker", "gpu_captions", "gpu_concurrency", "gpu_png",
                     "caption_presets", "offline_zip", "gpu_windows"):

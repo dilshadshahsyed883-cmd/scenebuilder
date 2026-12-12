@@ -1,6 +1,7 @@
 name: SceneBuilder complete verification (no packaging)
 run-name: Complete verification @ ${{ github.sha }}
 on:
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,0 +1,104 @@
+name: Main full tests and matched builds
+run-name: Main full verification @ ${{ github.sha }}
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/main-full-verification.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: main-full-verification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  source:
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/concat-complete-verification.yml
+  native:
+    name: Native workspace ${{ matrix.stage }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [check, clippy, test]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      CONCAT_GPU: software
+      CONCAT_REQUIRE_GPU: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-native-rust
+      - name: Install pinned analysis components
+        run: rustup component add clippy rustfmt
+      - name: Check all workspace targets
+        if: matrix.stage == 'check'
+        working-directory: upstream/src
+        run: cargo check --locked --workspace --all-targets
+      - name: Analyze all workspace targets
+        if: matrix.stage == 'clippy'
+        working-directory: upstream/src
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test all workspace targets
+        if: matrix.stage == 'test'
+        working-directory: upstream/src
+        run: python "$GITHUB_WORKSPACE/tools/run_verified_tests.py" -- cargo test --locked --workspace --all-targets -- --test-threads=1
+  windows:
+    uses: ./.github/workflows/concat-windows-exe-engine.yml
+    with:
+      build_gpu: true
+      exe_only: false
+  gpu:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/concat-salad-candidate.yml
+    with:
+      from_windows: true
+  compatibility:
+    needs: [windows, gpu]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: SceneBuilder-Windows-compatibility-metadata
+          path: windows-metadata
+      - uses: actions/download-artifact@v4
+        with:
+          name: SceneBuilder-Salad-image-reference
+          path: gpu-metadata
+      - name: Verify exact-SHA desktop and worker compatibility
+        run: python3 tools/verify_matching_release.py windows-metadata/release-metadata.json gpu-metadata/image-reference.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SceneBuilder-full-verification-compatibility
+          path: matching-release.json
+          if-no-files-found: error
+          retention-days: 3
+  result:
+    needs: [source, native, windows, gpu, compatibility]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every verification and build group
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          for name, group in results.items():
+              print(name, group['result'])
+          if any(group['result'] != 'success' for group in results.values()):
+              raise SystemExit('Verification or build incomplete; inspect failed jobs')
+          PY
