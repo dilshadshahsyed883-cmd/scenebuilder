@@ -1170,6 +1170,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
             clip.start<=sample_time&&clip_end>sample_time
         };
         if !overlaps{continue;}
+        if !wants("underlyingLayers"){continue;}
         let overlap_start=if is_range{clip.start.max(range_start)}else{sample_time};
         let overlap_end=if is_range{clip_end.min(range_end)}else{sample_time};
         let layer_time=if is_range{(overlap_start+overlap_end)*0.5}else{sample_time};
@@ -1189,7 +1190,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
     let layer_count=stack.len();
     let mut stack_values:Vec<Value>=stack.iter().map(|(_,_,value)|value.clone()).collect();
     let target_position=stack.iter().position(|(_,_,value)|value["clipId"].as_str()==Some(clip_id));
-    let target_visible=target_position.is_some();
+    let target_visible=if wants("underlyingLayers"){target_position.is_some()}else{timeline.tracks[target_track_index].visible};
     let mut target_layer=layer_of(target,target_track_index,sample_time);
     let mut underlying:Vec<Value>=target_position.map(|position|stack_values[..position].to_vec()).unwrap_or_default();
     let mut above:Vec<Value>=target_position.map(|position|stack_values[position+1..].to_vec()).unwrap_or_default();
