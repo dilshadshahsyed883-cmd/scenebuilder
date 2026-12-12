@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use concat_core::frame::{Frame, Signal};
 use concat_core::time::Rational;
 use concat_media::{DecodeOptions, Decoder, FrameSource, SeekableSource};
-use concat_project::model::{ColorSpace, MediaProvenance, MediaProvenanceInput, MediaProvenanceRecord};
+use concat_project::model::{
+    ColorSpace, MediaProvenance, MediaProvenanceInput, MediaProvenanceRecord,
+};
 use serde::Serialize;
 
 use crate::projects;
@@ -274,21 +276,33 @@ fn project_media_slug(value: &str) -> String {
         }
     }
     let slug = slug.trim_matches('-');
-    if slug.is_empty() { "media".to_owned() } else { slug.to_owned() }
+    if slug.is_empty() {
+        "media".to_owned()
+    } else {
+        slug.to_owned()
+    }
 }
 
 fn project_media_digest(path: &Path) -> Result<(u64, String), String> {
     use sha2::{Digest, Sha256};
-    let mut file = File::open(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    let mut file =
+        File::open(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
     let mut total = 0u64;
     loop {
-        let read = file.read(&mut buffer).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        if read == 0 { break; }
+        let read = file
+            .read(&mut buffer)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        if read == 0 {
+            break;
+        }
         total = total.saturating_add(read as u64);
         if total > PROJECT_MEDIA_COPY_LIMIT {
-            return Err(format!("project media copy exceeds the {} GiB limit", PROJECT_MEDIA_COPY_LIMIT / 1024 / 1024 / 1024));
+            return Err(format!(
+                "project media copy exceeds the {} GiB limit",
+                PROJECT_MEDIA_COPY_LIMIT / 1024 / 1024 / 1024
+            ));
         }
         hasher.update(&buffer[..read]);
     }
@@ -311,7 +325,8 @@ pub fn make_provenance(
     let source_path = source_path
         .canonicalize()
         .map_err(|error| format!("could not resolve provenance source path: {error}"))?;
-    let source_path_text = source_path.to_str()
+    let source_path_text = source_path
+        .to_str()
         .ok_or_else(|| "provenance source path is not valid Unicode".to_owned())?;
     let original_filename = source_path
         .file_name()
@@ -323,7 +338,8 @@ pub fn make_provenance(
         .as_millis();
     let imported_at_unix_ms = u64::try_from(imported_at_unix_ms)
         .map_err(|_| "import timestamp is out of range".to_owned())?;
-    let supplied = supplied.filter(|input| input.source_uri.is_some() || input.capture_time.is_some());
+    let supplied =
+        supplied.filter(|input| input.source_uri.is_some() || input.capture_time.is_some());
     let provenance = MediaProvenance {
         supplied,
         recorded: MediaProvenanceRecord {
@@ -356,12 +372,19 @@ pub struct ProjectMediaCopy {
 pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaCopy, String> {
     use sha2::{Digest, Sha256};
 
-    let root = project_dir.canonicalize()
-        .map_err(|e| format!("could not resolve project folder {}: {e}", project_dir.display()))?;
+    let root = project_dir.canonicalize().map_err(|e| {
+        format!(
+            "could not resolve project folder {}: {e}",
+            project_dir.display()
+        )
+    })?;
     if !root.is_dir() || !projects::is_project(&root) {
-        return Err("project-local import requires an existing Scene Builder project folder".into());
+        return Err(
+            "project-local import requires an existing Scene Builder project folder".into(),
+        );
     }
-    let source = Path::new(source).canonicalize()
+    let source = Path::new(source)
+        .canonicalize()
         .map_err(|e| format!("could not resolve source media: {e}"))?;
     let source_meta = fs::metadata(&source)
         .map_err(|e| format!("could not inspect source media {}: {e}", source.display()))?;
@@ -369,8 +392,10 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
         return Err("project media import requires a regular source file".into());
     }
     if source_meta.len() == 0 || source_meta.len() > PROJECT_MEDIA_COPY_LIMIT {
-        return Err(format!("source media must be nonempty and no larger than {} GiB",
-            PROJECT_MEDIA_COPY_LIMIT / 1024 / 1024 / 1024));
+        return Err(format!(
+            "source media must be nonempty and no larger than {} GiB",
+            PROJECT_MEDIA_COPY_LIMIT / 1024 / 1024 / 1024
+        ));
     }
     // A source already inside the project is portable once the session saves
     // its project-relative path; avoid copying it onto itself.
@@ -386,33 +411,46 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
 
     let folder = root.join("media");
     match fs::symlink_metadata(&folder) {
-        Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() =>
-            return Err("unsafe project media directory".into()),
-        Ok(_) => {},
+        Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() => {
+            return Err("unsafe project media directory".into());
+        }
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             match fs::create_dir(&folder) {
-                Ok(()) => {},
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
-                Err(error) => return Err(format!("could not create project media folder: {error}")),
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(format!("could not create project media folder: {error}"));
+                }
             }
-        },
+        }
         Err(error) => return Err(format!("could not inspect project media folder: {error}")),
     }
-    let canonical_folder = folder.canonicalize()
+    let canonical_folder = folder
+        .canonicalize()
         .map_err(|e| format!("could not resolve project media folder: {e}"))?;
     if canonical_folder != folder || !canonical_folder.starts_with(&root) {
         return Err("project media folder resolves outside the project".into());
     }
 
-    let source_name = source.file_stem().and_then(|s| s.to_str()).unwrap_or("media");
+    let source_name = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("media");
     let slug = project_media_slug(source_name);
-    let extension = source.extension().and_then(|s| s.to_str())
+    let extension = source
+        .extension()
+        .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty() && s.len() <= 12 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
         .map(str::to_ascii_lowercase);
     let (temp_path, mut output) = loop {
         let serial = PROJECT_MEDIA_TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let candidate = folder.join(format!(".import-{}-{serial}.tmp", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
             Ok(file) => break (candidate, file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("could not stage project media: {error}")),
@@ -429,16 +467,24 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
     let mut buffer = [0u8; 1024 * 1024];
     let mut total = 0u64;
     loop {
-        let read = input.read(&mut buffer).map_err(|e| format!("could not read source media: {e}"))?;
-        if read == 0 { break; }
+        let read = input
+            .read(&mut buffer)
+            .map_err(|e| format!("could not read source media: {e}"))?;
+        if read == 0 {
+            break;
+        }
         total = total.saturating_add(read as u64);
         if total > PROJECT_MEDIA_COPY_LIMIT {
             return Err("source media grew beyond the project import size limit".into());
         }
         hasher.update(&buffer[..read]);
-        output.write_all(&buffer[..read]).map_err(|e| format!("could not stage project media: {e}"))?;
+        output
+            .write_all(&buffer[..read])
+            .map_err(|e| format!("could not stage project media: {e}"))?;
     }
-    output.sync_all().map_err(|e| format!("could not sync project media: {e}"))?;
+    output
+        .sync_all()
+        .map_err(|e| format!("could not sync project media: {e}"))?;
     drop(output);
     if total != source_meta.len() {
         return Err("source media changed while it was being copied; retry the import".into());
@@ -487,7 +533,11 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
             // Some removable and cross-platform filesystems (notably
             // exFAT) do not support hard links. Fall back to an exclusive
             // create-new copy; never overwrite an existing project asset.
-            match OpenOptions::new().write(true).create_new(true).open(&destination) {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+            {
                 Ok(mut output) => {
                     pending.published_path = Some(destination.clone());
                     let copied = File::open(&temp_path)
@@ -496,14 +546,19 @@ pub fn copy_to_project(project_dir: &Path, source: &str) -> Result<ProjectMediaC
                             std::io::copy(&mut input, &mut output)
                                 .map_err(|e| format!("could not publish project media: {e}"))
                         })
-                        .and_then(|_| output.sync_all()
-                            .map_err(|e| format!("could not sync published project media: {e}")));
+                        .and_then(|_| {
+                            output
+                                .sync_all()
+                                .map_err(|e| format!("could not sync published project media: {e}"))
+                        });
                     drop(output);
                     if let Err(error) = copied {
                         return Err(error);
                     }
                     match project_media_digest(&destination) {
-                        Ok((copied_size, copied_digest)) if copied_size == total && copied_digest == digest => {
+                        Ok((copied_size, copied_digest))
+                            if copied_size == total && copied_digest == digest =>
+                        {
                             pending.published_path = None;
                             drop(pending);
                             Ok(ProjectMediaCopy {
@@ -1198,10 +1253,7 @@ mod tests {
         let contents = b"exact media bytes";
         std::fs::write(&source, contents).expect("writes sample");
 
-        let summary = MediaSummary::from(probed(
-            source.to_str().expect("UTF-8 path"),
-            None,
-        ));
+        let summary = MediaSummary::from(probed(source.to_str().expect("UTF-8 path"), None));
         assert_eq!(summary.byte_size, Some(contents.len() as u64));
 
         let value = serde_json::to_value(&summary).expect("serializes media summary");
@@ -1209,10 +1261,7 @@ mod tests {
         assert!(value.get("byte_size").is_none(), "wire name is camelCase");
 
         let missing = scratch.path().join("missing.png");
-        let summary = MediaSummary::from(probed(
-            missing.to_str().expect("UTF-8 path"),
-            None,
-        ));
+        let summary = MediaSummary::from(probed(missing.to_str().expect("UTF-8 path"), None));
         assert_eq!(summary.byte_size, None);
 
         let value = serde_json::to_value(&summary).expect("serializes missing size");
@@ -1449,22 +1498,33 @@ mod tests {
     #[test]
     fn project_media_copy_is_content_addressed_and_idempotent() {
         let scratch = tempfile::tempdir().expect("temporary root");
-        let info = projects::create(scratch.path().to_str().expect("root path"), "Portable",
-            1920, 1080, 30, 1).expect("creates project");
+        let info = projects::create(
+            scratch.path().to_str().expect("root path"),
+            "Portable",
+            1920,
+            1080,
+            30,
+            1,
+        )
+        .expect("creates project");
         let source = scratch.path().join("screen capture.png");
         std::fs::write(&source, b"original screenshot bytes").expect("writes source");
 
-        let copied = copy_to_project(
-            Path::new(&info.path), source.to_str().expect("source path")
-        ).expect("copies into project");
+        let copied = copy_to_project(Path::new(&info.path), source.to_str().expect("source path"))
+            .expect("copies into project");
         assert!(copied.created_file);
         assert!(copied.path.starts_with(Path::new(&info.path).join("media")));
-        assert_eq!(std::fs::read(&copied.path).expect("reads project copy"), b"original screenshot bytes");
-        assert_eq!(std::fs::read(&source).expect("source is untouched"), b"original screenshot bytes");
+        assert_eq!(
+            std::fs::read(&copied.path).expect("reads project copy"),
+            b"original screenshot bytes"
+        );
+        assert_eq!(
+            std::fs::read(&source).expect("source is untouched"),
+            b"original screenshot bytes"
+        );
 
-        let again = copy_to_project(
-            Path::new(&info.path), source.to_str().expect("source path")
-        ).expect("reuses existing content");
+        let again = copy_to_project(Path::new(&info.path), source.to_str().expect("source path"))
+            .expect("reuses existing content");
         assert!(!again.created_file);
         assert_eq!(again.path, copied.path);
     }
@@ -1472,16 +1532,22 @@ mod tests {
     #[test]
     fn project_media_copy_reuses_a_file_already_inside_the_project() {
         let scratch = tempfile::tempdir().expect("temporary root");
-        let info = projects::create(scratch.path().to_str().expect("root path"), "ExistingProjectMedia",
-            1920, 1080, 30, 1).expect("creates project");
+        let info = projects::create(
+            scratch.path().to_str().expect("root path"),
+            "ExistingProjectMedia",
+            1920,
+            1080,
+            30,
+            1,
+        )
+        .expect("creates project");
         let media_dir = Path::new(&info.path).join("media");
         std::fs::create_dir(&media_dir).expect("creates media directory");
         let source = media_dir.join("capture.png");
         std::fs::write(&source, b"project-owned media").expect("writes project media");
 
-        let copied = copy_to_project(
-            Path::new(&info.path), source.to_str().expect("source path")
-        ).expect("reuses project-owned media");
+        let copied = copy_to_project(Path::new(&info.path), source.to_str().expect("source path"))
+            .expect("reuses project-owned media");
         assert!(!copied.created_file);
         assert_eq!(copied.path, source.canonicalize().expect("canonical path"));
     }
@@ -1510,8 +1576,15 @@ mod tests {
     #[test]
     fn project_media_copy_rejects_missing_empty_and_non_file_sources_without_side_effects() {
         let scratch = tempfile::tempdir().expect("temporary root");
-        let info = projects::create(scratch.path().to_str().expect("root path"), "InvalidSources",
-            1920, 1080, 30, 1).expect("creates project");
+        let info = projects::create(
+            scratch.path().to_str().expect("root path"),
+            "InvalidSources",
+            1920,
+            1080,
+            30,
+            1,
+        )
+        .expect("creates project");
         let project = Path::new(&info.path);
         let source_root = tempfile::tempdir().expect("temporary source");
         let missing = source_root.path().join("missing.png");
@@ -1524,7 +1597,13 @@ mod tests {
         assert!(copy_to_project(project, empty.to_str().expect("empty path")).is_err());
         assert!(!project.join("media").exists());
 
-        assert!(copy_to_project(project, source_root.path().to_str().expect("directory path")).is_err());
+        assert!(
+            copy_to_project(
+                project,
+                source_root.path().to_str().expect("directory path")
+            )
+            .is_err()
+        );
         assert!(!project.join("media").exists());
     }
 
@@ -1534,20 +1613,35 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let scratch = tempfile::tempdir().expect("temporary root");
-        let info = projects::create(scratch.path().to_str().expect("root path"), "UnsafeMediaDir",
-            1920, 1080, 30, 1).expect("creates project");
+        let info = projects::create(
+            scratch.path().to_str().expect("root path"),
+            "UnsafeMediaDir",
+            1920,
+            1080,
+            30,
+            1,
+        )
+        .expect("creates project");
         let source_root = tempfile::tempdir().expect("temporary source");
         let source = source_root.path().join("capture.png");
         std::fs::write(&source, b"original screenshot bytes").expect("writes source");
         let outside = tempfile::tempdir().expect("outside folder");
-        symlink(outside.path(), Path::new(&info.path).join("media")).expect("creates media symlink");
+        symlink(outside.path(), Path::new(&info.path).join("media"))
+            .expect("creates media symlink");
 
-        let error = copy_to_project(
-            Path::new(&info.path), source.to_str().expect("source path")
-        ).expect_err("symlinked media folder is refused");
+        let error = copy_to_project(Path::new(&info.path), source.to_str().expect("source path"))
+            .expect_err("symlinked media folder is refused");
         assert!(error.contains("unsafe project media directory"));
-        assert_eq!(std::fs::read_dir(outside.path()).expect("reads outside folder").count(), 0);
-        assert_eq!(std::fs::read(&source).expect("source remains").as_slice(), b"original screenshot bytes");
+        assert_eq!(
+            std::fs::read_dir(outside.path())
+                .expect("reads outside folder")
+                .count(),
+            0
+        );
+        assert_eq!(
+            std::fs::read(&source).expect("source remains").as_slice(),
+            b"original screenshot bytes"
+        );
     }
 
     #[test]
@@ -1555,8 +1649,15 @@ mod tests {
         use sha2::{Digest, Sha256};
 
         let scratch = tempfile::tempdir().expect("temporary root");
-        let info = projects::create(scratch.path().to_str().expect("root path"), "Collision",
-            1920, 1080, 30, 1).expect("creates project");
+        let info = projects::create(
+            scratch.path().to_str().expect("root path"),
+            "Collision",
+            1920,
+            1080,
+            30,
+            1,
+        )
+        .expect("creates project");
         let source_root = tempfile::tempdir().expect("temporary source");
         let source = source_root.path().join("screen capture.png");
         let original = b"original screenshot bytes";
@@ -1567,16 +1668,28 @@ mod tests {
         let media_dir = Path::new(&info.path).join("media");
         std::fs::create_dir(&media_dir).expect("creates media directory");
         let digest = format!("{:x}", Sha256::digest(original));
-        let destination = media_dir.join(format!("{}--{digest}.png", project_media_slug("screen capture")));
+        let destination = media_dir.join(format!(
+            "{}--{digest}.png",
+            project_media_slug("screen capture")
+        ));
         std::fs::write(&destination, conflicting).expect("writes conflicting destination");
 
-        let error = copy_to_project(
-            Path::new(&info.path), source.to_str().expect("source path")
-        ).expect_err("conflicting content ID is refused");
+        let error = copy_to_project(Path::new(&info.path), source.to_str().expect("source path"))
+            .expect_err("conflicting content ID is refused");
         assert!(error.contains("content does not match its content ID"));
-        assert_eq!(std::fs::read(&destination).expect("existing file is preserved").as_slice(), conflicting);
-        assert_eq!(std::fs::read(&source).expect("source remains").as_slice(), original);
-        let entries = std::fs::read_dir(&media_dir).expect("reads media directory").count();
+        assert_eq!(
+            std::fs::read(&destination)
+                .expect("existing file is preserved")
+                .as_slice(),
+            conflicting
+        );
+        assert_eq!(
+            std::fs::read(&source).expect("source remains").as_slice(),
+            original
+        );
+        let entries = std::fs::read_dir(&media_dir)
+            .expect("reads media directory")
+            .count();
         assert_eq!(entries, 1, "the failed import removes its staging file");
     }
 
@@ -1587,12 +1700,13 @@ mod tests {
         let source = source_root.path().join("screenshot.png");
         std::fs::write(&source, b"screenshot bytes").expect("writes source");
 
-        let error = copy_to_project(
-            destination.path(),
-            source.to_str().expect("source path"),
-        ).expect_err("ordinary folders are not projects");
+        let error = copy_to_project(destination.path(), source.to_str().expect("source path"))
+            .expect_err("ordinary folders are not projects");
         assert!(error.contains("Scene Builder project"));
         assert!(!destination.path().join("media").exists());
-        assert_eq!(std::fs::read(&source).expect("source remains"), b"screenshot bytes");
+        assert_eq!(
+            std::fs::read(&source).expect("source remains"),
+            b"screenshot bytes"
+        );
     }
 }
