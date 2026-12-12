@@ -1203,6 +1203,40 @@ fn quote_card_overlay_layers(aspect:f64)->Vec<Value>{
     ]
 }
 
+fn highlighted_text_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let (width,height,text_size,detail_y)=if portrait{(0.84,0.25,0.052,0.095)}else{(0.78,0.22,0.055,0.085)};
+    vec![
+        overlay_document_rect("Highlight panel",width,height,0.0,0.0,"#e8c64d"),
+        overlay_document_text("KEY FACT",0.024,"#302817",0.0,-0.075,width*0.82),
+        overlay_document_text("Replace with verified detail",text_size,"#171717",0.0,0.005,width*0.84),
+        overlay_document_text("SOURCE / DATE",0.020,"#5e4d2d",0.0,detail_y,width*0.82),
+    ]
+}
+fn strike_through_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let (width,height,text_size,line_y,detail_y)=if portrait{(0.86,0.28,0.052,0.005,0.105)}else{(0.78,0.24,0.056,0.0,0.09)};
+    vec![
+        overlay_document_rect("Disputed claim panel",width,height,0.0,0.0,"#171d27ee"),
+        overlay_document_text("DISPUTED CLAIM",text_size,"#f5f2e9",0.0,-0.035,width*0.84),
+        overlay_document_rect("Strike-through line",width*0.72,0.009,0.0,line_y,"#d64b4b"),
+        overlay_document_text("CHECK THE SOURCE",0.022,"#d8b56d",0.0,detail_y,width*0.80),
+    ]
+}
+fn framed_footage_overlay_layers(aspect:f64)->Vec<Value>{
+    let portrait=aspect<0.82;
+    let square=(0.82..=1.25).contains(&aspect);
+    let (width,height,caption_y,caption_w)=if portrait{(0.88,0.78,0.405,0.78)}
+        else if square{(0.88,0.80,0.405,0.78)}else{(0.92,0.78,0.405,0.82)};
+    vec![
+        json!({"kind":"shape","name":"Footage frame","shape":"square","width":width,"height":height,
+            "fill":"","stroke":"#f5f2e9","strokeWidth":0.005,"cornerRadius":0.012}),
+        overlay_document_rect("Footage caption strip",caption_w,0.085,0.0,caption_y,"#111923e8"),
+        overlay_document_text("REPLACE WITH CAPTION",0.024,"#f5f2e9",0.0,caption_y,caption_w*0.90),
+        overlay_document_text("FRAME / FOOTAGE",0.020,"#d8b56d",0.0,-0.455,0.86),
+    ]
+}
+
 fn overlay_template_parameters(layers:&[Value])->Vec<Value>{
     layers.iter().enumerate().filter_map(|(index,layer)|{
         let fields:Vec<&str>=match layer["kind"].as_str()?{
@@ -1224,7 +1258,8 @@ pub fn overlay_catalogue(settings: bool) -> Value {
         ("shape-line", "Underline"), ("shape-callout", "Callout"),
         ("comparison-two", "Two-Column Comparison"), ("comparison-three", "Three-Column Comparison"),
         ("scoreboard", "Scoreboard"), ("statistics-board", "Statistics Board"),
-        ("story-panels", "Numbered Story Panels"), ("article-card", "Article Card"), ("quote-card", "Editorial Quote Card")];
+        ("story-panels", "Numbered Story Panels"), ("article-card", "Article Card"), ("quote-card", "Editorial Quote Card"),
+        ("highlight-text", "Highlighted Key Fact"), ("strike-through", "Strike-Through Claim"), ("framed-footage", "Framed Footage")];
     json!(defs.iter().map(|(id,name)| {
         let tags: &[&str] = match *id {
             "newspaper" => &["editorial","quote","news","paper"],
@@ -1243,14 +1278,21 @@ pub fn overlay_catalogue(settings: bool) -> Value {
             "story-panels" => &["story","numbered","sequence","narrative","three-panel"],
             "article-card" => &["article","editorial","publication","source"],
             "quote-card" => &["quote","editorial","attribution","source"],
+            "highlight-text" => &["highlight","key-fact","emphasis","editorial"],
+            "strike-through" => &["strike-through","correction","disputed","editorial"],
+            "framed-footage" => &["frame","footage","border","blurred-background"],
             _ => &[],
         };
-        let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else if id=="scoreboard"||id=="statistics-board"{"Sports & Statistics"}else if id=="story-panels"{"Storytelling"}else{"Editorial"};
+        let category=if id.starts_with("shape-"){"Shapes"}else if id.starts_with("comparison-"){"Comparisons"}else if id=="scoreboard"||id=="statistics-board"{"Sports & Statistics"}else if id=="story-panels"{"Storytelling"}else if id=="highlight-text"||id=="strike-through"||id=="framed-footage"{"Highlights & Frames"}else{"Editorial"};
         let mut row=json!({"id":id,"name":name,"family":"overlay","category":category,
             "tags":tags,"tool":"batch_edit","action":"overlay_add","editable":true});
-        if id.starts_with("comparison-")||id=="scoreboard"||id=="statistics-board"||id=="story-panels"||id=="article-card"||id=="quote-card"{
+        if id.starts_with("comparison-")||id=="scoreboard"||id=="statistics-board"||id=="story-panels"||id=="article-card"||id=="quote-card"||id=="highlight-text"||id=="strike-through"||id=="framed-footage"{
             row["responsive"]=json!(true);
             row["responsiveLayouts"]=json!(["landscape","square","portrait"]);
+        }
+        if id=="framed-footage"{
+            row["backgroundOptions"]=json!(["original","blurred"]);
+            row["backgroundBlurRadiusRange"]=json!([1.0,50.0]);
         }
         if settings {
             let layers=overlay_preset_layers(id).unwrap_or_default();
@@ -1273,6 +1315,9 @@ fn overlay_preset_layers_for_aspect(id:&str,aspect:f64)->Option<Vec<Value>>{
         "story-panels"=>return Some(story_panel_overlay_layers(aspect)),
         "article-card"=>return Some(article_card_overlay_layers(aspect)),
         "quote-card"=>return Some(quote_card_overlay_layers(aspect)),
+        "highlight-text"=>return Some(highlighted_text_overlay_layers(aspect)),
+        "strike-through"=>return Some(strike_through_overlay_layers(aspect)),
+        "framed-footage"=>return Some(framed_footage_overlay_layers(aspect)),
         _=>{}
     }
     let rect=|name:&str,w:f64,h:f64,fill:&str,y:f64|json!({"kind":"shape","name":name,
@@ -4043,6 +4088,29 @@ mod tests{
         assert_eq!(portrait_panels.len(),3);
         assert!(landscape_panels.iter().all(|panel|panel["width"].as_f64().unwrap()<0.5));
         assert!(portrait_panels.iter().all(|panel|panel["width"].as_f64().unwrap()>0.8));
+    }
+
+    #[test]
+    fn highlight_strike_and_framed_footage_templates_keep_native_editability(){
+        use super::*;
+        let catalogue=overlay_catalogue(true);
+        for id in ["highlight-text","strike-through","framed-footage"]{
+            let row=catalogue.as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
+            assert_eq!(row["editable"],true);
+            assert_eq!(row["responsive"],true);
+            for aspect in [16.0/9.0,1.0,9.0/16.0]{
+                let layers=overlay_preset_layers_for_aspect(id,aspect).unwrap();
+                assert!((1..=24).contains(&layers.len()));
+                assert!(layers.iter().any(|layer|layer["kind"]=="shape"));
+                assert!(layers.iter().any(|layer|layer["kind"]=="text"));
+            }
+        }
+        let strike=overlay_preset_layers_for_aspect("strike-through",16.0/9.0).unwrap();
+        assert!(strike.iter().any(|layer|layer["name"]=="Strike-through line"));
+        let frame=catalogue.as_array().unwrap().iter().find(|row|row["id"]=="framed-footage").unwrap();
+        assert_eq!(frame["backgroundOptions"],json!(["original","blurred"]));
+        assert!(overlay_preset_layers_for_aspect("framed-footage",16.0/9.0).unwrap()
+            .iter().any(|layer|layer["name"]=="Footage frame"&&layer["stroke"]=="#f5f2e9"));
     }
 
     #[test]
