@@ -4328,8 +4328,15 @@ mod tests{
                 assert!(slot["slot"]["id"].as_str().is_some_and(|value|!value.is_empty()));
                 assert!(slot["slot"]["label"].as_str().is_some_and(|value|!value.is_empty()));
             }
-            assert!(row["templateParameters"].as_array().unwrap().iter().any(|parameter|
-                parameter.get("slot").is_some()&&parameter["fields"].as_array().is_some_and(|fields|fields.iter().any(|field|field=="mediaId"))));
+            let parameters=row["templateParameters"].as_array().unwrap();
+            assert!(parameters.iter().any(|parameter|parameter.get("slot").is_some()
+                &&parameter["fields"].as_array().is_some_and(|fields|fields.iter().any(|field|field=="mediaId"))));
+            for parameter in parameters.iter().filter(|parameter|parameter.get("slot").is_some()){
+                let fields=parameter["fields"].as_array().unwrap();
+                for field in ["mediaId","scale","offsetX","offsetY"]{
+                    assert!(fields.iter().any(|value|value==field),"{id} slot is missing {field}");
+                }
+            }
         }
     }
 
