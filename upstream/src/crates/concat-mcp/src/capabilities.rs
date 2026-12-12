@@ -1492,7 +1492,7 @@ mod tests {
     #[test]
     fn catalogue_family_enum_is_the_single_complete_family_registry() {
         let enum_names: Vec<&str> = CatalogueFamily::ALL.iter().map(|family| family.as_str()).collect();
-        assert_eq!(enum_names, CATALOGUE_FAMILIES);
+        assert_eq!(enum_names.as_slice(), CATALOGUE_FAMILIES);
         for family in CatalogueFamily::ALL {
             assert_eq!(CatalogueFamily::parse(family.as_str()), Some(*family));
         }
