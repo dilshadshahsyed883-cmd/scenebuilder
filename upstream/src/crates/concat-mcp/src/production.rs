@@ -260,6 +260,26 @@ fn animation_settings_schema()->Value {
 }
 
 pub fn schema(name:&str)->Value{
+    if name=="framing_plan" {
+        return json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "sourceWidth":{"type":"integer","minimum":1,"maximum":32768},
+                "sourceHeight":{"type":"integer","minimum":1,"maximum":32768},
+                "canvasWidth":{"type":"integer","minimum":16,"maximum":8192},
+                "canvasHeight":{"type":"integer","minimum":16,"maximum":8192},
+                "cropLeft":{"type":"number","minimum":0,"maximum":0.9,"default":0},
+                "cropTop":{"type":"number","minimum":0,"maximum":0.9,"default":0},
+                "cropRight":{"type":"number","minimum":0,"maximum":0.9,"default":0},
+                "cropBottom":{"type":"number","minimum":0,"maximum":0.9,"default":0},
+                "framing":{"type":"string","enum":["fit","fill"]},
+                "rotationDegrees":{"type":"number","minimum":-360,"maximum":360,"default":0},
+                "focalX":{"type":"number","minimum":0,"maximum":1,"default":0.5},
+                "focalY":{"type":"number","minimum":0,"maximum":1,"default":0.5}
+            },
+            "required":["sourceWidth","sourceHeight","canvasWidth","canvasHeight","framing"]
+        });
+    }
     if name=="mask_geometry" {
         return json!({
             "type":"object","additionalProperties":false,
