@@ -1897,6 +1897,15 @@ mod framing_plan_tests {
     }
 
     #[test]
+    fn fill_plan_flags_extreme_focal_points_that_would_expose_blank_edges() {
+        let result=framing_plan(&json!({"sourceWidth":1920,"sourceHeight":1080,
+            "canvasWidth":1080,"canvasHeight":1920,"framing":"fill","focalX":1.0})).unwrap();
+        assert_eq!(result["coversCanvas"],false);
+        assert_eq!(result["fillCoverage"]["supported"],false);
+        assert!(result["fillCoverage"]["recovery"].as_str().is_some());
+    }
+
+    #[test]
     fn framing_plan_rejects_unknown_modes_and_invalid_dimensions() {
         assert!(framing_plan(&json!({"sourceWidth":1920,"sourceHeight":1080,
             "canvasWidth":1080,"canvasHeight":1920,"framing":"stretch"})).is_err());
