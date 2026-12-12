@@ -1870,6 +1870,11 @@ pub fn run(name:&str,args:Value,backend:&mut dyn Backend)->Result<Value,ApiError
     if let Some(reason)=crate::capabilities::mode_refusal(name,&mode){
         return Err(ApiError::new(ErrorCode::Refused,reason));
     }
+    if let Some(kind)=args.pointer("/target/kind").and_then(Value::as_str) {
+        if let Some(reason)=crate::capabilities::batch_target_refusal(name,kind) {
+            return Err(ApiError::new(ErrorCode::Refused,reason));
+        }
+    }
     if name=="compositing_inspect" {
         let contract=schema(name);
         crate::schema::check(&contract,&args,&contract,name).map_err(ApiError::invalid)?;

@@ -544,9 +544,15 @@ impl Studio {
             if candidate_bound && !candidate_replay_mode(op) && !native_replay_random(op) {
                 return Err(invalid("Candidate-bound batches require explicit deterministic preset modes"));
             }
-            if !concat_mcp::capabilities::supports_batch_action(op["action"].as_str().unwrap_or(""),"live")
+            let action=op["action"].as_str().unwrap_or("");
+            if !concat_mcp::capabilities::supports_batch_action(action,"live")
                 || op.get("expectedRevision").is_some() {
                 return Err(invalid("Only supported scoped operations are allowed; put expectedRevision on the batch"));
+            }
+            if let Some(kind)=op.pointer("/target/kind").and_then(serde_json::Value::as_str) {
+                if let Some(reason)=concat_mcp::capabilities::batch_target_refusal(action,kind) {
+                    return Err(invalid(&reason));
+                }
             }
         }
         if self.production_transaction { return Err(refused("Nested production transaction")); }
