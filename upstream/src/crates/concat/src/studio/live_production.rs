@@ -451,7 +451,7 @@ impl Studio {
             return Err(invalid("Unknown batch field"));
         }
         let raw_operations = spec["operations"].as_array().filter(|ops| (1..=concat_mcp::production::MAX_BATCH_OPERATIONS).contains(&ops.len()))
-            .ok_or_else(|| invalid("Supply 1 to 128 scoped operations"))?;
+            .ok_or_else(|| invalid(format!("Supply 1 to {} scoped operations", concat_mcp::production::MAX_BATCH_OPERATIONS)))?;
         let batch_id = spec.get("batchId").map(|value| {
             value.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 128)
                 .map(str::to_owned).ok_or_else(|| invalid("batchId must be a nonempty string of at most 128 bytes"))

@@ -298,3 +298,12 @@ policies, source JSON and media permissions are unchanged.
 ### Mode-aware production capability registry
 
 One registry is built from the canonical production tool catalogue and each tool's actual input schema. It drives direct-mode refusal, Live/Headless batch-operation validation, `concat_version.mcp.capabilities`, `editing_capabilities`, the `x-scene-builder-capability` extension on each production tool schema, and the supported `preset_catalogue` family list. Capability entries expose direct modes separately from batch modes; for example, standalone bulk animation/transition/effects/adjustment/Canvas tools are Live-only, while their supported batch operations are available in Live and Headless through `batch_edit.operations`. Window mode is read-only for the production operations it actually exposes; the native preset catalogue and GUI-thread readiness snapshot require Live or Headless mode. Parameter constraints and units are summarized from the same schemas used for request validation. GPU profile compatibility, local preflight and a successful deployed GPU render are separate states; this registry never marks a GPU render verified.
+
+
+### Batch operation capability details
+
+The `editing_capabilities` response includes a `batchOperationCapabilities` map for every action accepted by `batch_edit.operations`. Each entry is derived from the corresponding operation schema and the shared runtime allowlist, and reports supported modes, supported clip target types (image, video, text, audio, shape and compound only), target scope, accepted mode values, required parameters, schema constraints and unit metadata, revision/permission inheritance, execution restrictions, preview/export path and separate GPU compatibility/verification states.
+
+Headless batch commits require the current `expectedRevision` and a successful dry-run candidate revision. Live batches require revision binding for stable batch/operation IDs, the authored-text minimum-size guard, compound parent/scoped commits and GPU-preflight-gated commits. The capability report describes these conditional rules explicitly. A GPU profile or local preflight is never reported as a verified deployed GPU render.
+
+The native batch limit is 1024 operations. The runtime refusal message, tool description and input schema use the same limit.
