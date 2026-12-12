@@ -423,7 +423,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "media_import",
             "Import media",
-            "Adds a file (an absolute path) to an open project's media bin. Optional copyToProject:true copies external files into the project's media/ folder (or reuses a file already inside the project) and saves a project-relative path, so the project can move with its media; the source is never changed. Live mode accepts still images/screenshots up to 256 MiB; Headless accepts video, audio and images. Project copies are limited to 8 GiB. The new item's id is the summary's createdId; place it with clip_add. Reimporting the same copied file is idempotent.",
+            "Adds a file (an absolute path) to an open project's media bin. copyToProject defaults to false; set it to true to copy external files into the project's media/ folder (or reuse a file already inside the project) and save a project-relative path, so the project can move with its media. The source is never changed. Live mode accepts still images/screenshots up to 256 MiB; Headless accepts video, audio and images. Project copies are limited to 8 GiB. The new item's id is the summary's createdId; place it with clip_add. Reimporting the same copied file is idempotent.",
             "media.import",
             Summary,
         )

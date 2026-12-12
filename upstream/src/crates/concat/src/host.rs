@@ -573,6 +573,30 @@ fn local_media_path(path: &std::path::Path) -> bool {
     !path.components().any(|component| matches!(component, std::path::Component::ParentDir))
 }
 
+/// A project-local media copy remains provisional until the GUI confirms
+/// the corresponding AddMedia edit. Dropping the queued request rolls it back.
+#[derive(Default)]
+struct PendingLiveMediaImport {
+    path: Option<std::path::PathBuf>,
+    empty_folder: Option<std::path::PathBuf>,
+}
+impl PendingLiveMediaImport {
+    fn keep(&mut self) {
+        self.path = None;
+        self.empty_folder = None;
+    }
+}
+impl Drop for PendingLiveMediaImport {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(folder) = self.empty_folder.take() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
 /// Bridge live API requests to the GUI's single owner of the edit.
 /// The epoch and revocable grant are checked again on the event loop.
 /// A timed-out queued call is cancelled before it can mutate the project.
@@ -590,8 +614,9 @@ pub(crate) fn live_request(
     }
     let epoch = project_epoch();
     let mut prepared_speech = None;
-    // File probing can take seconds; it belongs on this API worker, not
-    // the GUI thread. The eventual add is still a normal GUI edit command.
+    let mut pending_media_import = PendingLiveMediaImport::default();
+    // Probing and copying can take seconds; both belong on this API worker,
+    // not the GUI thread. The eventual add is still a normal GUI edit command.
     let request = match request {
         Request::EditApply { path, command } if matches!(command.as_ref(), concat_project::Command::ApplySpeechDucking { .. }) => {
             let snapshot = match live_request(Request::ProjectGet { path: path.clone() }, grant.clone())? {
@@ -605,7 +630,7 @@ pub(crate) fn live_request(
             prepared_speech = Some(concat_host::session::PreparedSpeechDucking::prepare(path.clone(), snapshot, (*command).clone()).map_err(ApiError::failed)?);
             Request::EditApply { path, command }
         }
-        Request::MediaImport { path, file } => {
+        Request::MediaImport { path, file, copy_to_project } => {
             // Verify project before any file I/O; check epoch again at commit.
             live_request(Request::ProjectOpen { path: path.clone() }, grant.clone())?;
             check_live_generation(initial_grant, grant.load(Ordering::Acquire))?;
@@ -617,15 +642,52 @@ pub(crate) fn live_request(
             if !local_media_path(&canonical) || !canonical.is_file() {
                 return Err(ApiError::new(ErrorCode::Refused, "Import requires a regular local media file"));
             }
+            let source_size = std::fs::metadata(&canonical).map_err(|e| ApiError::failed(e.to_string()))?.len();
+            if source_size > 256 * 1024 * 1024 {
+                return Err(ApiError::new(ErrorCode::Refused, "Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
+            }
             let file = canonical.to_str().ok_or_else(|| ApiError::invalid("Media path is not valid Unicode"))?;
-            let item = concat_host::media::probe(file).map_err(ApiError::failed)?.to_new_media();
-            Request::EditApply { path, command: Box::new(concat_project::Command::AddMedia { item }) }
+            let source = concat_host::media::probe(file).map_err(ApiError::failed)?;
+            if source.kind != concat_project::model::MediaKind::Image {
+                return Err(ApiError::new(ErrorCode::Refused, "Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
+            }
+            let project_root = std::path::Path::new(&path).canonicalize().map_err(|e| ApiError::failed(e.to_string()))?;
+            let media_folder = project_root.join("media");
+            let media_folder_existed = media_folder.exists();
+            let (import_path, created) = if copy_to_project {
+                concat_host::media::copy_to_project(&project_root, file).map_err(ApiError::failed)?
+            } else {
+                (canonical, false)
+            };
+            if created {
+                pending_media_import.path = Some(import_path.clone());
+                if !media_folder_existed {
+                    pending_media_import.empty_folder = Some(media_folder);
+                }
+            }
+            let import_size = std::fs::metadata(&import_path)
+                .map_err(|e| ApiError::failed(e.to_string()))?.len();
+            if import_size > 256 * 1024 * 1024 {
+                return Err(ApiError::new(ErrorCode::Refused, "Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
+            }
+            let import_text = import_path.to_str()
+                .ok_or_else(|| ApiError::invalid("Media path is not valid Unicode"))?;
+            let summary = if copy_to_project {
+                concat_host::media::probe(import_text).map_err(ApiError::failed)?
+            } else {
+                source
+            };
+            Request::EditApply {
+                path,
+                command: Box::new(concat_project::Command::AddMedia { item: summary.to_new_media() }),
+            }
         }
         other => other,
     };
     let state = std::sync::Arc::new(AtomicU8::new(0));
     let queued = state.clone();
     let (send, receive) = mpsc::sync_channel(1);
+    let mut pending_media_import = pending_media_import;
     slint::invoke_from_event_loop(move || {
         if queued.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return;
@@ -654,6 +716,9 @@ pub(crate) fn live_request(
             } else {
                 Err(ApiError::new(ErrorCode::Busy, "GUI is busy; finish the current operation"))
             };
+            if result.is_ok() {
+                pending_media_import.keep();
+            }
             let _ = send.send(result);
         });
     }).map_err(|_| ApiError::failed("Concat GUI event loop is unavailable"))?;
