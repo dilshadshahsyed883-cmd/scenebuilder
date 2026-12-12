@@ -673,10 +673,10 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "preview_frames",
             title: "Preview sequential frames",
-            description: "Live and Headless. Start a revision-pinned batch and wait for its ordered composited PNG samples. Up to 32 timestamps; 8 frames per call by default (batchLimit 1–32), concurrency 1–2. Every frame uses one immutable project snapshot. Returns partial results, stable frame IDs, retry/pending IDs and render/cache metrics.",
+            description: "Live and Headless. Start a revision-pinned batch and wait for its ordered composited PNG samples. Up to 32 timestamps; 8 frames per call by default (batchLimit 1–32), concurrency 1–2. Every frame uses one immutable project snapshot. Returns partial results, stable frame IDs, retry/pending IDs, first-frame and per-frame timings, render/cache metrics and memory usage.",
             read_only: true,
             destructive: false,
-            idempotent: true,
+            idempotent: false,
             action: Action::PreviewFrames,
         },
         method(
@@ -689,7 +689,7 @@ pub fn catalogue() -> Vec<Tool> {
         Tool {
             name: "preview_frames_status",
             title: "Preview batch status",
-            description: "Read job state, progress, per-frame results and retained PNGs. Set includeFrames:false to poll metadata only, or afterIndex to fetch only newer frame images. Jobs and partial results are retained for 30 minutes while the project remains open; at most eight jobs are retained per manager.",
+            description: "Read job state, progress, per-frame results and retained PNGs. Set includeFrames:false to poll metadata only, or afterIndex to fetch only newer frame images. Jobs and partial results are retained for 30 minutes while the project remains open; at most eight jobs are retained per manager. Status includes first-frame latency, per-frame elapsed time and bounded cache/result-memory usage.",
             read_only: true,
             destructive: false,
             idempotent: true,
