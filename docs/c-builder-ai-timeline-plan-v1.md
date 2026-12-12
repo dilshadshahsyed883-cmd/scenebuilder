@@ -73,7 +73,9 @@ plan. If `timelinePlan` is omitted, the existing legacy planner continues to
 run unchanged.
 
 The project is written under `Desktop/Scene builder/Zip and Project Folder`
-with collision-safe naming. Eligible selected visuals in the main clips and
-shared intro libraries are journal-archived and their native project paths are
-updated. Supporting-folder and project-intro media remain in their source
-libraries, matching the existing C Builder archival scope.
+with collision-safe naming. Selected main-library visuals are journal-archived
+to the main Clips library's `used/` folder, and selected Supporting clips are
+archived to `Supporting clips/used/` while preserving any per-story subfolder.
+The native project paths are rewritten after archival. Intro, project-intro,
+Music, and Narration media remain in their source libraries, matching the
+current C Builder archival scope.
