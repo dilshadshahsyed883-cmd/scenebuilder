@@ -740,7 +740,9 @@ impl Api {
             .ok_or_else(|| ApiError::failed("source media path is not valid Unicode"))?;
         let source = media::probe(source_text).map_err(ApiError::failed)?;
         let display_name = source.to_new_media().name;
-        let media_folder = std::path::Path::new(path).join("media");
+        let project_root = std::path::Path::new(path).canonicalize()
+            .map_err(|e| ApiError::failed(format!("could not resolve project folder: {e}")))?;
+        let media_folder = project_root.join("media");
         let media_folder_existed = media_folder.exists();
         let cleanup_copy = |destination: &std::path::Path| {
             let _ = std::fs::remove_file(destination);
@@ -750,7 +752,7 @@ impl Api {
         };
         let mut copied: Option<(PathBuf, bool)> = None;
         let mut item = if copy_to_project {
-            let (destination, created) = media::copy_to_project(std::path::Path::new(path), source_text)
+            let (destination, created) = media::copy_to_project(&project_root, source_text)
                 .map_err(ApiError::failed)?;
             let destination_text = match destination.to_str() {
                 Some(path) => path,
