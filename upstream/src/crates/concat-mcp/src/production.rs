@@ -2169,7 +2169,7 @@ mod compositing_inspect_tests {
         });
         project.active_mut().clips.push(Arc::new(base));
         project.active_mut().clips.push(Arc::new(overlay));
-        let view=json!({"project":serde_json::to_value(&project).unwrap()});
+        let view=json!({"project":serde_json::to_value(&project).unwrap(),"revision":"rev-1"});
         let result=compositing_inspect(&view,&json!({"clipId":"overlay","time":2.5})).unwrap();
 
         assert_eq!(result["targetVisible"],true);
@@ -2182,6 +2182,8 @@ mod compositing_inspect_tests {
         assert_eq!(result["underlyingVisibleLayers"][0]["effectiveOpacityAtTime"],0.4);
         assert_eq!(result["multipleVisibleContributors"],true);
         assert_eq!(result["stackConfidence"],"unambiguous");
+        assert_eq!(result["projectRevision"],"rev-1");
+        assert_eq!(result["isolationPlan"]["expectedRevision"],"rev-1");
         assert_eq!(result["isolationPlan"]["temporaryTrackVisibility"][1]["visible"],true);
         assert_eq!(result["isolationPlan"]["restoreTrackVisibility"][0]["visible"],true);
     }
