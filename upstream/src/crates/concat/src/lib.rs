@@ -1596,6 +1596,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     editor.on_media_filter_changed(on_window!(|state, filter: MediaFilter| {
         state.handle(Msg::Media(MediaMsg::FilterChanged(filter)));
     }));
+    editor.on_media_search_changed(on_window!(|state, query: SharedString| {
+        state.handle(Msg::Media(MediaMsg::SearchChanged(query.to_string())));
+    }));
     editor.on_media_sort_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Media(MediaMsg::SortChanged(index)));
     }));
