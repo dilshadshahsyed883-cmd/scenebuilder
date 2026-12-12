@@ -2078,6 +2078,7 @@ mod compositing_inspect_tests {
         assert_eq!(result["underlyingVisibleLayers"][0]["clipId"],"base");
         assert_eq!(result["underlyingVisibleLayers"][0]["effectiveOpacityAtTime"],0.4);
         assert_eq!(result["multipleVisibleContributors"],true);
+        assert_eq!(result["stackConfidence"],"unambiguous");
         assert_eq!(result["isolationPlan"]["temporaryTrackVisibility"][1]["visible"],true);
         assert_eq!(result["isolationPlan"]["restoreTrackVisibility"][0]["visible"],true);
     }
