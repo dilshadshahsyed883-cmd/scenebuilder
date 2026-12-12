@@ -3783,6 +3783,7 @@ pub trait NativeEditor {
                 (is_title(c)||sync_only&&c.kind==ClipKind::Shape&&c.extra.contains_key("concatTypographyLink"))
                 &&concat_project::drag_edit::group_of(c).is_none());
             let mut commands=Vec::new();
+            let mut slot_fills=Vec::new();
             for (id,mut fields) in edits{
                 let typography_only=fields.keys().all(|k|matches!(k.as_str(),"textStyle"|"motionStyle"|"typographyLink"|"typographySync"));
                 let c=self.clip(&id).filter(|c|((!standalone&&concat_project::compound::contains(c,group))||(standalone&&id==group&&typography_only))&&
@@ -3907,6 +3908,11 @@ pub trait NativeEditor {
                     let slot=self.project().media_by_id(&c.media_id).filter(|item|item.placeholder).cloned();
                     if let Some(slot)=slot{
                         if slot.kind!=media.kind{return Err(refused("Replacement must retain the media slot kind"));}
+                        let references=self.project().timelines.iter().flat_map(|timeline|timeline.clips.iter())
+                            .filter(|clip|clip.media_id==slot.id).collect::<Vec<_>>();
+                        if references.len()!=1||references[0].id!=c.id{
+                            return Err(refused("This media slot is shared outside the selected composition"));
+                        }
                         if media.kind==model::MediaKind::Video&&media.duration.is_none_or(|seconds|!seconds.is_finite()||seconds+1e-6<c.duration*c.speed.abs()){
                             return Err(refused("Replacement video must cover the template slot duration"));
                         }
@@ -3917,7 +3923,10 @@ pub trait NativeEditor {
                             audio_codec:media.audio_codec.clone(),has_audio:media.has_audio,audio_tracks:media.audio_tracks.clone(),
                             origin:media.origin.clone(),color_space:media.color_space.clone(),
                         };
-                        commands.push(Command::FillSlot{media_id:slot.id,item});
+                        // FillSlot changes the media record across all timelines, so
+                        // keep it outside EditCompoundChildren. The unique-reference
+                        // guard above proves it cannot touch another composition.
+                        slot_fills.push(Command::FillSlot{media_id:slot.id,item});
                     }else{
                         commands.push(Command::ReplaceMediaInSlot{clip_id:id.clone(),media_id:media_id.to_owned(),use_source_duration:false,keep_edits:true,tracks:vec![c.track_id.clone()],locked_tracks:locked_tracks.clone(),linked_audio:false});
                     }
@@ -3926,13 +3935,21 @@ pub trait NativeEditor {
                     }
                 }else{return Err(refused("This layer has no supported instance parameters"));}
             }
-            if commands.is_empty(){return Err(invalid("No template parameter changes"));}
+            if commands.is_empty()&&slot_fills.is_empty()||commands.len()+slot_fills.len()>512{
+                return Err(invalid("No template parameter changes or overlay workload too large"));
+            }
             let before=serde_json::to_value(self.project()).map_err(|e|ApiError::failed(e.to_string()))?;
-            let batch=Command::Batch{commands};
-            // Master sync is a validated style-only update. Do not detach
-            // unrelated children or require a compound to be timing-editable.
-            let command=if standalone||sync_only{batch}else{Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks,command:Box::new(batch)}};
-            let view=self.apply_result(command).map_err(ApiError::failed)?;
+            let mut transaction=slot_fills;
+            if !commands.is_empty(){
+                let batch=Command::Batch{commands};
+                // Master sync is a validated style-only update. Do not detach
+                // unrelated children or require a compound to be timing-editable.
+                let command=if standalone||sync_only{batch}else{Command::EditCompoundChildren{group_id:group.to_owned(),locked_tracks,command:Box::new(batch)}};
+                transaction.push(command);
+            }
+            // Slot fills and child edits share one atomic undo step, but the
+            // project-wide media command never runs inside a compound scope.
+            let view=self.apply_result(Command::Batch{commands:transaction}).map_err(ApiError::failed)?;
             let result=serde_json::to_value(view).map_err(|e|ApiError::failed(e.to_string()))?;
             return reported_view(&before,result,&ids,true);
         }
