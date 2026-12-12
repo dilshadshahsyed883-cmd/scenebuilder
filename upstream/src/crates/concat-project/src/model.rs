@@ -65,7 +65,7 @@ pub struct MediaProvenanceInput {
 /// historical metadata only; project media resolution uses MediaItem::path.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaProvenanceRecord {
     /// Canonical path from which the importer read the original file.
     pub source_path: String,
@@ -81,7 +81,7 @@ pub struct MediaProvenanceRecord {
 /// so downstream tools cannot confuse attribution with verification.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaProvenance {
     /// Caller-supplied values; never independently verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
