@@ -47,8 +47,11 @@ transition's generic `params`: `shutter_angle` (0–360 degrees, default 0/off) 
 `shutter_samples` (2–16, default 16). It uses deterministic symmetric subframe samples,
 linear reconstruction from neighboring integer-frame renders and alpha-aware CUDA
 accumulation. A scope needs at most three unique timeline-frame surfaces per affected
-output frame. The complete owning scope is exposed; simultaneous transitions share the
-strongest active shutter setting. Exact transition endpoints are left unblurred.
+output frame. The hybrid CUDA worker exposes the complete owning render scope; simultaneous
+transitions in that scope share the strongest active shutter setting. The WGPU monitor
+preview currently accumulates the full preview frame using the strongest active shutter
+across that frame, so nested-scope equivalence remains part of visual acceptance. Exact
+transition endpoints are left unblurred.
 
 This is distinct from a spatial blur or directional motion-blur-slide. Source and
 regression-test changes now cover the hybrid CUDA worker and desktop WGPU monitor
