@@ -2334,7 +2334,7 @@ mod tests{
             .any(|field| field.as_str() == Some("expectedRevision")));
         for operation in batch["properties"]["operations"]["items"]["oneOf"].as_array().unwrap() {
             assert!(operation["properties"].get("expectedRevision").is_none());
-            assert!(!operation["required"].as_array().unwrap().iter()
+            assert!(!operation["required"].as_array().into_iter().flatten()
                 .any(|field| field.as_str() == Some("expectedRevision")));
         }
     }
