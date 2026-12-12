@@ -210,7 +210,17 @@ pub fn excluded_paths(library:&Path)->Result<HashSet<PathBuf>,String>{
 }
 #[cfg(windows)]
 fn same_path(a:&Path,b:&Path)->bool{
-    let normalize=|path:&Path|path.to_string_lossy().replace('/',"\\").trim_start_matches(r"\\?\\").trim_end_matches('\\').to_lowercase();
+    let normalize=|path:&Path|{
+        let value=path.to_string_lossy().replace('/',"\\");
+        let value=if let Some(rest)=value.strip_prefix("\\\\?\\UNC\\"){
+            format!("\\\\{rest}")
+        }else if let Some(rest)=value.strip_prefix("\\\\?\\"){
+            rest.to_owned()
+        }else{
+            value
+        };
+        value.trim_end_matches('\\').to_lowercase()
+    };
     normalize(a)==normalize(b)
 }
 #[cfg(not(windows))]
@@ -336,6 +346,13 @@ fn relocate_inner(library:&Path,project:&Path,consumed:&[PathBuf],cancel:&Atomic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_extended_and_unc_paths_match_archived_sources(){
+        assert!(same_path(Path::new(r"C:\Media\shot.mp4"),Path::new(r"\\?\C:\Media\shot.mp4")));
+        assert!(same_path(Path::new(r"\\server\share\shot.mp4"),Path::new(r"\\?\UNC\server\share\shot.mp4")));
+    }
     use concat_project::doc::{to_document,DocumentSettings};
     use concat_project::model::{Clip,ClipKind,MediaItem,MediaKind,Project};
     use std::sync::Arc;
