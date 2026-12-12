@@ -890,6 +890,34 @@ pub fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, next: Vec<T>) {
     }
 }
 
+/// A replacement media copy is provisional until the clip replacement edit commits.
+#[derive(Default)]
+struct PendingStudioMediaCopy {
+    path: Option<std::path::PathBuf>,
+    empty_folder: Option<std::path::PathBuf>,
+}
+impl PendingStudioMediaCopy {
+    fn keep(&mut self) {
+        self.path = None;
+        self.empty_folder = None;
+    }
+}
+impl Drop for PendingStudioMediaCopy {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(folder) = self.empty_folder.take() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
+struct PreparedMediaReplacement {
+    item: concat_project::commands::NewMedia,
+    cleanup: PendingStudioMediaCopy,
+}
+
 /// The window's state. See the module docs for what is whose.
 pub struct Studio {
     pub host: Host,
@@ -3293,32 +3321,55 @@ impl Studio {
                     return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
                 }
                 let source = concat_host::media::probe(source_text).map_err(refusal)?;
+                let display_name = source.to_new_media().name;
                 if source.kind != model::MediaKind::Image {
                     return Err(refusal("Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
                 }
+                let media_folder = Path::new(&project_path).join("media");
+                let media_folder_existed = media_folder.exists();
+                let cleanup_copy = |path: &Path| {
+                    let _ = std::fs::remove_file(path);
+                    if !media_folder_existed {
+                        let _ = std::fs::remove_dir(&media_folder);
+                    }
+                };
                 let (import_path, created) = if copy_to_project {
                     concat_host::media::copy_to_project(Path::new(&project_path), source_text).map_err(refusal)?
                 } else {
                     (Path::new(source_text).to_path_buf(), false)
                 };
+                let import_size = match std::fs::metadata(&import_path) {
+                    Ok(metadata) => metadata.len(),
+                    Err(error) => {
+                        if created { cleanup_copy(&import_path); }
+                        return Err(refusal(format!("Could not inspect imported image: {error}")));
+                    }
+                };
+                if import_size > 256 * 1024 * 1024 {
+                    if created { cleanup_copy(&import_path); }
+                    return Err(refusal("Live MCP screenshot/image import is limited to 256 MiB; use Headless MCP for larger media."));
+                }
                 let import_path_text = match import_path.to_str() {
                     Some(path) => path,
                     None => {
-                        if created { let _ = std::fs::remove_file(&import_path); }
+                        if created { cleanup_copy(&import_path); }
                         return Err(ApiError::invalid("Media path is not valid Unicode"));
                     }
                 };
+                let display_name = source.to_new_media().name;
                 let summary = if copy_to_project {
                     match concat_host::media::probe(import_path_text) {
                         Ok(summary) => summary,
                         Err(error) => {
-                            if created { let _ = std::fs::remove_file(&import_path); }
+                            if created { cleanup_copy(&import_path); }
                             return Err(refusal(error));
                         }
                     }
                 } else { source };
-                let result = self.apply_result(Command::AddMedia { item: summary.to_new_media() });
-                if result.is_err() && created { let _ = std::fs::remove_file(&import_path); }
+                let mut item = summary.to_new_media();
+                item.name = display_name;
+                let result = self.apply_result(Command::AddMedia { item });
+                if result.is_err() && created { cleanup_copy(&import_path); }
                 result.map(|view| Reply::View(Box::new(view))).map_err(refusal)
             }
             Request::EditApply { command, .. } => {
@@ -14848,23 +14899,75 @@ impl Studio {
         (rows,summary)
     }
 
-    /// File replacement reuses host probing and applies bin import plus source replacement as one edit.
-    fn replace_media_file(&mut self, clip_id:String) {
-        crate::host::pick_files_then("Replace clip media".into(),Some(("Images and Videos".into(), &["jpg","jpeg","png","webp","mp4","mov","mkv","webm"])),
-            move |_,_,_,paths| {
-                if let Some(path)=paths.into_iter().next() {
-                    crate::host::spawn_in_project(move || concat_host::media::probe(&path.to_string_lossy()).map(|s|s.to_new_media()),
-                        move |studio,_,_,result| {
-                            match result {
-                                Ok(item)=>if let Some(track_id)=studio.clip(&clip_id).map(|c|c.track_id.clone()) {
-                                    let(tracks,locked_tracks)=studio.edit_scope(&track_id);
-                                    studio.apply(Command::ReplaceMediaFromFile {clip_id,item,use_source_duration:false,keep_edits:true,tracks,locked_tracks,linked_audio:false});
-                                },
-                                Err(e)=>studio.notify(&e,true),
-                            }
-                        });
+    /// Replace a clip from a project-owned copy, keeping the source file untouched.
+    fn replace_media_file(&mut self, clip_id: String) {
+        let Some(project_path) = self.session.as_ref().map(|session| session.path().to_owned()) else {
+            return;
+        };
+        let expected_project_path = project_path.clone();
+        crate::host::pick_files_then(
+            "Replace clip media".into(),
+            Some(("Images and Videos".into(), &["jpg", "jpeg", "png", "webp", "mp4", "mov", "mkv", "webm"])),
+            move |studio, _, _, paths| {
+                if studio.session.as_ref().is_none_or(|session| session.path() != expected_project_path.as_str()) {
+                    return;
                 }
-            });
+                if let Some(path) = paths.into_iter().next() {
+                    crate::host::spawn_in_project(
+                        move || -> Result<PreparedMediaReplacement, String> {
+                            let source = concat_host::media::probe(&path.to_string_lossy())?;
+                            if source.kind == concat_project::model::MediaKind::Audio {
+                                return Err("Choose an image or video".into());
+                            }
+                            let display_name = source.to_new_media().name;
+                            let project = std::path::PathBuf::from(project_path);
+                            let media_folder = project.join("media");
+                            let media_folder_existed = media_folder.exists();
+                            let (destination, created) = concat_host::media::copy_to_project(&project, &source.path)?;
+                            let mut cleanup = PendingStudioMediaCopy::default();
+                            if created {
+                                cleanup.path = Some(destination.clone());
+                                if !media_folder_existed {
+                                    cleanup.empty_folder = Some(media_folder);
+                                }
+                            }
+                            let destination_text = destination.to_str()
+                                .ok_or_else(|| "project media path is not valid Unicode".to_owned())?;
+                            let summary = if created || destination != std::path::PathBuf::from(&source.path) {
+                                concat_host::media::probe(destination_text)?
+                            } else {
+                                source
+                            };
+                            let mut item = summary.to_new_media();
+                            item.name = display_name;
+                            Ok(PreparedMediaReplacement { item, cleanup })
+                        },
+                        move |studio, _, _, result| match result {
+                            Ok(prepared) => {
+                                if let Some(track_id) = studio.clip(&clip_id).map(|clip| clip.track_id.clone()) {
+                                    let (tracks, locked_tracks) = studio.edit_scope(&track_id);
+                                    let command = Command::ReplaceMediaFromFile {
+                                        clip_id,
+                                        item: prepared.item,
+                                        use_source_duration: false,
+                                        keep_edits: true,
+                                        tracks,
+                                        locked_tracks,
+                                        linked_audio: false,
+                                    };
+                                    let mut cleanup = prepared.cleanup;
+                                    match studio.apply_result(command) {
+                                        Ok(_) => cleanup.keep(),
+                                        Err(error) => studio.notify(&error, true),
+                                    }
+                                }
+                            }
+                            Err(error) => studio.notify(&error, true),
+                        },
+                    );
+                }
+            },
+        );
     }
 
     /// The project's override of the user's default magnetic editing preference.

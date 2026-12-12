@@ -648,6 +648,7 @@ pub(crate) fn live_request(
             }
             let file = canonical.to_str().ok_or_else(|| ApiError::invalid("Media path is not valid Unicode"))?;
             let source = concat_host::media::probe(file).map_err(ApiError::failed)?;
+            let display_name = source.to_new_media().name;
             if source.kind != concat_project::model::MediaKind::Image {
                 return Err(ApiError::new(ErrorCode::Refused, "Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
             }
@@ -677,9 +678,11 @@ pub(crate) fn live_request(
             } else {
                 source
             };
+            let mut item = summary.to_new_media();
+            item.name = display_name;
             Request::EditApply {
                 path,
-                command: Box::new(concat_project::Command::AddMedia { item: summary.to_new_media() }),
+                command: Box::new(concat_project::Command::AddMedia { item }),
             }
         }
         other => other,
