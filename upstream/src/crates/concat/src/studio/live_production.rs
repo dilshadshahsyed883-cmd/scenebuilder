@@ -164,6 +164,7 @@ fn rollback_batch_error(
     }
 
     let skipped = rows.iter().filter(|row| row["status"] == "already_applied").count();
+    let can_retry = !safe_to_retry.is_empty();
     let report = serde_json::json!({
         "batchId":batch_id,
         "status":"rolled_back",
@@ -180,7 +181,7 @@ fn rollback_batch_error(
         "committed":false,
         "singleUndo":false,
         "autosaveScheduled":false,
-        "safeToRetry":failed_operation.is_some()
+        "safeToRetry":can_retry
     });
     refused(&format!(
         "Batch {} rolled back: {}",
