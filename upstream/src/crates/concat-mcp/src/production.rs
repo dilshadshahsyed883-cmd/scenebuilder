@@ -134,23 +134,33 @@ pub fn validate_pacing(op:&Value)->Result<(),ApiError>{
 }
 
 fn text_operation_schema()->Value {
+    let accent=json!({"type":["object","null"],"properties":{
+        "kind":{"type":"integer","minimum":0,"maximum":3},"color":{"type":"string"},
+        "width":{"type":"number","minimum":0.01,"maximum":1},"height":{"type":"number","minimum":0.002,"maximum":1},
+        "spacing":{"type":"number","minimum":0,"maximum":0.2},"offsetX":{"type":"number","minimum":-0.5,"maximum":0.5},
+        "offsetY":{"type":"number","minimum":-0.5,"maximum":0.5},"opacity":{"type":"number","minimum":0,"maximum":1},
+        "feather":{"type":"number","minimum":0,"maximum":1}},"additionalProperties":false});
+    let style=json!({"type":"object","minProperties":1,"properties":{
+        "decoration":accent,"backdrop":accent,"backgroundFit":{"type":"boolean"},
+        "content":{"type":"string","minLength":1,"maxLength":8192},"fontFamily":{"type":"string","minLength":1,"maxLength":256},
+        "fontSize":{"type":"number","minimum":0.01,"maximum":1,"description":"Normalized cap height as a fraction of timeline height."},
+        "fontSizePx":{"type":"number","minimum":6,"maximum":16384,"description":"Absolute pixel cap height; mutually exclusive with fontSize, resolved against active timeline height, and must meet the native 0.005 frame-height minimum."},
+        "fontWeight":{"type":"number","minimum":100,"maximum":900},
+        "italic":{"type":"boolean"},"color":{"type":"string"},"align":{"enum":["left","center","right"]},
+        "opacity":{"type":"number","minimum":0,"maximum":1},"strokeWidth":{"type":"number","minimum":0,"maximum":1},
+        "strokeColor":{"type":"string"},"shadow":{"type":"boolean"},"background":{"type":"string"},
+        "backgroundRadius":{"type":"number","minimum":0,"maximum":1},
+        "backgroundPaddingX":{"type":"number","minimum":0,"maximum":1},"backgroundPaddingY":{"type":"number","minimum":0,"maximum":1},
+        "lineHeight":{"type":"number","minimum":0.5,"maximum":10},"tracking":{"type":"number","minimum":-1,"maximum":1},
+        "maxWidth":{"type":"number","minimum":0,"maximum":1},"maxHeight":{"type":"number","minimum":0,"maximum":1}
+    },"additionalProperties":false});
     let ids=json!({"type":"array","minItems":1,"maxItems":MAX_BULK_CLIPS,"items":{"type":"string","minLength":1,"maxLength":128}});
-    let style=json!({"type":"object","properties":{
-        "content":{"type":"string","minLength":1,"maxLength":4096},"fontFamily":{"type":"string","maxLength":256},
-        "fontSizePx":{"type":"number","minimum":1,"maximum":4096},"fontSize":{"type":"number","minimum":0.001,"maximum":4},
-        "fontWeight":{"type":"integer","minimum":100,"maximum":900},"color":{"type":"string","maxLength":64},
-        "align":{"type":"string","enum":["left","center","right"]},"lineHeight":{"type":"number","minimum":0.5,"maximum":3},
-        "letterSpacing":{"type":"number","minimum":-0.2,"maximum":1},"outline":{"type":"number","minimum":0,"maximum":0.2},
-        "shadow":{"type":"number","minimum":0,"maximum":1},"background":{"type":"string","maxLength":64},
-        "padding":{"type":"number","minimum":0,"maximum":1},"radius":{"type":"number","minimum":0,"maximum":1}
-    },"additionalProperties":false,"minProperties":1});
-    let transform=json!({"type":"object","properties":{
+    let transform=json!({"type":"object","minProperties":1,"properties":{
         "scale":{"type":"number","minimum":0.05,"maximum":8},"offsetX":{"type":"number","minimum":-3,"maximum":3},
-        "offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180},
-        "opacity":{"type":"number","minimum":0,"maximum":1}
-    },"additionalProperties":false,"minProperties":1});
-    let keys=json!({"type":"array","maxItems":2048,"items":{"type":"object","properties":{
-        "property":{"type":"string","enum":["scale","offsetX","offsetY","rotation","opacity"]},
+        "offsetY":{"type":"number","minimum":-3,"maximum":3},"rotation":{"type":"number","minimum":-180,"maximum":180}
+    },"additionalProperties":false});
+    let keys=json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{
+        "property":{"enum":["scale","offsetX","offsetY","rotation","opacity"]},
         "at":{"type":"number","minimum":0,"maximum":1},"value":{"type":"number"},
         "ease":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}}
     },"required":["property","at","value"],"additionalProperties":false}});
@@ -166,16 +176,53 @@ fn text_operation_schema()->Value {
         {"type":"object","properties":{"action":{"const":"text_add"},"trackId":{"type":"string","minLength":1,"maxLength":128},
             "start":{"type":"number","minimum":0},"duration":{"type":"number","minimum":0.017,"maximum":14400},
             "style":style,"transform":transform,"keys":keys},"required":["action","trackId","start","duration","style"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"target":target,"compoundGroupId":compound,
-            "style":style,"transform":transform,"keys":keys,"replaceMotion":{"type":"boolean","description":"Explicitly replace existing title transform/opacity keyframes; default false."},
-            "start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},
-            "trackId":{"type":"string","minLength":1,"maxLength":128}},
+        {"type":"object","properties":{"action":{"const":"text_edit"},"clipIds":ids,"target":target,"compoundGroupId":compound,"style":style,"transform":transform,"keys":keys,"replaceMotion":{"type":"boolean","description":"Explicitly replace existing title transform/opacity keyframes; default false."},"start":{"type":"number","minimum":0,"maximum":14400},"duration":{"type":"number","minimum":0.017,"maximum":14400},"trackId":{"type":"string","minLength":1,"maxLength":128}},
             "required":["action"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids,"target":target,"compoundGroupId":compound},
-            "required":["action"],"additionalProperties":false},
-        {"type":"object","properties":{"action":{"type":"string","const":"text_group"},"clipIds":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":128}},"target":target},
-            "required":["action"],"additionalProperties":false}
+        {"type":"object","properties":{"action":{"const":"text_remove"},"clipIds":ids,"target":target,"compoundGroupId":compound},"required":["action"],"additionalProperties":false},
+        {"type":"object","properties":{"action":{"type":"string","const":"text_group"},"clipIds":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":128}},"target":target},"required":["action"],"additionalProperties":false}
     ]})
+}
+/// Bound the actual native work, including user-provided layer keyframes.
+pub fn overlay_operation_cost(op:&Value)->usize {
+    if op["action"]=="overlay_group"{
+        if op["mode"]!="parameters"{return 512;}
+        return op["parameters"].as_array().map_or(512,|rows|rows.iter().map(|row|{
+            if row["field"]=="motionStyle"{
+                let keys=row["value"].as_str().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).and_then(|value|value["keys"].as_array().map(Vec::len)).unwrap_or(0);
+                3usize.saturating_add(keys)
+            }else if row["field"]=="mediaId"{2}else{1}
+        }).fold(1usize,usize::saturating_add));
+    }
+    let parent_cost=std::iter::once(&op["parentStyle"]).chain(op["compoundHierarchy"].as_array().into_iter().flatten().map(|g|&g["style"])).map(|parent|parent["keys"].as_array().map_or(0,Vec::len)
+        .saturating_add(parent["motion"]["keys"].as_array().map_or(0,Vec::len))
+        .saturating_add(parent["effects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
+            1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
+                .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
+        }).sum::<usize>()))).fold(0usize,usize::saturating_add)
+        .saturating_add(op["compoundHierarchy"].as_array().map_or(0,|g|g.len().saturating_mul(24)));
+    op["layers"].as_array().map_or(512,|layers|layers.iter().map(|l|{
+        let effects=l["videoEffects"].as_array().map_or(0,|chain|chain.iter().map(|e|{
+            1usize.saturating_add(e["params"].as_object().map_or(0,|p|p.len()))
+                .saturating_add(e["keys"].as_object().map_or(0,|runs|runs.values().map(|r|r.as_array().map_or(0,Vec::len)).sum::<usize>()))
+        }).sum::<usize>());
+        26usize.saturating_add(l["keys"].as_array().map_or(0,Vec::len)).saturating_add(effects)
+            .saturating_add(if l.get("assetId").is_some(){1}else{0})
+    }).sum::<usize>().saturating_add(32)).saturating_add(parent_cost)
+        .saturating_add(if op.get("backgroundGradient").is_some()&&op.get("backgroundMediaId").is_none(){1}else{0})
+}
+pub fn validate_overlay_operation(op:&Value)->Result<(),ApiError>{
+    let contract=if op["action"]=="overlay_group"{concat_api::native_production::overlay_group_schema()}
+        else{concat_api::native_production::overlay_operation_schema()};
+    crate::schema::check(&contract,op,&contract,"overlay operation")
+        .map_err(|_|ApiError::invalid("Invalid overlay operation"))?;
+    if let Some(style)=op.get("parentStyle"){
+        if !op["layers"].as_array().is_some_and(|layers|layers.len()>=2){
+            return Err(ApiError::invalid("Portable compound appearance requires at least two explicit overlay layers"));
+        }
+        concat_api::native_production::portable_overlay_parent(style)?;
+    }
+    concat_api::native_production::portable_overlay_hierarchy(op)?;
+    Ok(())
 }
 pub fn validate_text_operation(op:&Value)->Result<(),ApiError>{
     let contract=text_operation_schema();
@@ -749,7 +796,8 @@ pub fn schema(name:&str)->Value{
             // not to the native command handlers. The executor strips it before dispatch.
             for choice in &mut choices {
                 if let Some(fields) = choice["properties"].as_object_mut() {
-                    fields.insert("operationId".into(),json!({"type":"string","minLength":1,"maxLength":128}));
+                    fields.insert("operationId".into(),json!({"type":"string","minLength":1,"maxLength":128,
+                        "description":"Stable operation idempotency key. Reusing the same ID and payload skips an already committed operation; use a new ID for an intentional repeat."}));
                 }
             }
             props["batchId"]=json!({"type":"string","minLength":1,"maxLength":128,
@@ -814,6 +862,14 @@ pub fn schema(name:&str)->Value{
     }
     let mut result=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     if result["properties"].get("target").is_some(){result["oneOf"]=json!([{"required":["clipIds"]},{"required":["target"]}]);}
+    if name=="bulk_audio" {
+        result["allOf"]=json!([{"oneOf":[
+            {"properties":{"mode":{"const":"gain"}},"required":["mode","volume"]},
+            {"properties":{"mode":{"const":"keyframes"}},"required":["mode","keys"]},
+            {"properties":{"mode":{"const":"fade_in"}},"required":["mode","durationSeconds"]},
+            {"properties":{"mode":{"const":"fade_out"}},"required":["mode","durationSeconds"]}
+        ]}]);
+    }
     if name=="batch_edit" {
         if let Some(choices)=result.pointer_mut("/properties/operations/items/oneOf").and_then(Value::as_array_mut) {
             for choice in choices {

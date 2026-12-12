@@ -626,6 +626,9 @@ pub struct ApiError {
     pub code: ErrorCode,
     /// The sentence.
     pub message: String,
+    /// Optional structured context such as a batch rollback report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl ApiError {
@@ -634,7 +637,14 @@ impl ApiError {
         ApiError {
             code,
             message: message.into(),
+            data: None,
         }
+    }
+
+    /// Attach structured context to this error response.
+    pub fn with_data(mut self, data: Value) -> ApiError {
+        self.data = Some(data);
+        self
     }
 
     /// [`ErrorCode::Invalid`].
@@ -771,5 +781,21 @@ impl Event {
             | Event::ExportDone { job, .. }
             | Event::ExportFailed { job, .. } => job,
         }
+    }
+}
+
+
+#[cfg(test)]
+mod api_error_data_tests {
+    use super::*;
+
+    #[test]
+    fn structured_error_data_is_optional_and_serialized_when_present() {
+        let ordinary=serde_json::to_value(ApiError::new(ErrorCode::Refused,"refused")).unwrap();
+        assert!(ordinary.get("data").is_none());
+        let structured=ApiError::new(ErrorCode::Refused,"rolled back")
+            .with_data(serde_json::json!({"batchReport":{"status":"rolled_back"}}));
+        let value=serde_json::to_value(structured).unwrap();
+        assert_eq!(value["data"]["batchReport"]["status"],"rolled_back");
     }
 }

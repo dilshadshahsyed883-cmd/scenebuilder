@@ -509,10 +509,10 @@ macro_rules! operation_policy {
 fn operation_policy(action: &str) -> Option<BatchOperationPolicy> {
     Some(match action {
         "native_commands" => operation_policy!(true, ALL_CLIP_TYPES,
-            "Explicit command clip/media/track IDs or compound group IDs. Parent operations use groupId inside one native command; child-scoped commands use compoundGroupId.",
+            "Explicit command clip/media/track IDs or shared kind/track/time/selection target filters. Parent operations use groupId; child-scoped commands require compoundGroupId.",
             "timeline_readback_and_preview_frame_after_visual_changes", "native_project_export_pipeline",
             "command_and_renderer_path_specific_not_verified",
-            &["Only native command schema operations are accepted.", "Parent operations must be one command and cannot use compoundGroupId.", "Commands requiring child isolation need compoundGroupId.", "Destination tracks must be visible and unlocked.", "Persistent audio extraction is not supported in batch_edit."]),
+            &["Only native command schema operations are accepted.", "Target filters guard every explicit clip target and use the same kind/track/time/selection rules as text operations.", "Parent operations must be one command and cannot use compoundGroupId.", "Commands requiring child isolation need compoundGroupId.", "Destination tracks must be visible and unlocked.", "Persistent audio extraction is not supported in batch_edit."]),
         "visual_pacing" => operation_policy!(true, AUDIO_VISUAL,
             "One narration sourceClipId and trackId plus explicit image/video span clipIds.",
             "preview_frame_after_timing_changes", "native_project_export_pipeline", "not_applicable_timing_operation",
@@ -1362,7 +1362,7 @@ pub fn decorate_editing_capabilities(out: &mut Value, mode: &str) {
         "dryRun": "Headless commits require a successful dry-run; Live parent/scoped and GPU-preflight-gated commits require candidate binding.",
         "limits": batch_limits(),
         "liveOnlyActions": LIVE_ONLY_BATCH_ACTIONS,
-        "retrySafety": "Committed batchId and operationId receipts prevent duplicate native edits; stale receipts refuse after intervening project changes.",
+        "retrySafety": "In-session batchId and operationId receipts prevent duplicate native edits; stale receipts refuse after intervening project changes. After process restart, expectedRevision rejects stale retries.",
         "liveUndo": "one undo step for a successful batch"
     });
     out["maxBatchOperations"] = json!(crate::production::MAX_BATCH_OPERATIONS);
