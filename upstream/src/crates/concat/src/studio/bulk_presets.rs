@@ -16,6 +16,21 @@ use super::{
 
 use concat_api::native_production::{MotionKind,animation_from_index,animation_allowed,motion_id};
 
+fn legacy_bulk_transition(
+    id: impl Into<String>,
+    duration: f64,
+    intensity: Option<f64>,
+    params: std::collections::BTreeMap<String, f64>,
+) -> Transition {
+    Transition {
+        id: id.into(),
+        duration,
+        timing: concat_project::model::TransitionTiming::Linear,
+        intensity,
+        params,
+    }
+}
+
 pub(super) const COLOR_GRADE_CATALOGUE: &[(&str, &str, &str, &str)] = &[
     ("cinematic", "Cinematic", "Rich contrast, controlled highlights, deep blacks and cinematic tones.", "concat.lut-teal-orange"),
     ("sports-vibrant", "Sports Vibrant", "Stronger colors, clearer details and energetic sports visuals.", "concat.lut-arctic-blue"),
@@ -819,7 +834,7 @@ impl Studio {
                     self.notify("The parent transition does not fit its visible parent window.",true);
                     return;
                 };
-                let transition=Transition{id:id.to_owned(),duration,intensity,params:params.clone()};
+                let transition = legacy_bulk_transition(id, duration, intensity, params.clone());
                 let locked_tracks=self.timeline().tracks.iter().filter(|track|!track.visible||self.locked(&track.id))
                     .map(|track|track.id.clone()).collect();
                 let command=Command::SetParentTransition{
@@ -878,12 +893,7 @@ impl Studio {
                 skipped += 1;
                 continue;
             }
-            let transition = Transition {
-                id: id.to_owned(),
-                duration,
-                intensity,
-                params: params.clone(),
-            };
+            let transition = legacy_bulk_transition(id, duration, intensity, params.clone());
             if incoming.transition_in.as_ref() == Some(&transition) {
                 unchanged += 1;
                 // Even a visually identical explicit Apply transfers authorship
@@ -908,7 +918,7 @@ impl Studio {
                 let Some(duration)=self.parent_transition_duration(
                     boundary.scope_id.as_deref(),&boundary.outgoing_id,&boundary.incoming_id,self.transition_draft_duration
                 ) else { skipped+=1; continue; };
-                let transition=Transition{id:id.to_owned(),duration,intensity,params:params.clone()};
+                let transition = legacy_bulk_transition(id, duration, intensity, params.clone());
                 if existing.get(&boundary.incoming_id).is_some_and(|record|
                     record.scope_id==boundary.scope_id&&record.outgoing_id==boundary.outgoing_id
                         &&record.transition==transition){
@@ -1127,12 +1137,9 @@ impl Studio {
             .zip(random_assignment(&options, fresh_draw()))
             .filter_map(|((clip, duration, old, _), chosen)| {
                 if old == Some(chosen) { unchanged += 1; return None; }
-                let transition = Transition {
-                    id: presets[chosen].to_owned(),
-                    duration,
-                    intensity: self.transition_draft_intensity,
-                    params: Default::default(),
-                };
+                let transition = legacy_bulk_transition(
+                    presets[chosen], duration, self.transition_draft_intensity, Default::default(),
+                );
                 generated.push(((timeline_id.clone(), clip.id.clone()), transition.clone()));
                 Some(Command::UpdateClip {
                     clip_id: clip.id.clone(),
@@ -1602,6 +1609,24 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_transition_factory_preserves_legacy_linear_timing() {
+        let transition = legacy_bulk_transition(
+            "concat.cube",
+            0.5,
+            Some(0.7),
+            Default::default(),
+        );
+        assert_eq!(transition.id, "concat.cube");
+        assert_eq!(transition.duration, 0.5);
+        assert_eq!(transition.intensity, Some(0.7));
+        assert_eq!(
+            transition.timing,
+            concat_project::model::TransitionTiming::Linear,
+        );
+        assert!(transition.params.is_empty());
+    }
 
     #[test]
     fn expanded_catalogue_preserves_existing_canvas_and_all_stable_ids() {
