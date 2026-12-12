@@ -3422,6 +3422,71 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn temporal_shutter_is_opt_in_and_rejects_out_of_range_controls() {
+        let span = |params: BTreeMap<String, f64>| TransitionSpan {
+            start: Rational::ZERO,
+            end: Rational::from_int(10),
+            to_track: 0,
+            compound: false,
+            id: "concat.cross-dissolve".into(),
+            params,
+            timing: TransitionTiming::Linear,
+            parent_boundary: None,
+        };
+        let time = Rational::from_int(5);
+        assert_eq!(active_temporal_shutter(&[span(BTreeMap::new())], time).unwrap(), None);
+        let enabled = span(BTreeMap::from([
+            ("shutter_angle".to_owned(), 180.0),
+            ("shutter_samples".to_owned(), 16.0),
+        ]));
+        assert_eq!(active_temporal_shutter(&[enabled.clone()], time).unwrap(), Some((180.0, 16)));
+        assert_eq!(active_temporal_shutter(&[enabled], Rational::ZERO).unwrap(), None);
+        for params in [
+            BTreeMap::from([("shutter_angle".to_owned(), 361.0)]),
+            BTreeMap::from([("shutter_samples".to_owned(), 1.0)]),
+            BTreeMap::from([("shutter_samples".to_owned(), 16.5)]),
+        ] {
+            assert!(active_temporal_shutter(&[span(params)], time).is_err());
+        }
+    }
+
+    #[test]
+    fn temporal_shutter_weights_are_symmetric_bounded_and_sample_count_aware() {
+        let coarse = temporal_sample_weights(10, 180.0, 2, 30).unwrap();
+        let fine = temporal_sample_weights(10, 180.0, 8, 30).unwrap();
+        for weights in [&coarse, &fine] {
+            assert!(weights.len() <= 3);
+            assert_eq!(weights.iter().map(|(frame, _)| *frame).collect::<Vec<_>>(),
+                       vec![9, 10, 11]);
+            let total: f64 = weights.iter().map(|(_, weight)| *weight).sum();
+            assert!((total - 1.0).abs() < 1e-9);
+            assert!((weights[0].1 - weights[2].1).abs() < 1e-9);
+        }
+        assert_ne!(coarse, fine);
+        let start = temporal_sample_weights(0, 360.0, 16, 30).unwrap();
+        assert_eq!(start.iter().map(|(frame, _)| *frame).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(temporal_sample_weights(0, 360.0, 8, 1).unwrap(), vec![(0, 1.0)]);
+    }
+
+    #[test]
+    fn temporal_preview_blend_is_alpha_aware_on_wgpu() {
+        let Some(mut compositor) = WgpuCompositor::new() else {
+            return; // no renderer here
+        };
+        let outgoing = Frame::from_rgba(1, 1, vec![255, 0, 0, 128]).unwrap();
+        let incoming = Frame::from_rgba(1, 1, vec![0, 0, 255, 255]).unwrap();
+        let frame = blend_temporal_frames(
+            &mut compositor,
+            vec![(outgoing, 0.5), (incoming, 0.5)],
+            Rational::ZERO,
+        ).unwrap();
+        let pixel = &frame.pixels()[..4];
+        assert!(pixel[0].abs_diff(85) <= 3, "{pixel:?}");
+        assert!(pixel[2].abs_diff(170) <= 3, "{pixel:?}");
+        assert!(pixel[3].abs_diff(192) <= 2, "{pixel:?}");
+    }
+
     fn clip(kind: &str, track: usize, start: f64, duration: f64, source_start: f64) -> ExportClip {
         let kind_of = match kind {
             "audio" => ClipKind::Audio,
