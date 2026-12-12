@@ -512,6 +512,11 @@ pub(super) fn apply(
                         reason:"The mask already has maskOpacity keyframes. They were preserved; clear or reposition them before requesting a combined entrance.".into()
                     });
                 }
+                if next_mask.as_ref().is_some_and(|value|value.opacity<=0.0) {
+                    return Err(CommandError::UnsafeEdit {
+                        reason:"A combined entrance needs a visible mask opacity above zero; use preserve for a fully bypassed mask.".into()
+                    });
+                }
                 let default_end=clip.transition_in.as_ref()
                     .map(|transition|transition.duration/clip.duration.max(1.0/60.0))
                     .filter(|value|value.is_finite()&&*value>0.0)
