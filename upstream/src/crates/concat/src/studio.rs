@@ -911,6 +911,7 @@ impl Drop for PendingStudioMediaCopy {
 struct PreparedMediaReplacement {
     item: concat_project::commands::NewMedia,
     cleanup: PendingStudioMediaCopy,
+    provenance: Option<concat_project::model::MediaProvenance>,
 }
 
 /// The window's state. See the module docs for what is whose.
@@ -15125,10 +15126,13 @@ impl Studio {
                                 return Err("Choose an image or video".into());
                             }
                             let display_name = source.to_new_media().name;
+                            let is_image = source.kind == concat_project::model::MediaKind::Image;
                             let project = std::path::PathBuf::from(project_path).canonicalize()
                                 .map_err(|e| format!("Could not resolve project folder: {e}"))?;
                             let copied = concat_host::media::copy_to_project(&project, &source.path)?;
                             let destination = copied.path.clone();
+                            let source_path = copied.source_path.clone();
+                            let content_sha256 = copied.sha256.clone();
                             let created = copied.created_file;
                             let mut cleanup = PendingStudioMediaCopy::default();
                             if created {
@@ -15143,7 +15147,12 @@ impl Studio {
                             };
                             let mut item = summary.to_new_media();
                             item.name = display_name;
-                            Ok(PreparedMediaReplacement { item, cleanup })
+                            let provenance = if is_image {
+                                Some(concat_host::media::make_provenance(&source_path, &content_sha256, None)?)
+                            } else {
+                                None
+                            };
+                            Ok(PreparedMediaReplacement { item, cleanup, provenance })
                         },
                         move |studio, _, _, result| match result {
                             Ok(prepared) => {
@@ -15157,6 +15166,7 @@ impl Studio {
                                         tracks,
                                         locked_tracks,
                                         linked_audio: false,
+                                        provenance: prepared.provenance,
                                     };
                                     let mut cleanup = prepared.cleanup;
                                     match studio.apply_result(command) {
