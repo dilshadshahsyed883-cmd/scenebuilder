@@ -112,6 +112,14 @@ fn gpu_verification_status(compatibility: &str) -> &'static str {
     if compatibility.starts_with("not_applicable") { "not_applicable" } else { "not_verified" }
 }
 
+fn batch_limits() -> Value {
+    json!({
+        "maxOperations": crate::production::MAX_BATCH_OPERATIONS,
+        "maxNativeCommandsPerGroup": crate::production::MAX_NATIVE_COMMANDS,
+        "maxNativeWorkUnitsPerBatch": crate::production::MAX_BATCH_NATIVE_COMMANDS
+    })
+}
+
 fn policy(name: &str) -> Option<Policy> {
     Some(match name {
         "preset_catalogue" => policy!(
@@ -801,6 +809,7 @@ impl Entry {
             } else {
                 json!({})
             },
+            "batchLimits": if self.name == "batch_edit" { batch_limits() } else { json!({}) },
             "parameters": parameters["parameters"],
             "previewSupport": self.policy.preview_support,
             "exportSupport": self.policy.export_support,
@@ -834,6 +843,7 @@ impl Entry {
             } else {
                 json!({})
             },
+            "batchLimits": if self.name == "batch_edit" { batch_limits() } else { json!({}) },
             "acceptedModes": self.accepted_modes(),
             "previewSupport": self.policy.preview_support,
             "exportSupport": self.policy.export_support,
@@ -1003,6 +1013,7 @@ impl Registry {
             "batchActions": supported_batch_actions(mode),
             "batchActionCount": supported_batch_actions(mode).len(),
             "batchActionRegistryVersion": 1,
+            "batchLimits": batch_limits(),
             "catalogueFamilies": catalogue_families_for_mode(mode),
             "gpu": {
                 "compatibility": "preset_and_renderer_feature_specific",
@@ -1152,8 +1163,12 @@ pub fn decorate_editing_capabilities(out: &mut Value, mode: &str) {
         "expectedRevision": "Headless: every dry-run and commit. Live: stable batch/operation IDs, minimumFontSizePx, compound parent/scoped commits and GPU-preflight-gated commits.",
         "expectedCandidateRevision": "Headless: every commit after a successful dry-run. Live: compound parent/scoped and GPU-preflight-gated commits.",
         "dryRun": "Headless commits require a successful dry-run; Live parent/scoped and GPU-preflight-gated commits require candidate binding.",
+        "limits": batch_limits(),
         "liveUndo": "one undo step for a successful batch"
     });
+    out["maxBatchOperations"] = json!(crate::production::MAX_BATCH_OPERATIONS);
+    out["maxNativeCommandsPerGroup"] = json!(crate::production::MAX_NATIVE_COMMANDS);
+    out["maxBatchNativeWorkUnits"] = json!(crate::production::MAX_BATCH_NATIVE_COMMANDS);
     out["gpu"] = report["gpu"].clone();
     out["gpuVerification"] = json!("not_verified");
     out["gpuVerified"] = json!(false);
@@ -1304,6 +1319,15 @@ mod tests {
     fn window_mode_read_only_planning_is_reported_separately_from_mutation() {
         assert!(registry().entry("text_placement_plan").unwrap().supported_directly("window"));
         assert!(!registry().entry("batch_edit").unwrap().supported_directly("window"));
+    }
+
+
+    #[test]
+    fn batch_limits_match_the_runtime_constants() {
+        let limits = registry().entry("batch_edit").unwrap().report("live")["batchLimits"].clone();
+        assert_eq!(limits["maxOperations"], crate::production::MAX_BATCH_OPERATIONS);
+        assert_eq!(limits["maxNativeCommandsPerGroup"], crate::production::MAX_NATIVE_COMMANDS);
+        assert_eq!(limits["maxNativeWorkUnitsPerBatch"], crate::production::MAX_BATCH_NATIVE_COMMANDS);
     }
 
 }
