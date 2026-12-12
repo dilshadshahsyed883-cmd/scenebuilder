@@ -130,7 +130,11 @@ pub fn serve(
         eprintln!("concat mcp: could not start the reader");
         return;
     }
-    let toolbox = Toolbox::new();
+    let mode = backend.describe()["mode"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_owned();
+    let toolbox = Toolbox::new_for_mode(&mode);
     let mut server = Server {
         toolbox,
         output: output.clone(),
