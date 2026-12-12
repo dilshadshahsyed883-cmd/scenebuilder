@@ -1173,6 +1173,35 @@ pub fn mode_refusal(name: &str, mode: &str) -> Option<String> {
 /// by capability reporting. "both" is a selector for image + video, not a
 /// separate clip kind; "any" is allowed only for operations covering every
 /// native clip kind.
+/// Validate a standalone production target against its direct capability policy.
+/// This is intentionally distinct from batch_target_refusal: a batch action may
+/// accept compound child scope even when its standalone tool schema does not.
+pub fn direct_target_refusal(name: &str, kind: &str) -> Option<String> {
+    let entry = registry().entry(name)?;
+    let supported_types = entry.policy.target_types;
+    let supported = match kind {
+        "both" => supported_types.contains(&"image") && supported_types.contains(&"video"),
+        "any" => ALL_CLIP_TYPES.iter().all(|target| supported_types.contains(target)),
+        other => supported_types.contains(&other),
+    };
+    if supported {
+        None
+    } else {
+        let description = if supported_types.is_empty() {
+            "no existing direct clip targets".to_owned()
+        } else {
+            supported_types.join(", ")
+        };
+        Some(format!(
+            "{name} does not support direct target kind '{kind}'. Supported direct target types: {description}."
+        ))
+    }
+}
+
+/// Validate an explicit batch target against the same operation policy used
+/// by batch capability reporting. "both" is a selector for image + video, not
+/// a separate clip kind; "any" is allowed only for operations covering every
+/// native clip kind.
 pub fn batch_target_refusal(action: &str, kind: &str) -> Option<String> {
     let Some(policy) = operation_policy(action) else {
         return None;
@@ -1538,6 +1567,19 @@ mod tests {
         assert_eq!(limits["maxNativeWorkUnitsPerBatch"], crate::production::MAX_BATCH_NATIVE_COMMANDS);
     }
 
+
+    #[test]
+    fn direct_and_batch_target_validation_use_their_own_capability_scopes() {
+        for action in ["bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment"] {
+            assert_eq!(direct_target_refusal(action, "image"), None);
+            assert_eq!(direct_target_refusal(action, "both"), None);
+            assert!(direct_target_refusal(action, "compound").unwrap().contains("Supported direct target types: image, video"));
+            assert_eq!(batch_target_refusal(action, "compound"), None);
+        }
+        assert!(direct_target_refusal("bulk_canvas", "compound").is_some());
+        assert!(batch_target_refusal("bulk_canvas", "compound").is_some());
+        assert_eq!(direct_target_refusal("clips_select", "any"), None);
+    }
 
     #[test]
     fn batch_target_filters_use_the_same_target_policy_as_reporting() {
