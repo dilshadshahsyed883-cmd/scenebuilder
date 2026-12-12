@@ -1113,7 +1113,7 @@ pub(crate) fn compositing_inspect(view:&Value,args:&Value)->Result<Value,ApiErro
         Ok(output)
     }).transpose()?;
     let wants=|field:&str|requested_fields.as_ref()
-        .is_none_or(|fields|fields.iter().any(|value|value==field));
+        .map_or(true,|fields|fields.iter().any(|value|value==field));
 
     let alpha_status=|clip:&concat_project::model::Clip|->Value{
         if clip.media_id.is_empty(){
