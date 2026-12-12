@@ -3325,7 +3325,9 @@ impl Studio {
                 if source.kind != model::MediaKind::Image {
                     return Err(refusal("Live MCP media import supports still images and screenshots only; use the GUI or Headless MCP for video/audio imports."));
                 }
-                let media_folder = Path::new(&project_path).join("media");
+                let project_root = Path::new(&project_path).canonicalize()
+                    .map_err(|e| refusal(format!("Could not resolve project folder: {e}")))?;
+                let media_folder = project_root.join("media");
                 let media_folder_existed = media_folder.exists();
                 let cleanup_copy = |path: &Path| {
                     let _ = std::fs::remove_file(path);
@@ -3334,7 +3336,7 @@ impl Studio {
                     }
                 };
                 let (import_path, created) = if copy_to_project {
-                    concat_host::media::copy_to_project(Path::new(&project_path), source_text).map_err(refusal)?
+                    concat_host::media::copy_to_project(&project_root, source_text).map_err(refusal)?
                 } else {
                     (Path::new(source_text).to_path_buf(), false)
                 };
@@ -14920,7 +14922,8 @@ impl Studio {
                                 return Err("Choose an image or video".into());
                             }
                             let display_name = source.to_new_media().name;
-                            let project = std::path::PathBuf::from(project_path);
+                            let project = std::path::PathBuf::from(project_path).canonicalize()
+                                .map_err(|e| format!("Could not resolve project folder: {e}"))?;
                             let media_folder = project.join("media");
                             let media_folder_existed = media_folder.exists();
                             let (destination, created) = concat_host::media::copy_to_project(&project, &source.path)?;
