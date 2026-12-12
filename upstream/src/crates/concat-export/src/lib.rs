@@ -2970,7 +2970,8 @@ fn active_temporal_shutter(
         {
             return Err("transition shutter_samples must be an integer within 2..16".into());
         }
-        if angle > 0.0 && (0.0..1.0).contains(&span.progress(time)) {
+        let progress = span.progress(time);
+        if angle > 0.0 && progress > 0.0 && progress < 1.0 {
             active.push((angle, samples as usize));
         }
     }
