@@ -3258,7 +3258,9 @@ impl Studio {
             Request::ProjectDocument { path } | Request::ProjectSave { path, .. } |
             Request::ProjectSetVideo { path, .. } | Request::EditApply { path, .. } | Request::LiveBulk { path, .. } |
             Request::MediaImport { path, .. } | Request::EditUndo { path } | Request::EditRedo { path } |
-            Request::PreviewFrame { path, .. } => path,
+            Request::PreviewFrame { path, .. } | Request::PreviewFramesStart { path, .. } |
+            Request::PreviewFramesStatus { path, .. } | Request::PreviewFramesCancel { path, .. } |
+            Request::PreviewFramesResume { path, .. } => path,
             _ => return Err(ApiError::new(ErrorCode::Refused,
                 "Live mode only edits the open GUI project. Use the GUI for project creation, closing and export.")),
         };
@@ -3299,7 +3301,9 @@ impl Studio {
             None
         };
         if let Some(reason) = busy_reason {
-            return Err(ApiError::new(ErrorCode::Busy, reason));
+            if !matches!(&request, Request::PreviewFramesStatus { .. } | Request::PreviewFramesCancel { .. }) {
+                return Err(ApiError::new(ErrorCode::Busy, reason));
+            }
         }
         if let Request::PreviewFrame {time,output,width,height,..} = &request {
             if output.is_some() { return Err(ApiError::new(ErrorCode::Refused,"Live preview is inline only")); }
@@ -3308,8 +3312,33 @@ impl Studio {
             return concat_api::live_session_picture(session,&self.host.titles,&self.host.monitor,*time,
                 (*width).zip(*height)).map(Reply::Picture);
         }
+        match &request {
+            Request::PreviewFramesStart { times, request_id, frame_ids, max_side, start_index, batch_limit, concurrency, .. } => {
+                let result = self.host.preview_jobs.start(session, &self.host.titles, &self.host.monitor,
+                    concat_api::PreviewFramesSpec {
+                        path: path.to_owned(), times: times.clone(), request_id: request_id.clone(),
+                        frame_ids: frame_ids.clone(), max_side: *max_side, start_index: *start_index,
+                        batch_limit: *batch_limit, concurrency: *concurrency,
+                    })?;
+                return Ok(Reply::Document(result));
+            }
+            Request::PreviewFramesStatus { job, after_index, include_frames, .. } => {
+                let result = self.host.preview_jobs.status(session, job, *after_index, *include_frames)?;
+                return Ok(Reply::Document(result));
+            }
+            Request::PreviewFramesCancel { job, .. } => {
+                self.host.preview_jobs.cancel(session.path(), job)?;
+                return Ok(Reply::Done(concat_api::Done {}));
+            }
+            Request::PreviewFramesResume { job, mode, concurrency, .. } => {
+                let result = self.host.preview_jobs.resume(session, &self.host.titles, &self.host.monitor,
+                    job, mode, *concurrency)?;
+                return Ok(Reply::Document(result));
+            }
+            _ => {}
+        }
         let refusal = |error: String| ApiError::new(ErrorCode::Refused, error);
-        match request {
+        let result = match request {
             Request::LiveBulk { spec, .. } => self.live_production(spec),
             Request::MediaImport { file, copy_to_project, provenance, .. } => {
                 let project_path = self.session.as_ref()
@@ -3436,7 +3465,13 @@ impl Studio {
                 }
             }
             _ => Err(ApiError::invalid("Unsupported live request")),
+        };
+        if result.is_ok() {
+            if let Some(session) = self.session.as_ref() {
+                self.host.preview_jobs.invalidate(session)?;
+            }
         }
+        result
     }
 
     /// [`Studio::apply`] as one move of an inspector gesture: the same

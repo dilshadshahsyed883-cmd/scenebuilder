@@ -283,6 +283,50 @@ pub enum Request {
         #[serde(default)]
         height: Option<u32>,
     },
+
+    /// Starts a revision-pinned batch of inline preview frames.
+    #[serde(rename = "preview.frames.start")]
+    PreviewFramesStart {
+        path: String,
+        times: Vec<f64>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        frame_ids: Option<Vec<String>>,
+        #[serde(default)]
+        max_side: Option<u32>,
+        #[serde(default)]
+        start_index: Option<usize>,
+        #[serde(default)]
+        batch_limit: Option<usize>,
+        #[serde(default)]
+        concurrency: Option<usize>,
+    },
+    /// Reads progress and retained partial results for a preview job.
+    #[serde(rename = "preview.frames.status")]
+    PreviewFramesStatus {
+        path: String,
+        job: String,
+        #[serde(default)]
+        after_index: Option<usize>,
+        #[serde(default)]
+        include_frames: Option<bool>,
+    },
+    /// Cancels a preview job without discarding completed frames.
+    #[serde(rename = "preview.frames.cancel")]
+    PreviewFramesCancel {
+        path: String,
+        job: String,
+    },
+    /// Starts a new job from failed, pending or all frames of a retained job.
+    #[serde(rename = "preview.frames.resume")]
+    PreviewFramesResume {
+        path: String,
+        job: String,
+        mode: String,
+        #[serde(default)]
+        concurrency: Option<usize>,
+    },
 }
 
 /// One template slot and the file that takes it.

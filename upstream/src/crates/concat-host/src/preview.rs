@@ -19,6 +19,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use concat_export::ExportClip;
 use concat_project::DocumentSettings;
@@ -50,6 +51,15 @@ pub struct FrameSpec {
     /// What the timeline is output in: an HDR one keeps its clips' light
     /// above white and is rolled off for the SDR screen.
     pub color_space: ColorSpace,
+}
+
+/// Timings for one frame, separating plan construction, source loading and composition.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameMetrics {
+    pub plan_ms: u64,
+    pub plan_cache_hit: bool,
+    pub source_ms: u64,
+    pub composite_ms: u64,
 }
 
 /// The reader pool behind the monitor, shareable across threads.
@@ -261,11 +271,18 @@ impl Monitor {
         settings: &DocumentSettings,
         spec: FrameSpec,
     ) -> Arc<concat_export::PreviewPlan> {
+        self.plan_for_timed(clips, settings, spec).0
+    }
+
+    fn plan_for_timed(
+        &self,
+        clips: Arc<Vec<ExportClip>>,
+        settings: &DocumentSettings,
+        spec: FrameSpec,
+    ) -> (Arc<concat_export::PreviewPlan>, bool, u64) {
+        let started = Instant::now();
         let rate = (settings.rate_num, settings.rate_den);
-        let mut slot = self
-            .plan
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slot = self.plan.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(entry) = slot.as_ref()
             && entry.width == spec.width
             && entry.height == spec.height
@@ -273,38 +290,43 @@ impl Monitor {
             && entry.color_space == spec.color_space
             && (Arc::ptr_eq(&entry.clips, &clips) || *entry.clips == *clips)
         {
-            return Arc::clone(&entry.plan);
+            return (Arc::clone(&entry.plan), true, started.elapsed().as_millis() as u64);
         }
         let plan = Arc::new(concat_export::preview_plan(
-            &clips,
-            spec.width,
-            spec.height,
-            rate.0,
-            rate.1,
-            spec.color_space,
+            &clips, spec.width, spec.height, rate.0, rate.1, spec.color_space,
         ));
         *slot = Some(PlanEntry {
-            clips,
-            width: spec.width,
-            height: spec.height,
-            rate,
-            color_space: spec.color_space,
-            plan: Arc::clone(&plan),
+            clips, width: spec.width, height: spec.height, rate,
+            color_space: spec.color_space, plan: Arc::clone(&plan),
         });
-        plan
+        (plan, false, started.elapsed().as_millis() as u64)
     }
 
-    /// The engine-composited frame at one instant, as raw RGBA bytes:
-    /// exactly `width * height * 4` of them.
+    /// The engine-composited frame at one instant, as raw RGBA bytes.
     pub fn frame(
         &self,
         clips: Arc<Vec<ExportClip>>,
         settings: &DocumentSettings,
         spec: FrameSpec,
     ) -> Result<Vec<u8>, String> {
-        let plan = self.plan_for(clips, settings, spec);
+        self.frame_with_metrics(clips, settings, spec).map(|(pixels, _)| pixels)
+    }
+
+    /// Renders a frame and separates plan, source-loading and compositor timings.
+    pub fn frame_with_metrics(
+        &self,
+        clips: Arc<Vec<ExportClip>>,
+        settings: &DocumentSettings,
+        spec: FrameSpec,
+    ) -> Result<(Vec<u8>, FrameMetrics), String> {
+        let (plan, plan_cache_hit, plan_ms) = self.plan_for_timed(clips, settings, spec);
+        let source_started = Instant::now();
         let sources = concat_export::preview_sources_of(&self.pool, &plan, spec.time, spec.proxy)?;
-        sources.pixels()
+        let source_ms = source_started.elapsed().as_millis() as u64;
+        let composite_started = Instant::now();
+        let pixels = sources.pixels()?;
+        let composite_ms = composite_started.elapsed().as_millis() as u64;
+        Ok((pixels, FrameMetrics { plan_ms, plan_cache_hit, source_ms, composite_ms }))
     }
 
     /// Decode-ahead for the playback stream: hands the scheduler the next

@@ -35,6 +35,7 @@ pub mod caption_presets;
 pub mod sfx;
 pub mod gpu_preflight;
 pub mod message;
+pub mod preview_jobs;
 pub mod rpc;
 
 use std::collections::BTreeMap;
@@ -61,6 +62,7 @@ pub use message::{
     API_VERSION, ApiError, Dirs, Done, ErrorCode, Event, ExportSpec, Fill, JobState, JobStatus,
     PackageInfo, ParamInfo, Picture, Reply, Request, Response, Started, VersionInfo, Written,
 };
+pub use preview_jobs::{PreviewFramesSpec, PreviewJobs};
 
 /// The export sheet's middle quality, and what an export gets when the
 /// caller says nothing.
@@ -70,7 +72,7 @@ const DEFAULT_PRESET: &str = "medium";
 
 /// What every build of the API serves, before what is decided by the
 /// build or the embedder is added; see [`VersionInfo::capabilities`].
-const CAPABILITIES: &[&str] = &["events"];
+const CAPABILITIES: &[&str] = &["events", "preview-jobs"];
 
 /// The JSON Schema of [`Request`]: one alternative per method, each the
 /// object its params are with `method` naming it, and every type a request
@@ -245,6 +247,8 @@ pub struct Api {
     exporter: Exporter,
     events: EventSink,
     jobs: Jobs,
+    /// Revision-pinned preview batches and their bounded frame cache.
+    preview_jobs: PreviewJobs,
     /// Every job's last known state and each running one's stop flag, fed
     /// by the events on their way to `events`.
     book: Arc<job::Book>,
@@ -260,6 +264,7 @@ pub struct Api {
 pub struct Stopper {
     book: Arc<job::Book>,
     cutouts: Arc<Cutouts>,
+    preview_jobs: PreviewJobs,
 }
 
 impl Stopper {
@@ -269,12 +274,13 @@ impl Stopper {
     /// were running.
     pub fn cancel_all(&self) -> usize {
         let running = self.book.cancel_all();
+        let preview_running = self.preview_jobs.cancel_all();
         if running > 0 {
             // A job still finding masks is in the analysis, not the
             // render; the analysis is this API's own.
             self.cutouts.cancel();
         }
-        running
+        running + preview_running
     }
 }
 
@@ -309,6 +315,7 @@ impl Api {
             open: OpenProjects::default(),
             events,
             jobs: Jobs::default(),
+            preview_jobs: PreviewJobs::default(),
             dirs,
             capabilities: CAPABILITIES.iter().map(|name| (*name).to_owned()).collect(),
             live: None,
@@ -335,6 +342,7 @@ impl Api {
         Stopper {
             book: Arc::clone(&self.book),
             cutouts: Arc::clone(&self.cutouts),
+            preview_jobs: self.preview_jobs.clone(),
         }
     }
 
@@ -423,13 +431,15 @@ impl Api {
     /// How many jobs are still running.
     pub fn running(&mut self) -> usize {
         self.jobs.reap(&self.book);
-        self.jobs.threads.len()
+        self.preview_jobs.reap();
+        self.jobs.threads.len() + self.preview_jobs.running()
     }
 
     /// Waits for every running job to end. A transport calls this before
     /// it exits, so an export begun on its last line still finishes.
     pub fn finish(&mut self) {
         self.jobs.finish();
+        self.preview_jobs.finish();
     }
 
     /// The GUI explicitly opts into live requests; headless and ordinary
@@ -443,6 +453,7 @@ impl Api {
     /// it begins reports through the sink from then on.
     pub fn dispatch(&mut self, request: Request) -> Response {
         self.jobs.reap(&self.book);
+        self.preview_jobs.reap();
         self.run(request).into()
     }
 
@@ -467,6 +478,7 @@ impl Api {
             } => view(self.create(&location, &name, video.unwrap_or_default())?),
             Request::ProjectOpen { path } => view(self.open(&path)?),
             Request::ProjectClose { path, save } => {
+                self.preview_jobs.cancel_path(&path);
                 self.close(&path, save)?;
                 Ok(Reply::Done(Done {}))
             }
@@ -496,17 +508,34 @@ impl Api {
                 Ok(Reply::Done(Done {}))
             }
             Request::ProjectSetVideo { path, video } => {
-                view(self.session_mut(&path)?.set_video(video).map_err(refused)?)
+                let updated = self.session_mut(&path)?.set_video(video).map_err(refused)?;
+                self.preview_jobs.invalidate(self.session(&path)?)?;
+                view(updated)
             }
-            Request::EditApply { path, command } => view(self.apply(&path, *command)?),
+            Request::EditApply { path, command } => {
+                let updated = self.apply(&path, *command)?;
+                self.preview_jobs.invalidate(self.session(&path)?)?;
+                view(updated)
+            }
             Request::LiveBulk { .. } | Request::LiveInspect { .. } => Err(ApiError::new(ErrorCode::Refused, "Production operation requires live GUI mode")),
-            Request::EditUndo { path } => view(self.session_mut(&path)?.undo()),
-            Request::EditRedo { path } => view(self.session_mut(&path)?.redo()),
+            Request::EditUndo { path } => {
+                let updated = self.session_mut(&path)?.undo();
+                self.preview_jobs.invalidate(self.session(&path)?)?;
+                view(updated)
+            }
+            Request::EditRedo { path } => {
+                let updated = self.session_mut(&path)?.redo();
+                self.preview_jobs.invalidate(self.session(&path)?)?;
+                view(updated)
+            },
             Request::MediaProbe { path } => {
                 Ok(Reply::Media(media::probe(&path).map_err(ApiError::failed)?))
             }
-            Request::MediaImport { path, file, copy_to_project, provenance } =>
-                view(self.import_with_provenance(&path, &file, copy_to_project, provenance)?),
+            Request::MediaImport { path, file, copy_to_project, provenance } => {
+                let updated = self.import_with_provenance(&path, &file, copy_to_project, provenance)?;
+                self.preview_jobs.invalidate(self.session(&path)?)?;
+                view(updated)
+            },
             Request::CatalogueList { kind } => Ok(Reply::Packages(catalogue(kind.as_deref())?)),
             Request::TemplateList => Ok(Reply::Templates(templates::list(&self.dirs.config))),
             Request::TemplateInstantiate {
@@ -536,6 +565,29 @@ impl Api {
                     Some(output) => Ok(Reply::Written(self.frame(&path, time, &output, size)?)),
                     None => Ok(Reply::Picture(self.picture(&path, time, size)?)),
                 }
+            }
+            Request::PreviewFramesStart {
+                path, times, request_id, frame_ids, max_side, start_index, batch_limit, concurrency,
+            } => {
+                let session = self.session(&path)?;
+                let result = self.preview_jobs.start(session, &self.titles, &self.monitor, PreviewFramesSpec {
+                    path, times, request_id, frame_ids, max_side, start_index, batch_limit, concurrency,
+                })?;
+                Ok(Reply::Document(result))
+            }
+            Request::PreviewFramesStatus { path, job, after_index, include_frames } => {
+                let session = self.session(&path)?;
+                Ok(Reply::Document(self.preview_jobs.status(session, &job, after_index, include_frames)?))
+            }
+            Request::PreviewFramesCancel { path, job } => {
+                let session = self.session(&path)?;
+                self.preview_jobs.cancel(session.path(), &job)?;
+                Ok(Reply::Done(Done {}))
+            }
+            Request::PreviewFramesResume { path, job, mode, concurrency } => {
+                let session = self.session(&path)?;
+                let result = self.preview_jobs.resume(session, &self.titles, &self.monitor, &job, &mode, concurrency)?;
+                Ok(Reply::Document(result))
             }
         }
     }
